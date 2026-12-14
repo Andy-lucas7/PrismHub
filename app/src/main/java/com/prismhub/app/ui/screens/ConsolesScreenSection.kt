@@ -111,7 +111,7 @@ fun ConsolesScreenSection(
             LazyVerticalGrid(
                 columns = if (isLandscape) GridCells.Fixed(4) else GridCells.Fixed(2),
                 contentPadding = PaddingValues(
-                    start = if (isLandscape) 24.dp else 20.dp,
+                    start = if (isLandscape) 8.dp else 20.dp,
                     end = if (isLandscape) 24.dp else 20.dp,
                     top = 6.dp,
                     bottom = 28.dp
@@ -148,103 +148,25 @@ fun ConsolesScreenSection(
                     ) {
                         ProceduralConsoleBackdrop(platform = platform)
 
-                        // Top-left 42dp Console Icon Badge
-                        ConsolePlatformBadge(
-                            platform = platform,
-                            size = 42.dp,
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(12.dp)
-                                .shadow(8.dp, iconShape, ambientColor = Color.Black, spotColor = platform.accent)
-                        )
-
-                        // Top-right EMU count status pill
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(10.dp)
-                                .clip(CircleShape)
-                                .background(if (emulators.isNotEmpty()) platform.accent else Color(0x78111216))
-                                .border(
-                                    1.dp,
-                                    if (emulators.isNotEmpty()) platform.accent else PrismColors.GlassBorder,
-                                    CircleShape
-                                )
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                        ) {
-                            Text(
-                                text = "${emulators.size} EMU",
-                                color = if (emulators.isNotEmpty()) PrismColors.PureWhite else PrismColors.MutedZinc,
-                                fontFamily = PrismFonts.JetBrainsMono,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 9.sp
-                            )
-                        }
-
-                        // Bottom Plate: Installed Emulator Icon+Name Chips + Console Title
+                        // One column, top to bottom: nothing can overlap however tall the text gets
                         Column(
                             modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                .fillMaxSize()
+                                .padding(14.dp)
                         ) {
-                            if (emulators.isNotEmpty()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    emulators.take(3).forEach { emu ->
-                                        val emuIcon = artworks[emu.id]?.iconBitmap
-                                        Row(
-                                            modifier = Modifier
-                                                .clip(PrismShapes.Control)
-                                                .background(Color(0xC814151A))
-                                                .border(0.5.dp, Color(0x38FFFFFF), PrismShapes.Control)
-                                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(20.dp)
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .background(Color(0xFF1C1D24)),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                if (emuIcon != null) {
-                                                    Image(
-                                                        bitmap = emuIcon,
-                                                        contentDescription = null,
-                                                        contentScale = ContentScale.Crop,
-                                                        modifier = Modifier.fillMaxSize()
-                                                    )
-                                                } else {
-                                                    Icon(
-                                                        MIcons.Rounded.SportsEsports,
-                                                        null,
-                                                        tint = PrismColors.PureWhite,
-                                                        modifier = Modifier.size(12.dp)
-                                                    )
-                                                }
-                                            }
-                                            Text(
-                                                text = emu.title,
-                                                color = PrismColors.PureWhite,
-                                                fontFamily = PrismFonts.Inter,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ConsolePlatformBadge(
+                                    platform = platform,
+                                    size = 40.dp,
+                                    modifier = Modifier.shadow(10.dp, iconShape, ambientColor = Color.Black, spotColor = platform.accent)
+                                )
+                                Spacer(Modifier.weight(1f))
+                                EmulatorStack(emulators = emulators, artworks = artworks, accent = platform.accent)
                             }
-
+                            Spacer(Modifier.weight(1f))
                             ConsoleTitlePlate(
                                 platform = platform,
                                 gameCount = gameCount,
@@ -542,5 +464,64 @@ fun ConsolesScreenSection(
                 }
             }
         }
+    }
+}
+
+/** Overlapping app icons of the installed emulators + count pill in the platform colour. */
+@Composable
+private fun EmulatorStack(
+    emulators: List<HubEntry>,
+    artworks: Map<String, EntryArtworkBundle>,
+    accent: Color
+) {
+    if (emulators.isEmpty()) {
+        Text(
+            text = "Sem emulador",
+            color = PrismColors.MutedZinc,
+            fontFamily = PrismFonts.Inter,
+            fontWeight = FontWeight.Medium,
+            fontSize = 10.sp,
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(Color(0x66000000))
+                .border(1.dp, PrismColors.GlassBorder, CircleShape)
+                .padding(horizontal = 9.dp, vertical = 4.dp)
+        )
+        return
+    }
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(Color(0x8C000000))
+            .border(1.dp, accent.copy(alpha = 0.55f), CircleShape)
+            .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy((-6).dp)
+    ) {
+        emulators.take(3).forEach { emu ->
+            val icon = artworks[emu.id]?.iconBitmap
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF1C1D24))
+                    .border(1.5.dp, Color(0xFF0D0D0F), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (icon != null) {
+                    Image(bitmap = icon, contentDescription = emu.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                } else {
+                    Icon(MIcons.Rounded.SportsEsports, null, tint = PrismColors.PureWhite, modifier = Modifier.size(12.dp))
+                }
+            }
+        }
+        Text(
+            text = "${emulators.size}",
+            color = PrismColors.PureWhite,
+            fontFamily = PrismFonts.Inter,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 11.sp,
+            modifier = Modifier.padding(start = 12.dp)
+        )
     }
 }

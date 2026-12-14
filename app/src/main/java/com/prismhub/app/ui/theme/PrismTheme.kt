@@ -17,6 +17,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -54,29 +56,29 @@ object PrismShapes {
     val TileRadius = 16.dp
 }
 
+/**
+ * The bundled fonts are variable fonts (wght axis). Without explicit variation settings
+ * Android renders every weight with the file's default instance, so titles came out thin.
+ */
+@OptIn(ExperimentalTextApi::class)
+private fun weighted(res: Int, weight: FontWeight) =
+    Font(res, weight, variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)))
+
 object PrismFonts {
     val Outfit = FontFamily(
-        Font(R.font.outfit, FontWeight.Light),
-        Font(R.font.outfit, FontWeight.Normal),
-        Font(R.font.outfit, FontWeight.Medium),
-        Font(R.font.outfit, FontWeight.SemiBold),
-        Font(R.font.outfit, FontWeight.Bold),
-        Font(R.font.outfit, FontWeight.ExtraBold)
+        listOf(FontWeight.Light, FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold, FontWeight.ExtraBold)
+            .map { weighted(R.font.outfit, it) }
     )
     val Inter = FontFamily(
-        Font(R.font.inter, FontWeight.Normal),
-        Font(R.font.inter, FontWeight.Medium),
-        Font(R.font.inter, FontWeight.SemiBold),
-        Font(R.font.inter, FontWeight.Bold)
+        listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold)
+            .map { weighted(R.font.inter, it) }
     )
     val JetBrainsMono = FontFamily(
-        Font(R.font.jetbrains_mono, FontWeight.Normal),
-        Font(R.font.jetbrains_mono, FontWeight.Medium),
-        Font(R.font.jetbrains_mono, FontWeight.SemiBold)
+        listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold)
+            .map { weighted(R.font.jetbrains_mono, it) }
     )
     val SpaceGrotesk = FontFamily(
-        Font(R.font.space_grotesk, FontWeight.Medium),
-        Font(R.font.space_grotesk, FontWeight.Bold)
+        listOf(FontWeight.Medium, FontWeight.Bold).map { weighted(R.font.space_grotesk, it) }
     )
 }
 

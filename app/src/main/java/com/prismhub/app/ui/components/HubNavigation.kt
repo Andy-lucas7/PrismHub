@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.VideogameAsset
 import androidx.compose.material.icons.rounded.ViewCarousel
@@ -81,7 +82,7 @@ val HubSection.icon: ImageVector
         HubSection.GAMES -> MIcons.Rounded.SportsEsports
         HubSection.EMULATORS -> MIcons.Rounded.Memory
         HubSection.HUBS -> MIcons.Rounded.Apps
-        HubSection.CONSOLES -> MIcons.Rounded.VideogameAsset
+        HubSection.CONSOLES -> MIcons.Rounded.Tv
     }
 
 val HubLayoutMode.icon: ImageVector
@@ -142,29 +143,31 @@ fun HubNavRail(
     Column(
         modifier = modifier
             .fillMaxHeight()
-            .width(76.dp)
-            .padding(vertical = 14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween
+            .width(72.dp)
+            .padding(vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
             modifier = Modifier
-                .size(44.dp)
+                .size(40.dp)
                 .clip(PrismShapes.Pill)
                 .background(Color(0x1FFFFFFF))
                 .border(1.dp, PrismColors.GlassBorder, PrismShapes.Pill),
             contentAlignment = Alignment.Center
-        ) { PrismBrandMark(size = 20.dp) }
+        ) { PrismBrandMark(size = 18.dp) }
 
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Spacer(Modifier.weight(1f))
+
+        // Sections (reference: glass capsule); search, layout and menu live in the top bar
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (mode != InputMode.TOUCH) KeyHint(ControllerAction.PREV_SECTION)
             Column(
                 modifier = Modifier
                     .clip(PrismShapes.Pill)
                     .background(Color(0x99101013))
                     .border(1.dp, PrismColors.GlassBorder, PrismShapes.Pill)
-                    .padding(5.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                    .padding(4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 HubSection.entries.forEach { sec ->
                     RailSectionButton(section = sec, active = sec == section, onClick = { onSelectSection(sec) })
@@ -173,12 +176,9 @@ fun HubNavRail(
             if (mode != InputMode.TOUCH) KeyHint(ControllerAction.NEXT_SECTION)
         }
 
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            GlassIconButton(MIcons.Rounded.Search, "Buscar", tools.onSearch, size = 40.dp, hint = ControllerAction.OPEN_SEARCH, active = tools.searchActive)
-            GlassIconButton(MIcons.Rounded.Add, "Adicionar jogo", tools.onAdd, size = 40.dp, hint = ControllerAction.ADD_GAME_APK)
-            GlassIconButton(tools.layoutMode.icon, "Layout: ${tools.layoutMode.label}", tools.onCycleLayout, size = 40.dp, hint = ControllerAction.CYCLE_LAYOUT)
-            GlassIconButton(MIcons.Rounded.Menu, "Menu", tools.onMenu, size = 40.dp, hint = ControllerAction.OPEN_SETTINGS)
-        }
+        Spacer(Modifier.weight(1f))
+
+        GlassIconButton(MIcons.Rounded.Add, "Adicionar jogo", tools.onAdd, size = 40.dp, hint = ControllerAction.ADD_GAME_APK)
     }
 }
 
@@ -188,13 +188,13 @@ private fun RailSectionButton(section: HubSection, active: Boolean, onClick: () 
     val fg by animateColorAsState(if (active) PrismColors.PureBlack else PrismColors.SubtleLight, tween(PrismMotion.Duration.FAST), label = "RailFg")
     Box(
         modifier = Modifier
-            .size(44.dp)
+            .size(42.dp)
             .clip(PrismShapes.Pill)
             .background(bg)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Icon(section.icon, contentDescription = section.label, tint = fg, modifier = Modifier.size(21.dp))
+        Icon(section.icon, contentDescription = section.label, tint = fg, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -281,7 +281,7 @@ fun HubTopBar(
                     overflow = TextOverflow.Ellipsis
                 )
                 if (subtitle != null) {
-                    Text(subtitle, color = PrismColors.MutedZinc, fontFamily = PrismFonts.JetBrainsMono, fontSize = 10.sp, maxLines = 1)
+                    Text(subtitle, color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontWeight = FontWeight.Medium, fontSize = 11.sp, maxLines = 1)
                 }
             }
             if (isLandscape && searchVisible) {
@@ -294,6 +294,11 @@ fun HubTopBar(
                 )
             }
             if (isLandscape) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    GlassIconButton(MIcons.Rounded.Search, "Buscar", tools.onSearch, size = 38.dp, hint = ControllerAction.OPEN_SEARCH, active = tools.searchActive)
+                    GlassIconButton(tools.layoutMode.icon, "Layout: ${tools.layoutMode.label}", tools.onCycleLayout, size = 38.dp, hint = ControllerAction.CYCLE_LAYOUT)
+                    GlassIconButton(MIcons.Rounded.Menu, "Menu", tools.onMenu, size = 38.dp, hint = ControllerAction.OPEN_SETTINGS)
+                }
                 StatusCluster(connectedController)
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(0.dp), verticalAlignment = Alignment.CenterVertically) {

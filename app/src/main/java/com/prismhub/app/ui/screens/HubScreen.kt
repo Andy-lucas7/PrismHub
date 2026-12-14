@@ -1,6 +1,11 @@
 package com.prismhub.app.ui.screens
 
+import android.app.Activity
 import android.content.res.Configuration
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -147,6 +152,16 @@ fun PrismHubAppRoot(
     val config = LocalConfiguration.current
     val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE ||
         config.screenWidthDp > config.screenHeightDp
+
+    // Landscape behaves like a console dashboard: the status bar hides (swipe to peek) and the
+    // hub's own clock takes over; portrait keeps the system bars.
+    val view = LocalView.current
+    LaunchedEffect(isLandscape) {
+        val window = (ctx as? Activity)?.window ?: return@LaunchedEffect
+        val insets = WindowCompat.getInsetsController(window, view)
+        insets.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (isLandscape) insets.hide(WindowInsetsCompat.Type.statusBars()) else insets.show(WindowInsetsCompat.Type.statusBars())
+    }
 
     val activeListForNavigation: List<HubEntry> = remember(section, selectedConsole, entries, visibleItems) {
         if (section == HubSection.CONSOLES && selectedConsole != null) {

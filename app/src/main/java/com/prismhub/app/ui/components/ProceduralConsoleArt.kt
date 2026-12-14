@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.prismhub.app.model.ConsolePlatform
@@ -203,7 +204,7 @@ fun ProceduralConsoleBackdrop(
 
         Text(
             text = platform.shortCode,
-            color = Color.White.copy(alpha = 0.08f),
+            color = Color.White.copy(alpha = 0.035f),
             fontFamily = PrismFonts.Outfit,
             fontWeight = FontWeight.ExtraBold,
             fontSize = 62.sp,
@@ -239,24 +240,35 @@ fun ConsoleTitlePlate(
             text = platform.displayName,
             color = PrismColors.PureWhite,
             fontFamily = PrismFonts.Outfit,
-            fontWeight = FontWeight.Bold,
-            fontSize = 18.sp,
-            letterSpacing = (-0.3).sp
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 19.sp,
+            letterSpacing = (-0.4).sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
-        Spacer(Modifier.height(2.dp))
+        Spacer(Modifier.height(3.dp))
         Text(
-            text = platform.subtitle,
+            // Only the first descriptor: the full line never fits and ended in a dangling "·"
+            text = platform.subtitle.substringBefore(" · "),
+            color = Color(0xB3FFFFFF),
+            fontFamily = PrismFonts.Inter,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = when (gameCount) {
+                0 -> "Nenhum jogo"
+                1 -> "1 jogo"
+                else -> "$gameCount jogos"
+            } + if (emulatorCount == 0) "" else " · $emulatorCount ${if (emulatorCount == 1) "emulador" else "emuladores"}",
             color = PrismColors.MutedZinc,
             fontFamily = PrismFonts.Inter,
+            fontWeight = FontWeight.Medium,
             fontSize = 10.sp,
-            maxLines = 1
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = "$emulatorCount emu · $gameCount ${if (gameCount == 1) "jogo" else "jogos"}",
-            color = Color(0xCCFFFFFF),
-            fontFamily = PrismFonts.JetBrainsMono,
-            fontSize = 10.sp
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
