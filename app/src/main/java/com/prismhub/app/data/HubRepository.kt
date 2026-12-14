@@ -52,6 +52,16 @@ object HubRepository {
         context.prismDataStore.edit { it[KEY_LAYOUT] = mode.name }
     }
 
+    private val KEY_SGDB = stringPreferencesKey("steamgriddb_api_key")
+
+    /** The user's own SteamGridDB API key (stored only in this app's private DataStore). */
+    fun steamGridDbKeyFlow(context: Context): Flow<String> =
+        context.prismDataStore.data.map { prefs -> prefs[KEY_SGDB].orEmpty() }
+
+    suspend fun setSteamGridDbKey(context: Context, key: String) {
+        context.prismDataStore.edit { if (key.isBlank()) it.remove(KEY_SGDB) else it[KEY_SGDB] = key.trim() }
+    }
+
     fun showDemoFlow(context: Context): Flow<Boolean> =
         context.prismDataStore.data.map { prefs -> prefs[KEY_SHOW_DEMO] ?: false }
 

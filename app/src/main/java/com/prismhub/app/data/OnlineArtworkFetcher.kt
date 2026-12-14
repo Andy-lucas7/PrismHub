@@ -53,7 +53,8 @@ object OnlineArtworkFetcher {
     suspend fun fetchForEntry(
         context: Context,
         entry: HubEntry,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        steamGridDbKey: String? = null
     ): FetchedArtworkResult = withContext(Dispatchers.IO) {
         val needBg = forceRefresh || entry.customBackgroundPath.isNullOrBlank() || !File(entry.customBackgroundPath).exists() ||
             needsArtworkUpgrade(context, entry)
@@ -75,13 +76,15 @@ object OnlineArtworkFetcher {
             oldStamps.forEach { it.delete() }
         }
         val userBg = entry.customBackgroundPath?.takeUnless { it == autoBgFile.absolutePath }
-        val existingBg = autoBgFile.takeIf { it.exists() }?.absolutePath
-        val existingLogo = File(dir, "auto_logo_$sid.png").takeIf { it.exists() }?.absolutePath
+        val existingBg = autoBgFile.takeIf { it.exists() && !forceRefresh }?.absolutePath
+        val autoLogoFile = File(dir, "auto_logo_$sid.png")
+        val existingLogo = autoLogoFile.takeIf { it.exists() && !forceRefresh }?.absolutePath
+        val userLogo = entry.customLogoPath?.takeUnless { it == autoLogoFile.absolutePath }
 
         if (!forceRefresh && stampFile.exists()) {
             return@withContext FetchedArtworkResult(
                 backgroundPath = userBg ?: existingBg,
-                logoPath = entry.customLogoPath ?: existingLogo
+                logoPath = userLogo ?: existingLogo
             )
         }
 
@@ -92,10 +95,11 @@ object OnlineArtworkFetcher {
         }
 
         var resolvedBg: String? = userBg ?: existingBg
-        var resolvedLogo: String? = entry.customLogoPath ?: existingLogo
+        var resolvedLogo: String? = userLogo ?: existingLogo
         var anyNetworkSuccess = false
 
         val queryCandidates = buildTitleQueries(entry.title)
+        var steamAppIdForFallback: Int? = null
 
         // 1. Steam CDN (hero + transparent PNG logo)
         if (entry.section == HubSection.GAMES || entry.section == HubSection.CONSOLES) {
@@ -115,11 +119,8 @@ object OnlineArtworkFetcher {
                     }
                     if (needBg && resolvedBg.isNullOrBlank()) {
                         // library_hero is Steam's logo-free key art; the other two have the logo baked in
-                        val heroUrls = listOf(
-                            "https://cdn.cloudflare.steamstatic.com/steam/apps/$appId/library_hero.jpg",
-                            "https://cdn.cloudflare.steamstatic.com/steam/apps/$appId/library_600x900_2x.jpg",
-                            "https://cdn.cloudflare.steamstatic.com/steam/apps/$appId/header.jpg"
-                        )
+                        steamAppIdForFallback = appId
+                        val heroUrls = listOf("https://cdn.cloudflare.steamstatic.com/steam/apps/$appId/library_hero.jpg")
                         for (hu in heroUrls) {
                             val bmp = downloadBitmap(hu)
                             if (bmp != null && bmp.width >= 300) {
@@ -133,6 +134,53 @@ object OnlineArtworkFetcher {
                     }
                     if (!resolvedBg.isNullOrBlank() && !resolvedLogo.isNullOrBlank()) break
                 }
+            }
+        }
+
+        // 1b. SteamGridDB (community art in Steam's formats, also for games that are not on Steam):
+        //     heroes are logo-free by the site's rules; logos are transparent PNGs.
+        val sgdbKey = steamGridDbKey?.trim().orEmpty()
+        val isGame = entry.section == HubSection.GAMES || entry.section == HubSection.CONSOLES
+        if (sgdbKey.isNotEmpty() && isGame && ((needBg && resolvedBg.isNullOrBlank()) || (needLogo && resolvedLogo.isNullOrBlank()))) {
+            val gameId = queryCandidates.firstNotNullOfOrNull { findSteamGridDbGameId(it, sgdbKey) }
+            if (gameId != null) {
+                anyNetworkSuccess = true
+                if (needBg && resolvedBg.isNullOrBlank()) {
+                    steamGridDbAssetUrls("heroes", gameId, sgdbKey).firstNotNullOfOrNull { url ->
+                        downloadBitmap(url, userAgent = API_UA)?.takeIf { it.width >= 600 }
+                    }?.let { bmp ->
+                        val out = File(dir, "auto_bg_$sid.webp")
+                        if (saveWebp(bmp, out)) resolvedBg = out.absolutePath
+                        if (!bmp.isRecycled) bmp.recycle()
+                    }
+                }
+                if (needLogo && resolvedLogo.isNullOrBlank()) {
+                    steamGridDbAssetUrls("logos", gameId, sgdbKey).firstNotNullOfOrNull { url ->
+                        downloadBitmap(url, userAgent = API_UA)?.takeIf { isValidTransparentLogo(it) }
+                    }?.let { bmp ->
+                        val out = File(dir, "auto_logo_$sid.png")
+                        if (savePng(bmp, out)) resolvedLogo = out.absolutePath
+                        if (!bmp.isRecycled) bmp.recycle()
+                    }
+                }
+            }
+        }
+
+        // 1c. Steam art with the logo baked in, only when nothing logo-free was found
+        val fallbackAppId = steamAppIdForFallback
+        if (fallbackAppId != null && needBg && resolvedBg.isNullOrBlank()) {
+            for (hu in listOf(
+                "https://cdn.cloudflare.steamstatic.com/steam/apps/$fallbackAppId/library_600x900_2x.jpg",
+                "https://cdn.cloudflare.steamstatic.com/steam/apps/$fallbackAppId/header.jpg"
+            )) {
+                val bmp = downloadBitmap(hu) ?: continue
+                val ok = bmp.width >= 300
+                if (ok) {
+                    val out = File(dir, "auto_bg_$sid.webp")
+                    if (saveWebp(bmp, out)) resolvedBg = out.absolutePath
+                }
+                if (!bmp.isRecycled) bmp.recycle()
+                if (ok && !resolvedBg.isNullOrBlank()) break
             }
         }
 
@@ -377,7 +425,39 @@ object OnlineArtworkFetcher {
     private fun normalizePlayLhUrl(raw: String, width: Int): String =
         "${raw.substringBefore("=")}=w$width"
 
-    private fun httpGetString(urlStr: String, userAgent: String): String? {
+    private const val SGDB_API = "https://www.steamgriddb.com/api/v2"
+
+    private fun findSteamGridDbGameId(query: String, key: String): Int? = runCatching {
+        val body = httpGetString("$SGDB_API/search/autocomplete/${URLEncoder.encode(query, "UTF-8").replace("+", "%20")}", API_UA, bearer = key)
+            ?: return null
+        val data = JSONObject(body).optJSONArray("data") ?: return null
+        if (data.length() == 0) return null
+        val wanted = normalizeAlphaNum(query)
+        // Exact name match first, else the top hit
+        (0 until data.length()).map { data.getJSONObject(it) }
+            .firstOrNull { normalizeAlphaNum(it.optString("name")) == wanted }
+            ?.optInt("id")
+            ?: data.getJSONObject(0).optInt("id").takeIf { it > 0 }
+    }.getOrNull()
+
+    /** Best-scored static assets of a kind ("heroes" | "logos") for a SteamGridDB game id. */
+    private fun steamGridDbAssetUrls(kind: String, gameId: Int, key: String): List<String> = runCatching {
+        val filters = if (kind == "heroes") "?types=static&nsfw=false&humor=false&dimensions=1920x620,3840x1240,1600x650"
+            else "?types=static&nsfw=false&humor=false&mimes=image/png"
+        val body = httpGetString("$SGDB_API/$kind/game/$gameId$filters", API_UA, bearer = key) ?: return emptyList()
+        val data = JSONObject(body).optJSONArray("data") ?: return emptyList()
+        (0 until data.length()).map { data.getJSONObject(it) }
+            .sortedByDescending { it.optInt("score") }
+            .mapNotNull { it.optString("url").takeIf { u -> u.startsWith("https://") } }
+            .take(3)
+    }.getOrDefault(emptyList())
+
+    /** True when SteamGridDB accepts the key (used by the settings field). */
+    suspend fun validateSteamGridDbKey(key: String): Boolean = withContext(Dispatchers.IO) {
+        httpGetString("$SGDB_API/search/autocomplete/minecraft", API_UA, bearer = key.trim()) != null
+    }
+
+    private fun httpGetString(urlStr: String, userAgent: String, bearer: String? = null): String? {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
@@ -386,6 +466,7 @@ object OnlineArtworkFetcher {
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", userAgent)
                 setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+                if (!bearer.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $bearer")
             }
             if (conn.responseCode !in 200..299) return null
             conn.inputStream.bufferedReader().use { it.readText() }

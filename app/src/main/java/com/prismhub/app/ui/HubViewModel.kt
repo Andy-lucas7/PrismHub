@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -80,6 +81,31 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
 
     val layoutMode: StateFlow<HubLayoutMode> = HubRepository.layoutModeFlow(appCtx)
         .stateIn(viewModelScope, SharingStarted.Eagerly, HubLayoutMode.PS5)
+
+    val steamGridDbKey: StateFlow<String> = HubRepository.steamGridDbKeyFlow(appCtx)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "")
+
+    /** Validates the key with SteamGridDB, saves it and re-fetches every automatic cover with it. */
+    fun saveSteamGridDbKey(key: String, onResult: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val clean = key.trim()
+            if (clean.isEmpty()) {
+                HubRepository.setSteamGridDbKey(appCtx, "")
+                toast("Chave do SteamGridDB removida")
+                onResult(true)
+                return@launch
+            }
+            val ok = OnlineArtworkFetcher.validateSteamGridDbKey(clean)
+            if (ok) {
+                HubRepository.setSteamGridDbKey(appCtx, clean)
+                toast("SteamGridDB conectado · buscando capas sem logo")
+                refreshLibrary(forceArtworkRefresh = true)
+            } else {
+                toast("Chave recusada pelo SteamGridDB")
+            }
+            onResult(ok)
+        }
+    }
 
     val showDemoEntries: StateFlow<Boolean> = HubRepository.showDemoFlow(appCtx)
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
@@ -163,10 +189,11 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
             if (targets.isEmpty()) return@launch
 
             var anyChanged = false
+            val sgdbKey = HubRepository.steamGridDbKeyFlow(appCtx).first()
             targets.map { item ->
                 async {
                     sem.withPermit {
-                        val fetched = OnlineArtworkFetcher.fetchForEntry(appCtx, item, forceRefresh = forceRefresh)
+                        val fetched = OnlineArtworkFetcher.fetchForEntry(appCtx, item, forceRefresh = forceRefresh, steamGridDbKey = sgdbKey)
                         if (fetched.backgroundPath == null && fetched.logoPath == null) return@withPermit
                         entryUpdateMutex.withLock {
                             // Merge into the CURRENT entry (the user may have favorited, edited or

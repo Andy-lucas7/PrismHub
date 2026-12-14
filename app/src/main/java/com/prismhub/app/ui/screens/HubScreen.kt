@@ -38,6 +38,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons as MIcons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Visibility
@@ -128,6 +129,7 @@ fun PrismHubAppRoot(
     val visibleItems by viewModel.visibleSectionItems.collectAsStateWithLifecycle()
     val artworks by viewModel.artworks.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val steamGridDbKey by viewModel.steamGridDbKey.collectAsStateWithLifecycle()
 
     val connectedController by controllerNavigator.connectedControllerName.collectAsStateWithLifecycle()
     val inputMode by controllerNavigator.inputMode.collectAsStateWithLifecycle()
@@ -559,7 +561,9 @@ fun PrismHubAppRoot(
                         showSettings = false
                         showIntro = true
                     },
-                    onDismiss = { showSettings = false }
+                    onDismiss = { showSettings = false },
+                    steamGridDbKey = steamGridDbKey,
+                    onSaveSteamGridDbKey = { key, done -> viewModel.saveSteamGridDbKey(key, done) }
                 )
             }
 
@@ -624,7 +628,9 @@ private fun PrismSettingsDialog(
     onRescan: () -> Unit,
     onRestoreHidden: () -> Unit,
     onReplayIntro: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    steamGridDbKey: String = "",
+    onSaveSteamGridDbKey: (String, (Boolean) -> Unit) -> Unit = { _, _ -> }
 ) {
     Dialog(onDismissRequest = onDismiss) {
         Column(
@@ -678,7 +684,71 @@ private fun PrismSettingsDialog(
                 )
             }
 
+            SteamGridDbKeyField(current = steamGridDbKey, onSave = onSaveSteamGridDbKey)
+
             ControlsReference()
+        }
+    }
+}
+
+/**
+ * The user's own SteamGridDB key: with it, covers come from SteamGridDB heroes (logo-free art
+ * in Steam's format, also for games that are not on Steam). Validated before saving.
+ */
+@Composable
+private fun SteamGridDbKeyField(current: String, onSave: (String, (Boolean) -> Unit) -> Unit) {
+    var text by remember(current) { mutableStateOf(current) }
+    var busy by remember { mutableStateOf(false) }
+    var status by remember(current) { mutableStateOf(if (current.isNotBlank()) "Conectado" else null) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("CAPAS SEM LOGO · STEAMGRIDDB", color = PrismColors.MutedZinc, fontFamily = PrismFonts.JetBrainsMono, fontSize = 10.sp, letterSpacing = 0.8.sp)
+        Text(
+            "Cole a chave da API (steamgriddb.com → Preferences → API). O app passa a buscar fundos sem logo e logos transparentes lá.",
+            color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 11.sp
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(PrismShapes.Control)
+                    .background(PrismColors.GlassFill)
+                    .border(1.dp, PrismColors.GlassBorder, PrismShapes.Control)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                if (text.isEmpty()) {
+                    Text("Chave da API", color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 13.sp)
+                }
+                androidx.compose.foundation.text.BasicTextField(
+                    value = text,
+                    onValueChange = { text = it.trim() },
+                    singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    textStyle = androidx.compose.ui.text.TextStyle(color = PrismColors.PureWhite, fontFamily = PrismFonts.JetBrainsMono, fontSize = 13.sp),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(PrismColors.PureWhite),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            PrimaryPillButton(
+                label = if (busy) "…" else "Salvar",
+                icon = MIcons.Rounded.Check,
+                onClick = {
+                    if (!busy) {
+                        busy = true
+                        status = "Verificando…"
+                        onSave(text) { ok ->
+                            busy = false
+                            status = when {
+                                text.isBlank() -> null
+                                ok -> "Conectado · buscando capas"
+                                else -> "Chave inválida"
+                            }
+                        }
+                    }
+                }
+            )
+        }
+        status?.let {
+            Text(it, color = if (it == "Chave inválida") Color(0xFFFF6B6B) else PrismColors.SubtleLight, fontFamily = PrismFonts.Inter, fontSize = 11.sp)
         }
     }
 }

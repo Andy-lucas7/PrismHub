@@ -7,6 +7,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -121,10 +126,30 @@ fun ShelfViewport(
             val focusedW = faceW + 16.dp
             val sidePad = ((maxWidth - focusedW) / 2).coerceAtLeast(0.dp)
             val rowState = rememberLazyListState(initialFirstVisibleItemIndex = safeIndex)
+            val currentIndex by rememberUpdatedState(safeIndex)
+            val currentOnSelect by rememberUpdatedState(onSelectIndex)
             LaunchedEffect(safeIndex) { rowState.animateScrollToItem(safeIndex) }
+            // Finger drag (like the carousel): when the shelf settles, the volume at the
+            // centre becomes the selection and turns to face you.
+            LaunchedEffect(rowState) {
+                snapshotFlow { rowState.isScrollInProgress }
+                    .distinctUntilChanged()
+                    .filter { !it }
+                    .collect {
+                        val info = rowState.layoutInfo
+                        val centre = (info.viewportStartOffset + info.viewportEndOffset) / 2
+                        val nearest = info.visibleItemsInfo.minByOrNull { item ->
+                            kotlin.math.abs(item.offset + item.size / 2 - centre)
+                        } ?: return@collect
+                        val offCentre = kotlin.math.abs(nearest.offset + nearest.size / 2 - centre) > 6
+                        if (nearest.index != currentIndex) currentOnSelect(nearest.index)
+                        else if (offCentre) rowState.animateScrollToItem(nearest.index)
+                    }
+            }
 
             LazyRow(
                 state = rowState,
+                flingBehavior = rememberSnapFlingBehavior(rowState),
                 contentPadding = PaddingValues(horizontal = sidePad),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.Bottom,
