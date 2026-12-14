@@ -1,2 +1,2 @@
-# LuxCore
+# PrismHub
 LuxCore - PrismHub
