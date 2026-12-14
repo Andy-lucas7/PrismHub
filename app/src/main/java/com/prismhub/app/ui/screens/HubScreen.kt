@@ -1,5 +1,8 @@
 package com.prismhub.app.ui.screens
 
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.VolumeOff
+import com.prismhub.app.audio.SoundTheme
 import com.prismhub.app.audio.Sfx
 import com.prismhub.app.audio.PrismSounds
 import androidx.compose.foundation.layout.widthIn
@@ -137,7 +140,7 @@ fun PrismHubAppRoot(
     val artworks by viewModel.artworks.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val steamGridDbKey by viewModel.steamGridDbKey.collectAsStateWithLifecycle()
-    val uiSounds by viewModel.uiSounds.collectAsStateWithLifecycle()
+    val soundTheme by viewModel.soundTheme.collectAsStateWithLifecycle()
 
     val connectedController by controllerNavigator.connectedControllerName.collectAsStateWithLifecycle()
     val inputMode by controllerNavigator.inputMode.collectAsStateWithLifecycle()
@@ -571,8 +574,8 @@ fun PrismHubAppRoot(
                 PrismSettingsDialog(
                     showDemo = showDemo,
                     onToggleDemo = { viewModel.setShowDemo(it) },
-                    uiSounds = uiSounds,
-                    onToggleSounds = { viewModel.setUiSounds(it) },
+                    soundTheme = soundTheme,
+                    onSoundTheme = { viewModel.setSoundTheme(it) },
                     onRescan = {
                         viewModel.refreshLibrary(forceArtworkRefresh = true)
                         showSettings = false
@@ -649,8 +652,8 @@ private fun EmptyHubState(
 private fun PrismSettingsDialog(
     showDemo: Boolean,
     onToggleDemo: (Boolean) -> Unit,
-    uiSounds: Boolean,
-    onToggleSounds: (Boolean) -> Unit,
+    soundTheme: SoundTheme,
+    onSoundTheme: (SoundTheme) -> Unit,
     onRescan: () -> Unit,
     onRestoreHidden: () -> Unit,
     onReplayIntro: () -> Unit,
@@ -694,10 +697,48 @@ private fun PrismSettingsDialog(
             SettingsActionRow(icon = MIcons.Rounded.Visibility, title = "Restaurar itens ocultos", onClick = onRestoreHidden)
             SettingsActionRow(icon = MIcons.Rounded.AutoAwesome, title = "Rever abertura holográfica", onClick = onReplayIntro)
 
-            SettingsSwitchRow("Sons da interface", "Toques suaves ao navegar, abrir e trocar de estilo", uiSounds, onToggleSounds)
+            SoundThemePicker(soundTheme, onSoundTheme)
             SettingsSwitchRow("Vitrine demo", "Exemplos quando a biblioteca está vazia", showDemo, onToggleDemo)
 
             ControlsReference()
+        }
+    }
+}
+
+/** Sound style: Moderno (default), Divertido, Retrô or off; picking one plays a sample. */
+@Composable
+private fun SoundThemePicker(current: SoundTheme, onPick: (SoundTheme) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Sons da interface", color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Text(current.description, color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 11.sp)
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(SoundTheme.MODERN, SoundTheme.FUN, SoundTheme.RETRO, SoundTheme.OFF).forEach { t ->
+                val selected = t == current
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (selected) PrismColors.PureWhite else Color(0x1AFFFFFF))
+                        .border(1.dp, if (selected) PrismColors.PureWhite else PrismColors.GlassBorder, CircleShape)
+                        .clickable { onPick(t) }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        if (t == SoundTheme.OFF) MIcons.Rounded.VolumeOff else MIcons.Rounded.VolumeUp, null,
+                        tint = if (selected) PrismColors.PureBlack else PrismColors.SubtleLight,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        t.label,
+                        color = if (selected) PrismColors.PureBlack else PrismColors.PureWhite,
+                        fontFamily = PrismFonts.Inter, fontWeight = FontWeight.Medium, fontSize = 12.sp
+                    )
+                }
+            }
         }
     }
 }

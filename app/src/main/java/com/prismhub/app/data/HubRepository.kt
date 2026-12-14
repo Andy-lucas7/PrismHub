@@ -54,11 +54,19 @@ object HubRepository {
 
     private val KEY_SOUNDS = booleanPreferencesKey("ui_sounds")
 
-    fun uiSoundsFlow(context: Context): Flow<Boolean> =
-        context.prismDataStore.data.map { prefs -> prefs[KEY_SOUNDS] ?: true }
+    private val KEY_SOUND_THEME = stringPreferencesKey("ui_sound_theme")
 
-    suspend fun setUiSounds(context: Context, on: Boolean) {
-        context.prismDataStore.edit { it[KEY_SOUNDS] = on }
+    /** Moderno by default; someone who had turned the old sounds off keeps them off. */
+    fun soundThemeFlow(context: Context): Flow<com.prismhub.app.audio.SoundTheme> =
+        context.prismDataStore.data.map { prefs ->
+            val raw = prefs[KEY_SOUND_THEME]
+            com.prismhub.app.audio.SoundTheme.entries.firstOrNull { it.name == raw }
+                ?: if (prefs[KEY_SOUNDS] == false) com.prismhub.app.audio.SoundTheme.OFF
+                else com.prismhub.app.audio.SoundTheme.MODERN
+        }
+
+    suspend fun setSoundTheme(context: Context, theme: com.prismhub.app.audio.SoundTheme) {
+        context.prismDataStore.edit { it[KEY_SOUND_THEME] = theme.name }
     }
 
     private val KEY_SGDB = stringPreferencesKey("steamgriddb_api_key")
