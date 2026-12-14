@@ -420,7 +420,7 @@ private fun ShelfTile(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = if (entry.launchCount > 0) "${entry.launchCount} sessões" else entryOriginLabel(entry),
+                    text = when (entry.launchCount) { 0 -> entryOriginLabel(entry); 1 -> "1 sessão"; else -> "${entry.launchCount} sessões" },
                     color = PrismColors.SubtleLight,
                     fontFamily = PrismFonts.JetBrainsMono,
                     fontSize = 9.sp,
