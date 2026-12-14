@@ -15,6 +15,16 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
+data class GameMatch(
+    val name: String,
+    val steamAppId: Int?,
+    val steamGridDbId: Int?,
+    val thumbUrl: String?,
+    val year: Int? = null
+)
+
+data class AppliedArtwork(val backgroundPath: String?, val logoPath: String?, val iconPath: String?)
+
 data class FetchedArtworkResult(
     val backgroundPath: String?,
     val logoPath: String?
@@ -427,6 +437,97 @@ object OnlineArtworkFetcher {
 
     private const val SGDB_API = "https://www.steamgriddb.com/api/v2"
 
+    // ── Manual "which game is this?" lookup (add/edit modal) ────────────────────
+
+    /** Search across Steam's store and (with a key) SteamGridDB; Steam hits come with a capsule thumb. */
+    suspend fun searchGames(query: String, steamGridDbKey: String?): List<GameMatch> = withContext(Dispatchers.IO) {
+        val q = query.trim()
+        if (q.length < 2) return@withContext emptyList()
+        val out = mutableListOf<GameMatch>()
+        runCatching {
+            val body = httpGetString(
+                "https://store.steampowered.com/api/storesearch/?term=${URLEncoder.encode(q, "UTF-8")}&l=english&cc=US",
+                API_UA
+            )
+            val items = body?.let { JSONObject(it).optJSONArray("items") }
+            if (items != null) for (i in 0 until items.length()) {
+                val o = items.optJSONObject(i) ?: continue
+                val name = o.optString("name")
+                if (Regex("""(soundtrack|ost|demo|dlc|artbook)""", RegexOption.IGNORE_CASE).containsMatchIn(name)) continue
+                val id = o.optInt("id")
+                if (id > 0 && name.isNotBlank()) {
+                    out += GameMatch(name = name, steamAppId = id, steamGridDbId = null,
+                        thumbUrl = "https://cdn.cloudflare.steamstatic.com/steam/apps/$id/capsule_231x87.jpg")
+                }
+            }
+        }
+        val key = steamGridDbKey?.trim().orEmpty()
+        if (key.isNotEmpty()) runCatching {
+            val body = httpGetString("$SGDB_API/search/autocomplete/${URLEncoder.encode(q, "UTF-8").replace("+", "%20")}", API_UA, bearer = key)
+            val data = body?.let { JSONObject(it).optJSONArray("data") }
+            if (data != null) for (i in 0 until data.length()) {
+                val o = data.optJSONObject(i) ?: continue
+                val name = o.optString("name")
+                val id = o.optInt("id")
+                if (id <= 0 || name.isBlank()) continue
+                val existing = out.indexOfFirst { normalizeAlphaNum(it.name) == normalizeAlphaNum(name) }
+                if (existing >= 0) out[existing] = out[existing].copy(steamGridDbId = id)
+                else out += GameMatch(name = name, steamAppId = null, steamGridDbId = id, thumbUrl = null,
+                    year = o.optLong("release_date").takeIf { it > 0 }?.let { java.time.Instant.ofEpochSecond(it).atZone(java.time.ZoneOffset.UTC).year })
+            }
+        }
+        out.take(8)
+    }
+
+    suspend fun loadThumb(url: String): Bitmap? = withContext(Dispatchers.IO) { downloadBitmap(url) }
+
+    /**
+     * Downloads the chosen game's art for a card: logo-free background (Steam hero → SteamGridDB
+     * hero → Steam capsule), transparent logo and square icon. Saved as the user's own pick so
+     * automatic re-fetches never replace it.
+     */
+    suspend fun applyGameMatch(context: Context, cardId: String, match: GameMatch, steamGridDbKey: String?): AppliedArtwork =
+        withContext(Dispatchers.IO) {
+            val dir = artworkDir(context)
+            val sid = sanitizeId(cardId)
+            val stamp = System.currentTimeMillis()
+            val key = steamGridDbKey?.trim().orEmpty()
+            val sgdbId = match.steamGridDbId
+                ?: if (key.isNotEmpty()) findSteamGridDbGameId(match.name, key) else null
+
+            fun saveFirst(urls: List<String>, name: String, png: Boolean, accept: (Bitmap) -> Boolean): String? {
+                for (u in urls) {
+                    val bmp = downloadBitmap(u, userAgent = if (u.contains("steamgriddb")) API_UA else DESKTOP_UA) ?: continue
+                    val ok = accept(bmp)
+                    var path: String? = null
+                    if (ok) {
+                        val f = File(dir, "${name}_${sid}_$stamp.${if (png) "png" else "webp"}")
+                        if (if (png) savePng(bmp, f) else saveWebp(bmp, f)) path = f.absolutePath
+                    }
+                    if (!bmp.isRecycled) bmp.recycle()
+                    if (path != null) return path
+                }
+                return null
+            }
+
+            val steam = match.steamAppId?.let { "https://cdn.cloudflare.steamstatic.com/steam/apps/$it" }
+            val sgdbHeroes = if (sgdbId != null && key.isNotEmpty()) steamGridDbAssetUrls("heroes", sgdbId, key) else emptyList()
+            val sgdbLogos = if (sgdbId != null && key.isNotEmpty()) steamGridDbAssetUrls("logos", sgdbId, key) else emptyList()
+            val sgdbIcons = if (sgdbId != null && key.isNotEmpty()) steamGridDbAssetUrls("icons", sgdbId, key) else emptyList()
+
+            val bg = saveFirst(
+                listOfNotNull(steam?.let { "$it/library_hero.jpg" }) + sgdbHeroes +
+                    listOfNotNull(steam?.let { "$it/header.jpg" }),
+                "pick_bg", png = false
+            ) { it.width >= 300 }
+            val logo = saveFirst(
+                listOfNotNull(steam?.let { "$it/logo.png" }) + sgdbLogos,
+                "pick_logo", png = true
+            ) { isValidTransparentLogo(it) }
+            val icon = saveFirst(sgdbIcons, "pick_icon", png = true) { it.width >= 64 && it.height >= 64 }
+            AppliedArtwork(backgroundPath = bg, logoPath = logo, iconPath = icon)
+        }
+
     private fun findSteamGridDbGameId(query: String, key: String): Int? = runCatching {
         val body = httpGetString("$SGDB_API/search/autocomplete/${URLEncoder.encode(query, "UTF-8").replace("+", "%20")}", API_UA, bearer = key)
             ?: return null
@@ -442,8 +543,11 @@ object OnlineArtworkFetcher {
 
     /** Best-scored static assets of a kind ("heroes" | "logos") for a SteamGridDB game id. */
     private fun steamGridDbAssetUrls(kind: String, gameId: Int, key: String): List<String> = runCatching {
-        val filters = if (kind == "heroes") "?types=static&nsfw=false&humor=false&dimensions=1920x620,3840x1240,1600x650"
-            else "?types=static&nsfw=false&humor=false&mimes=image/png"
+        val filters = when (kind) {
+            "heroes" -> "?types=static&nsfw=false&humor=false&dimensions=1920x620,3840x1240,1600x650"
+            "icons" -> "?types=static&nsfw=false&humor=false&mimes=image/png"
+            else -> "?types=static&nsfw=false&humor=false&mimes=image/png"
+        }
         val body = httpGetString("$SGDB_API/$kind/game/$gameId$filters", API_UA, bearer = key) ?: return emptyList()
         val data = JSONObject(body).optJSONArray("data") ?: return emptyList()
         (0 until data.length()).map { data.getJSONObject(it) }
