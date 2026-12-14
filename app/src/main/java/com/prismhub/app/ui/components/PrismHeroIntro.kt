@@ -261,10 +261,10 @@ fun PrismHeroIntro(
 
     val baseTextStyle = remember {
         TextStyle(
-            fontFamily = PrismFonts.Inter,
+            fontFamily = PrismFonts.Outfit,
             fontSize = 52.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-1.4).sp
+            fontWeight = FontWeight.ExtraLight, // 200
+            letterSpacing = (-0.6).sp
         )
     }
 

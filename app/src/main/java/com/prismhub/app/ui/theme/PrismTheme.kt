@@ -66,11 +66,11 @@ private fun weighted(res: Int, weight: FontWeight) =
 
 object PrismFonts {
     val Outfit = FontFamily(
-        listOf(FontWeight.Light, FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold, FontWeight.ExtraBold)
+        listOf(FontWeight.ExtraLight, FontWeight.Light, FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold, FontWeight.ExtraBold)
             .map { weighted(R.font.outfit, it) }
     )
     val Inter = FontFamily(
-        listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold)
+        listOf(FontWeight.ExtraLight, FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold)
             .map { weighted(R.font.inter, it) }
     )
     val JetBrainsMono = FontFamily(
