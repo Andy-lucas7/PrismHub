@@ -715,7 +715,7 @@ private fun SoundThemePicker(current: SoundTheme, onPick: (SoundTheme) -> Unit) 
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            listOf(SoundTheme.MODERN, SoundTheme.FUN, SoundTheme.RETRO, SoundTheme.OFF).forEach { t ->
+            listOf(SoundTheme.MODERN, SoundTheme.NOTES, SoundTheme.FUN, SoundTheme.RETRO, SoundTheme.OFF).forEach { t ->
                 val selected = t == current
                 Row(
                     modifier = Modifier

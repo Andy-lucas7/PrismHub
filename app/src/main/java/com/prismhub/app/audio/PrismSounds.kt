@@ -19,7 +19,8 @@ enum class Sfx { MOVE, SELECT, BACK, SECTION, LAYOUT, OPEN }
 /** Sound styles the user can pick in settings. */
 enum class SoundTheme(val label: String, val description: String) {
     OFF("Desligado", "Sem sons"),
-    MODERN("Moderno", "Tons graves e macios, como uma vogal: wuon, wân"),
+    MODERN("Moderno", "Tons macios com ar e ambiente: wuõn, zuãn"),
+    NOTES("Notas", "Piano macio, sempre em harmonia"),
     FUN("Divertido", "Toques de vidro e sininhos"),
     RETRO("Retrô", "8 bits, como os consoles antigos")
 }
@@ -31,7 +32,7 @@ enum class SoundTheme(val label: String, val description: String) {
  */
 object PrismSounds {
     private const val RATE = 44100
-    private const val VERSION = "v2"
+    private const val VERSION = "v5"
 
     private var pool: SoundPool? = null
     private var appContext: Context? = null
@@ -122,69 +123,142 @@ object PrismSounds {
     private fun render(t: SoundTheme, sfx: Sfx): FloatArray = when (t) {
         SoundTheme.MODERN -> renderModern(sfx)
         SoundTheme.RETRO -> renderRetro(sfx)
+        SoundTheme.NOTES -> renderNotes(sfx)
         else -> renderFun(sfx)
     }
 
-    // ── Moderno: a harmonic-rich voice through two moving formant filters, so each
-    //    sound is a soft vowel ("wuon", "wân") instead of a bell ────────────────────
+    // ── Moderno: soft triangle/sine voices, slightly detuned (lush, no buzz), a low-pass
+    //    that opens and closes ("wuõ", "wân"), a breath of air for "zuã" and a room
+    //    reverb tail, in the spirit of modern console launchers ─────────────────────
 
-    private class Voice(val f0From: Double, val f0To: Double, val vowelFrom: Vowel, val vowelTo: Vowel)
-    private class Vowel(val f1: Double, val f2: Double)
-    private val U = Vowel(320.0, 800.0)
-    private val O = Vowel(480.0, 900.0)
-    private val A = Vowel(720.0, 1150.0)
+    private class Pad(
+        val notes: List<Double>,       // Hz, played together
+        val glideSemis: Double = 0.0,  // pitch slide over the attack (+ up / − down)
+        val attack: Double,
+        val decay: Double,
+        val cutFrom: Double, val cutPeak: Double, val cutTo: Double, // low-pass sweep, Hz
+        val start: Double = 0.0,
+        val level: Double = 1.0
+    )
 
     private fun renderModern(sfx: Sfx): FloatArray = when (sfx) {
-        Sfx.MOVE -> vowel(0.16, attack = 0.012, decay = 0.045, gain = 1.0,
-            Voice(311.0, 300.0, U, O))
-        Sfx.SELECT -> vowel(0.6, attack = 0.02, decay = 0.17, gain = 0.9,
-            Voice(220.0, 262.0, U, A), Voice(330.0, 392.0, U, A), delay2 = 0.06)
-        Sfx.BACK -> vowel(0.3, attack = 0.012, decay = 0.08, gain = 1.0,
-            Voice(294.0, 233.0, A, U))
-        Sfx.SECTION -> {
-            val v = vowel(0.36, attack = 0.03, decay = 0.1, gain = 0.85, Voice(196.0, 247.0, U, A))
-            val rnd = Random(11)
-            var lp = 0.0
-            FloatArray(v.size) { i ->
-                val t = i.toDouble() / RATE
-                val c = 0.02 + 0.10 * sin(PI * (t / 0.36).coerceIn(0.0, 1.0))
-                lp += c * ((rnd.nextDouble() * 2 - 1) - lp)
-                (v[i] + lp * sin(PI * (t / 0.36).coerceIn(0.0, 1.0)) * 0.5).toFloat()
-            }
-        }
-        Sfx.LAYOUT -> vowel(0.26, attack = 0.015, decay = 0.07, gain = 1.0,
-            Voice(262.0, 330.0, O, A))
-        Sfx.OPEN -> vowel(0.42, attack = 0.02, decay = 0.11, gain = 0.9,
-            Voice(247.0, 262.0, U, A), Voice(370.0, 392.0, U, O), delay2 = 0.035)
+        // Muted soft "tuõ"
+        Sfx.MOVE -> modern(0.32, reverb = 0.16,
+            pads = listOf(Pad(listOf(523.25, 784.0), glideSemis = -0.6, attack = 0.006, decay = 0.05,
+                cutFrom = 2200.0, cutPeak = 2600.0, cutTo = 700.0, level = 0.9)),
+            air = 0.0)
+        // "wuõõn" opening, rising and bright
+        Sfx.SELECT -> modern(1.1, reverb = 0.32,
+            pads = listOf(
+                Pad(listOf(220.0, 329.63, 440.0), glideSemis = 1.0, attack = 0.035, decay = 0.32,
+                    cutFrom = 350.0, cutPeak = 2600.0, cutTo = 900.0),
+                Pad(listOf(659.25, 880.0), attack = 0.04, decay = 0.28,
+                    cutFrom = 600.0, cutPeak = 3200.0, cutTo = 1200.0, start = 0.07, level = 0.55)
+            ),
+            air = 0.0)
+        // "wõn" descending and closing
+        Sfx.BACK -> modern(0.6, reverb = 0.24,
+            pads = listOf(Pad(listOf(329.63, 493.88), glideSemis = -3.0, attack = 0.02, decay = 0.13,
+                cutFrom = 2000.0, cutPeak = 2200.0, cutTo = 400.0)),
+            air = 0.0)
+        // "zuãn": airy swoosh with a warm tone underneath
+        Sfx.SECTION -> modern(0.75, reverb = 0.28,
+            pads = listOf(Pad(listOf(293.66, 440.0), glideSemis = 0.8, attack = 0.06, decay = 0.17,
+                cutFrom = 300.0, cutPeak = 1800.0, cutTo = 700.0, start = 0.03, level = 0.8)),
+            air = 0.35, airFrom = 300.0, airTo = 1400.0)
+        // "wân": quick open
+        Sfx.LAYOUT -> modern(0.6, reverb = 0.24,
+            pads = listOf(Pad(listOf(392.0, 587.33), glideSemis = 0.7, attack = 0.025, decay = 0.13,
+                cutFrom = 400.0, cutPeak = 2600.0, cutTo = 800.0)),
+            air = 0.0)
+        // Gentle swell for menus
+        Sfx.OPEN -> modern(0.8, reverb = 0.3,
+            pads = listOf(Pad(listOf(261.63, 392.0, 523.25), glideSemis = 0.5, attack = 0.06, decay = 0.2,
+                cutFrom = 300.0, cutPeak = 2000.0, cutTo = 800.0)),
+            air = 0.0)
     }
 
-    private fun vowel(
-        seconds: Double, attack: Double, decay: Double, gain: Double,
-        v1: Voice, v2: Voice? = null, delay2: Double = 0.0
+    private fun modern(
+        seconds: Double, reverb: Double, pads: List<Pad>,
+        air: Double, airFrom: Double = 1000.0, airTo: Double = 1000.0
     ): FloatArray {
         val n = (seconds * RATE).toInt()
-        val out = DoubleArray(n)
-        listOfNotNull(v1 to 0.0, v2?.let { it to delay2 }).forEach { (v, delay) ->
-            var phase = 0.0
-            val f1 = Biquad(); val f2 = Biquad()
-            for (i in 0 until n) {
-                val t = i.toDouble() / RATE - delay
-                if (t < 0) continue
-                val k = (t / (seconds - delay)).coerceIn(0.0, 1.0)
-                val glide = 1 - (1 - k) * (1 - k) // ease-out
-                val f0 = v.f0From + (v.f0To - v.f0From) * glide
-                phase += f0 / RATE
-                phase -= kotlin.math.floor(phase)
-                val saw = 2 * phase - 1
-                val sub = sin(2 * PI * phase)
-                f1.bandpass(v.vowelFrom.f1 + (v.vowelTo.f1 - v.vowelFrom.f1) * glide, 4.0)
-                f2.bandpass(v.vowelFrom.f2 + (v.vowelTo.f2 - v.vowelFrom.f2) * glide, 6.0)
-                val voiced = f1.process(saw) * 1.0 + f2.process(saw) * 0.55 + sub * 0.35
-                out[i] += voiced * env(t, attack, decay) * (if (delay > 0) 0.7 else 1.0)
+        val dry = DoubleArray(n)
+        val detune = doubleArrayOf(-0.07, 0.0, 0.065) // semitones: 3 voices per note
+        for (pad in pads) {
+            for (note in pad.notes) for (d in detune) {
+                var phase = Random((note * 100 + d * 1000).toInt()).nextDouble()
+                var lp1 = 0.0; var lp2 = 0.0
+                for (i in 0 until n) {
+                    val t = i.toDouble() / RATE - pad.start
+                    if (t < 0) continue
+                    val a = (t / pad.attack).coerceAtMost(1.0)
+                    val glide = pad.glideSemis * (1 - (1 - a) * (1 - a))
+                    val hz = note * Math.pow(2.0, (d + glide - pad.glideSemis) / 12.0)
+                    phase += hz / RATE
+                    phase -= kotlin.math.floor(phase)
+                    // Triangle + sine: only soft odd harmonics
+                    val tri = 1 - 4 * kotlin.math.abs(phase - 0.5)
+                    val src = tri * 0.6 + sin(2 * PI * phase) * 0.4
+                    // Filter envelope: opens over the attack, then settles
+                    val cut = if (t < pad.attack) pad.cutFrom + (pad.cutPeak - pad.cutFrom) * a
+                        else pad.cutTo + (pad.cutPeak - pad.cutTo) * exp(-(t - pad.attack) / (pad.decay * 0.8))
+                    val g = 1 - exp(-2 * PI * cut / RATE)
+                    lp1 += g * (src - lp1); lp2 += g * (lp1 - lp2) // 12 dB/oct, smooth
+                    dry[i] += lp2 * envSoft(t, pad.attack, pad.decay) * pad.level / (pad.notes.size * 3)
+                }
             }
         }
-        val peak = out.maxOf { kotlin.math.abs(it) }.coerceAtLeast(1e-6)
-        return buffer(seconds) { t -> out[(t * RATE).toInt().coerceAtMost(n - 1)] / peak * gain }
+        if (air > 0) {
+            val rnd = Random(29)
+            val bp = Biquad()
+            var airLp = 0.0
+            for (i in 0 until n) {
+                val k = (i.toDouble() / n).coerceIn(0.0, 1.0)
+                bp.bandpass(airFrom * Math.pow(airTo / airFrom, k), 1.2)
+                val swell = sin(PI * (k * 1.6).coerceAtMost(1.0))
+                airLp += 0.2 * (bp.process(rnd.nextDouble() * 2 - 1) - airLp)
+                dry[i] += airLp * swell * air * 0.6
+            }
+        }
+        val wet = roomReverb(dry)
+        val mix = DoubleArray(n) { dry[it] + wet[it] * reverb }
+        val peak = mix.maxOf { kotlin.math.abs(it) }.coerceAtLeast(1e-6)
+        return finish(mix, 0.9 / peak)
+    }
+
+    /** Raised-cosine attack ("w" onset) then exponential release. */
+    private fun envSoft(t: Double, attack: Double, decay: Double): Double = when {
+        t < 0 -> 0.0
+        t < attack -> 0.5 - 0.5 * kotlin.math.cos(PI * t / attack)
+        else -> exp(-(t - attack) / decay)
+    }
+
+    /** Small Schroeder room: 4 damped combs in parallel, 2 all-passes in series. */
+    private fun roomReverb(x: DoubleArray): DoubleArray {
+        val combs = intArrayOf(1116, 1188, 1277, 1356)
+        val out = DoubleArray(x.size)
+        for (len in combs) {
+            val buf = DoubleArray(len); var idx = 0; var damp = 0.0
+            for (i in x.indices) {
+                val y = buf[idx]
+                damp = y * 0.6 + damp * 0.4
+                buf[idx] = x[i] + damp * 0.78
+                idx = (idx + 1) % len
+                out[i] += y / combs.size
+            }
+        }
+        for (len in intArrayOf(556, 441)) {
+            val buf = DoubleArray(len); var idx = 0
+            for (i in out.indices) {
+                val b = buf[idx]
+                val y = -out[i] + b
+                buf[idx] = out[i] + b * 0.5
+                idx = (idx + 1) % len
+                out[i] = y
+            }
+        }
+        return out
     }
 
     /** RBJ band-pass biquad whose centre can move every sample. */
@@ -203,6 +277,58 @@ object PrismSounds {
             x2 = x1; x1 = x; y2 = y1; y1 = y
             return y
         }
+    }
+
+    // ── Notas: soft piano. Each note is additive partials with a touch of string
+    //    stiffness, higher partials dying first, two strings per note a hair apart
+    //    (the slow shimmer of a real piano), a felt hammer and the room reverb.
+    //    Everything sits in C major, so sounds always agree with each other. ─────
+
+    private fun renderNotes(sfx: Sfx): FloatArray = when (sfx) {
+        Sfx.MOVE -> piano(0.7, listOf(784.0 to 0.0), velocity = 0.35, level = 0.75)            // G5
+        Sfx.SELECT -> piano(1.6, listOf(523.25 to 0.0, 659.25 to 0.045, 783.99 to 0.09, 1046.5 to 0.135), velocity = 0.6)
+        Sfx.BACK -> piano(1.0, listOf(783.99 to 0.0, 659.25 to 0.09), velocity = 0.45)        // G5 → E5
+        Sfx.SECTION -> piano(1.3, listOf(440.0 to 0.0, 523.25 to 0.03, 659.25 to 0.06), velocity = 0.5) // Am
+        Sfx.LAYOUT -> piano(1.0, listOf(659.25 to 0.0, 880.0 to 0.07), velocity = 0.45)      // E5 → A5
+        Sfx.OPEN -> piano(1.2, listOf(523.25 to 0.0, 783.99 to 0.0), velocity = 0.45)        // C5 + G5
+    }
+
+    private fun piano(seconds: Double, notes: List<Pair<Double, Double>>, velocity: Double, level: Double = 1.0): FloatArray {
+        val n = (seconds * RATE).toInt()
+        val dry = DoubleArray(n)
+        val stiffness = 0.00035
+        for ((hz, start) in notes) {
+            val s0 = (start * RATE).toInt()
+            val sustain = 1.1 * Math.sqrt(440.0 / hz) // lower notes ring longer
+            for (k in 1..9) {
+                val fk = k * hz * Math.sqrt(1 + stiffness * k * k)
+                if (fk > 9000) break
+                // Soft touch: upper partials are quieter and fade faster
+                val amp = Math.pow(k.toDouble(), -1.7) * exp(-(k - 1) * (1 - velocity) * 0.45)
+                val tau = sustain / (1 + 0.45 * (k - 1))
+                for (string in 0..1) {
+                    val f = fk * (if (string == 0) 1.0 else 1.0006)
+                    val ph0 = (k * 0.37 + string * 0.21)
+                    for (i in s0 until n) {
+                        val t = (i - s0).toDouble() / RATE
+                        val attack = (t / 0.004).coerceAtMost(1.0)
+                        dry[i] += sin(2 * PI * (f * t + ph0)) * amp * attack * exp(-t / tau) * 0.5
+                    }
+                }
+            }
+            // Felt hammer: a few ms of muffled noise
+            val rnd = Random((hz * 10).toInt())
+            var lp = 0.0
+            for (i in s0 until minOf(n, s0 + (0.012 * RATE).toInt())) {
+                val t = (i - s0).toDouble() / RATE
+                lp += 0.15 * ((rnd.nextDouble() * 2 - 1) - lp)
+                dry[i] += lp * exp(-t / 0.003) * 0.25 * velocity
+            }
+        }
+        val wet = roomReverb(dry)
+        val mix = DoubleArray(n) { dry[it] + wet[it] * 0.22 }
+        val peak = mix.maxOf { kotlin.math.abs(it) }.coerceAtLeast(1e-6)
+        return finish(mix, 0.9 * level / peak)
     }
 
     // ── Retrô: 25 % pulse waves, stepped arpeggios ──────────────────────────────
@@ -261,6 +387,12 @@ object PrismSounds {
         Sfx.OPEN -> buffer(0.26) { t ->
             env(t, 0.004, 0.06) * tone(t, 880.0) * 0.6 + env(t - 0.05, 0.004, 0.08) * tone(t - 0.05, 1318.5) * 0.6
         }
+    }
+
+    /** Scales a rendered signal sample by sample (no time→index round trip) with a click-free tail. */
+    private fun finish(x: DoubleArray, gain: Double): FloatArray {
+        val fadeN = RATE * 0.004
+        return FloatArray(x.size) { i -> (x[i] * gain * ((x.size - i) / fadeN).coerceAtMost(1.0)).toFloat() }
     }
 
     private inline fun buffer(seconds: Double, f: (Double) -> Double): FloatArray {
