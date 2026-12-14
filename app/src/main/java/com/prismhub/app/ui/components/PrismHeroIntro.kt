@@ -1,5 +1,7 @@
 package com.prismhub.app.ui.components
 
+import androidx.compose.runtime.mutableFloatStateOf
+import kotlin.math.sin
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.animation.core.spring
@@ -290,11 +292,19 @@ fun PrismHeroIntro(
             "Luminous beings are we, not this crude matter." to "YODA",
             "All we have to decide is what to do with the time that is given us." to "GANDALF",
             "There's some good in this world, and it's worth fighting for." to "SAMWISE GAMGEE",
+            "Hope is like the sun. If you only believe in it when you can see it, you'll never make it through the night." to "LEIA ORGANA",
             "Happiness can be found even in the darkest of times, if one only remembers to turn on the light." to "ALBUS DUMBLEDORE",
+            "Even the smallest person can change the course of the future." to "GALADRIEL",
+            "There is always hope." to "ARAGORN",
+            "Courage, dear heart." to "ASLAN",
             "I am Alpha and Omega, the beginning and the end, the first and the last." to "REV 22:13",
             "They only lack the light to show the way." to "JOR-EL",
             "In the darkest times, hope is something you give yourself." to "UNCLE IROH",
+            "Only love will truly save the world." to "DIANA PRINCE",
             "Freedom is the right of all sentient beings." to "OPTIMUS PRIME",
+            "You are who you choose to be." to "THE IRON GIANT",
+            "Anyone can wear the mask." to "MILES MORALES",
+            "If we're kind and polite, the world will be right." to "PADDINGTON",
             "Remember who you are." to "MUFASA"
         )
     }
@@ -327,6 +337,16 @@ fun PrismHeroIntro(
             fullLayout.getHorizontalPosition(1, usePrimaryDirection = true)
         } else pW
     }
+
+    // ── Easter egg 2: shake hard and the page trembles, everything falls, a little
+    //    Android drops in, waves and leaves, then the hub opens by itself ────────
+    var eggStage by remember { mutableIntStateOf(0) }
+    var frameT by remember { mutableFloatStateOf(0f) }
+    val shakeAmp = remember { Animatable(0f) }
+    val fall = remember { Animatable(0f) }
+    val botIn = remember { Animatable(0f) }
+    val botWave = remember { Animatable(0f) }
+    val botOut = remember { Animatable(0f) }
 
     fun skipIntro() {
         // The boot sound is timed to the animation: skipping cuts it
@@ -369,6 +389,24 @@ fun PrismHeroIntro(
                 onEnterComplete()
             }
         }
+    }
+
+    suspend fun playEasterEgg() {
+        shakeAmp.animateTo(1f, tween(900, easing = FastOutSlowInEasing))
+        PrismSounds.play(Sfx.BACK)
+        scope.launch { shakeAmp.animateTo(0f, tween(450)) }
+        fall.animateTo(1f, tween(850, easing = androidx.compose.animation.core.FastOutLinearInEasing))
+        delay(350)
+        eggStage = 2
+        PrismSounds.play(Sfx.OPEN)
+        // Unhurried: a soft bouncy drop, three easy waves, a beat, then up and away
+        botIn.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = 55f))
+        delay(250)
+        botWave.animateTo(3f, tween(3300, easing = LinearEasing))
+        delay(600)
+        botOut.animateTo(1f, tween(1100, easing = androidx.compose.animation.core.CubicBezierEasing(0.5f, 0f, 0.75f, 0.2f)))
+        eggStage = 3
+        launchPortal()
     }
 
     // Only presses made during this intro count (the counter lives on in the hub)
@@ -421,13 +459,15 @@ fun PrismHeroIntro(
     var dragPx by remember { mutableStateOf(Offset.Zero) }
     val stickState = stick?.collectAsState()
     val minDimPx = with(density) { 360.dp.toPx() }
-    val lightTarget: Offset = run {
+    val rawLightTarget: Offset = run {
         val (sx, sy) = stickState?.value ?: (0f to 0f)
-        val fromStick = Offset(sx, sy) * 0.16f
-        val fromDrag = dragPx / minDimPx * 0.35f
-        val o = fromStick + fromDrag
-        Offset(o.x.coerceIn(-0.22f, 0.22f), o.y.coerceIn(-0.22f, 0.22f))
+        val fromStick = Offset(sx, sy) * 0.42f
+        val fromDrag = dragPx / minDimPx * 0.9f
+        fromStick + fromDrag
     }
+    val rawLight by rememberUpdatedState(rawLightTarget)
+    val lightRange = 0.48f
+    val lightTarget = Offset(rawLightTarget.x.coerceIn(-lightRange, lightRange), rawLightTarget.y.coerceIn(-lightRange, lightRange))
     val lightX = remember { Animatable(0f) }
     val lightY = remember { Animatable(0f) }
     LaunchedEffect(lightTarget) {
@@ -440,6 +480,8 @@ fun PrismHeroIntro(
         onDispose { SaberHum.stop() }
     }
     LaunchedEffect(Unit) {
+        var lastRaw = Offset.Zero
+        var shakeEnergy = 0f
         var last = Offset.Zero
         var lastNs = 0L
         var speed = 0f
@@ -451,12 +493,23 @@ fun PrismHeroIntro(
                 val inst = (cur - last).getDistance() / dt
                 last = cur
                 speed += (inst - speed) * 0.25f
-                val reach = cur.getDistance() / 0.22f
+                val reach = cur.getDistance() / 0.48f
                 SaberHum.update(
-                    gain = (speed * 0.55f + reach * 0.22f).coerceIn(0f, 1f),
-                    vowel = cur.x / 0.22f,
-                    pitch = -cur.y / 0.22f
+                    gain = (speed * 0.3f + reach * 0.22f).coerceIn(0f, 1f),
+                    vowel = cur.x / 0.48f,
+                    pitch = -cur.y / 0.48f
                 )
+                frameT += dt
+                // Shake detector on the raw (unclamped) movement: sustained, fast
+                // back-and-forth builds energy, stillness drains it
+                val raw = rawLight
+                val rawSpeed = (raw - lastRaw).getDistance() / dt
+                lastRaw = raw
+                shakeEnergy = shakeEnergy * kotlin.math.exp(-dt * 0.9f) + (rawSpeed - 1.6f).coerceAtLeast(0f) * dt
+                if (shakeEnergy > 2.2f && eggStage == 0 && !isEntering && timeline.value >= 0.98f) {
+                    eggStage = 1
+                    scope.launch { playEasterEgg() }
+                }
             }
         }
     }
@@ -466,6 +519,17 @@ fun PrismHeroIntro(
         modifier = Modifier
             .fillMaxSize()
             .onGloballyPositioned { coords -> heroOriginInRoot = coords.positionInRoot() }
+            .graphicsLayer {
+                val a = shakeAmp.value
+                if (a > 0f) {
+                    val px = 11.dp.toPx() * a
+                    translationX = (sin(frameT * 71f) + 0.6f * sin(frameT * 113f)) * px
+                    translationY = (sin(frameT * 89f + 1f) + 0.6f * sin(frameT * 131f)) * px * 0.8f
+                    rotationZ = sin(frameT * 97f) * 1.4f * a
+                    scaleX = 1f + 0.05f * a
+                    scaleY = 1f + 0.05f * a
+                }
+            }
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     var pressAt: Offset? = null
@@ -514,6 +578,12 @@ fun PrismHeroIntro(
     ) {
         val screenW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val screenH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+
+        fun Modifier.fallAway(spin: Float, lag: Float): Modifier = graphicsLayer {
+            val f = ((fall.value - lag) / (1f - lag)).coerceIn(0f, 1f)
+            translationY = f * f * screenH * 1.25f
+            rotationZ = f * spin
+        }
 
         val wordScale = lerp(0.92f, 1.0f, sweepProg)
         val titleCenterY = lerp(screenH * 0.42f, screenH * 0.28f, sweepProg)
@@ -570,6 +640,7 @@ fun PrismHeroIntro(
         val wordCenterYFrac = ((brandTopY + fullH * 0.5f) / screenH).coerceIn(0.05f, 0.95f)
         Box(
             modifier = Modifier
+                .fallAway(spin = 9f, lag = 0.12f)
                 .fillMaxSize()
                 .graphicsLayer {
                     scaleX = wordScale
@@ -621,6 +692,7 @@ fun PrismHeroIntro(
 
         Box(
             modifier = Modifier
+                .fallAway(spin = -16f, lag = 0.05f)
                 .fillMaxWidth()
                 .align(Alignment.Center)
                 .padding(horizontal = 32.dp)
@@ -651,12 +723,12 @@ fun PrismHeroIntro(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
-                        text = "\u2014  $who",
+                        text = "\u2014\u2009$who",
                         color = Color(0x99FFFFFF),
                         fontFamily = PrismFonts.JetBrainsMono,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
-                        letterSpacing = 2.4.sp,
+                        letterSpacing = 1.6.sp,
                         textAlign = TextAlign.Center
                     )
                 }
@@ -678,9 +750,27 @@ fun PrismHeroIntro(
             }
         }
 
+        // The little Android of the shake easter egg
+        if (eggStage >= 2) {
+            val botW = with(density) { 150.dp.toPx() }
+            val restY = screenH * 0.34f - botW * 0.6f
+            val y = lerp(-botW * 1.6f, restY, botIn.value) - botOut.value * (restY + botW * 1.8f)
+            WavingAndroid(
+                wave = botWave.value,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .graphicsLayer {
+                        translationY = y
+                        rotationZ = (1f - botIn.value) * -8f + botOut.value * 6f
+                    }
+                    .size(150.dp, 190.dp)
+            )
+        }
+
         val ctaInteraction = remember { MutableInteractionSource() }
         Box(
             modifier = Modifier
+                .fallAway(spin = 22f, lag = 0f)
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(bottom = 52.dp)
