@@ -36,6 +36,8 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material.icons.rounded.Autorenew
+import androidx.compose.material.icons.rounded.ViewWeek
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.VideogameAsset
 import androidx.compose.material.icons.rounded.ViewCarousel
@@ -90,6 +92,8 @@ val HubLayoutMode.icon: ImageVector
         HubLayoutMode.PS5 -> MIcons.Rounded.ViewQuilt
         HubLayoutMode.CAROUSEL -> MIcons.Rounded.ViewCarousel
         HubLayoutMode.GRID -> MIcons.Rounded.GridView
+        HubLayoutMode.SHELF -> MIcons.Rounded.ViewWeek
+        HubLayoutMode.ORBIT -> MIcons.Rounded.Autorenew
     }
 
 /** Hub-wide tool actions shared by the rail (landscape) and the top bar (portrait). */

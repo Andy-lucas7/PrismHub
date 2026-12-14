@@ -14,7 +14,9 @@ enum class HubSection(val label: String) {
 enum class HubLayoutMode(val label: String) {
     CAROUSEL("Carrossel"),
     PS5("Destaque"),
-    GRID("Grade")
+    GRID("Grade"),
+    SHELF("Estante"),
+    ORBIT("Órbita")
 }
 
 @Serializable

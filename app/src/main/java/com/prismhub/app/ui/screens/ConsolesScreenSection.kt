@@ -459,6 +459,28 @@ fun ConsolesScreenSection(
                                 onLaunch = onLaunch,
                                 onEditArtwork = onEditArtwork
                             )
+                            HubLayoutMode.SHELF -> ShelfViewport(
+                                items = consoleGames,
+                                selectedIndex = selectedIndex,
+                                isLandscape = isLandscape,
+                                artworks = artworks,
+                                cardBounds = cardBounds,
+                                onSelectIndex = onSelectIndex,
+                                onLaunch = onLaunch,
+                                onEditArtwork = onEditArtwork,
+                                onToggleFavorite = onToggleFavorite
+                            )
+                            HubLayoutMode.ORBIT -> OrbitViewport(
+                                items = consoleGames,
+                                selectedIndex = selectedIndex,
+                                isLandscape = isLandscape,
+                                artworks = artworks,
+                                cardBounds = cardBounds,
+                                onSelectIndex = onSelectIndex,
+                                onLaunch = onLaunch,
+                                onEditArtwork = onEditArtwork,
+                                onToggleFavorite = onToggleFavorite
+                            )
                         }
                     }
                 }

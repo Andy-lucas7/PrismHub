@@ -86,6 +86,7 @@ import com.prismhub.app.model.HubSection
 import com.prismhub.app.model.SourceOrigin
 import com.prismhub.app.ui.GamesSubFilter
 import com.prismhub.app.ui.HubViewModel
+import com.prismhub.app.ui.components.AmbientArtBackdrop
 import com.prismhub.app.ui.components.HubNavDock
 import com.prismhub.app.ui.components.HubNavRail
 import com.prismhub.app.ui.components.HubToolActions
@@ -315,28 +316,7 @@ fun PrismHubAppRoot(
             if (fullBleedStage) {
                 FeaturedBackdrop(entry = focusedItem, artworks = artworks)
             } else {
-                val ambientBmp = focusedItem?.let { artworks[it.id]?.ambientBitmap }
-                Crossfade(targetState = ambientBmp, animationSpec = tween(PrismMotion.Duration.BASE), label = "HubAmbient") { img ->
-                    if (img != null) {
-                        Image(
-                            bitmap = img,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize().alpha(0.22f)
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0.0f to Color(0xCC060607),
-                                0.4f to Color(0xB8060607),
-                                1.0f to Color(0xF5060607)
-                            )
-                        )
-                )
+                AmbientArtBackdrop(entry = focusedItem, artworks = artworks)
             }
 
             val mainContent: @Composable () -> Unit = {
@@ -397,6 +377,29 @@ fun PrismHubAppRoot(
                             onLaunch = ::triggerLaunch,
                             onEditArtwork = ::openEditModal,
                             onToggleFavorite = { viewModel.toggleFavorite(it) }
+                        )
+                        activeLayout == HubLayoutMode.SHELF -> ShelfViewport(
+                            items = visibleItems,
+                            selectedIndex = selectedIndex,
+                            isLandscape = isLandscape,
+                            artworks = artworks,
+                            cardBounds = cardBounds,
+                            onSelectIndex = { viewModel.setSelectedIndex(it) },
+                            onLaunch = ::triggerLaunch,
+                            onEditArtwork = ::openEditModal,
+                            onToggleFavorite = { viewModel.toggleFavorite(it) }
+                        )
+                        activeLayout == HubLayoutMode.ORBIT -> OrbitViewport(
+                            items = visibleItems,
+                            selectedIndex = selectedIndex,
+                            isLandscape = isLandscape,
+                            artworks = artworks,
+                            cardBounds = cardBounds,
+                            onSelectIndex = { viewModel.setSelectedIndex(it) },
+                            onLaunch = ::triggerLaunch,
+                            onEditArtwork = ::openEditModal,
+                            onToggleFavorite = { viewModel.toggleFavorite(it) },
+                            reducedMotion = reducedMotion
                         )
                         else -> GridViewport(
                             items = visibleItems,

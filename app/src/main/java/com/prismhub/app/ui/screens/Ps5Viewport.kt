@@ -1,6 +1,21 @@
 package com.prismhub.app.ui.screens
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import com.prismhub.app.ui.components.GlassIconButton
+import com.prismhub.app.ui.components.AmbientArtBackdrop
+import com.prismhub.app.ui.components.gamePrimaryColor
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.draw.shadow
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -98,12 +113,25 @@ fun FeaturedBackdrop(
                     modifier = Modifier.fillMaxSize()
                 )
                 item?.consolePlatform != null -> ProceduralConsoleBackdrop(platform = item.consolePlatform)
-                art?.heroBitmap != null -> Image(
-                    bitmap = art.heroBitmap,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
+                // No key art yet: the app's own colours + its icon as a big showcase piece
+                item != null -> Box(Modifier.fillMaxSize()) {
+                    AmbientArtBackdrop(entry = item, artworks = artworks)
+                    art?.iconBitmap?.let { icon ->
+                        Image(
+                            bitmap = icon,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .padding(end = 48.dp)
+                                .fillMaxHeight(0.5f)
+                                .aspectRatio(1f)
+                                .graphicsLayer { rotationZ = -8f }
+                                .shadow(40.dp, RoundedCornerShape(28.dp), spotColor = gamePrimaryColor(item, art))
+                                .clip(RoundedCornerShape(28.dp))
+                        )
+                    }
+                }
                 else -> Box(Modifier.fillMaxSize())
             }
         }
@@ -134,8 +162,9 @@ fun FeaturedBackdrop(
 }
 
 /**
- * "Destaque" layout: hero info (label, logo, actions with key hints, stats) over the
- * full-bleed art + a shelf of game tiles where the focused tile grows.
+ * "Destaque" (reference: PS5 home): a quiet row of game icons on top (the focused one grows
+ * and shows its name), the focused game's art full-bleed behind, and only the essentials
+ * bottom-left: platform tag, logo, one line of context and the actions.
  */
 @Composable
 fun Ps5Viewport(
@@ -152,129 +181,18 @@ fun Ps5Viewport(
     if (items.isEmpty()) return
     val safeIndex = selectedIndex.coerceIn(0, items.lastIndex)
     val selected = items[safeIndex]
-    val selectedArt = artworks[selected.id]
-    val mostPlayedId = remember(items) { items.filter { it.launchCount > 0 }.maxByOrNull { it.launchCount }?.id }
-    val recentId = remember(items) { items.filter { it.lastPlayedEpochMs > 0 }.maxByOrNull { it.lastPlayedEpochMs }?.id }
-    val topPlayed = remember(items) { items.filter { it.launchCount > 0 }.sortedByDescending { it.launchCount }.take(3) }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val compact = maxHeight < 380.dp
-        val tile = when {
-            isLandscape && compact -> 70.dp
-            isLandscape -> 84.dp
-            else -> 92.dp
-        }
+        val compact = maxHeight < 330.dp
+        val tile = if (compact) 48.dp else 56.dp
         val hPad = if (isLandscape) 8.dp else 20.dp
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = hPad, end = hPad, bottom = if (isLandscape) 10.dp else 12.dp)
+                .padding(start = hPad, end = hPad, bottom = if (isLandscape) 14.dp else 16.dp)
         ) {
-            Spacer(Modifier.weight(1f))
-
-            // Hero info
-            Column(
-                modifier = Modifier.fillMaxWidth(if (isLandscape) 0.62f else 1f),
-                verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    selected.consolePlatform?.let { ConsolePlatformBadge(platform = it, size = 20.dp) }
-                    Text(
-                        text = when (selected.id) {
-                            mostPlayedId -> "MAIS JOGADO"
-                            recentId -> "JOGADO RECENTEMENTE"
-                            else -> entryOriginLabel(selected)
-                        },
-                        color = PrismColors.SubtleLight,
-                        fontFamily = PrismFonts.JetBrainsMono,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 10.sp,
-                        letterSpacing = 1.2.sp
-                    )
-                }
-
-                if (selectedArt?.logoBitmap != null) {
-                    Image(
-                        bitmap = selectedArt.logoBitmap,
-                        contentDescription = selected.title,
-                        contentScale = ContentScale.Fit,
-                        alignment = Alignment.BottomStart,
-                        modifier = Modifier
-                            .fillMaxWidth(if (isLandscape) 0.78f else 0.8f)
-                            .heightIn(max = if (compact) 60.dp else 96.dp)
-                            .graphicsLayer {
-                                val s = selected.logoScale.coerceIn(0.6f, 1.5f)
-                                scaleX = s
-                                scaleY = s
-                                transformOrigin = TransformOrigin(0f, 1f)
-                            }
-                    )
-                } else {
-                    BlurRevealText(
-                        text = selected.title,
-                        color = PrismColors.PureWhite,
-                        fontFamily = PrismFonts.Outfit,
-                        fontSize = if (compact) 28.sp else 38.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.8).sp,
-                        maxLines = 2
-                    )
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val needsInstall = !selected.isInstalled && !selected.apkPathOrUri.isNullOrBlank()
-                    PrimaryPillButton(
-                        label = if (needsInstall) "Instalar" else "Jogar",
-                        icon = if (needsInstall) MIcons.Rounded.Download else MIcons.Rounded.PlayArrow,
-                        onClick = { onLaunch(selected) },
-                        hint = ControllerAction.PRIMARY_LAUNCH
-                    )
-                    GlassPillButton(
-                        label = "Arte",
-                        icon = MIcons.Rounded.Brush,
-                        onClick = { onEditArtwork(selected) },
-                        hint = ControllerAction.EDIT_STEAM_ARTWORK
-                    )
-                    GlassPillButton(
-                        label = if (selected.isFavorite) "Favorito" else "Favoritar",
-                        icon = if (selected.isFavorite) MIcons.Rounded.Star else MIcons.Rounded.StarBorder,
-                        onClick = { onToggleFavorite(selected) },
-                        hint = ControllerAction.TOGGLE_FAVORITE,
-                        active = selected.isFavorite
-                    )
-                }
-            }
-
-            // Stats
-            if (!compact) {
-                Spacer(Modifier.height(14.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(if (isLandscape) 0.62f else 1f),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    StatCard(
-                        label = "SESSÕES",
-                        value = if (selected.launchCount > 0) "${selected.launchCount}" else "—",
-                        modifier = Modifier.weight(1f)
-                    )
-                    StatCard(
-                        label = "ÚLTIMA VEZ",
-                        value = relativeTime(selected.lastPlayedEpochMs),
-                        modifier = Modifier.weight(1f)
-                    )
-                    TopPlayedCard(
-                        top = topPlayed,
-                        artworks = artworks,
-                        onPick = { e -> items.indexOfFirst { it.id == e.id }.takeIf { it >= 0 }?.let(onSelectIndex) },
-                        modifier = Modifier.weight(1.2f)
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(if (compact) 10.dp else 16.dp))
-
-            GameShelf(
+            IconRow(
                 items = items,
                 safeIndex = safeIndex,
                 tile = tile,
@@ -284,13 +202,108 @@ fun Ps5Viewport(
                 onLaunch = onLaunch,
                 onEditArtwork = onEditArtwork
             )
+            Spacer(Modifier.weight(1f))
+            AnimatedContent(
+                targetState = selected,
+                contentKey = { it.id },
+                transitionSpec = { fadeIn(PrismMotion.baseTween()) togetherWith fadeOut(PrismMotion.fastTween()) },
+                label = "DestaqueHero",
+                modifier = Modifier.fillMaxWidth(if (isLandscape) 0.55f else 1f)
+            ) { e -> HeroBlock(e, artworks[e.id], compact, isLandscape) }
+            Spacer(Modifier.height(if (compact) 10.dp else 14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                val needsInstall = !selected.isInstalled && !selected.apkPathOrUri.isNullOrBlank()
+                PrimaryPillButton(
+                    label = if (needsInstall) "Instalar" else "Jogar",
+                    icon = if (needsInstall) MIcons.Rounded.Download else MIcons.Rounded.PlayArrow,
+                    onClick = { onLaunch(selected) },
+                    hint = ControllerAction.PRIMARY_LAUNCH
+                )
+                GlassIconButton(
+                    if (selected.isFavorite) MIcons.Rounded.Star else MIcons.Rounded.StarBorder,
+                    "Favoritar", onClick = { onToggleFavorite(selected) },
+                    size = 42.dp, hint = ControllerAction.TOGGLE_FAVORITE, active = selected.isFavorite
+                )
+                GlassIconButton(MIcons.Rounded.Brush, "Personalizar arte", onClick = { onEditArtwork(selected) }, size = 42.dp, hint = ControllerAction.EDIT_STEAM_ARTWORK)
+            }
         }
     }
 }
 
+@Composable
+private fun HeroBlock(entry: HubEntry, art: EntryArtworkBundle?, compact: Boolean, isLandscape: Boolean) {
+    Column(verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)) {
+        // Platform tag (reference: "PS5 | Digital Deluxe Edition")
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            entry.consolePlatform?.let { ConsolePlatformBadge(platform = it, size = 20.dp) }
+            HeroTag(entry.consolePlatform?.displayName ?: entryOriginLabel(entry))
+            if (entry.isFavorite) HeroTag("Favorito")
+        }
+        val logo = art?.logoBitmap
+        if (logo != null) {
+            Image(
+                bitmap = logo,
+                contentDescription = entry.title,
+                contentScale = ContentScale.Fit,
+                alignment = Alignment.BottomStart,
+                modifier = Modifier
+                    .fillMaxWidth(if (isLandscape) 0.85f else 0.75f)
+                    .heightIn(max = if (compact) 64.dp else 104.dp)
+                    .graphicsLayer {
+                        val s = entry.logoScale.coerceIn(0.6f, 1.5f)
+                        scaleX = s
+                        scaleY = s
+                        transformOrigin = TransformOrigin(0f, 1f)
+                    }
+            )
+        } else {
+            Text(
+                text = entry.title,
+                color = PrismColors.PureWhite,
+                fontFamily = PrismFonts.Outfit,
+                fontWeight = FontWeight.Bold,
+                fontSize = if (compact) 30.sp else 40.sp,
+                letterSpacing = (-1).sp,
+                lineHeight = if (compact) 32.sp else 42.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(shadow = Shadow(Color(0x99000000), Offset(0f, 2f), 12f))
+            )
+        }
+        Text(
+            text = when (entry.launchCount) {
+                0 -> "Ainda não jogado · ${entryOriginLabel(entry)}"
+                1 -> "1 sessão · jogado ${relativeTime(entry.lastPlayedEpochMs).lowercase()}"
+                else -> "${entry.launchCount} sessões · jogado ${relativeTime(entry.lastPlayedEpochMs).lowercase()}"
+            },
+            color = PrismColors.OffWhite,
+            fontFamily = PrismFonts.Inter,
+            fontSize = 13.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun HeroTag(text: String) {
+    Text(
+        text = text,
+        color = PrismColors.PureWhite,
+        fontFamily = PrismFonts.Inter,
+        fontWeight = FontWeight.Medium,
+        fontSize = 10.sp,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .border(1.dp, Color(0x66FFFFFF), RoundedCornerShape(4.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+    )
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun GameShelf(
+private fun IconRow(
     items: List<HubEntry>,
     safeIndex: Int,
     tile: Dp,
@@ -302,188 +315,96 @@ private fun GameShelf(
 ) {
     val rowState = rememberLazyListState()
     val mode = LocalInputMode.current
-    LaunchedEffect(safeIndex) {
-        rowState.animateScrollToItem((safeIndex - 1).coerceAtLeast(0))
-    }
-    val focusedW = tile * 1.7f
-    val focusedH = tile * 1.22f
+    LaunchedEffect(safeIndex) { rowState.animateScrollToItem((safeIndex - 1).coerceAtLeast(0)) }
+    val big = tile * 1.4f
 
     Row(verticalAlignment = Alignment.CenterVertically) {
-        if (mode != InputMode.TOUCH) {
-            KeyHint(ControllerAction.MOVE_LEFT, Modifier.padding(end = 8.dp))
-        }
+        if (mode != InputMode.TOUCH) KeyHint(ControllerAction.MOVE_LEFT, Modifier.padding(end = 8.dp))
         LazyRow(
             state = rowState,
-            contentPadding = PaddingValues(end = 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.Bottom,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(focusedH)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            contentPadding = PaddingValues(end = 40.dp),
+            modifier = Modifier.fillMaxWidth().height(big + 4.dp)
         ) {
             itemsIndexed(items, key = { _, it -> it.id }) { idx, item ->
                 val focused = idx == safeIndex
-                val w by animateDpAsState(if (focused) focusedW else tile, PrismMotion.TactileDpSpring, label = "ShelfW")
-                val h by animateDpAsState(if (focused) focusedH else tile, PrismMotion.TactileDpSpring, label = "ShelfH")
-                ShelfTile(
-                    entry = item,
-                    artwork = artworks[item.id],
-                    focused = focused,
-                    modifier = Modifier
-                        .width(w)
-                        .height(h)
-                        .then(
-                            if (focused) Modifier.onGloballyPositioned { c ->
-                                val r = c.boundsInRoot()
-                                if (r.width > 12f && r.height > 12f) cardBounds[item.id] = r
-                            } else Modifier
-                        )
-                        .combinedClickable(
-                            interactionSource = remember(item.id) { MutableInteractionSource() },
-                            indication = null,
-                            onClick = { if (focused) onLaunch(item) else onSelectIndex(idx) },
-                            onLongClick = {
-                                onSelectIndex(idx)
-                                onEditArtwork(item)
-                            }
-                        )
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ShelfTile(
-    entry: HubEntry,
-    artwork: EntryArtworkBundle?,
-    focused: Boolean,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier
-            .clip(PrismShapes.Tile)
-            .background(PrismColors.SurfaceElevated)
-            .border(
-                if (focused) 2.dp else 1.dp,
-                if (focused) PrismColors.PureWhite else PrismColors.GlassBorder,
-                PrismShapes.Tile
-            )
-    ) {
-        when {
-            artwork?.hasRealHeroArt == true && artwork.heroBitmap != null -> Image(
-                bitmap = artwork.heroBitmap,
-                contentDescription = entry.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            entry.consolePlatform != null -> ProceduralConsoleBackdrop(platform = entry.consolePlatform)
-            artwork?.heroBitmap != null -> Image(
-                bitmap = artwork.heroBitmap,
-                contentDescription = entry.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-        // No real art yet: the app icon keeps every tile recognisable
-        if (artwork?.hasRealHeroArt != true && artwork?.iconBitmap != null) {
-            Image(
-                bitmap = artwork.iconBitmap,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .align(if (focused) Alignment.TopStart else Alignment.Center)
-                    .padding(if (focused) 10.dp else 0.dp)
-                    .size(if (focused) 34.dp else 40.dp)
-                    .clip(PrismShapes.Control)
-            )
-        }
-        if (focused) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color(0xE6000000)))
-            )
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(10.dp)
-            ) {
-                Text(
-                    text = entry.title,
-                    style = TextStyle(shadow = Shadow(Color.Black, Offset(0f, 1f), 6f)),
-                    color = PrismColors.PureWhite,
-                    fontFamily = PrismFonts.Outfit,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = when (entry.launchCount) { 0 -> entryOriginLabel(entry); 1 -> "1 sessão"; else -> "${entry.launchCount} sessões" },
-                    color = PrismColors.SubtleLight,
-                    fontFamily = PrismFonts.JetBrainsMono,
-                    fontSize = 9.sp,
-                    maxLines = 1
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun StatCard(label: String, value: String, modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier
-            .clip(PrismShapes.Tile)
-            .background(Color(0xB3101013))
-            .border(1.dp, PrismColors.GlassBorder, PrismShapes.Tile)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        Text(value, color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, maxLines = 1)
-        Text(label, color = PrismColors.MutedZinc, fontFamily = PrismFonts.JetBrainsMono, fontSize = 9.sp, letterSpacing = 0.8.sp, maxLines = 1)
-    }
-}
-
-@Composable
-private fun TopPlayedCard(
-    top: List<HubEntry>,
-    artworks: Map<String, EntryArtworkBundle>,
-    onPick: (HubEntry) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier
-            .clip(PrismShapes.Tile)
-            .background(Color(0xB3101013))
-            .border(1.dp, PrismColors.GlassBorder, PrismShapes.Tile)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        if (top.isEmpty()) {
-            Text("—", color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-        } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                top.forEach { e ->
-                    val art = artworks[e.id]
-                    val bmp = art?.iconBitmap ?: art?.heroBitmap
-                    Box(
+                val size by animateDpAsState(if (focused) big else tile, PrismMotion.TactileDpSpring, label = "IconTile")
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    IconTile(
+                        entry = item,
+                        art = artworks[item.id],
+                        focused = focused,
                         modifier = Modifier
-                            .size(24.dp)
-                            .clip(PrismShapes.Pill)
-                            .background(PrismColors.SurfaceElevated)
-                            .border(1.dp, PrismColors.GlassBorderStrong, PrismShapes.Pill)
-                            .clickable { onPick(e) }
+                            .size(size)
+                            .then(
+                                if (focused) Modifier.onGloballyPositioned { c ->
+                                    val r = c.boundsInRoot()
+                                    if (r.width > 12f && r.height > 12f) cardBounds[item.id] = r
+                                } else Modifier
+                            )
+                            .combinedClickable(
+                                interactionSource = remember(item.id) { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { if (focused) onLaunch(item) else onSelectIndex(idx) },
+                                onLongClick = {
+                                    onSelectIndex(idx)
+                                    onEditArtwork(item)
+                                }
+                            )
+                    )
+                    AnimatedVisibility(
+                        visible = focused,
+                        enter = fadeIn(PrismMotion.baseTween()) + expandHorizontally(),
+                        exit = fadeOut(PrismMotion.fastTween()) + shrinkHorizontally()
                     ) {
-                        if (bmp != null) {
-                            Image(bitmap = bmp, contentDescription = e.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                        }
+                        Text(
+                            item.title,
+                            color = PrismColors.PureWhite,
+                            fontFamily = PrismFonts.Inter,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 200.dp).padding(end = 8.dp)
+                        )
                     }
                 }
             }
         }
-        Text("MAIS JOGADOS", color = PrismColors.MutedZinc, fontFamily = PrismFonts.JetBrainsMono, fontSize = 9.sp, letterSpacing = 0.8.sp, maxLines = 1)
+    }
+}
+
+@Composable
+private fun IconTile(entry: HubEntry, art: EntryArtworkBundle?, focused: Boolean, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .clip(PrismShapes.Control)
+            .background(PrismColors.SurfaceElevated)
+            .border(
+                if (focused) 2.dp else 1.dp,
+                if (focused) PrismColors.PureWhite else Color(0x26FFFFFF),
+                PrismShapes.Control
+            )
+    ) {
+        when {
+            art?.iconBitmap != null -> Image(
+                bitmap = art.iconBitmap,
+                contentDescription = entry.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            entry.consolePlatform != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                ConsolePlatformBadge(platform = entry.consolePlatform, size = 30.dp)
+            }
+            art?.heroBitmap != null -> Image(
+                bitmap = art.heroBitmap,
+                contentDescription = entry.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        if (!focused) Box(Modifier.fillMaxSize().background(Color(0x33000000)))
     }
 }
 

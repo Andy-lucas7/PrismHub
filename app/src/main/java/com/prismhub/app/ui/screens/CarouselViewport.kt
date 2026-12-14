@@ -46,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -118,7 +119,8 @@ fun CarouselViewport(
             .collect { page -> if (page != currentSelected) currentOnSelect(page) }
     }
 
-    val cardAspect = if (isLandscape) 16f / 9f else 4f / 5f
+    // Portrait cards (reference: modern 3D coverflow); neighbours turn away in perspective
+    val cardAspect = if (isLandscape) 3f / 4f else 4f / 5f
 
     Column(
         modifier = Modifier
@@ -131,8 +133,8 @@ fun CarouselViewport(
                 .fillMaxWidth()
                 .weight(1f)
         ) {
-            val sidePeek = if (isLandscape) 64.dp else 40.dp
-            val usableH = maxHeight - 8.dp
+            val sidePeek = if (isLandscape) maxWidth * 0.3f else 48.dp
+            val usableH = maxHeight - 16.dp
             val cardW = min(maxWidth - sidePeek * 2, usableH * cardAspect).coerceAtLeast(120.dp)
             val cardH = cardW / cardAspect
             val hPad = ((maxWidth - cardW) / 2).coerceAtLeast(0.dp)
@@ -192,11 +194,11 @@ private fun CarouselPager(
 
     HorizontalPager(
         state = pagerState,
-        beyondViewportPageCount = 1,
+        beyondViewportPageCount = 3,
         flingBehavior = flingBehavior,
         key = { index -> items.getOrNull(index)?.id ?: index },
         contentPadding = PaddingValues(horizontal = hPad),
-        pageSpacing = 14.dp,
+        pageSpacing = 0.dp,
         modifier = Modifier.fillMaxSize()
     ) { page ->
         val item = items.getOrNull(page) ?: return@HorizontalPager
@@ -204,17 +206,25 @@ private fun CarouselPager(
         val dragY = remember(item.id) { Animatable(0f) }
         var armed by remember(item.id) { mutableStateOf(false) }
 
+        // Signed distance from the centre: <0 left, >0 right
+        val signed = { (page - pagerState.currentPage) - pagerState.currentPageOffsetFraction }
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .zIndex(-signed().absoluteValue)
                 .graphicsLayer {
-                    val offset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
-                        .absoluteValue
-                        .coerceIn(0f, 1f)
-                    val s = lerp(1f, PrismMotion.Scale.CAROUSEL_SIDE, offset)
+                    val o = signed().coerceIn(-3f, 3f)
+                    val a = o.absoluteValue
+                    val s = lerp(1f, 0.74f, a.coerceAtMost(1.5f) / 1.5f)
                     scaleX = s
                     scaleY = s
-                    alpha = lerp(1f, 0.55f, offset)
+                    if (!reducedMotion) {
+                        rotationY = -o.coerceIn(-1.2f, 1.2f) * 32f
+                        cameraDistance = 12f * density
+                    }
+                    // Pull neighbours under the centre card so they stack like a deck
+                    translationX = -o * size.width * 0.32f
+                    alpha = lerp(1f, 0.0f, ((a - 1.6f) / 1.2f).coerceIn(0f, 1f)) * lerp(1f, 0.7f, a.coerceAtMost(1f))
                 },
             contentAlignment = Alignment.Center
         ) {
