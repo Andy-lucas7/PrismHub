@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons as MIcons
 import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -72,6 +73,7 @@ import com.prismhub.app.data.ArtworkStorage
 import com.prismhub.app.data.EntryArtworkBundle
 import com.prismhub.app.data.HubRepository
 import com.prismhub.app.data.LaunchableAppCandidate
+import com.prismhub.app.data.OnlineArtworkFetcher
 import com.prismhub.app.data.PrismArtworkCache
 import com.prismhub.app.model.ConsolePlatform
 import com.prismhub.app.model.HubEntry
@@ -160,6 +162,38 @@ fun AddEditGameModal(
                 "APK reconhecido (${res.packageName}) · Já instalado"
             } else {
                 "APK reconhecido (${res.packageName}) · Pronto para instalar"
+            }
+        }
+    }
+
+    fun fetchOnlineArtworkForDraft() {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isBlank()) {
+            statusNote = "Digite o nome do jogo antes de buscar capa & logo online."
+            return
+        }
+        scope.launch {
+            statusNote = "Buscando capa e logo PNG na Steam / Play Store..."
+            val draftForFetch = HubEntry(
+                id = draftId,
+                title = cleanTitle,
+                packageName = packageName.ifBlank { null },
+                section = section,
+                sourceOrigin = sourceOrigin,
+                consolePlatform = consolePlatform
+            )
+            val fetched = OnlineArtworkFetcher.fetchForEntry(ctx, draftForFetch, forceRefresh = true)
+            if (!fetched.backgroundPath.isNullOrBlank()) customBgPath = fetched.backgroundPath
+            if (!fetched.logoPath.isNullOrBlank()) customLogoPath = fetched.logoPath
+            statusNote = when {
+                !fetched.backgroundPath.isNullOrBlank() && !fetched.logoPath.isNullOrBlank() ->
+                    "Capa Hero e Logo transparente baixados!"
+                !fetched.backgroundPath.isNullOrBlank() ->
+                    "Capa Hero baixada! Adicione uma Logo PNG se desejar."
+                !fetched.logoPath.isNullOrBlank() ->
+                    "Logo transparente baixada!"
+                else ->
+                    "Nenhuma capa encontrada automaticamente para \"$cleanTitle\"."
             }
         }
     }
@@ -372,6 +406,7 @@ fun AddEditGameModal(
                                 onClearLogo = { customLogoPath = null },
                                 onPickIcon = { iconPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                                 onClearIcon = { customIconPath = null },
+                                onFetchOnlineArtwork = ::fetchOnlineArtworkForDraft,
                                 statusNote = statusNote
                             )
                         }
@@ -432,6 +467,7 @@ fun AddEditGameModal(
                             onClearLogo = { customLogoPath = null },
                             onPickIcon = { iconPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                             onClearIcon = { customIconPath = null },
+                            onFetchOnlineArtwork = ::fetchOnlineArtworkForDraft,
                             statusNote = statusNote
                         )
                     }
@@ -519,10 +555,10 @@ private fun SteamLivePreviewPanel(
             artwork = artwork,
             layoutMode = previewMode,
             isFocused = true,
-            cornerDp = 20.dp,
+            cornerDp = 6.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 9f)
+                .aspectRatio(1f)
         )
 
         if (hasLogo) {
@@ -581,6 +617,7 @@ private fun ModalFormFields(
     onClearLogo: () -> Unit,
     onPickIcon: () -> Unit,
     onClearIcon: () -> Unit,
+    onFetchOnlineArtwork: () -> Unit,
     statusNote: String?
 ) {
     val fieldColors = OutlinedTextFieldDefaults.colors(
@@ -701,13 +738,24 @@ private fun ModalFormFields(
     }
 
     // 3. Arte Steam (Fundo + Logo PNG + Ícone)
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            text = "ARTE STEAM (FUNDO HERO + LOGO TRANSPARENTE)",
-            color = PrismColors.MutedZinc,
-            fontFamily = PrismFonts.JetBrainsMono,
-            fontSize = 10.sp
-        )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "ARTE STEAM (FUNDO HERO + LOGO TRANSPARENTE)",
+                color = PrismColors.MutedZinc,
+                fontFamily = PrismFonts.JetBrainsMono,
+                fontSize = 10.sp
+            )
+            SmallGlassActionPill(
+                icon = MIcons.Rounded.AutoAwesome,
+                label = "Buscar Capa & Logo Online",
+                onClick = onFetchOnlineArtwork
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)

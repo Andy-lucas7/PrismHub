@@ -21,17 +21,23 @@ object CategoryClassifier {
 
     fun classify(input: AppClassificationInput): AppClassificationResult? {
         val pkgLower = input.packageName.lowercase()
-        val labelLower = input.appLabel.lowercase()
+        val labelLower = input.appLabel.trim().lowercase()
+        val installerLower = input.installerPackage?.lowercase()
 
-        // 1. Check external game hubs (GameHub, GameNative, Steam Link, etc.)
-        if (matchesHub(pkgLower, labelLower)) {
+        // 1. Explicitly exclude non-game social, system, utility, and store-companion apps
+        if (KnownCatalog.EXCLUDED_NON_GAME_PREFIXES.any { pkgLower.startsWith(it) }) {
+            return null
+        }
+
+        // 2. Check external game hubs & recomp managers (Epic Games, Recompa, GameHub, GameNative, Moonlight, etc.)
+        if (matchesHub(pkgLower)) {
             return AppClassificationResult(
                 section = HubSection.HUBS,
                 sourceOrigin = SourceOrigin.SYSTEM_DETECTED
             )
         }
 
-        // 2. Check emulators and map directly to their ConsolePlatform
+        // 3. Check emulators (package tokens + label prefixes for benchmark-spoofed packages like "Eden Optimized")
         val emulatorConsole = matchEmulatorConsole(pkgLower, labelLower)
         if (emulatorConsole != null) {
             return AppClassificationResult(
@@ -41,16 +47,17 @@ object CategoryClassifier {
             )
         }
 
-        // 3. Check games & recomp/port APKs
-        val isRecompPort = matchesRecompPort(pkgLower, labelLower)
+        // 4. Check strict recomp/port indicators (installed by Recompa OR known recomp package prefix)
+        val isRecompPort = (installerLower != null && installerLower in KnownCatalog.RECOMP_PORT_INSTALLERS) ||
+            KnownCatalog.RECOMP_PORT_PACKAGE_PREFIXES.any { pkgLower.startsWith(it) }
+
+        // 5. Require Android CATEGORY_GAME / FLAG_IS_GAME unless it is a verified recomp/port
         if (!input.isCategoryGame && !isRecompPort) {
             return null
         }
 
-        val isFromStore = !input.installerPackage.isNullOrBlank() &&
-            input.installerPackage.lowercase() in KnownCatalog.OFFICIAL_STORE_INSTALLERS
-
-        val origin = if (isFromStore && !isRecompPort) {
+        val isFromStore = installerLower != null && installerLower in KnownCatalog.OFFICIAL_STORE_INSTALLERS
+        val origin = if (!isRecompPort && isFromStore) {
             SourceOrigin.OFFICIAL_STORE
         } else {
             SourceOrigin.RECOMP_PORT_APK
@@ -62,27 +69,25 @@ object CategoryClassifier {
         )
     }
 
-    fun matchesHub(pkgLower: String, labelLower: String): Boolean {
+    fun matchesHub(pkgLower: String): Boolean {
         return KnownCatalog.EXTERNAL_HUB_SPECS.any { spec ->
             spec.packageTokens.any { token ->
-                pkgLower.contains(token) || (token.length >= 6 && labelLower.contains(token))
+                pkgLower == token || pkgLower.startsWith(token)
             }
         }
     }
 
     fun matchEmulatorConsole(pkgLower: String, labelLower: String): ConsolePlatform? {
         for (spec in KnownCatalog.EMULATOR_SPECS) {
-            val hit = spec.packageTokens.any { token ->
-                pkgLower.contains(token) || (token.length >= 5 && labelLower.contains(token))
+            val pkgHit = spec.packageTokens.any { token ->
+                if (token.endsWith(".")) pkgLower.startsWith(token)
+                else pkgLower == token || pkgLower.startsWith("$token.") || pkgLower.contains(".$token")
             }
-            if (hit) return spec.consolePlatform
+            val labelHit = spec.labelPrefixes.any { prefix ->
+                labelLower == prefix || labelLower.startsWith("$prefix ") || labelLower.startsWith("$prefix-")
+            }
+            if (pkgHit || labelHit) return spec.consolePlatform
         }
         return null
-    }
-
-    fun matchesRecompPort(pkgLower: String, labelLower: String): Boolean {
-        return KnownCatalog.RECOMP_PORT_TOKENS.any { token ->
-            pkgLower.contains(token) || (token.length >= 5 && labelLower.contains(token))
-        }
     }
 }

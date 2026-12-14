@@ -24,15 +24,18 @@ import com.prismhub.app.R
 
 object PrismColors {
     val PureBlack = Color(0xFF000000)
-    val CarbonBlack = Color(0xFF0D0D0F)
-    val SurfaceElevated = Color(0xFF141418)
+    val MatteCarbon = Color(0xFF0B0C0E)
+    val CarbonBlack = Color(0xFF111216)
+    val SurfaceElevated = Color(0xFF16171C)
     val GlassCarbon = Color(0xCC0D0D0F)
     val GlassCarbonDense = Color(0xE80D0D0F)
     val GlassHighlight = Color(0x16FFFFFF)
-    val GlassBorder = Color(0x1FFFFFFF)       // White 12%
-    val GlassBorderStrong = Color(0x38FFFFFF) // White 22%
+    val GlassBorder = Color(0x16FFFFFF)
+    val GlassBorderStrong = Color(0x38FFFFFF)
     val PureWhite = Color(0xFFFFFFFF)
-    val MutedZinc = Color(0xFFA1A1AA)
+    val OffWhite = Color(0xFFF4F4F6)
+    val MutedZinc = Color(0xFF8A8A93)
+    val SubtleLight = Color(0xFFD4D4D8)
     val TrackZinc = Color(0xFF27272A)
     val DangerRed = Color(0xFFFF6B6B)
 }
@@ -73,13 +76,13 @@ val PrismTypography = Typography(
     headlineMedium = TextStyle(
         fontFamily = PrismFonts.Outfit,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 24.sp,
-        letterSpacing = (-0.4).sp
+        fontSize = 22.sp,
+        letterSpacing = (-0.3).sp
     ),
     titleMedium = TextStyle(
         fontFamily = PrismFonts.Outfit,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 16.sp
+        fontWeight = FontWeight.Medium,
+        fontSize = 15.sp
     ),
     bodyMedium = TextStyle(
         fontFamily = PrismFonts.Inter,
@@ -107,7 +110,7 @@ val PrismMonochromeColorScheme = darkColorScheme(
     onSurface = PrismColors.PureWhite,
     surfaceVariant = PrismColors.TrackZinc,
     onSurfaceVariant = PrismColors.MutedZinc,
-    background = PrismColors.PureBlack,
+    background = PrismColors.MatteCarbon,
     onBackground = PrismColors.PureWhite,
     outline = PrismColors.GlassBorder
 )
@@ -122,7 +125,7 @@ fun PrismHubTheme(content: @Composable () -> Unit) {
 }
 
 fun Modifier.frostedChrome(
-    shape: Shape = RoundedCornerShape(22.dp),
+    shape: Shape = RoundedCornerShape(16.dp),
     dense: Boolean = false,
     elevation: Dp = 14.dp,
     borderColor: Color = PrismColors.GlassBorder
@@ -132,8 +135,8 @@ fun Modifier.frostedChrome(
     .background(
         Brush.verticalGradient(
             listOf(
-                if (dense) Color(0xED151519) else Color(0xD4141418),
-                if (dense) Color(0xEA0B0B0D) else Color(0xC80D0D0F)
+                if (dense) Color(0xF015161B) else Color(0xDC14151A),
+                if (dense) Color(0xEC0B0C0E) else Color(0xCE0B0C0E)
             )
         )
     )
@@ -141,10 +144,10 @@ fun Modifier.frostedChrome(
 
 fun Modifier.prismFocusBorder(
     focused: Boolean,
-    shape: Shape = RoundedCornerShape(20.dp),
+    shape: Shape = RoundedCornerShape(6.dp),
     idleColor: Color = PrismColors.GlassBorder
 ): Modifier = this.border(
-    width = if (focused) 2.dp else 1.dp,
+    width = if (focused) 1.5.dp else 0.5.dp,
     color = if (focused) PrismColors.PureWhite else idleColor,
     shape = shape
 )

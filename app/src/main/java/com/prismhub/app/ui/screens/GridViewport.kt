@@ -51,34 +51,33 @@ fun GridViewport(
 
     LazyVerticalGrid(
         state = gridState,
-        columns = if (isLandscape) GridCells.Adaptive(minSize = 232.dp) else GridCells.Fixed(2),
+        columns = if (isLandscape) GridCells.Fixed(4) else GridCells.Fixed(2),
         contentPadding = PaddingValues(
-            start = if (isLandscape) 24.dp else 16.dp,
-            end = if (isLandscape) 24.dp else 16.dp,
-            top = 4.dp,
-            bottom = 96.dp
+            start = if (isLandscape) 24.dp else 20.dp,
+            end = if (isLandscape) 24.dp else 20.dp,
+            top = 6.dp,
+            bottom = 28.dp
         ),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 12.dp else 10.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isLandscape) 12.dp else 10.dp),
         modifier = Modifier.fillMaxSize()
     ) {
         itemsIndexed(items, key = { _, item -> item.id }) { idx, item ->
             val focused = controllerActive && idx == safeIndex
             val interaction = remember(item.id) { MutableInteractionSource() }
-            val aspect = if (isLandscape) 16f / 9.5f else 4f / 4.8f
 
             PrismGameCard(
                 entry = item,
                 artwork = artworks[item.id],
                 layoutMode = HubLayoutMode.GRID,
                 isFocused = focused,
-                cornerDp = 20.dp,
+                cornerDp = 6.dp,
                 modifier = Modifier
                     .animateItem()
                     .staggeredEnter(idx)
                     .pressAndFocusScale(interactionSource = interaction, focused = focused)
                     .fillMaxWidth()
-                    .aspectRatio(aspect)
+                    .aspectRatio(1f)
                     .onGloballyPositioned { coords ->
                         val r = coords.boundsInRoot()
                         if (r.width > 12f && r.height > 12f) cardBounds[item.id] = r

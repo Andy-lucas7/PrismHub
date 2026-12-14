@@ -14,18 +14,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons as MIcons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -89,15 +86,15 @@ fun ConsolesScreenSection(
             val safeIdx = selectedIndex.coerceIn(0, platforms.lastIndex)
 
             LazyVerticalGrid(
-                columns = if (isLandscape) GridCells.Adaptive(minSize = 240.dp) else GridCells.Fixed(2),
+                columns = if (isLandscape) GridCells.Fixed(4) else GridCells.Fixed(2),
                 contentPadding = PaddingValues(
-                    start = if (isLandscape) 24.dp else 16.dp,
-                    end = if (isLandscape) 24.dp else 16.dp,
-                    top = 4.dp,
-                    bottom = 96.dp
+                    start = if (isLandscape) 24.dp else 20.dp,
+                    end = if (isLandscape) 24.dp else 20.dp,
+                    top = 6.dp,
+                    bottom = 28.dp
                 ),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 12.dp else 10.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isLandscape) 12.dp else 10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 itemsIndexed(platforms, key = { _, p -> p.name }) { idx, platform ->
@@ -105,15 +102,15 @@ fun ConsolesScreenSection(
                     val gameCount = allEntries.count { !it.isHidden && it.section != HubSection.EMULATORS && it.consolePlatform == platform }
                     val focused = controllerActive && idx == safeIdx
                     val interaction = remember(platform) { MutableInteractionSource() }
-                    val shape = RoundedCornerShape(22.dp)
+                    val shape = RoundedCornerShape(6.dp)
 
                     Box(
                         modifier = Modifier
                             .staggeredEnter(idx)
                             .pressAndFocusScale(interaction, focused)
                             .fillMaxWidth()
-                            .aspectRatio(if (isLandscape) 16f / 10f else 1.15f)
-                            .shadow(if (focused) 18.dp else 10.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
+                            .aspectRatio(1f)
+                            .shadow(if (focused) 16.dp else 6.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
                             .clip(shape)
                             .prismFocusBorder(focused = focused, shape = shape)
                             .clickable(interactionSource = interaction, indication = null) {
@@ -128,7 +125,7 @@ fun ConsolesScreenSection(
                             emulatorCount = emuCount,
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
-                                .padding(14.dp)
+                                .padding(12.dp)
                         )
                     }
                 }
@@ -142,11 +139,10 @@ fun ConsolesScreenSection(
             }
 
             Column(modifier = Modifier.fillMaxSize()) {
-                // Console Header + Installed Emulators Strip
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = if (isLandscape) 24.dp else 16.dp, vertical = 6.dp),
+                        .padding(horizontal = if (isLandscape) 24.dp else 20.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -158,29 +154,23 @@ fun ConsolesScreenSection(
                         Row(
                             modifier = Modifier
                                 .pressScale(backInter)
-                                .clip(CircleShape)
-                                .background(Color(0x88141418))
-                                .border(1.dp, PrismColors.GlassBorderStrong, CircleShape)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFF16171C))
+                                .border(0.5.dp, PrismColors.GlassBorderStrong, RoundedCornerShape(6.dp))
                                 .clickable(interactionSource = backInter, indication = null) { onSelectConsole(null) }
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Icon(MIcons.AutoMirrored.Rounded.ArrowBack, "Consoles", tint = PrismColors.PureWhite, modifier = Modifier.size(16.dp))
-                            Text(
-                                text = "Consoles",
-                                color = PrismColors.PureWhite,
-                                fontFamily = PrismFonts.Inter,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
-                            )
+                            Icon(MIcons.AutoMirrored.Rounded.ArrowBack, "Consoles", tint = PrismColors.PureWhite, modifier = Modifier.size(15.dp))
+                            Text("Consoles", color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 12.sp)
                         }
                         Text(
                             text = activeConsole.displayName,
                             color = PrismColors.PureWhite,
                             fontFamily = PrismFonts.Outfit,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
 
@@ -188,16 +178,16 @@ fun ConsolesScreenSection(
                     Row(
                         modifier = Modifier
                             .pressScale(addInter)
-                            .clip(CircleShape)
+                            .clip(RoundedCornerShape(6.dp))
                             .background(PrismColors.PureWhite)
                             .clickable(interactionSource = addInter, indication = null) { onAddConsoleGame(activeConsole) }
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                            .padding(horizontal = 11.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(MIcons.Rounded.Add, null, tint = PrismColors.PureBlack, modifier = Modifier.size(16.dp))
+                        Icon(MIcons.Rounded.Add, null, tint = PrismColors.PureBlack, modifier = Modifier.size(15.dp))
                         Text(
-                            text = "+ Jogo ${activeConsole.shortCode}",
+                            text = "Jogo ${activeConsole.shortCode}",
                             color = PrismColors.PureBlack,
                             fontFamily = PrismFonts.Outfit,
                             fontWeight = FontWeight.Bold,
@@ -211,7 +201,7 @@ fun ConsolesScreenSection(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = if (isLandscape) 24.dp else 16.dp, vertical = 4.dp),
+                            .padding(horizontal = if (isLandscape) 24.dp else 20.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -224,22 +214,16 @@ fun ConsolesScreenSection(
                         consoleEmulators.forEach { emu ->
                             Row(
                                 modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(Color(0x661C1C24))
-                                    .border(1.dp, PrismColors.GlassBorder, CircleShape)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xFF16171C))
+                                    .border(0.5.dp, PrismColors.GlassBorder, RoundedCornerShape(6.dp))
                                     .clickable { onLaunch(emu) }
-                                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Icon(MIcons.Rounded.PlayArrow, null, tint = PrismColors.PureWhite, modifier = Modifier.size(13.dp))
-                                Text(
-                                    text = emu.title,
-                                    color = PrismColors.PureWhite,
-                                    fontFamily = PrismFonts.Inter,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
+                                Text(emu.title, color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 11.sp)
                             }
                         }
                     }
@@ -254,14 +238,14 @@ fun ConsolesScreenSection(
                     ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
                                 text = "Nenhum jogo de ${activeConsole.displayName} ainda",
-                                color = PrismColors.PureWhite,
+                                color = PrismColors.OffWhite,
                                 fontFamily = PrismFonts.Outfit,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Medium
                             )
                             Text(
                                 text = "Adicione um jogo, capa Steam, logo PNG e vincule ao emulador.",

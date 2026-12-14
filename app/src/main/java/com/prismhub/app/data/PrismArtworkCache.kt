@@ -13,10 +13,7 @@ import android.os.Build
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import com.prismhub.app.model.ConsolePlatform
 import com.prismhub.app.model.HubEntry
-import com.prismhub.app.model.HubSection
-import com.prismhub.app.model.SourceOrigin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -28,6 +25,7 @@ data class EntryArtworkBundle(
     val logoBitmap: ImageBitmap?,
     val iconBitmap: ImageBitmap?,
     val ambientBitmap: ImageBitmap,
+    val hasRealHeroArt: Boolean,
     val extractedPrimary: Int,
     val extractedSecondary: Int
 )
@@ -40,13 +38,8 @@ object PrismArtworkCache {
         val byteCostKb: Int
     )
 
-    private val memoryCache = object : LruCache<String, CachedSlot>(24 * 1024) {
+    private val memoryCache = object : LruCache<String, CachedSlot>(28 * 1024) {
         override fun sizeOf(key: String, value: CachedSlot): Int = value.byteCostKb.coerceAtLeast(1)
-    }
-
-    fun getIfValid(entry: HubEntry): EntryArtworkBundle? {
-        val slot = memoryCache.get(entry.id) ?: return null
-        return if (slot.signature == signatureFor(entry)) slot.bundle else null
     }
 
     fun clear() {
@@ -67,8 +60,6 @@ object PrismArtworkCache {
                 if (existing.signature == sig) return@withContext existing.bundle
             }
 
-            var byteCostKb = 64
-
             // 1. Resolve icon bitmap (custom -> installed package -> null)
             val iconBmp = loadCustomBitmap(entry.customIconPath, maxEdge = 320)
                 ?: loadPackageIconBitmap(context, entry.packageName)
@@ -80,12 +71,13 @@ object PrismArtworkCache {
                 else -> (entry.primaryColorArgb to entry.secondaryColorArgb)
             }
 
-            // 3. Resolve Hero Background: custom Steam background -> Android TV banner -> baked atmospheric hero
+            // 3. Resolve Hero Background: custom/auto hero -> Android TV banner -> clean dark matte fallback
             val customBg = loadCustomBitmap(entry.customBackgroundPath, maxEdge = 1280)
             val tvBanner = if (customBg == null) loadPackageBannerBitmap(context, entry.packageName) else null
-            val rawHero = customBg ?: tvBanner ?: bakeAtmosphericHero(entry, iconBmp, c1, c2)
+            val realHero = customBg ?: tvBanner
+            val rawHero = realHero ?: bakeCleanMatteHero(c1, c2)
 
-            // 4. Resolve custom transparent logo (Steam-style)
+            // 4. Resolve custom/auto transparent logo (Steam-style)
             val rawLogo = loadCustomBitmap(entry.customLogoPath, maxEdge = 900)
 
             // 5. Bake low-res separable-blurred ambient bitmap (zero live GPU blur cost on swipe)
@@ -96,7 +88,7 @@ object PrismArtworkCache {
             val hwIcon = iconBmp?.toGpuBitmap()
             val hwAmbient = tinyAmbient.toGpuBitmap()
 
-            byteCostKb = ((hwHero.allocationByteCount + (hwLogo?.allocationByteCount ?: 0) + (hwIcon?.allocationByteCount ?: 0) + hwAmbient.allocationByteCount) / 1024)
+            val byteCostKb = ((hwHero.allocationByteCount + (hwLogo?.allocationByteCount ?: 0) + (hwIcon?.allocationByteCount ?: 0) + hwAmbient.allocationByteCount) / 1024)
                 .coerceAtLeast(64)
 
             val bundle = EntryArtworkBundle(
@@ -105,6 +97,7 @@ object PrismArtworkCache {
                 logoBitmap = hwLogo?.asImageBitmap(),
                 iconBitmap = hwIcon?.asImageBitmap(),
                 ambientBitmap = hwAmbient.asImageBitmap(),
+                hasRealHeroArt = realHero != null,
                 extractedPrimary = c1,
                 extractedSecondary = c2
             )
@@ -156,36 +149,28 @@ object PrismArtworkCache {
     }
 
     /**
-     * Generates a sleek Prism atmospheric backdrop for Official Store games and detected apps
-     * when no custom Steam hero artwork has been added yet.
+     * Clean dark matte carbon fallback when no real hero art is cached yet (never stretched pixelated icons).
      */
-    private fun bakeAtmosphericHero(
-        entry: HubEntry,
-        iconBmp: Bitmap?,
-        c1: Int,
-        c2: Int
-    ): Bitmap {
-        val w = 720
-        val h = 420
+    private fun bakeCleanMatteHero(c1: Int, c2: Int): Bitmap {
+        val w = 480
+        val h = 480
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
 
-        // Deep carbon base
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
-                0f, 0f, w.toFloat(), h.toFloat(),
-                intArrayOf(0xFF0A0A0D.toInt(), 0xFF13131A.toInt(), 0xFF070709.toInt()),
+                0f, 0f, 0f, h.toFloat(),
+                intArrayOf(0xFF15161B.toInt(), 0xFF0E0F13.toInt(), 0xFF0B0C0E.toInt()),
                 floatArrayOf(0f, 0.55f, 1f),
                 Shader.TileMode.CLAMP
             )
         }
         canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bgPaint)
 
-        // Subtle diffused color pools extracted from game icon or console palette
         val pool1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
-                w * 0.72f, h * 0.28f, w * 0.65f,
-                withAlpha(c1, 0x7A), 0x00000000,
+                w * 0.5f, h * 0.34f, w * 0.65f,
+                withAlpha(c1, 0x38), 0x00000000,
                 Shader.TileMode.CLAMP
             )
         }
@@ -193,59 +178,16 @@ object PrismArtworkCache {
 
         val pool2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
-                w * 0.22f, h * 0.80f, w * 0.58f,
-                withAlpha(c2, 0x56), 0x00000000,
+                w * 0.85f, h * 0.15f, w * 0.48f,
+                withAlpha(c2, 0x24), 0x00000000,
                 Shader.TileMode.CLAMP
             )
         }
         canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), pool2)
 
-        // If we have an icon and this is an automatic card, draw a soft blurred ambient silhouette on the right
-        if (iconBmp != null && !iconBmp.isRecycled) {
-            val softIcon = bakeTinyAmbientBitmap(iconBmp, outW = 64, outH = 64, radius = 6)
-            val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                alpha = if (entry.sourceOrigin == SourceOrigin.OFFICIAL_STORE) 92 else 68
-            }
-            val dst = android.graphics.RectF(w * 0.42f, -h * 0.12f, w * 1.05f, h * 1.12f)
-            canvas.drawBitmap(softIcon, null, dst, iconPaint)
-            if (!softIcon.isRecycled) softIcon.recycle()
-        }
-
-        // Optical glass sheen & dark bottom readability vignette
-        val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                0f, 0f, 0f, h.toFloat(),
-                intArrayOf(0x14FFFFFF, 0x00000000, 0xB8000000.toInt(), 0xE6000000.toInt()),
-                floatArrayOf(0f, 0.35f, 0.74f, 1f),
-                Shader.TileMode.CLAMP
-            )
-        }
-        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), sheenPaint)
-
-        // Subtle architectural hairline grid for console/emulator aesthetic
-        if (entry.section == HubSection.EMULATORS || entry.section == HubSection.CONSOLES || entry.consolePlatform != null) {
-            val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0x10FFFFFF
-                strokeWidth = 1f
-            }
-            var gx = 48f
-            while (gx < w) {
-                canvas.drawLine(gx, 0f, gx, h.toFloat(), gridPaint)
-                gx += 48f
-            }
-            var gy = 48f
-            while (gy < h) {
-                canvas.drawLine(0f, gy, w.toFloat(), gy, gridPaint)
-                gy += 48f
-            }
-        }
-
         return out
     }
 
-    /**
-     * Exact PrismLock two-pass separable box blur for zero-jank ambient backdrop crossfades.
-     */
     fun bakeTinyAmbientBitmap(src: Bitmap, outW: Int = 64, outH: Int = 36, radius: Int = 10): Bitmap {
         val scaled = Bitmap.createScaledBitmap(src, outW, outH, true)
         val tiny = if (scaled.config == Bitmap.Config.ARGB_8888 && scaled.isMutable) {

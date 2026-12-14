@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.prismhub.app.data.ArtworkStorage
 import com.prismhub.app.data.EntryArtworkBundle
 import com.prismhub.app.data.HubRepository
+import com.prismhub.app.data.OnlineArtworkFetcher
 import com.prismhub.app.data.PrismArtworkCache
 import com.prismhub.app.launcher.GameLauncher
 import com.prismhub.app.launcher.LaunchOutcome
@@ -14,6 +15,8 @@ import com.prismhub.app.model.HubEntry
 import com.prismhub.app.model.HubLayoutMode
 import com.prismhub.app.model.HubSection
 import com.prismhub.app.model.SourceOrigin
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +24,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 
 enum class GamesSubFilter(val label: String) {
     ALL("Todos"),
@@ -31,6 +38,7 @@ enum class GamesSubFilter(val label: String) {
 
 class HubViewModel(application: Application) : AndroidViewModel(application) {
     private val appCtx = application.applicationContext
+    private val entryUpdateMutex = Mutex()
 
     private val _entries = MutableStateFlow<List<HubEntry>>(emptyList())
     val entries: StateFlow<List<HubEntry>> = _entries.asStateFlow()
@@ -57,10 +65,10 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
     val layoutMode: StateFlow<HubLayoutMode> = HubRepository.layoutModeFlow(appCtx)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, HubLayoutMode.PS5)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, HubLayoutMode.CAROUSEL)
 
     val showDemoEntries: StateFlow<Boolean> = HubRepository.showDemoFlow(appCtx)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     val visibleSectionItems: StateFlow<List<HubEntry>> = combine(
         _entries, _section, _gamesFilter, _searchQuery
@@ -95,21 +103,64 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
         refreshLibrary()
     }
 
-    fun refreshLibrary() {
+    fun refreshLibrary(forceArtworkRefresh: Boolean = false) {
         viewModelScope.launch {
             val merged = HubRepository.scanAndMergeLibrary(appCtx)
             _entries.value = merged
             preloadArtworks(merged)
+            enrichMissingOnlineArtworks(merged, forceRefresh = forceArtworkRefresh)
         }
     }
 
-    private fun preloadArtworks(items: List<HubEntry>) {
+    private suspend fun preloadArtworks(items: List<HubEntry>) {
+        val map = HashMap<String, EntryArtworkBundle>(items.size)
+        for (item in items) {
+            map[item.id] = PrismArtworkCache.loadOrGenerate(appCtx, item)
+        }
+        _artworks.value = map
+    }
+
+    private fun enrichMissingOnlineArtworks(items: List<HubEntry>, forceRefresh: Boolean) {
         viewModelScope.launch {
-            val map = HashMap<String, EntryArtworkBundle>(items.size)
-            for (item in items) {
-                map[item.id] = PrismArtworkCache.loadOrGenerate(appCtx, item)
+            val sem = Semaphore(4)
+            val targets = items.filter { item ->
+                !item.isHidden && !item.isDemoSeed &&
+                    (forceRefresh || item.customBackgroundPath.isNullOrBlank() ||
+                        (item.section == HubSection.GAMES && item.customLogoPath.isNullOrBlank()))
             }
-            _artworks.value = map
+            if (targets.isEmpty()) return@launch
+
+            var anyChanged = false
+            targets.map { item ->
+                async {
+                    sem.withPermit {
+                        val fetched = OnlineArtworkFetcher.fetchForEntry(appCtx, item, forceRefresh = forceRefresh)
+                        val newBg = fetched.backgroundPath ?: item.customBackgroundPath
+                        val newLogo = fetched.logoPath ?: item.customLogoPath
+                        if (newBg != item.customBackgroundPath || newLogo != item.customLogoPath) {
+                            anyChanged = true
+                            val updated = item.copy(
+                                customBackgroundPath = newBg,
+                                customLogoPath = newLogo
+                            )
+                            val bundle = PrismArtworkCache.loadOrGenerate(appCtx, updated)
+                            entryUpdateMutex.withLock {
+                                val list = _entries.value.toMutableList()
+                                val idx = list.indexOfFirst { it.id == updated.id }
+                                if (idx >= 0) {
+                                    list[idx] = updated
+                                    _entries.value = list
+                                }
+                                _artworks.value = _artworks.value + (updated.id to bundle)
+                            }
+                        }
+                    }
+                }
+            }.awaitAll()
+
+            if (anyChanged) {
+                HubRepository.saveLibrary(appCtx, _entries.value)
+            }
         }
     }
 

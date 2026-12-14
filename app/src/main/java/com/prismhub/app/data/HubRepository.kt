@@ -45,7 +45,7 @@ object HubRepository {
     fun layoutModeFlow(context: Context): Flow<HubLayoutMode> =
         context.prismDataStore.data.map { prefs ->
             val raw = prefs[KEY_LAYOUT]
-            HubLayoutMode.entries.firstOrNull { it.name == raw } ?: HubLayoutMode.PS5
+            HubLayoutMode.entries.firstOrNull { it.name == raw } ?: HubLayoutMode.CAROUSEL
         }
 
     suspend fun setLayoutMode(context: Context, mode: HubLayoutMode) {
@@ -53,7 +53,7 @@ object HubRepository {
     }
 
     fun showDemoFlow(context: Context): Flow<Boolean> =
-        context.prismDataStore.data.map { prefs -> prefs[KEY_SHOW_DEMO] ?: true }
+        context.prismDataStore.data.map { prefs -> prefs[KEY_SHOW_DEMO] ?: false }
 
     suspend fun setShowDemo(context: Context, show: Boolean) {
         context.prismDataStore.edit { it[KEY_SHOW_DEMO] = show }
@@ -82,7 +82,7 @@ object HubRepository {
 
     suspend fun scanAndMergeLibrary(context: Context): List<HubEntry> = withContext(Dispatchers.IO) {
         val saved = loadSavedLibrary(context)
-        val savedById = saved.associateBy { it.id }.toMutableMap()
+        val savedById = saved.associateBy { it.id }
         val savedByPkg = saved.filter { !it.packageName.isNullOrBlank() }.associateBy { it.packageName!! }
 
         val pm = context.packageManager
@@ -124,7 +124,21 @@ object HubRepository {
 
             val existing = savedByPkg[pkg]
             if (existing != null) {
-                merged[existing.id] = existing.copy(isInstalled = true)
+                if (existing.id.startsWith("pkg:")) {
+                    // Auto-scanned entries always follow fresh classification so false positives get purged
+                    if (classified != null) {
+                        merged[existing.id] = existing.copy(
+                            title = label,
+                            section = classified.section,
+                            sourceOrigin = classified.sourceOrigin,
+                            consolePlatform = existing.consolePlatform ?: classified.consolePlatform,
+                            isInstalled = true
+                        )
+                    }
+                } else {
+                    // User-created custom entries keep user-chosen section & metadata
+                    merged[existing.id] = existing.copy(isInstalled = true)
+                }
             } else if (classified != null) {
                 val id = "pkg:$pkg"
                 merged[id] = HubEntry(
@@ -141,7 +155,7 @@ object HubRepository {
 
         // Preserve user-added entries (recomp APKs, console games, custom paths) and update install state
         for (item in saved) {
-            if (item.isDemoSeed) continue
+            if (item.isDemoSeed || item.id.startsWith("pkg:")) continue
             if (!merged.containsKey(item.id)) {
                 val installed = item.packageName?.let { it in installedPackages } ?: false
                 merged[item.id] = item.copy(isInstalled = installed)
@@ -150,7 +164,7 @@ object HubRepository {
 
         val showDemos = showDemoFlow(context).first()
         val realCount = merged.values.count { !it.isHidden }
-        val finalResult = if (showDemos && realCount < 3) {
+        val finalResult = if (showDemos && realCount == 0) {
             val demos = buildDemoShowcaseEntries().filterNot { demo ->
                 val overridden = savedById[demo.id]
                 overridden?.isHidden == true || merged.containsKey(demo.id)
@@ -195,7 +209,6 @@ object HubRepository {
                 val isStore = !installer.isNullOrBlank() && installer.lowercase() in KnownCatalog.OFFICIAL_STORE_INSTALLERS
                 out.add(LaunchableAppCandidate(pkg, label, isStore, isGame))
             }
-            // Prioritize sideloaded / non-store APKs first (recomp ports!)
             out.sortedWith(
                 compareBy<LaunchableAppCandidate> { it.isOfficialStore }
                     .thenByDescending { it.isCategoryGame }
@@ -235,16 +248,6 @@ object HubRepository {
             sourceOrigin = SourceOrigin.RECOMP_PORT_APK,
             primaryColorArgb = 0xFF10B981.toInt(),
             secondaryColorArgb = 0xFF047857.toInt(),
-            isInstalled = false,
-            isDemoSeed = true
-        ),
-        HubEntry(
-            id = "demo:store_deadcells",
-            title = "Dead Cells",
-            section = HubSection.GAMES,
-            sourceOrigin = SourceOrigin.OFFICIAL_STORE,
-            primaryColorArgb = 0xFFE11D48.toInt(),
-            secondaryColorArgb = 0xFF7C3AED.toInt(),
             isInstalled = false,
             isDemoSeed = true
         ),
@@ -326,28 +329,6 @@ object HubRepository {
             consolePlatform = ConsolePlatform.SWITCH_2,
             primaryColorArgb = 0xFFFF3B30.toInt(),
             secondaryColorArgb = 0xFF38BDF8.toInt(),
-            isInstalled = false,
-            isDemoSeed = true
-        ),
-        HubEntry(
-            id = "demo:console_pc_game",
-            title = "Hollow Knight: Silksong",
-            section = HubSection.CONSOLES,
-            sourceOrigin = SourceOrigin.CONSOLE_GAME,
-            consolePlatform = ConsolePlatform.PC,
-            primaryColorArgb = 0xFFE11D48.toInt(),
-            secondaryColorArgb = 0xFF4F46E5.toInt(),
-            isInstalled = false,
-            isDemoSeed = true
-        ),
-        HubEntry(
-            id = "demo:console_ps4_game",
-            title = "Bloodborne",
-            section = HubSection.CONSOLES,
-            sourceOrigin = SourceOrigin.CONSOLE_GAME,
-            consolePlatform = ConsolePlatform.PS4,
-            primaryColorArgb = 0xFF1E3A8A.toInt(),
-            secondaryColorArgb = 0xFF6366F1.toInt(),
             isInstalled = false,
             isDemoSeed = true
         )

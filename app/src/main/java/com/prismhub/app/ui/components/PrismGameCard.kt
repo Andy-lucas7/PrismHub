@@ -6,18 +6,15 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons as MIcons
 import androidx.compose.material.icons.rounded.SportsEsports
-import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,16 +39,17 @@ import com.prismhub.app.data.EntryArtworkBundle
 import com.prismhub.app.model.CardDisplayPolicy
 import com.prismhub.app.model.HubEntry
 import com.prismhub.app.model.HubLayoutMode
-import com.prismhub.app.model.SourceOrigin
 import com.prismhub.app.ui.theme.PrismColors
 import com.prismhub.app.ui.theme.PrismFonts
 import com.prismhub.app.ui.theme.prismFocusBorder
 import com.prismhub.app.ui.theme.prismSpotlight
 
 /**
- * Renders a Prism game/emulator/hub card strictly following CardDisplayPolicy:
- * - GRID: Background + Logo (or Title) + Frosted App Icon badge.
- * - CAROUSEL / PS5: ONLY Background + Logo (or Title) — no app icon on the card.
+ * Editorial Steam/PS5-inspired Prism game card:
+ * - Sharp 6dp architectural corners + crisp 1.5dp PureWhite border when focused.
+ * - Zero top-corner pill clutter.
+ * - GRID: Background + Logo/Name + crisp 24dp App Icon.
+ * - CAROUSEL / PS5: Background + Logo (or stylized Name) ONLY.
  */
 @Composable
 fun PrismGameCard(
@@ -59,7 +57,8 @@ fun PrismGameCard(
     artwork: EntryArtworkBundle?,
     layoutMode: HubLayoutMode,
     isFocused: Boolean,
-    cornerDp: Dp = 22.dp,
+    cornerDp: Dp = 6.dp,
+    compactTile: Boolean = false,
     modifier: Modifier = Modifier,
     overlayContent: @Composable BoxScope.() -> Unit = {}
 ) {
@@ -68,13 +67,14 @@ fun PrismGameCard(
     val heroBmp: ImageBitmap? = artwork?.heroBitmap
     val logoBmp: ImageBitmap? = artwork?.logoBitmap
     val iconBmp: ImageBitmap? = artwork?.iconBitmap
+    val hasRealHero = artwork?.hasRealHeroArt == true
 
     Box(
         modifier = modifier
-            .shadow(if (isFocused) 20.dp else 10.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
+            .shadow(if (isFocused) 18.dp else 6.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
             .clip(shape)
             .background(PrismColors.CarbonBlack)
-            .prismSpotlight()
+            .prismSpotlight(color = Color(0x0EFFFFFF))
             .prismFocusBorder(focused = isFocused, shape = shape)
     ) {
         // 1. Background Layer
@@ -87,157 +87,169 @@ fun PrismGameCard(
             )
         } else if (entry.consolePlatform != null) {
             ProceduralConsoleBackdrop(platform = entry.consolePlatform)
-        } else {
-            Box(
+        }
+
+        // If no real cover art was resolved yet, show crisp centered app icon cleanly over the dark matte gradient
+        if (!hasRealHero && !showIcon && iconBmp != null) {
+            Image(
+                bitmap = iconBmp,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.linearGradient(
-                            listOf(
-                                Color(entry.primaryColorArgb).copy(alpha = 0.48f),
-                                PrismColors.CarbonBlack,
-                                Color(entry.secondaryColorArgb).copy(alpha = 0.32f)
-                            )
-                        )
-                    )
+                    .align(Alignment.Center)
+                    .padding(bottom = if (compactTile) 16.dp else 28.dp)
+                    .size(if (compactTile) 44.dp else 64.dp)
+                    .clip(RoundedCornerShape(14.dp))
             )
         }
 
-        // Optical readability vignette at bottom
+        // 2. Optical Bottom Vignette (only lower 48%, preserving vibrant upper key art)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0.0f to Color(0x18000000),
-                        0.45f to Color.Transparent,
-                        0.76f to Color(0xA6000000),
+                        0.0f to Color.Transparent,
+                        0.50f to Color.Transparent,
+                        0.78f to Color(0xA6000000),
                         1.0f to Color(0xEB000000)
                     )
                 )
         )
 
-        // 2. Top-left App Icon Badge — strictly ONLY in GRID mode
+        // 3. Logo / Title / Grid Icon
         if (showIcon) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(10.dp)
-                    .size(38.dp)
-                    .shadow(8.dp, RoundedCornerShape(11.dp), ambientColor = Color.Black, spotColor = Color.Black)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(Color(0xB8141418))
-                    .border(1.dp, PrismColors.GlassBorderStrong, RoundedCornerShape(11.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                if (iconBmp != null) {
-                    Image(
-                        bitmap = iconBmp,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Icon(
-                        imageVector = MIcons.Rounded.SportsEsports,
-                        contentDescription = null,
-                        tint = PrismColors.PureWhite,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-        }
-
-        // Top-right Source / Console / Favorite pill
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (entry.isFavorite) {
-                Box(
-                    modifier = Modifier
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .background(Color(0x990D0D0F))
-                        .border(1.dp, PrismColors.GlassBorder, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = MIcons.Rounded.Star,
-                        contentDescription = "Favorito",
-                        tint = PrismColors.PureWhite,
-                        modifier = Modifier.size(12.dp)
-                    )
-                }
-            }
-            val tagText = entry.consolePlatform?.shortCode ?: entry.sourceOrigin.badgeLabel
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(Color(0x9E0D0D0F))
-                    .border(1.dp, PrismColors.GlassBorder, CircleShape)
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
-            ) {
-                Text(
-                    text = tagText,
-                    color = Color(0xE6FFFFFF),
-                    fontFamily = PrismFonts.JetBrainsMono,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-        }
-
-        // 3. Game Logo (Steam-style transparent PNG) OR Stylized Name Fallback
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp)
-        ) {
+            // GRID mode: Background + centered-lower Logo (if present) + crisp App Icon + Name at bottom-left
             if (logoBmp != null) {
                 Image(
                     bitmap = logoBmp,
                     contentDescription = entry.title,
                     contentScale = ContentScale.Fit,
-                    alignment = Alignment.BottomStart,
+                    alignment = Alignment.BottomCenter,
                     modifier = Modifier
-                        .fillMaxWidth(0.82f)
-                        .heightIn(max = if (layoutMode == HubLayoutMode.GRID) 58.dp else 96.dp)
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth(0.74f)
+                        .padding(bottom = 38.dp)
+                        .heightIn(max = 52.dp)
                         .graphicsLayer {
-                            val s = entry.logoScale.coerceIn(0.6f, 1.5f)
+                            val s = entry.logoScale.coerceIn(0.6f, 1.4f)
                             scaleX = s
                             scaleY = s
                         }
                 )
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = entry.title,
-                        style = TextStyle(
-                            color = PrismColors.PureWhite,
-                            fontFamily = PrismFonts.Outfit,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = if (layoutMode == HubLayoutMode.GRID) 15.sp else 22.sp,
-                            letterSpacing = (-0.3).sp,
-                            shadow = Shadow(color = Color.Black, offset = Offset(0f, 2f), blurRadius = 10f)
-                        ),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (!entry.isInstalled && entry.sourceOrigin == SourceOrigin.RECOMP_PORT_APK && !entry.apkPathOrUri.isNullOrBlank()) {
-                        Text(
-                            text = "APK pronto para instalar",
-                            color = PrismColors.MutedZinc,
-                            fontFamily = PrismFonts.JetBrainsMono,
-                            fontSize = 9.sp,
-                            maxLines = 1
+            } else if (!hasRealHero && iconBmp != null) {
+                Image(
+                    bitmap = iconBmp,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(bottom = 20.dp)
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color(0x9916171C))
+                        .border(0.5.dp, PrismColors.GlassBorderStrong, RoundedCornerShape(5.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (iconBmp != null) {
+                        Image(
+                            bitmap = iconBmp,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            imageVector = MIcons.Rounded.SportsEsports,
+                            contentDescription = null,
+                            tint = PrismColors.PureWhite,
+                            modifier = Modifier.size(14.dp)
                         )
                     }
                 }
+                Text(
+                    text = entry.title,
+                    style = TextStyle(
+                        color = PrismColors.OffWhite,
+                        fontFamily = PrismFonts.Inter,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 12.sp,
+                        shadow = Shadow(color = Color.Black, offset = Offset(0f, 1f), blurRadius = 6f)
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        } else {
+            // CAROUSEL / PS5 mode: ONLY Background + Logo (or clean editorial Name) — zero app icon!
+            if (logoBmp != null) {
+                val showCaption = isFocused && !compactTile
+                Image(
+                    bitmap = logoBmp,
+                    contentDescription = entry.title,
+                    contentScale = ContentScale.Fit,
+                    alignment = Alignment.BottomCenter,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth(0.76f)
+                        .padding(bottom = if (showCaption) 28.dp else 14.dp)
+                        .heightIn(max = if (compactTile) 46.dp else 78.dp)
+                        .graphicsLayer {
+                            val s = entry.logoScale.coerceIn(0.6f, 1.45f)
+                            scaleX = s
+                            scaleY = s
+                        }
+                )
+                if (showCaption) {
+                    Text(
+                        text = entry.title,
+                        style = TextStyle(
+                            color = PrismColors.SubtleLight,
+                            fontFamily = PrismFonts.Inter,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 11.sp,
+                            shadow = Shadow(color = Color.Black, offset = Offset(0f, 1f), blurRadius = 6f)
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                    )
+                }
+            } else {
+                Text(
+                    text = entry.title,
+                    style = TextStyle(
+                        color = PrismColors.PureWhite,
+                        fontFamily = PrismFonts.Outfit,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = if (compactTile) 13.sp else 17.sp,
+                        letterSpacing = (-0.2).sp,
+                        shadow = Shadow(color = Color.Black, offset = Offset(0f, 2f), blurRadius = 8f)
+                    ),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = if (compactTile) 10.dp else 14.dp, vertical = if (compactTile) 9.dp else 12.dp)
+                )
             }
         }
 

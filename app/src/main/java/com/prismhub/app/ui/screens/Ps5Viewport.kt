@@ -13,10 +13,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,7 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons as MIcons
 import androidx.compose.material.icons.rounded.Brush
@@ -69,9 +66,9 @@ import com.prismhub.app.ui.theme.pressScale
 import com.prismhub.app.ui.theme.prismFocusBorder
 
 /**
- * PS5-style Dashboard:
- * - Top squircle strip of games/apps with elastic selection frame.
- * - Full-bleed Hero stage displaying ONLY Background + Logo/Name (never app icon on the hero).
+ * PS5 Media Bar style for 21:9 screens:
+ * - Compact top selector row (`6.dp` architectural corners, `1.5.dp` white focus border).
+ * - Full-bleed Hero stage showing ONLY Background + Logo/Name (zero app icon clutter).
  */
 @Composable
 fun Ps5Viewport(
@@ -104,7 +101,6 @@ fun Ps5Viewport(
                 if (r.width > 12f && r.height > 12f) cardBounds[selected.id] = r
             }
     ) {
-        // 1. Full-Bleed Hero Background Stage
         Crossfade(
             targetState = selected.id,
             animationSpec = tween(durationMillis = PrismMotion.Duration.SLOW, easing = PrismMotion.Easing.Decelerate),
@@ -113,7 +109,7 @@ fun Ps5Viewport(
             val item = items.firstOrNull { it.id == targetId } ?: selected
             val art = artworks[targetId]
             Box(modifier = Modifier.fillMaxSize()) {
-                if (art?.heroBitmap != null) {
+                if (art?.hasRealHeroArt == true && art.heroBitmap != null) {
                     Image(
                         bitmap = art.heroBitmap,
                         contentDescription = item.title,
@@ -122,33 +118,29 @@ fun Ps5Viewport(
                     )
                 } else if (item.consolePlatform != null) {
                     ProceduralConsoleBackdrop(platform = item.consolePlatform)
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.radialGradient(
-                                    colors = listOf(
-                                        Color(item.primaryColorArgb).copy(alpha = 0.42f),
-                                        PrismColors.PureBlack
-                                    )
-                                )
-                            )
+                } else if (art?.heroBitmap != null) {
+                    Image(
+                        bitmap = art.heroBitmap,
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
                     )
+                } else {
+                    Box(modifier = Modifier.fillMaxSize().background(PrismColors.MatteCarbon))
                 }
             }
         }
 
-        // Optical Scrims for cinematic contrast
+        // Smooth Matte Vignettes
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0.0f to Color(0x9E000000),
-                        0.28f to Color(0x28000000),
-                        0.66f to Color(0x9A000000),
-                        1.0f to Color(0xEE000000)
+                        0.0f to Color(0x9E0B0C0E),
+                        0.28f to Color(0x1E0B0C0E),
+                        0.64f to Color(0x9E0B0C0E),
+                        1.0f to Color(0xF50B0C0E)
                     )
                 )
         )
@@ -157,8 +149,8 @@ fun Ps5Viewport(
                 .fillMaxSize()
                 .background(
                     Brush.horizontalGradient(
-                        0.0f to Color(0xCC000000),
-                        0.55f to Color(0x40000000),
+                        0.0f to Color(0xC80B0C0E),
+                        0.55f to Color(0x380B0C0E),
                         1.0f to Color.Transparent
                     )
                 )
@@ -167,14 +159,13 @@ fun Ps5Viewport(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = if (isLandscape) 26.dp else 18.dp, vertical = 6.dp),
+                .padding(horizontal = if (isLandscape) 24.dp else 20.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // 2. Top Media Strip (PS5 Selector Row)
             LazyRow(
                 state = rowState,
                 contentPadding = PaddingValues(vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -182,12 +173,11 @@ fun Ps5Viewport(
                     val focused = idx == safeIndex
                     val art = artworks[item.id]
                     val tileSize by animateDpAsState(
-                        targetValue = if (focused) (if (isLandscape) 72.dp else 68.dp) else (if (isLandscape) 52.dp else 48.dp),
+                        targetValue = if (focused) (if (isLandscape) 56.dp else 54.dp) else 44.dp,
                         animationSpec = PrismMotion.TactileDpSpring,
                         label = "Ps5TileSize"
                     )
-                    val tileCorner = if (focused) 18.dp else 14.dp
-                    val tileShape = RoundedCornerShape(tileCorner)
+                    val tileShape = RoundedCornerShape(6.dp)
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -196,7 +186,7 @@ fun Ps5Viewport(
                         Box(
                             modifier = Modifier
                                 .size(tileSize)
-                                .shadow(if (focused) 16.dp else 6.dp, tileShape, ambientColor = Color.Black, spotColor = Color.Black)
+                                .shadow(if (focused) 14.dp else 4.dp, tileShape, ambientColor = Color.Black, spotColor = Color.Black)
                                 .clip(tileShape)
                                 .background(PrismColors.CarbonBlack)
                                 .prismFocusBorder(focused = focused, shape = tileShape)
@@ -205,7 +195,7 @@ fun Ps5Viewport(
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            val thumb = art?.heroBitmap ?: art?.iconBitmap
+                            val thumb = if (art?.hasRealHeroArt == true) art.heroBitmap else (art?.iconBitmap ?: art?.heroBitmap)
                             if (thumb != null) {
                                 Image(
                                     bitmap = thumb,
@@ -218,78 +208,46 @@ fun Ps5Viewport(
                                     MIcons.Rounded.SportsEsports,
                                     contentDescription = null,
                                     tint = PrismColors.PureWhite,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
                         if (focused && isLandscape) {
                             Text(
                                 text = item.title,
-                                color = PrismColors.PureWhite,
+                                color = PrismColors.OffWhite,
                                 fontFamily = PrismFonts.Outfit,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 13.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.width(150.dp)
+                                modifier = Modifier.width(140.dp)
                             )
                         }
                     }
                 }
             }
 
-            // 3. Lower-Left Showcase: ONLY Game Logo (or Name) + Background + Actions
+            // Lower-Left Showcase: ONLY Game Logo (or Name) + Background + Clean Actions
             Column(
                 modifier = Modifier
-                    .fillMaxWidth(if (isLandscape) 0.62f else 0.96f)
-                    .padding(bottom = if (isLandscape) 18.dp else 14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .fillMaxWidth(if (isLandscape) 0.58f else 0.96f)
+                    .padding(bottom = if (isLandscape) 14.dp else 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Badges row
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val originText = when {
-                        selected.consolePlatform != null -> selected.consolePlatform.displayName.uppercase()
-                        selected.sourceOrigin == SourceOrigin.OFFICIAL_STORE -> "LOJA OFICIAL"
-                        selected.sourceOrigin == SourceOrigin.RECOMP_PORT_APK -> "PORT · RECOMP APK"
-                        else -> selected.section.label.uppercase()
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color(0x88141418))
-                            .border(1.dp, PrismColors.GlassBorderStrong, CircleShape)
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = originText,
-                            color = PrismColors.PureWhite,
-                            fontFamily = PrismFonts.JetBrainsMono,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-
-                    if (!selected.isInstalled && !selected.apkPathOrUri.isNullOrBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(Color(0x44FFFFFF))
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = "APK EXTERNO",
-                                color = PrismColors.PureWhite,
-                                fontFamily = PrismFonts.JetBrainsMono,
-                                fontSize = 10.sp
-                            )
-                        }
-                    }
+                val originText = when {
+                    selected.consolePlatform != null -> selected.consolePlatform.displayName.uppercase()
+                    selected.sourceOrigin == SourceOrigin.OFFICIAL_STORE -> "LOJA OFICIAL"
+                    selected.sourceOrigin == SourceOrigin.RECOMP_PORT_APK -> "PORT · RECOMP APK"
+                    else -> selected.section.label.uppercase()
                 }
+                Text(
+                    text = originText,
+                    color = PrismColors.MutedZinc,
+                    fontFamily = PrismFonts.JetBrainsMono,
+                    fontSize = 10.sp
+                )
 
-                // Transparent Game Logo (Steam-style) OR Large Clean Outfit Display Title
                 if (selectedArt?.logoBitmap != null) {
                     Image(
                         bitmap = selectedArt.logoBitmap,
@@ -297,8 +255,8 @@ fun Ps5Viewport(
                         contentScale = ContentScale.Fit,
                         alignment = Alignment.BottomStart,
                         modifier = Modifier
-                            .fillMaxWidth(if (isLandscape) 0.72f else 0.88f)
-                            .heightIn(max = if (isLandscape) 128.dp else 110.dp)
+                            .fillMaxWidth(if (isLandscape) 0.72f else 0.86f)
+                            .heightIn(max = if (isLandscape) 108.dp else 98.dp)
                             .graphicsLayer {
                                 val s = selected.logoScale.coerceIn(0.6f, 1.5f)
                                 scaleX = s
@@ -310,14 +268,13 @@ fun Ps5Viewport(
                         text = selected.title,
                         color = PrismColors.PureWhite,
                         fontFamily = PrismFonts.Outfit,
-                        fontSize = if (isLandscape) 40.sp else 32.sp,
+                        fontSize = if (isLandscape) 34.sp else 30.sp,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.8).sp,
+                        letterSpacing = (-0.6).sp,
                         maxLines = 2
                     )
                 }
 
-                // Subtitle / APK path or launch stats
                 val metaLine = when {
                     selected.launchCount > 0 -> "Iniciado ${selected.launchCount}x no PrismHub"
                     !selected.apkPathOrUri.isNullOrBlank() -> selected.apkPathOrUri.substringAfterLast('/')
@@ -328,13 +285,12 @@ fun Ps5Viewport(
                     text = metaLine,
                     color = PrismColors.MutedZinc,
                     fontFamily = PrismFonts.JetBrainsMono,
-                    fontSize = 11.sp,
+                    fontSize = 10.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = TextStyle(shadow = Shadow(Color.Black, Offset(0f, 1f), 6f))
                 )
 
-                // Action Row
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -344,59 +300,50 @@ fun Ps5Viewport(
                     Row(
                         modifier = Modifier
                             .pressScale(playInter)
-                            .shadow(16.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
-                            .clip(CircleShape)
+                            .clip(RoundedCornerShape(6.dp))
                             .background(PrismColors.PureWhite)
                             .clickable(interactionSource = playInter, indication = null) { onLaunch(selected) }
-                            .padding(horizontal = 24.dp, vertical = 12.dp),
+                            .padding(horizontal = 22.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
                             imageVector = if (needsInstall) MIcons.Rounded.Download else MIcons.Rounded.PlayArrow,
                             contentDescription = null,
                             tint = PrismColors.PureBlack,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                         Text(
                             text = if (needsInstall) "Instalar APK" else "Jogar",
                             color = PrismColors.PureBlack,
                             fontFamily = PrismFonts.Outfit,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
+                            fontSize = 13.sp
                         )
                     }
 
                     val artInter = remember { MutableInteractionSource() }
-                    Row(
+                    Box(
                         modifier = Modifier
+                            .size(40.dp)
                             .pressScale(artInter)
-                            .clip(CircleShape)
-                            .background(Color(0x88181820))
-                            .border(1.dp, PrismColors.GlassBorderStrong, CircleShape)
-                            .clickable(interactionSource = artInter, indication = null) { onEditArtwork(selected) }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0x9916171C))
+                            .border(0.5.dp, PrismColors.GlassBorderStrong, RoundedCornerShape(6.dp))
+                            .clickable(interactionSource = artInter, indication = null) { onEditArtwork(selected) },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(MIcons.Rounded.Brush, null, tint = PrismColors.PureWhite, modifier = Modifier.size(17.dp))
-                        Text(
-                            text = "Arte Steam",
-                            color = PrismColors.PureWhite,
-                            fontFamily = PrismFonts.Inter,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 13.sp
-                        )
+                        Icon(MIcons.Rounded.Brush, "Personalizar Arte", tint = PrismColors.PureWhite, modifier = Modifier.size(17.dp))
                     }
 
                     val favInter = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(40.dp)
                             .pressScale(favInter)
-                            .clip(CircleShape)
-                            .background(Color(0x88181820))
-                            .border(1.dp, PrismColors.GlassBorder, CircleShape)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0x9916171C))
+                            .border(0.5.dp, PrismColors.GlassBorder, RoundedCornerShape(6.dp))
                             .clickable(interactionSource = favInter, indication = null) { onToggleFavorite(selected) },
                         contentAlignment = Alignment.Center
                     ) {
@@ -404,7 +351,7 @@ fun Ps5Viewport(
                             imageVector = if (selected.isFavorite) MIcons.Rounded.Star else MIcons.Rounded.StarBorder,
                             contentDescription = "Favorito",
                             tint = PrismColors.PureWhite,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }

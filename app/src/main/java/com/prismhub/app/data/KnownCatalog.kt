@@ -4,6 +4,7 @@ import com.prismhub.app.model.ConsolePlatform
 
 data class EmulatorCatalogSpec(
     val packageTokens: List<String>,
+    val labelPrefixes: List<String> = emptyList(),
     val consolePlatform: ConsolePlatform,
     val displayHint: String
 )
@@ -25,11 +26,35 @@ object KnownCatalog {
         "com.xiaomi.mipicks"
     )
 
+    val RECOMP_PORT_INSTALLERS: Set<String> = setOf(
+        "io.github.kalasyan.recompa"
+    )
+
+    val EXCLUDED_NON_GAME_PREFIXES: List<String> = listOf(
+        "com.facebook.", "com.instagram.", "com.whatsapp", "com.discord",
+        "com.spotify.", "com.netflix.", "com.disney.", "tv.twitch.",
+        "com.amazon.mshop", "com.amazon.dee", "com.google.android.",
+        "com.samsung.android.app.", "com.samsung.android.bixby", "com.samsung.android.oneconnect",
+        "com.samsung.android.spay", "com.samsung.android.goodlock", "com.samsung.systemui.",
+        "com.samsung.android.themedesigner", "com.samsung.android.pentastic", "com.samsung.android.qstuner",
+        "com.samsung.android.soundassistant", "com.samsung.android.memoryguardian", "com.samsung.android.thermalguardian",
+        "com.samsung.android.appbooster", "com.samsung.android.scan3d", "com.android.samsung.",
+        "com.sec.android.", "com.sec.penup", "org.kustom.", "com.example.prismlock",
+        "moe.shizuku.", "ru.zdevs.", "com.openai.", "com.anthropic.", "com.linkedin.",
+        "com.ubercab", "com.mercadolibre", "com.mercadopago", "com.shopee.", "com.alibaba.",
+        "br.com.", "br.gov.", "com.picpay", "com.itau", "com.nu.production", "com.canva.",
+        "com.adobe.", "jp.ne.ibis.", "jp.co.celsys.", "com.utorrent.", "com.github.android"
+    )
+
     val EXTERNAL_HUB_SPECS: List<HubCatalogSpec> = listOf(
-        HubCatalogSpec(listOf("com.xiaoji.egggame", "com.xiaoji.gamehub", "com.gamesir.gamehub", "gamehub"), "GameHub"),
-        HubCatalogSpec(listOf("app.gamenative", "com.gamenative", "gamenative"), "GameNative"),
+        HubCatalogSpec(listOf("com.epicgames.portal"), "Epic Games"),
+        HubCatalogSpec(listOf("io.github.kalasyan.recompa"), "Recompa"),
+        HubCatalogSpec(listOf("com.valvesoftware.android.steam.community"), "Steam"),
         HubCatalogSpec(listOf("com.valvesoftware.steamlink"), "Steam Link"),
-        HubCatalogSpec(listOf("com.limelight", "artemis"), "Moonlight / Artemis"),
+        HubCatalogSpec(listOf("com.samsung.android.game.gamehome"), "Gaming Hub"),
+        HubCatalogSpec(listOf("com.xiaoji.egggame", "com.xiaoji.gamehub", "com.gamesir.gamehub"), "GameHub"),
+        HubCatalogSpec(listOf("app.gamenative", "com.gamenative"), "GameNative"),
+        HubCatalogSpec(listOf("com.limelight", "com.moonlight", "artemis"), "Moonlight / Artemis"),
         HubCatalogSpec(listOf("com.nvidia.geforcenow"), "GeForce NOW"),
         HubCatalogSpec(listOf("com.gamepass", "com.microsoft.xcloud", "betterxcloud"), "Xbox Cloud"),
         HubCatalogSpec(listOf("psplay.grill.com", "com.grill.pxplay", "com.playstation.remoteplay"), "PS Remote / PXPlay"),
@@ -41,61 +66,71 @@ object KnownCatalog {
 
     val EMULATOR_SPECS: List<EmulatorCatalogSpec> = listOf(
         // Switch 2 (check before Switch 1 tokens)
-        EmulatorCatalogSpec(listOf("switch2", "nsw2", "yuzu2", "sudachi2", "citron2"), ConsolePlatform.SWITCH_2, "Switch 2"),
+        EmulatorCatalogSpec(
+            packageTokens = listOf("unknown.none.nx2android", "nx2android", "switch2", "yuzu2", "sudachi2", "citron2"),
+            labelPrefixes = listOf("nx2", "switch 2", "switch2"),
+            consolePlatform = ConsolePlatform.SWITCH_2,
+            displayHint = "Switch 2"
+        ),
         // Switch 1
         EmulatorCatalogSpec(
-            listOf(
-                "org.yuzu.yuzu_emu", "org.sudachi.sudachi_emu", "org.citron.citron_emu",
-                "dev.eden.eden_emulator", "skyline.emu", "org.suyu.suyu_emu",
-                "org.uzuy.uzuy_emu", "org.ryujinx", "dev.kenjinx", "com.xiaoji.eggns",
-                "sudachi", "citron", "eden_emulator", "yuzu_emu", "ryujinx", "kenjinx"
+            packageTokens = listOf(
+                "dev.eden.", "org.yuzu.", "org.sudachi.", "org.citron.",
+                "skyline.emu", "org.suyu.", "org.uzuy.", "org.ryujinx",
+                "dev.kenjinx", "com.xiaoji.eggns"
             ),
-            ConsolePlatform.SWITCH_1,
-            "Nintendo Switch"
+            labelPrefixes = listOf("eden", "sudachi", "citron", "yuzu", "skyline", "ryujinx", "suyu", "uzuy"),
+            consolePlatform = ConsolePlatform.SWITCH_1,
+            displayHint = "Nintendo Switch"
         ),
         // PC / Windows
         EmulatorCatalogSpec(
-            listOf("com.winlator", "brunodev85.winlator", "winlator", "micewine", "com.micewine", "mobox", "horizon.emu", "box64droid", "exagear"),
-            ConsolePlatform.PC,
-            "PC / Windows"
+            packageTokens = listOf(
+                "dev.horizonlab.horizon", "horizon.emu", "com.winlator",
+                "brunodev85.winlator", "com.micewine", "micewine", "mobox",
+                "box64droid", "exagear"
+            ),
+            labelPrefixes = listOf("winlator", "horizon", "micewine", "mobox"),
+            consolePlatform = ConsolePlatform.PC,
+            displayHint = "PC / Windows"
         ),
         // PS3
         EmulatorCatalogSpec(
-            listOf("net.rpcsx", "org.rpcs3", "rpcsx", "rpcs3", "aenu.aps3e", "aps3e"),
-            ConsolePlatform.PS3,
-            "PlayStation 3"
+            packageTokens = listOf("net.rpcsx", "org.rpcs3", "aenu.aps3e"),
+            labelPrefixes = listOf("rpcsx", "rpcs3", "aps3e"),
+            consolePlatform = ConsolePlatform.PS3,
+            displayHint = "PlayStation 3"
         ),
         // PS4
         EmulatorCatalogSpec(
-            listOf("net.shadps4", "org.shadps4", "shadps4", "ps4emu"),
-            ConsolePlatform.PS4,
-            "PlayStation 4"
+            packageTokens = listOf("net.shadps4", "org.shadps4"),
+            labelPrefixes = listOf("shadps4"),
+            consolePlatform = ConsolePlatform.PS4,
+            displayHint = "PlayStation 4"
         ),
         // PS2
         EmulatorCatalogSpec(
-            listOf("xyz.aethersx2.android", "nethersx2", "aethersx2"),
-            ConsolePlatform.PS2,
-            "PlayStation 2"
+            packageTokens = listOf("xyz.aethersx2.android", "nethersx2"),
+            labelPrefixes = listOf("nethersx2", "aethersx2"),
+            consolePlatform = ConsolePlatform.PS2,
+            displayHint = "PlayStation 2"
         ),
         // Retro & Handhelds
         EmulatorCatalogSpec(
-            listOf(
+            packageTokens = listOf(
                 "org.dolphinemu", "org.ppsspp", "org.vita3k", "org.citra", "org.azahar",
                 "io.github.lime3ds", "com.github.stenzek.duckstation", "me.magnum.melonds",
                 "com.dsemu.drastic", "info.cemu", "com.retroarch"
             ),
-            ConsolePlatform.RETRO,
-            "Portáteis & Retro"
+            labelPrefixes = listOf("dolphin", "ppsspp", "vita3k", "azahar", "citra", "duckstation", "melonds", "drastic", "retroarch"),
+            consolePlatform = ConsolePlatform.RETRO,
+            displayHint = "Portáteis & Retro"
         )
     )
 
-    val RECOMP_PORT_TOKENS: List<String> = listOf(
-        "zelda64recomp", "recomp", "shipofharkinian", "2ship2harkinian", "harkinian",
-        "sm64", "render96", "openmw", "xash3d", "dhewm3", "gzdoom", "quadtouch",
-        "deltatouch", "zetatouch", "hollowknight", "silksong", "cuphead", "celeste",
-        "balatro", "undertale", "deltarune", "sonicmania", "am2r", "crosscode",
-        "blasphemous", "katana", "rainworld", "fallout", "fo2", "devilutionx",
-        "openrct2", "openttd", "scummvm", "omw", "source.engine", "hl2", "portal",
-        "ksp", "starfox", "perfectdark", "banjorecomp", "majoras", "oot"
+    val RECOMP_PORT_PACKAGE_PREFIXES: List<String> = listOf(
+        "org.nx2a.", "dev.ankanative.", "com.zelda64recomp", "io.github.zelda64recomp",
+        "com.shipofharkinian", "com.twoship2harkinian", "com.sm64", "org.openmw",
+        "in.celest.xash3d", "com.opentouchgaming.", "com.beloko.", "org.libsdl."
     )
 }
