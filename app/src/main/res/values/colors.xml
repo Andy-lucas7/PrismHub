@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="prism_pure_black">#FF000000</color>
+    <color name="prism_carbon_black">#FF0D0D0F</color>
+    <color name="prism_pure_white">#FFFFFFFF</color>
+</resources>
