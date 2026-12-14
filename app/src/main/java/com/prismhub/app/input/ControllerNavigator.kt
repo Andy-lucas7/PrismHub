@@ -14,6 +14,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.abs
 
+/** Last input device the user touched; drives focus rings and the key hints on buttons. */
+enum class InputMode { TOUCH, GAMEPAD, KEYBOARD }
+
 enum class ControllerAction {
     MOVE_LEFT,
     MOVE_RIGHT,
@@ -26,7 +29,9 @@ enum class ControllerAction {
     EDIT_STEAM_ARTWORK,
     ADD_GAME_APK,
     BACK_OR_DISMISS,
-    OPEN_SETTINGS
+    OPEN_SETTINGS,
+    TOGGLE_FAVORITE,
+    OPEN_SEARCH
 }
 
 object ControllerNavigationMath {
@@ -67,8 +72,15 @@ class ControllerNavigator(context: Context) {
     private val _connectedControllerName = MutableStateFlow<String?>(null)
     val connectedControllerName: StateFlow<String?> = _connectedControllerName.asStateFlow()
 
-    private val _lastInputWasController = MutableStateFlow(false)
-    val lastInputWasController: StateFlow<Boolean> = _lastInputWasController.asStateFlow()
+    private val _inputMode = MutableStateFlow(InputMode.TOUCH)
+    val inputMode: StateFlow<InputMode> = _inputMode.asStateFlow()
+
+    /**
+     * True while a text field of the main window (hub search) has focus: keyboard keys then
+     * belong to the field (typing, arrows to move the cursor) except Esc, which closes it.
+     */
+    @Volatile
+    var textInputFocused: Boolean = false
 
     private val _actions = MutableSharedFlow<ControllerAction>(extraBufferCapacity = 24)
     val actions: SharedFlow<ControllerAction> = _actions.asSharedFlow()
@@ -92,82 +104,89 @@ class ControllerNavigator(context: Context) {
     }
 
     fun notifyTouchInteraction() {
-        _lastInputWasController.value = false
+        _inputMode.value = InputMode.TOUCH
     }
 
     fun refreshConnectedControllers() {
-        val ids = inputManager.inputDeviceIds
         var found: String? = null
-        for (id in ids) {
+        for (id in inputManager.inputDeviceIds) {
             val dev = inputManager.getInputDevice(id) ?: continue
-            val isGamepad = (dev.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
-                (dev.sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+            val isGamepad = dev.sources.has(InputDevice.SOURCE_GAMEPAD) || dev.sources.has(InputDevice.SOURCE_JOYSTICK)
             if (isGamepad && !dev.isVirtual) {
                 found = dev.name?.takeIf { it.isNotBlank() } ?: "Gamepad"
                 break
             }
         }
         _connectedControllerName.value = found
-        if (found != null && !_lastInputWasController.value) {
-            // Keep pointer state non-intrusive; becomes true as soon as gamepad input arrives
-        }
     }
 
     fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        val isGamepadSource = (event.source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
-            (event.source and InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD ||
-            (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+        val src = event.source
+        // Gamepads and TV remotes (SOURCE_DPAD) vs. hardware keyboards
+        // Full keyboards often also report SOURCE_DPAD for their arrow keys, so an alphabetic
+        // keyboard always counts as a keyboard.
+        val alphabetic = event.device?.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC
+        val fromGamepad = src.has(InputDevice.SOURCE_GAMEPAD) || src.has(InputDevice.SOURCE_JOYSTICK) ||
+            (src.has(InputDevice.SOURCE_DPAD) && !alphabetic)
 
-        // Arrow keys from a hardware keyboard stay with the focused text field (search,
-        // card name...). Gamepads and TV remotes report SOURCE_GAMEPAD / SOURCE_DPAD.
-        val isDirectional = keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
-            keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN
-        if (isDirectional && !isGamepadSource) return false
+        val action = (if (fromGamepad) gamepadAction(keyCode) else keyboardAction(keyCode, event))
+            ?: return false
 
-        val action = when (keyCode) {
-            KeyEvent.KEYCODE_DPAD_LEFT -> ControllerAction.MOVE_LEFT
-            KeyEvent.KEYCODE_DPAD_RIGHT -> ControllerAction.MOVE_RIGHT
-            KeyEvent.KEYCODE_DPAD_UP -> ControllerAction.MOVE_UP
-            KeyEvent.KEYCODE_DPAD_DOWN -> ControllerAction.MOVE_DOWN
-            KeyEvent.KEYCODE_BUTTON_L1 -> ControllerAction.PREV_SECTION
-            KeyEvent.KEYCODE_BUTTON_R1 -> ControllerAction.NEXT_SECTION
-            KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_BUTTON_R2 -> ControllerAction.CYCLE_LAYOUT
-            KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER -> ControllerAction.PRIMARY_LAUNCH
-            KeyEvent.KEYCODE_ENTER -> if (isGamepadSource) ControllerAction.PRIMARY_LAUNCH else null
-            KeyEvent.KEYCODE_BUTTON_X -> ControllerAction.EDIT_STEAM_ARTWORK
-            KeyEvent.KEYCODE_BUTTON_Y -> ControllerAction.ADD_GAME_APK
-            KeyEvent.KEYCODE_BUTTON_B -> ControllerAction.BACK_OR_DISMISS
-            KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_MENU -> ControllerAction.OPEN_SETTINGS
-            else -> null
-        } ?: return false
+        // While typing in the search field the keyboard belongs to it (Esc still closes it)
+        if (!fromGamepad && textInputFocused && action != ControllerAction.BACK_OR_DISMISS) return false
 
-        if (event.repeatCount > 0 && action !in setOf(
-                ControllerAction.MOVE_LEFT,
-                ControllerAction.MOVE_RIGHT,
-                ControllerAction.MOVE_UP,
-                ControllerAction.MOVE_DOWN
-            )
-        ) {
-            return true
-        }
+        if (event.repeatCount > 0 && action !in MOVES) return true
 
-        if (isGamepadSource || keyCode in setOf(
-                KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_X,
-                KeyEvent.KEYCODE_BUTTON_Y, KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_BUTTON_R1,
-                KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_BUTTON_R2, KeyEvent.KEYCODE_BUTTON_START
-            )
-        ) {
-            _lastInputWasController.value = true
-            refreshConnectedControllers()
-        }
-
+        _inputMode.value = if (fromGamepad) InputMode.GAMEPAD else InputMode.KEYBOARD
+        if (fromGamepad) refreshConnectedControllers()
         _actions.tryEmit(action)
         return true
     }
 
+    private fun gamepadAction(keyCode: Int): ControllerAction? = when (keyCode) {
+        KeyEvent.KEYCODE_DPAD_LEFT -> ControllerAction.MOVE_LEFT
+        KeyEvent.KEYCODE_DPAD_RIGHT -> ControllerAction.MOVE_RIGHT
+        KeyEvent.KEYCODE_DPAD_UP -> ControllerAction.MOVE_UP
+        KeyEvent.KEYCODE_DPAD_DOWN -> ControllerAction.MOVE_DOWN
+        KeyEvent.KEYCODE_BUTTON_L1 -> ControllerAction.PREV_SECTION
+        KeyEvent.KEYCODE_BUTTON_R1 -> ControllerAction.NEXT_SECTION
+        KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_BUTTON_R2 -> ControllerAction.CYCLE_LAYOUT
+        KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> ControllerAction.PRIMARY_LAUNCH
+        KeyEvent.KEYCODE_BUTTON_X -> ControllerAction.EDIT_STEAM_ARTWORK
+        KeyEvent.KEYCODE_BUTTON_Y -> ControllerAction.ADD_GAME_APK
+        KeyEvent.KEYCODE_BUTTON_B -> ControllerAction.BACK_OR_DISMISS
+        KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_MENU -> ControllerAction.OPEN_SETTINGS
+        KeyEvent.KEYCODE_BUTTON_SELECT -> ControllerAction.TOGGLE_FAVORITE
+        KeyEvent.KEYCODE_BUTTON_THUMBL -> ControllerAction.OPEN_SEARCH
+        else -> null
+    }
+
+    private fun keyboardAction(keyCode: Int, event: KeyEvent): ControllerAction? {
+        if (event.isCtrlPressed) {
+            return if (keyCode == KeyEvent.KEYCODE_F) ControllerAction.OPEN_SEARCH else null
+        }
+        if (event.isAltPressed || event.isMetaPressed) return null
+        return when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_LEFT -> ControllerAction.MOVE_LEFT
+            KeyEvent.KEYCODE_DPAD_RIGHT -> ControllerAction.MOVE_RIGHT
+            KeyEvent.KEYCODE_DPAD_UP -> ControllerAction.MOVE_UP
+            KeyEvent.KEYCODE_DPAD_DOWN -> ControllerAction.MOVE_DOWN
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_SPACE -> ControllerAction.PRIMARY_LAUNCH
+            KeyEvent.KEYCODE_ESCAPE -> ControllerAction.BACK_OR_DISMISS
+            KeyEvent.KEYCODE_Q, KeyEvent.KEYCODE_PAGE_UP -> ControllerAction.PREV_SECTION
+            KeyEvent.KEYCODE_E, KeyEvent.KEYCODE_PAGE_DOWN -> ControllerAction.NEXT_SECTION
+            KeyEvent.KEYCODE_TAB -> ControllerAction.CYCLE_LAYOUT
+            KeyEvent.KEYCODE_X -> ControllerAction.EDIT_STEAM_ARTWORK
+            KeyEvent.KEYCODE_N -> ControllerAction.ADD_GAME_APK
+            KeyEvent.KEYCODE_F -> ControllerAction.TOGGLE_FAVORITE
+            KeyEvent.KEYCODE_SLASH -> ControllerAction.OPEN_SEARCH
+            KeyEvent.KEYCODE_M, KeyEvent.KEYCODE_MENU -> ControllerAction.OPEN_SETTINGS
+            else -> null
+        }
+    }
+
     fun onGenericMotionEvent(event: MotionEvent): Boolean {
-        val isJoystick = (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
-            (event.source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+        val isJoystick = event.source.has(InputDevice.SOURCE_JOYSTICK) || event.source.has(InputDevice.SOURCE_GAMEPAD)
         if (!isJoystick || event.action != MotionEvent.ACTION_MOVE) return false
 
         val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
@@ -193,15 +212,22 @@ class ControllerNavigator(context: Context) {
         }
 
         val now = SystemClock.uptimeMillis()
-        val cooldownMs = 175L
-        if (dir == lastAxisDirection && (now - lastAxisStepMs) < cooldownMs) {
-            return true
-        }
+        // First step is immediate; holding the stick repeats every 175 ms
+        if (dir == lastAxisDirection && (now - lastAxisStepMs) < 175L) return true
 
         lastAxisDirection = dir
         lastAxisStepMs = now
-        _lastInputWasController.value = true
+        _inputMode.value = InputMode.GAMEPAD
         _actions.tryEmit(dir)
         return true
+    }
+
+    private companion object {
+        val MOVES = setOf(
+            ControllerAction.MOVE_LEFT, ControllerAction.MOVE_RIGHT,
+            ControllerAction.MOVE_UP, ControllerAction.MOVE_DOWN
+        )
+
+        fun Int.has(source: Int): Boolean = (this and source) == source
     }
 }

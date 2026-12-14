@@ -79,7 +79,7 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
     private var enrichJob: Job? = null
 
     val layoutMode: StateFlow<HubLayoutMode> = HubRepository.layoutModeFlow(appCtx)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, HubLayoutMode.CAROUSEL)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, HubLayoutMode.PS5)
 
     val showDemoEntries: StateFlow<Boolean> = HubRepository.showDemoFlow(appCtx)
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)

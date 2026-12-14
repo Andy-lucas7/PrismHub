@@ -63,6 +63,9 @@ import com.prismhub.app.data.EntryArtworkBundle
 import com.prismhub.app.model.HubEntry
 import com.prismhub.app.model.HubLayoutMode
 import com.prismhub.app.model.SourceOrigin
+import com.prismhub.app.input.ControllerAction
+import com.prismhub.app.ui.components.GlassIconButton
+import com.prismhub.app.ui.components.PrimaryPillButton
 import com.prismhub.app.ui.components.PrismGameCard
 import com.prismhub.app.ui.theme.PrismColors
 import com.prismhub.app.ui.theme.PrismFonts
@@ -361,18 +364,21 @@ private fun CarouselInfoBar(
             GlassIconButton(
                 icon = if (entry.isFavorite) MIcons.Rounded.Star else MIcons.Rounded.StarBorder,
                 contentDescription = if (entry.isFavorite) "Remover dos favoritos" else "Favoritar",
-                onClick = { onToggleFavorite(entry) }
+                onClick = { onToggleFavorite(entry) },
+                hint = ControllerAction.TOGGLE_FAVORITE
             )
         }
         GlassIconButton(
             icon = MIcons.Rounded.Brush,
             contentDescription = "Personalizar arte",
-            onClick = { onEditArtwork(entry) }
+            onClick = { onEditArtwork(entry) },
+            hint = ControllerAction.EDIT_STEAM_ARTWORK
         )
         PrimaryPillButton(
             label = if (needsInstall) "Instalar" else "Jogar",
             icon = if (needsInstall) MIcons.Rounded.Download else MIcons.Rounded.PlayArrow,
-            onClick = { onLaunch(entry) }
+            onClick = { onLaunch(entry) },
+            hint = ControllerAction.PRIMARY_LAUNCH
         )
     }
 }
@@ -386,56 +392,3 @@ fun entryOriginLabel(entry: HubEntry): String = when {
     else -> entry.section.label.uppercase()
 }
 
-@Composable
-fun PrimaryPillButton(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val inter = remember { MutableInteractionSource() }
-    Row(
-        modifier = modifier
-            .pressScale(inter)
-            .clip(PrismShapes.Pill)
-            .background(PrismColors.PureWhite)
-            .clickable(interactionSource = inter, indication = null, onClick = onClick)
-            .padding(start = 16.dp, end = 20.dp, top = 11.dp, bottom = 11.dp)
-            .widthIn(min = 72.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
-    ) {
-        Icon(icon, contentDescription = null, tint = PrismColors.PureBlack, modifier = Modifier.size(18.dp))
-        Text(
-            text = label,
-            color = PrismColors.PureBlack,
-            fontFamily = PrismFonts.Outfit,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 14.sp,
-            maxLines = 1
-        )
-    }
-}
-
-@Composable
-fun GlassIconButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    contentDescription: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    size: androidx.compose.ui.unit.Dp = 42.dp
-) {
-    val inter = remember { MutableInteractionSource() }
-    Box(
-        modifier = modifier
-            .size(size)
-            .pressScale(inter)
-            .clip(PrismShapes.Pill)
-            .background(PrismColors.GlassFill)
-            .border(1.dp, PrismColors.GlassBorder, PrismShapes.Pill)
-            .clickable(interactionSource = inter, indication = null, onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(icon, contentDescription = contentDescription, tint = PrismColors.PureWhite, modifier = Modifier.size(18.dp))
-    }
-}

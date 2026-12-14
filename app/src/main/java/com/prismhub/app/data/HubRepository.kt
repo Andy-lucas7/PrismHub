@@ -45,7 +45,7 @@ object HubRepository {
     fun layoutModeFlow(context: Context): Flow<HubLayoutMode> =
         context.prismDataStore.data.map { prefs ->
             val raw = prefs[KEY_LAYOUT]
-            HubLayoutMode.entries.firstOrNull { it.name == raw } ?: HubLayoutMode.CAROUSEL
+            HubLayoutMode.entries.firstOrNull { it.name == raw } ?: HubLayoutMode.PS5
         }
 
     suspend fun setLayoutMode(context: Context, mode: HubLayoutMode) {
