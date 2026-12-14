@@ -457,24 +457,11 @@ fun PrismHeroIntro(
     // ── Easter egg: the finger or the stick pull the lights around; a live saber hum
     //    ("won", "wan", "wen") follows the movement ───────────────────────────────
     var dragPx by remember { mutableStateOf(Offset.Zero) }
-    val stickState = stick?.collectAsState()
     val minDimPx = with(density) { 360.dp.toPx() }
-    val rawLightTarget: Offset = run {
-        val (sx, sy) = stickState?.value ?: (0f to 0f)
-        val fromStick = Offset(sx, sy) * 0.42f
-        val fromDrag = dragPx / minDimPx * 0.9f
-        fromStick + fromDrag
-    }
-    val rawLight by rememberUpdatedState(rawLightTarget)
     val lightRange = 0.48f
-    val lightTarget = Offset(rawLightTarget.x.coerceIn(-lightRange, lightRange), rawLightTarget.y.coerceIn(-lightRange, lightRange))
-    val lightX = remember { Animatable(0f) }
-    val lightY = remember { Animatable(0f) }
-    LaunchedEffect(lightTarget) {
-        launch { lightX.animateTo(lightTarget.x, spring(dampingRatio = 0.55f, stiffness = 120f)) }
-        launch { lightY.animateTo(lightTarget.y, spring(dampingRatio = 0.55f, stiffness = 120f)) }
-    }
-    val currentTarget by rememberUpdatedState(lightTarget)
+    // Light position lives outside composition: a spring integrated every frame and read
+    // only when the background draws, so moving the finger never recomposes the page.
+    var lightPos by remember { mutableStateOf(Offset.Zero) }
     DisposableEffect(reducedMotion) {
         if (!reducedMotion) SaberHum.start()
         onDispose { SaberHum.stop() }
@@ -485,24 +472,33 @@ fun PrismHeroIntro(
         var last = Offset.Zero
         var lastNs = 0L
         var speed = 0f
+        var vel = Offset.Zero
         while (true) {
             withFrameNanos { now ->
-                val dt = if (lastNs == 0L) 0.016f else ((now - lastNs) / 1e9f).coerceIn(0.001f, 0.1f)
+                val dt = if (lastNs == 0L) 0.016f else ((now - lastNs) / 1e9f).coerceIn(0.001f, 0.05f)
                 lastNs = now
-                val cur = currentTarget
+                val (sx, sy) = stick?.value ?: (0f to 0f)
+                val raw = Offset(sx, sy) * 0.42f + dragPx / minDimPx * 0.9f
+                val target = Offset(raw.x.coerceIn(-lightRange, lightRange), raw.y.coerceIn(-lightRange, lightRange))
+                // Slightly under-damped spring: follows smoothly, with a little float
+                val k = 90f
+                val c = 2f * kotlin.math.sqrt(k) * 0.72f
+                val acc = (target - lightPos) * k - vel * c
+                vel += acc * dt
+                lightPos += vel * dt
+
+                val cur = target
                 val inst = (cur - last).getDistance() / dt
                 last = cur
                 speed += (inst - speed) * 0.25f
-                val reach = cur.getDistance() / 0.48f
+                val reach = cur.getDistance() / lightRange
                 SaberHum.update(
                     gain = (speed * 0.3f + reach * 0.22f).coerceIn(0f, 1f),
-                    vowel = cur.x / 0.48f,
-                    pitch = -cur.y / 0.48f
+                    vowel = cur.x / lightRange,
+                    pitch = -cur.y / lightRange
                 )
                 frameT += dt
-                // Shake detector on the raw (unclamped) movement: sustained, fast
-                // back-and-forth builds energy, stillness drains it
-                val raw = rawLight
+                // Shake detector on the raw (unclamped) movement
                 val rawSpeed = (raw - lastRaw).getDistance() / dt
                 lastRaw = raw
                 shakeEnergy = shakeEnergy * kotlin.math.exp(-dt * 0.9f) + (rawSpeed - 1.6f).coerceAtLeast(0f) * dt
@@ -594,7 +590,7 @@ fun PrismHeroIntro(
             t = { timeline.value },
             sweepProg = { smoothPhase(timeline.value, 0.38f, 0.80f) },
             reducedMotion = reducedMotion,
-            lightOffset = { Offset(lightX.value, lightY.value) }
+            lightOffset = { lightPos }
         )
 
         val finalWordLeft = (screenW - fullW) * 0.5f
