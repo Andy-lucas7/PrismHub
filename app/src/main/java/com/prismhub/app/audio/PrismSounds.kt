@@ -14,7 +14,7 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /** The hub's interface sounds, in the spirit of console launchers: short, soft and tonal. */
-enum class Sfx { MOVE, SELECT, BACK, SECTION, LAYOUT, OPEN }
+enum class Sfx { MOVE, SELECT, BACK, SECTION, LAYOUT, OPEN, INTRO, ENTER }
 
 /** Sound styles the user can pick in settings. */
 enum class SoundTheme(val label: String, val description: String) {
@@ -32,7 +32,7 @@ enum class SoundTheme(val label: String, val description: String) {
  */
 object PrismSounds {
     private const val RATE = 44100
-    private const val VERSION = "v5"
+    private const val VERSION = "v6"
 
     private var pool: SoundPool? = null
     private var appContext: Context? = null
@@ -97,15 +97,21 @@ object PrismSounds {
         }.start()
     }
 
-    fun play(sfx: Sfx) {
+    /** Stops a stream started by [play] (e.g. the intro when it is skipped). */
+    fun stop(streamId: Int) {
+        if (streamId != 0) pool?.stop(streamId)
+    }
+
+    /** Plays [sfx] in the current style; returns the stream id (0 when nothing played). */
+    fun play(sfx: Sfx): Int {
         val t = theme
-        if (t == SoundTheme.OFF) return
-        val p = pool ?: return
-        val id = ids[t to sfx]?.takeIf { it in loaded } ?: return
+        if (t == SoundTheme.OFF) return 0
+        val p = pool ?: return 0
+        val id = ids[t to sfx]?.takeIf { it in loaded } ?: return 0
         val now = SystemClock.uptimeMillis()
         if (sfx == Sfx.MOVE) {
             // A section/layout change also resets the selection: let the accent sound alone
-            if (now - lastAccentMs < 160 || now - lastMoveMs < 40) return
+            if (now - lastAccentMs < 160 || now - lastMoveMs < 40) return 0
             lastMoveMs = now
         } else {
             lastAccentMs = now
@@ -113,9 +119,11 @@ object PrismSounds {
         val volume = when (sfx) {
             Sfx.MOVE -> if (t == SoundTheme.MODERN) 0.5f else 0.32f
             Sfx.SELECT -> 0.6f
+            Sfx.INTRO -> 0.75f
+            Sfx.ENTER -> 0.6f
             else -> 0.45f
         }
-        p.play(id, volume, volume, 1, 0, 1f)
+        return p.play(id, volume, volume, 1, 0, 1f)
     }
 
     // ── synthesis ────────────────────────────────────────────────────────────
@@ -171,6 +179,25 @@ object PrismSounds {
             pads = listOf(Pad(listOf(392.0, 587.33), glideSemis = 0.7, attack = 0.025, decay = 0.13,
                 cutFrom = 400.0, cutPeak = 2600.0, cutTo = 800.0)),
             air = 0.0)
+        // Boot: a low swell that blooms into "wuõõn" as the P ignites (0.68 s), a shimmer
+        // under the light sweep and a soft chord when the button appears (3.9 s)
+        Sfx.INTRO -> modern(5.6, reverb = 0.34,
+            pads = listOf(
+                Pad(listOf(130.81, 196.0), attack = 0.55, decay = 1.3,
+                    cutFrom = 180.0, cutPeak = 1100.0, cutTo = 450.0, start = 0.12, level = 0.75),
+                Pad(listOf(261.63, 392.0, 523.25), glideSemis = 1.0, attack = 0.06, decay = 1.1,
+                    cutFrom = 300.0, cutPeak = 2800.0, cutTo = 850.0, start = 0.66),
+                Pad(listOf(659.25, 987.77), attack = 0.9, decay = 0.9,
+                    cutFrom = 500.0, cutPeak = 2300.0, cutTo = 1100.0, start = 2.0, level = 0.45),
+                Pad(listOf(523.25, 783.99, 1046.5), glideSemis = 0.5, attack = 0.05, decay = 0.7,
+                    cutFrom = 600.0, cutPeak = 3000.0, cutTo = 1200.0, start = 3.88, level = 0.6)
+            ),
+            air = 0.25, airFrom = 250.0, airTo = 1400.0)
+        // Entering: rising "zuããn" with the portal
+        Sfx.ENTER -> modern(1.4, reverb = 0.32,
+            pads = listOf(Pad(listOf(196.0, 293.66, 392.0), glideSemis = 2.0, attack = 0.2, decay = 0.35,
+                cutFrom = 250.0, cutPeak = 3000.0, cutTo = 1000.0)),
+            air = 0.4, airFrom = 300.0, airTo = 1800.0)
         // Gentle swell for menus
         Sfx.OPEN -> modern(0.8, reverb = 0.3,
             pads = listOf(Pad(listOf(261.63, 392.0, 523.25), glideSemis = 0.5, attack = 0.06, decay = 0.2,
@@ -291,6 +318,13 @@ object PrismSounds {
         Sfx.SECTION -> piano(1.3, listOf(440.0 to 0.0, 523.25 to 0.03, 659.25 to 0.06), velocity = 0.5) // Am
         Sfx.LAYOUT -> piano(1.0, listOf(659.25 to 0.0, 880.0 to 0.07), velocity = 0.45)      // E5 → A5
         Sfx.OPEN -> piano(1.2, listOf(523.25 to 0.0, 783.99 to 0.0), velocity = 0.45)        // C5 + G5
+        // Low C as the P ignites, an arpeggio climbing with the word, a full chord with the button
+        Sfx.INTRO -> piano(5.8, listOf(
+            130.81 to 0.68, 261.63 to 0.68,
+            392.0 to 1.2, 523.25 to 1.5, 659.25 to 1.8, 783.99 to 2.1, 987.77 to 2.45,
+            261.63 to 3.88, 523.25 to 3.9, 659.25 to 3.94, 783.99 to 3.98, 1046.5 to 4.02
+        ), velocity = 0.5)
+        Sfx.ENTER -> piano(1.8, listOf(523.25 to 0.0, 659.25 to 0.03, 783.99 to 0.06, 1046.5 to 0.09, 1318.5 to 0.12), velocity = 0.55)
     }
 
     private fun piano(seconds: Double, notes: List<Pair<Double, Double>>, velocity: Double, level: Double = 1.0): FloatArray {
@@ -309,7 +343,8 @@ object PrismSounds {
                 for (string in 0..1) {
                     val f = fk * (if (string == 0) 1.0 else 1.0006)
                     val ph0 = (k * 0.37 + string * 0.21)
-                    for (i in s0 until n) {
+                    val end = minOf(n, s0 + (tau * 9.2 * RATE).toInt()) // stop once below -80 dB
+                    for (i in s0 until end) {
                         val t = (i - s0).toDouble() / RATE
                         val attack = (t / 0.004).coerceAtMost(1.0)
                         dry[i] += sin(2 * PI * (f * t + ph0)) * amp * attack * exp(-t / tau) * 0.5
@@ -340,6 +375,11 @@ object PrismSounds {
         Sfx.SECTION -> chiptune((0 until 8).map { 523.25 * Math.pow(2.0, it / 8.0) to 0.018 })
         Sfx.LAYOUT -> chiptune(listOf(659.25 to 0.045, 987.77 to 0.07))
         Sfx.OPEN -> chiptune(listOf(783.99 to 0.04, 1046.5 to 0.04, 1318.5 to 0.08))
+        Sfx.INTRO -> chiptune(listOf(
+            0.0 to 0.68, 523.25 to 0.09, 659.25 to 0.09, 783.99 to 0.09, 1046.5 to 0.35,
+            0.0 to 2.58, 783.99 to 0.07, 1046.5 to 0.07, 1568.0 to 0.25
+        ))
+        Sfx.ENTER -> chiptune((0 until 12).map { 392.0 * Math.pow(2.0, it / 6.0) to 0.03 })
     }
 
     private fun chiptune(notes: List<Pair<Double, Double>>, volume: Double = 0.6): FloatArray {
@@ -349,7 +389,7 @@ object PrismSounds {
             val idx = starts.indexOfLast { it <= t }.coerceAtMost(notes.size - 1)
             val (hz, len) = notes[idx]
             val local = t - starts[idx]
-            if (local > len) 0.0 else {
+            if (local > len || hz <= 0.0) 0.0 else {
                 val ph = (t * hz) % 1.0
                 val square = if (ph < 0.25) 1.0 else -1.0
                 // Stepped volume like a 4-bit envelope
@@ -387,6 +427,12 @@ object PrismSounds {
         Sfx.OPEN -> buffer(0.26) { t ->
             env(t, 0.004, 0.06) * tone(t, 880.0) * 0.6 + env(t - 0.05, 0.004, 0.08) * tone(t - 0.05, 1318.5) * 0.6
         }
+        // Sparkles rising with the word, a bright chime with the button
+        Sfx.INTRO -> chimes(5.4, listOf(
+            1046.5 to 0.68, 1318.5 to 1.3, 1568.0 to 1.7, 2093.0 to 2.1, 2637.0 to 2.5,
+            1568.0 to 3.88, 2093.0 to 3.96, 2637.0 to 4.04
+        ))
+        Sfx.ENTER -> chimes(1.0, listOf(1318.5 to 0.0, 1568.0 to 0.05, 2093.0 to 0.1, 2637.0 to 0.15, 3136.0 to 0.2))
     }
 
     /** Scales a rendered signal sample by sample (no time→index round trip) with a click-free tail. */
@@ -394,6 +440,9 @@ object PrismSounds {
         val fadeN = RATE * 0.004
         return FloatArray(x.size) { i -> (x[i] * gain * ((x.size - i) / fadeN).coerceAtMost(1.0)).toFloat() }
     }
+
+    private fun chimes(seconds: Double, notes: List<Pair<Double, Double>>): FloatArray =
+        buffer(seconds) { t -> notes.sumOf { (hz, at) -> env(t - at, 0.003, 0.18) * bell(t - at, hz) } * 0.45 }
 
     private inline fun buffer(seconds: Double, f: (Double) -> Double): FloatArray {
         val n = (seconds * RATE).toInt()

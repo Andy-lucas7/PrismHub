@@ -350,8 +350,12 @@ fun PrismHubAppRoot(
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
                         while (true) {
-                            awaitPointerEvent(PointerEventPass.Initial)
-                            controllerNavigator.notifyTouchInteraction()
+                            // Only a real press switches to touch mode (layout changes during
+                            // animations also send synthetic pointer events)
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            if (ev.type == androidx.compose.ui.input.pointer.PointerEventType.Press) {
+                                controllerNavigator.notifyTouchInteraction()
+                            }
                         }
                     }
                 }

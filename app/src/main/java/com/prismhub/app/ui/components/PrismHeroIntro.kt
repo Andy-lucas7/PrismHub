@@ -1,5 +1,9 @@
 package com.prismhub.app.ui.components
 
+import com.prismhub.app.input.InputMode
+import com.prismhub.app.input.ControllerAction
+import com.prismhub.app.audio.Sfx
+import com.prismhub.app.audio.PrismSounds
 import android.graphics.RuntimeShader
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
@@ -237,6 +241,7 @@ fun PrismHeroIntro(
     val timeline = remember { Animatable(0f) }
     val revealProgress = remember { Animatable(0f) }
     var isEntering by remember { mutableStateOf(false) }
+    var introStream by remember { mutableIntStateOf(0) }
     var introSettledNotified by remember { mutableStateOf(false) }
     var heroOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     var buttonCenterInRoot by remember { mutableStateOf(Offset.Unspecified) }
@@ -256,10 +261,10 @@ fun PrismHeroIntro(
 
     val baseTextStyle = remember {
         TextStyle(
-            fontFamily = PrismFonts.Outfit,
+            fontFamily = PrismFonts.Inter,
             fontSize = 52.sp,
             fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.6).sp
+            letterSpacing = (-1.4).sp
         )
     }
 
@@ -280,6 +285,9 @@ fun PrismHeroIntro(
     }
 
     fun skipIntro() {
+        // The boot sound is timed to the animation: skipping cuts it
+        PrismSounds.stop(introStream)
+        introStream = 0
         if (!introSettledNotified) {
             introSettledNotified = true
             onIntroSettled()
@@ -290,6 +298,9 @@ fun PrismHeroIntro(
     fun launchPortal() {
         if (isEntering) return
         isEntering = true
+        PrismSounds.stop(introStream)
+        introStream = 0
+        PrismSounds.play(Sfx.ENTER)
         if (!introSettledNotified) {
             introSettledNotified = true
             onIntroSettled()
@@ -316,8 +327,10 @@ fun PrismHeroIntro(
         }
     }
 
+    // Only presses made during this intro count (the counter lives on in the hub)
+    val signalAtStart = remember { controllerEnterSignal }
     LaunchedEffect(controllerEnterSignal) {
-        if (controllerEnterSignal > 0) {
+        if (controllerEnterSignal > signalAtStart) {
             if (timeline.value < 0.92f) skipIntro() else launchPortal()
         }
     }
@@ -328,6 +341,7 @@ fun PrismHeroIntro(
             onEnterComplete()
             return@LaunchedEffect
         }
+        introStream = PrismSounds.play(Sfx.INTRO)
         timeline.animateTo(
             targetValue = 1f,
             animationSpec = tween(durationMillis = PrismMotion.Duration.INTRO, easing = LinearEasing)
@@ -531,6 +545,21 @@ fun PrismHeroIntro(
             }
         }
 
+        // While the animation plays, a controller/keyboard hint says the same button skips it
+        if (btnProg < 0.35f && LocalInputMode.current != InputMode.TOUCH) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(28.dp)
+                    .graphicsLayer { alpha = 0.75f },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                KeyHint(ControllerAction.PRIMARY_LAUNCH)
+                Text("Pular", color = Color(0xCCFFFFFF), fontFamily = PrismFonts.Inter, fontSize = 12.sp)
+            }
+        }
+
         val ctaInteraction = remember { MutableInteractionSource() }
         Box(
             modifier = Modifier
@@ -563,6 +592,7 @@ fun PrismHeroIntro(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                KeyHint(ControllerAction.PRIMARY_LAUNCH, onLight = true)
                 Text(
                     text = "Entrar no PrismHub",
                     color = Color.Black,
