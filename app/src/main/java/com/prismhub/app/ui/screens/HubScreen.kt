@@ -1,5 +1,7 @@
 package com.prismhub.app.ui.screens
 
+import com.prismhub.app.audio.Sfx
+import com.prismhub.app.audio.PrismSounds
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -135,6 +137,7 @@ fun PrismHubAppRoot(
     val artworks by viewModel.artworks.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val steamGridDbKey by viewModel.steamGridDbKey.collectAsStateWithLifecycle()
+    val uiSounds by viewModel.uiSounds.collectAsStateWithLifecycle()
 
     val connectedController by controllerNavigator.connectedControllerName.collectAsStateWithLifecycle()
     val inputMode by controllerNavigator.inputMode.collectAsStateWithLifecycle()
@@ -186,6 +189,7 @@ fun PrismHubAppRoot(
     )
 
     fun triggerLaunch(entry: HubEntry) {
+        PrismSounds.play(Sfx.SELECT)
         portalController.launch(
             snap = artworks[entry.id]?.heroBitmap,
             rect = cardBounds[entry.id],
@@ -214,8 +218,8 @@ fun PrismHubAppRoot(
         viewModel.setSearchQuery("")
     }
 
-    fun cycleLayout() {
-        viewModel.setLayoutMode(ControllerNavigationMath.cycleEnum(layoutMode, HubLayoutMode.entries, forward = true))
+    fun cycleLayout(forward: Boolean = true) {
+        viewModel.setLayoutMode(ControllerNavigationMath.cycleEnum(layoutMode, HubLayoutMode.entries, forward = forward))
     }
 
     // Keep the selection valid when the list shrinks (item removed/hidden, filter, rescan)
@@ -239,6 +243,7 @@ fun PrismHubAppRoot(
             }
             if (showAddModal || showSettings) {
                 if (action == ControllerAction.BACK_OR_DISMISS) {
+                    PrismSounds.play(Sfx.BACK)
                     showAddModal = false
                     showSettings = false
                 }
@@ -250,11 +255,12 @@ fun PrismHubAppRoot(
                 ControllerAction.NEXT_SECTION ->
                     viewModel.selectSection(ControllerNavigationMath.cycleEnum(section, HubSection.entries, forward = true))
                 ControllerAction.CYCLE_LAYOUT -> cycleLayout()
+                ControllerAction.CYCLE_LAYOUT_BACK -> cycleLayout(forward = false)
                 ControllerAction.ADD_GAME_APK -> openAddModal(selectedConsole)
                 ControllerAction.OPEN_SETTINGS -> optionsOpen = !optionsOpen
                 ControllerAction.OPEN_SEARCH -> searchVisible = true
                 ControllerAction.BACK_OR_DISMISS -> when {
-                    searchVisible -> closeSearch()
+                    searchVisible -> { PrismSounds.play(Sfx.BACK); closeSearch() }
                     section == HubSection.CONSOLES && selectedConsole != null -> viewModel.selectConsole(null)
                 }
                 ControllerAction.TOGGLE_FAVORITE -> if (!consoleOverview) focusedItem?.let { viewModel.toggleFavorite(it) }
@@ -278,6 +284,17 @@ fun PrismHubAppRoot(
                 }
             }
             Unit
+        }
+    }
+    // Interface sounds follow the state, so touch, drag, gamepad and keyboard all sound alike
+    run {
+        var primed by remember { mutableStateOf(false) }
+        LaunchedEffect(selectedIndex) { if (primed) PrismSounds.play(Sfx.MOVE) }
+        LaunchedEffect(section, selectedConsole) { if (primed) PrismSounds.play(Sfx.SECTION) }
+        LaunchedEffect(layoutMode) { if (primed) PrismSounds.play(Sfx.LAYOUT) }
+        LaunchedEffect(showAddModal, showSettings) {
+            if (primed && (showAddModal || showSettings)) PrismSounds.play(Sfx.OPEN)
+            primed = true
         }
     }
     LaunchedEffect(controllerNavigator) {
@@ -554,6 +571,8 @@ fun PrismHubAppRoot(
                 PrismSettingsDialog(
                     showDemo = showDemo,
                     onToggleDemo = { viewModel.setShowDemo(it) },
+                    uiSounds = uiSounds,
+                    onToggleSounds = { viewModel.setUiSounds(it) },
                     onRescan = {
                         viewModel.refreshLibrary(forceArtworkRefresh = true)
                         showSettings = false
@@ -630,6 +649,8 @@ private fun EmptyHubState(
 private fun PrismSettingsDialog(
     showDemo: Boolean,
     onToggleDemo: (Boolean) -> Unit,
+    uiSounds: Boolean,
+    onToggleSounds: (Boolean) -> Unit,
     onRescan: () -> Unit,
     onRestoreHidden: () -> Unit,
     onReplayIntro: () -> Unit,
@@ -673,29 +694,35 @@ private fun PrismSettingsDialog(
             SettingsActionRow(icon = MIcons.Rounded.Visibility, title = "Restaurar itens ocultos", onClick = onRestoreHidden)
             SettingsActionRow(icon = MIcons.Rounded.AutoAwesome, title = "Rever abertura holográfica", onClick = onReplayIntro)
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Vitrine demo", color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    Text("Exemplos quando a biblioteca está vazia", color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 11.sp)
-                }
-                Switch(
-                    checked = showDemo,
-                    onCheckedChange = onToggleDemo,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = PrismColors.PureBlack,
-                        checkedTrackColor = PrismColors.PureWhite,
-                        uncheckedThumbColor = PrismColors.MutedZinc,
-                        uncheckedTrackColor = PrismColors.TrackZinc
-                    )
-                )
-            }
+            SettingsSwitchRow("Sons da interface", "Toques suaves ao navegar, abrir e trocar de estilo", uiSounds, onToggleSounds)
+            SettingsSwitchRow("Vitrine demo", "Exemplos quando a biblioteca está vazia", showDemo, onToggleDemo)
 
             ControlsReference()
         }
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 11.sp)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = PrismColors.PureBlack,
+                checkedTrackColor = PrismColors.PureWhite,
+                uncheckedThumbColor = PrismColors.MutedZinc,
+                uncheckedTrackColor = PrismColors.TrackZinc
+            )
+        )
     }
 }
 
@@ -871,7 +898,8 @@ private fun ControlsReference() {
         ControllerAction.TOGGLE_FAVORITE to "Favoritar",
         ControllerAction.ADD_GAME_APK to "Adicionar jogo",
         ControllerAction.OPEN_SEARCH to "Buscar",
-        ControllerAction.CYCLE_LAYOUT to "Trocar layout",
+        ControllerAction.CYCLE_LAYOUT_BACK to "Estilo anterior",
+        ControllerAction.CYCLE_LAYOUT to "Próximo estilo",
         ControllerAction.OPEN_SETTINGS to "Menu",
         ControllerAction.BACK_OR_DISMISS to "Voltar / fechar"
     )

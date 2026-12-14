@@ -25,6 +25,7 @@ enum class ControllerAction {
     PREV_SECTION,
     NEXT_SECTION,
     CYCLE_LAYOUT,
+    CYCLE_LAYOUT_BACK,
     PRIMARY_LAUNCH,
     EDIT_STEAM_ARTWORK,
     ADD_GAME_APK,
@@ -85,8 +86,14 @@ class ControllerNavigator(context: Context) {
     private val _actions = MutableSharedFlow<ControllerAction>(extraBufferCapacity = 24)
     val actions: SharedFlow<ControllerAction> = _actions.asSharedFlow()
 
-    private var lastAxisStepMs = 0L
-    private var lastAxisDirection: ControllerAction? = null
+    // One move repeater shared by the d-pad keys, the hat and the stick, like a console:
+    // the first step is immediate, holding waits ~0.4 s and then repeats steadily.
+    private var heldMove: ControllerAction? = null
+    private var heldSinceMs = 0L
+    private var lastMoveMs = 0L
+    private var axisMove: ControllerAction? = null
+    private var leftTriggerDown = false
+    private var rightTriggerDown = false
 
     private val deviceListener = object : InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) = refreshConnectedControllers()
@@ -136,6 +143,11 @@ class ControllerNavigator(context: Context) {
         if (!fromGamepad && textInputFocused && action != ControllerAction.BACK_OR_DISMISS) return false
 
         if (event.repeatCount > 0 && action !in MOVES) return true
+        if (action in MOVES) {
+            _inputMode.value = if (fromGamepad) InputMode.GAMEPAD else InputMode.KEYBOARD
+            stepMove(action, fresh = event.repeatCount == 0)
+            return true
+        }
 
         _inputMode.value = if (fromGamepad) InputMode.GAMEPAD else InputMode.KEYBOARD
         if (fromGamepad) refreshConnectedControllers()
@@ -150,7 +162,8 @@ class ControllerNavigator(context: Context) {
         KeyEvent.KEYCODE_DPAD_DOWN -> ControllerAction.MOVE_DOWN
         KeyEvent.KEYCODE_BUTTON_L1 -> ControllerAction.PREV_SECTION
         KeyEvent.KEYCODE_BUTTON_R1 -> ControllerAction.NEXT_SECTION
-        KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_BUTTON_R2 -> ControllerAction.CYCLE_LAYOUT
+        KeyEvent.KEYCODE_BUTTON_L2 -> ControllerAction.CYCLE_LAYOUT_BACK
+        KeyEvent.KEYCODE_BUTTON_R2 -> ControllerAction.CYCLE_LAYOUT
         KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> ControllerAction.PRIMARY_LAUNCH
         KeyEvent.KEYCODE_BUTTON_X -> ControllerAction.EDIT_STEAM_ARTWORK
         KeyEvent.KEYCODE_BUTTON_Y -> ControllerAction.ADD_GAME_APK
@@ -175,7 +188,7 @@ class ControllerNavigator(context: Context) {
             KeyEvent.KEYCODE_ESCAPE -> ControllerAction.BACK_OR_DISMISS
             KeyEvent.KEYCODE_Q, KeyEvent.KEYCODE_PAGE_UP -> ControllerAction.PREV_SECTION
             KeyEvent.KEYCODE_E, KeyEvent.KEYCODE_PAGE_DOWN -> ControllerAction.NEXT_SECTION
-            KeyEvent.KEYCODE_TAB -> ControllerAction.CYCLE_LAYOUT
+            KeyEvent.KEYCODE_TAB -> if (event.isShiftPressed) ControllerAction.CYCLE_LAYOUT_BACK else ControllerAction.CYCLE_LAYOUT
             KeyEvent.KEYCODE_X -> ControllerAction.EDIT_STEAM_ARTWORK
             KeyEvent.KEYCODE_N -> ControllerAction.ADD_GAME_APK
             KeyEvent.KEYCODE_F -> ControllerAction.TOGGLE_FAVORITE
@@ -189,37 +202,74 @@ class ControllerNavigator(context: Context) {
         val isJoystick = event.source.has(InputDevice.SOURCE_JOYSTICK) || event.source.has(InputDevice.SOURCE_GAMEPAD)
         if (!isJoystick || event.action != MotionEvent.ACTION_MOVE) return false
 
+        // Analog triggers (controllers that report L2/R2 only as axes)
+        val lt = maxOf(event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE))
+        val rt = maxOf(event.getAxisValue(MotionEvent.AXIS_RTRIGGER), event.getAxisValue(MotionEvent.AXIS_GAS))
+        if (!leftTriggerDown && lt > 0.6f) { leftTriggerDown = true; emit(ControllerAction.CYCLE_LAYOUT_BACK) }
+        else if (leftTriggerDown && lt < 0.3f) leftTriggerDown = false
+        if (!rightTriggerDown && rt > 0.6f) { rightTriggerDown = true; emit(ControllerAction.CYCLE_LAYOUT) }
+        else if (rightTriggerDown && rt < 0.3f) rightTriggerDown = false
+
         val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
         val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
         val stickX = event.getAxisValue(MotionEvent.AXIS_X)
         val stickY = event.getAxisValue(MotionEvent.AXIS_Y)
+        val x = if (abs(hatX) > 0.5f) hatX else stickX
+        val y = if (abs(hatY) > 0.5f) hatY else stickY
 
-        val x = if (abs(hatX) > 0.45f) hatX else stickX
-        val y = if (abs(hatY) > 0.45f) hatY else stickY
-        val deadzone = 0.45f
-
-        val dir = when {
-            abs(x) >= abs(y) && x <= -deadzone -> ControllerAction.MOVE_LEFT
-            abs(x) >= abs(y) && x >= deadzone -> ControllerAction.MOVE_RIGHT
-            abs(y) > abs(x) && y <= -deadzone -> ControllerAction.MOVE_UP
-            abs(y) > abs(x) && y >= deadzone -> ControllerAction.MOVE_DOWN
+        // Hysteresis: engage past 0.6, stay engaged until the stick is back under 0.3,
+        // so a stick bouncing back through the centre or a diagonal never adds a step.
+        val held = axisMove
+        val magnitude = when (held) {
+            ControllerAction.MOVE_LEFT -> -x
+            ControllerAction.MOVE_RIGHT -> x
+            ControllerAction.MOVE_UP -> -y
+            ControllerAction.MOVE_DOWN -> y
+            else -> 0f
+        }
+        val dir = if (held != null && magnitude > 0.3f) held else when {
+            abs(x) >= abs(y) && x <= -0.6f -> ControllerAction.MOVE_LEFT
+            abs(x) >= abs(y) && x >= 0.6f -> ControllerAction.MOVE_RIGHT
+            abs(y) > abs(x) && y <= -0.6f -> ControllerAction.MOVE_UP
+            abs(y) > abs(x) && y >= 0.6f -> ControllerAction.MOVE_DOWN
             else -> null
         }
 
         if (dir == null) {
-            lastAxisDirection = null
-            return false
+            if (axisMove != null && heldMove == axisMove) heldMove = null
+            axisMove = null
+            return lt > 0f || rt > 0f
         }
-
-        val now = SystemClock.uptimeMillis()
-        // First step is immediate; holding the stick repeats every 175 ms
-        if (dir == lastAxisDirection && (now - lastAxisStepMs) < 175L) return true
-
-        lastAxisDirection = dir
-        lastAxisStepMs = now
         _inputMode.value = InputMode.GAMEPAD
-        _actions.tryEmit(dir)
+        stepMove(dir, fresh = dir != axisMove)
+        axisMove = dir
         return true
+    }
+
+    /**
+     * A fresh press steps once (unless the same direction just stepped from the other
+     * channel: many pads send the d-pad both as keys and as the hat). Holding repeats
+     * after [REPEAT_DELAY_MS], then every [REPEAT_EVERY_MS].
+     */
+    private fun stepMove(dir: ControllerAction, fresh: Boolean) {
+        val now = SystemClock.uptimeMillis()
+        if (fresh) {
+            if (dir == heldMove && now - lastMoveMs < DUPLICATE_WINDOW_MS) return
+            heldMove = dir
+            heldSinceMs = now
+            lastMoveMs = now
+            _actions.tryEmit(dir)
+            return
+        }
+        if (dir != heldMove) return
+        if (now - heldSinceMs < REPEAT_DELAY_MS || now - lastMoveMs < REPEAT_EVERY_MS) return
+        lastMoveMs = now
+        _actions.tryEmit(dir)
+    }
+
+    private fun emit(action: ControllerAction) {
+        _inputMode.value = InputMode.GAMEPAD
+        _actions.tryEmit(action)
     }
 
     private companion object {
@@ -227,6 +277,10 @@ class ControllerNavigator(context: Context) {
             ControllerAction.MOVE_LEFT, ControllerAction.MOVE_RIGHT,
             ControllerAction.MOVE_UP, ControllerAction.MOVE_DOWN
         )
+
+        const val REPEAT_DELAY_MS = 400L
+        const val REPEAT_EVERY_MS = 130L
+        const val DUPLICATE_WINDOW_MS = 90L
 
         fun Int.has(source: Int): Boolean = (this and source) == source
     }

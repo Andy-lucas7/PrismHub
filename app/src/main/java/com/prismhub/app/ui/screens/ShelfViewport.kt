@@ -1,5 +1,7 @@
 package com.prismhub.app.ui.screens
 
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
@@ -7,11 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.snapshotFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filter
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -129,31 +127,41 @@ fun ShelfViewport(
             val currentIndex by rememberUpdatedState(safeIndex)
             val currentOnSelect by rememberUpdatedState(onSelectIndex)
             LaunchedEffect(safeIndex) { rowState.animateScrollToItem(safeIndex) }
-            // Finger drag (like the carousel): when the shelf settles, the volume at the
-            // centre becomes the selection and turns to face you.
-            LaunchedEffect(rowState) {
-                snapshotFlow { rowState.isScrollInProgress }
-                    .distinctUntilChanged()
-                    .filter { !it }
-                    .collect {
-                        val info = rowState.layoutInfo
-                        val centre = (info.viewportStartOffset + info.viewportEndOffset) / 2
-                        val nearest = info.visibleItemsInfo.minByOrNull { item ->
-                            kotlin.math.abs(item.offset + item.size / 2 - centre)
-                        } ?: return@collect
-                        val offCentre = kotlin.math.abs(nearest.offset + nearest.size / 2 - centre) > 6
-                        if (nearest.index != currentIndex) currentOnSelect(nearest.index)
-                        else if (offCentre) rowState.animateScrollToItem(nearest.index)
-                    }
+            // Finger drag: every spine-width the finger travels moves the selection one volume
+            // (a quick flick moves several), so the volume in the middle is always the selected one.
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val stepPx = with(density) { (spineW + 6.dp).toPx() }
+            val count = items.size
+            val dragModifier = Modifier.pointerInput(count, stepPx) {
+                var acc = 0f
+                var target = 0
+                val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+                detectHorizontalDragGestures(
+                    onDragStart = { acc = 0f; target = currentIndex; tracker.resetTracking() },
+                    onDragEnd = {
+                        val v = tracker.calculateVelocity().x
+                        val extra = (-v / 2200f).toInt().coerceIn(-6, 6)
+                        val next = (target + extra).coerceIn(0, count - 1)
+                        if (next != target) { target = next; currentOnSelect(next) }
+                    },
+                    onDragCancel = { acc = 0f }
+                ) { change, dx ->
+                    change.consume()
+                    tracker.addPosition(change.uptimeMillis, change.position)
+                    acc -= dx
+                    while (acc >= stepPx && target < count - 1) { acc -= stepPx; target++; currentOnSelect(target) }
+                    while (acc <= -stepPx && target > 0) { acc += stepPx; target--; currentOnSelect(target) }
+                    if (target == 0 || target == count - 1) acc = acc.coerceIn(-stepPx, stepPx)
+                }
             }
 
             LazyRow(
                 state = rowState,
-                flingBehavior = rememberSnapFlingBehavior(rowState),
+                userScrollEnabled = false,
                 contentPadding = PaddingValues(horizontal = sidePad),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.Bottom,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize().then(dragModifier)
             ) {
                 itemsIndexed(items, key = { _, it -> it.id }) { idx, item ->
                     Cartridge(
@@ -172,14 +180,6 @@ fun ShelfViewport(
                     )
                 }
             }
-            // Shelf plank the volumes stand on
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(5.dp)
-                    .background(Brush.verticalGradient(listOf(Color(0x40FFFFFF), Color(0x00FFFFFF))))
-            )
         }
         LayoutActionBar(
             entry = selected,

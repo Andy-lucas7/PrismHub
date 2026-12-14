@@ -139,7 +139,16 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    val uiSounds: StateFlow<Boolean> = HubRepository.uiSoundsFlow(appCtx)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    fun setUiSounds(on: Boolean) {
+        viewModelScope.launch { HubRepository.setUiSounds(appCtx, on) }
+    }
+
     init {
+        com.prismhub.app.audio.PrismSounds.init(appCtx)
+        viewModelScope.launch { uiSounds.collect { com.prismhub.app.audio.PrismSounds.enabled = it } }
         refreshLibrary()
     }
 

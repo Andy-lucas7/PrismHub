@@ -52,6 +52,15 @@ object HubRepository {
         context.prismDataStore.edit { it[KEY_LAYOUT] = mode.name }
     }
 
+    private val KEY_SOUNDS = booleanPreferencesKey("ui_sounds")
+
+    fun uiSoundsFlow(context: Context): Flow<Boolean> =
+        context.prismDataStore.data.map { prefs -> prefs[KEY_SOUNDS] ?: true }
+
+    suspend fun setUiSounds(context: Context, on: Boolean) {
+        context.prismDataStore.edit { it[KEY_SOUNDS] = on }
+    }
+
     private val KEY_SGDB = stringPreferencesKey("steamgriddb_api_key")
 
     /** The user's own SteamGridDB API key (stored only in this app's private DataStore). */
