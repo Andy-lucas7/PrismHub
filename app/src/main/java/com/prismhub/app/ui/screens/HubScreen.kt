@@ -212,7 +212,7 @@ fun PrismHubAppRoot(
                 }
                 ControllerAction.PRIMARY_LAUNCH -> {
                     if (section == HubSection.CONSOLES && selectedConsole == null) {
-                        val plat = ConsolePlatform.entries.getOrNull(selectedIndex)
+                        val plat = orderedConsolePlatforms(entries).getOrNull(selectedIndex)
                         if (plat != null) viewModel.selectConsole(plat)
                     } else {
                         activeListForNavigation.getOrNull(selectedIndex)?.let { triggerLaunch(it) }
@@ -416,7 +416,7 @@ fun PrismHubAppRoot(
                         showBackHint = section == HubSection.CONSOLES && selectedConsole != null,
                         onPrimary = {
                             if (section == HubSection.CONSOLES && selectedConsole == null) {
-                                ConsolePlatform.entries.getOrNull(selectedIndex)?.let { viewModel.selectConsole(it) }
+                                orderedConsolePlatforms(entries).getOrNull(selectedIndex)?.let { viewModel.selectConsole(it) }
                             } else {
                                 focusedItem?.let { triggerLaunch(it) }
                             }

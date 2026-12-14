@@ -3,10 +3,8 @@ package com.prismhub.app.ui.components
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -47,9 +45,8 @@ import com.prismhub.app.ui.theme.prismSpotlight
 /**
  * Editorial Steam/PS5-inspired Prism game card:
  * - Sharp 6dp architectural corners + crisp 1.5dp PureWhite border when focused.
- * - Zero top-corner pill clutter.
- * - GRID: Background + Logo/Name + crisp 24dp App Icon.
- * - CAROUSEL / PS5: Background + Logo (or stylized Name) ONLY.
+ * - GRID: Background + Logo (as name) or Title + clear 42dp App Icon badge at top-left.
+ * - CAROUSEL / PS5: Background + Logo (as name) or Title ONLY — zero app icon.
  */
 @Composable
 fun PrismGameCard(
@@ -89,7 +86,7 @@ fun PrismGameCard(
             ProceduralConsoleBackdrop(platform = entry.consolePlatform)
         }
 
-        // If no real cover art was resolved yet, show crisp centered app icon cleanly over the dark matte gradient
+        // In Carousel/PS5, if there's no hero art yet, show a subtle centered icon on the matte card until art arrives
         if (!hasRealHero && !showIcon && iconBmp != null) {
             Image(
                 bitmap = iconBmp,
@@ -117,140 +114,90 @@ fun PrismGameCard(
                 )
         )
 
-        // 3. Logo / Title / Grid Icon
+        // 3. Clear 42dp App Icon Badge — strictly ONLY in GRID mode
         if (showIcon) {
-            // GRID mode: Background + centered-lower Logo (if present) + crisp App Icon + Name at bottom-left
-            if (logoBmp != null) {
-                Image(
-                    bitmap = logoBmp,
-                    contentDescription = entry.title,
-                    contentScale = ContentScale.Fit,
-                    alignment = Alignment.BottomCenter,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth(0.74f)
-                        .padding(bottom = 38.dp)
-                        .heightIn(max = 52.dp)
-                        .graphicsLayer {
-                            val s = entry.logoScale.coerceIn(0.6f, 1.4f)
-                            scaleX = s
-                            scaleY = s
-                        }
-                )
-            } else if (!hasRealHero && iconBmp != null) {
-                Image(
-                    bitmap = iconBmp,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(bottom = 20.dp)
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                )
-            }
-
-            Row(
+            val iconShape = RoundedCornerShape(10.dp)
+            Box(
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    .align(Alignment.TopStart)
+                    .padding(10.dp)
+                    .size(42.dp)
+                    .shadow(10.dp, iconShape, ambientColor = Color.Black, spotColor = Color.Black)
+                    .clip(iconShape)
+                    .background(Color(0xE0111216))
+                    .border(1.dp, Color(0x45FFFFFF), iconShape),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(Color(0x9916171C))
-                        .border(0.5.dp, PrismColors.GlassBorderStrong, RoundedCornerShape(5.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (iconBmp != null) {
-                        Image(
-                            bitmap = iconBmp,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Icon(
-                            imageVector = MIcons.Rounded.SportsEsports,
-                            contentDescription = null,
-                            tint = PrismColors.PureWhite,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-                }
-                Text(
-                    text = entry.title,
-                    style = TextStyle(
-                        color = PrismColors.OffWhite,
-                        fontFamily = PrismFonts.Inter,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 12.sp,
-                        shadow = Shadow(color = Color.Black, offset = Offset(0f, 1f), blurRadius = 6f)
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        } else {
-            // CAROUSEL / PS5 mode: ONLY Background + Logo (or clean editorial Name) — zero app icon!
-            if (logoBmp != null) {
-                val showCaption = isFocused && !compactTile
-                Image(
-                    bitmap = logoBmp,
-                    contentDescription = entry.title,
-                    contentScale = ContentScale.Fit,
-                    alignment = Alignment.BottomCenter,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth(0.76f)
-                        .padding(bottom = if (showCaption) 28.dp else 14.dp)
-                        .heightIn(max = if (compactTile) 46.dp else 78.dp)
-                        .graphicsLayer {
-                            val s = entry.logoScale.coerceIn(0.6f, 1.45f)
-                            scaleX = s
-                            scaleY = s
-                        }
-                )
-                if (showCaption) {
-                    Text(
-                        text = entry.title,
-                        style = TextStyle(
-                            color = PrismColors.SubtleLight,
-                            fontFamily = PrismFonts.Inter,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 11.sp,
-                            shadow = Shadow(color = Color.Black, offset = Offset(0f, 1f), blurRadius = 6f)
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                if (iconBmp != null) {
+                    Image(
+                        bitmap = iconBmp,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = MIcons.Rounded.SportsEsports,
+                        contentDescription = null,
+                        tint = PrismColors.PureWhite,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
-            } else {
-                Text(
-                    text = entry.title,
-                    style = TextStyle(
-                        color = PrismColors.PureWhite,
-                        fontFamily = PrismFonts.Outfit,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = if (compactTile) 13.sp else 17.sp,
-                        letterSpacing = (-0.2).sp,
-                        shadow = Shadow(color = Color.Black, offset = Offset(0f, 2f), blurRadius = 8f)
-                    ),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(horizontal = if (compactTile) 10.dp else 14.dp, vertical = if (compactTile) 9.dp else 12.dp)
-                )
             }
+        }
+
+        // 4. Logo (acting as game name) OR Crisp Editorial Name Fallback
+        if (logoBmp != null) {
+            val maxLogoH = when {
+                showIcon -> 56.dp
+                compactTile -> 50.dp
+                else -> 86.dp
+            }
+            val bottomPad = when {
+                showIcon -> 10.dp
+                compactTile -> 12.dp
+                else -> 18.dp
+            }
+            Image(
+                bitmap = logoBmp,
+                contentDescription = entry.title,
+                contentScale = ContentScale.Fit,
+                alignment = Alignment.BottomCenter,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth(if (showIcon) 0.82f else 0.78f)
+                    .padding(horizontal = 10.dp, vertical = bottomPad)
+                    .heightIn(max = maxLogoH)
+                    .graphicsLayer {
+                        val s = entry.logoScale.coerceIn(0.6f, 1.45f)
+                        scaleX = s
+                        scaleY = s
+                    }
+            )
+        } else {
+            Text(
+                text = entry.title,
+                style = TextStyle(
+                    color = PrismColors.PureWhite,
+                    fontFamily = PrismFonts.Outfit,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = when {
+                        showIcon -> 14.sp
+                        compactTile -> 13.sp
+                        else -> 17.sp
+                    },
+                    letterSpacing = (-0.2).sp,
+                    shadow = Shadow(color = Color.Black, offset = Offset(0f, 2f), blurRadius = 8f)
+                ),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(
+                        horizontal = if (compactTile) 10.dp else 12.dp,
+                        vertical = if (compactTile) 9.dp else 10.dp
+                    )
+            )
         }
 
         overlayContent()
