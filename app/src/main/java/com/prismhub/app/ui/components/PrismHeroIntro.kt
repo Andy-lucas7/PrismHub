@@ -289,6 +289,7 @@ fun PrismHeroIntro(
     // Lines of light, peace and a hero's heart, with Revelation 22:13 at the centre
     val phrases = remember {
         listOf(
+            "You are the light of the world." to "JESUS",
             "Luminous beings are we, not this crude matter." to "YODA",
             "All we have to decide is what to do with the time that is given us." to "GANDALF",
             "There's some good in this world, and it's worth fighting for." to "SAMWISE GAMGEE",
