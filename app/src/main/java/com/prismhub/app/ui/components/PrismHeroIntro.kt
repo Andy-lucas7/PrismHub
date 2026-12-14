@@ -1,5 +1,7 @@
 package com.prismhub.app.ui.components
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.animation.core.spring
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.rememberUpdatedState
@@ -282,12 +284,18 @@ fun PrismHeroIntro(
     var heroOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     var buttonCenterInRoot by remember { mutableStateOf(Offset.Unspecified) }
 
+    // Lines of light, peace and a hero's heart, with Revelation 22:13 at the centre
     val phrases = remember {
         listOf(
-            "UNIFIED GAME HUB",
-            "TOUCH & CONTROLLER",
-            "STEAM ART & RECOMP APKS",
-            "OPTICAL GLASS UI"
+            "Luminous beings are we, not this crude matter." to "YODA",
+            "All we have to decide is what to do with the time that is given us." to "GANDALF",
+            "There's some good in this world, and it's worth fighting for." to "SAMWISE GAMGEE",
+            "Happiness can be found even in the darkest of times, if one only remembers to turn on the light." to "ALBUS DUMBLEDORE",
+            "I am Alpha and Omega, the beginning and the end, the first and the last." to "REV 22:13",
+            "They only lack the light to show the way." to "JOR-EL",
+            "In the darkest times, hope is something you give yourself." to "UNCLE IROH",
+            "Freedom is the right of all sentient beings." to "OPTIMUS PRIME",
+            "Remember who you are." to "MUFASA"
         )
     }
     var phraseIndex by remember { mutableIntStateOf(0) }
@@ -403,7 +411,7 @@ fun PrismHeroIntro(
     LaunchedEffect(taglineVisible) {
         if (!taglineVisible) return@LaunchedEffect
         while (true) {
-            delay(1850L)
+            delay(3000L) // each line stays 3 s
             phraseIndex = (phraseIndex + 1) % phrases.size
         }
     }
@@ -621,19 +629,37 @@ fun PrismHeroIntro(
         ) {
             Crossfade(
                 targetState = phraseIndex,
-                animationSpec = tween(durationMillis = PrismMotion.Duration.HERO, easing = FastOutSlowInEasing),
-                label = "HeroTaglineCrossfade"
+                animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+                label = "HeroTaglineCrossfade",
+                modifier = Modifier.widthIn(max = 560.dp)
             ) { idx ->
-                Text(
-                    text = phrases[idx % phrases.size],
-                    color = Color(0xCCFFFFFF),
-                    fontFamily = PrismFonts.JetBrainsMono,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 3.2.sp,
-                    textAlign = TextAlign.Center,
+                val (quote, who) = phrases[idx % phrases.size]
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxWidth()
-                )
+                ) {
+                    Text(
+                        text = "\u201C$quote\u201D",
+                        color = Color(0xE6FFFFFF),
+                        fontFamily = PrismFonts.Outfit,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Light,
+                        lineHeight = 22.sp,
+                        textAlign = TextAlign.Center,
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "\u2014  $who",
+                        color = Color(0x99FFFFFF),
+                        fontFamily = PrismFonts.JetBrainsMono,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 2.4.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
         }
 
