@@ -21,7 +21,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons as MIcons
-import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -125,8 +125,8 @@ fun CarouselViewport(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(bottom = if (isLandscape) 10.dp else 18.dp),
-        verticalArrangement = Arrangement.spacedBy(if (isLandscape) 10.dp else 16.dp)
+            .padding(bottom = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         BoxWithConstraints(
             modifier = Modifier
@@ -134,7 +134,7 @@ fun CarouselViewport(
                 .weight(1f)
         ) {
             val sidePeek = if (isLandscape) maxWidth * 0.3f else 48.dp
-            val usableH = maxHeight - 16.dp
+            val usableH = maxHeight - 4.dp
             val cardW = min(maxWidth - sidePeek * 2, usableH * cardAspect).coerceAtLeast(120.dp)
             val cardH = cardW / cardAspect
             val hPad = ((maxWidth - cardW) / 2).coerceAtLeast(0.dp)
@@ -156,14 +156,14 @@ fun CarouselViewport(
             )
         }
 
-        CarouselInfoBar(
+        LayoutActionBar(
             entry = selectedEntry,
-            position = safeSelected,
-            total = items.size,
-            isLandscape = isLandscape,
+            artworks = artworks,
             onLaunch = onLaunch,
             onEditArtwork = onEditArtwork,
-            onToggleFavorite = onToggleFavorite
+            onToggleFavorite = onToggleFavorite,
+            position = "${safeSelected + 1}/${items.size}",
+            modifier = Modifier.padding(horizontal = if (isLandscape) 8.dp else 16.dp)
         )
     }
 }
@@ -328,68 +328,6 @@ private fun CarouselPager(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun CarouselInfoBar(
-    entry: HubEntry,
-    position: Int,
-    total: Int,
-    isLandscape: Boolean,
-    onLaunch: (HubEntry) -> Unit,
-    onEditArtwork: (HubEntry) -> Unit,
-    onToggleFavorite: ((HubEntry) -> Unit)?
-) {
-    val needsInstall = !entry.isInstalled && !entry.apkPathOrUri.isNullOrBlank()
-    val origin = entryOriginLabel(entry)
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = if (isLandscape) 64.dp else 24.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = entry.title,
-                color = PrismColors.PureWhite,
-                fontFamily = PrismFonts.Outfit,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 17.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = "$origin  ·  ${position + 1}/$total  ·  ↑ arte  ↓ jogar",
-                color = PrismColors.MutedZinc,
-                fontFamily = PrismFonts.JetBrainsMono,
-                fontSize = 10.sp,
-                maxLines = 1
-            )
-        }
-
-        if (onToggleFavorite != null) {
-            GlassIconButton(
-                icon = if (entry.isFavorite) MIcons.Rounded.Star else MIcons.Rounded.StarBorder,
-                contentDescription = if (entry.isFavorite) "Remover dos favoritos" else "Favoritar",
-                onClick = { onToggleFavorite(entry) },
-                hint = ControllerAction.TOGGLE_FAVORITE
-            )
-        }
-        GlassIconButton(
-            icon = MIcons.Rounded.Brush,
-            contentDescription = "Personalizar arte",
-            onClick = { onEditArtwork(entry) },
-            hint = ControllerAction.EDIT_STEAM_ARTWORK
-        )
-        PrimaryPillButton(
-            label = if (needsInstall) "Instalar" else "Jogar",
-            icon = if (needsInstall) MIcons.Rounded.Download else MIcons.Rounded.PlayArrow,
-            onClick = { onLaunch(entry) },
-            hint = ControllerAction.PRIMARY_LAUNCH
-        )
     }
 }
 

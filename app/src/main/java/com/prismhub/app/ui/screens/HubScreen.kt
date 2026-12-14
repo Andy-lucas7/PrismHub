@@ -139,6 +139,7 @@ fun PrismHubAppRoot(
     var showAddModal by remember { mutableStateOf(false) }
     var addConsolePreset by remember { mutableStateOf<ConsolePlatform?>(null) }
     var showSettings by remember { mutableStateOf(false) }
+    var optionsOpen by remember { mutableStateOf(false) }
 
     val cardBounds = remember { mutableStateMapOf<String, Rect>() }
     val portalController = remember(scope) { LaunchPortalController(scope) }
@@ -243,7 +244,7 @@ fun PrismHubAppRoot(
                     viewModel.selectSection(ControllerNavigationMath.cycleEnum(section, HubSection.entries, forward = true))
                 ControllerAction.CYCLE_LAYOUT -> cycleLayout()
                 ControllerAction.ADD_GAME_APK -> openAddModal(selectedConsole)
-                ControllerAction.OPEN_SETTINGS -> showSettings = true
+                ControllerAction.OPEN_SETTINGS -> optionsOpen = !optionsOpen
                 ControllerAction.OPEN_SEARCH -> searchVisible = true
                 ControllerAction.BACK_OR_DISMISS -> when {
                     searchVisible -> closeSearch()
@@ -276,13 +277,28 @@ fun PrismHubAppRoot(
         controllerNavigator.actions.collect { handleAction(it) }
     }
 
+    val filterCounts = remember(entries) {
+        val games = entries.filter { !it.isHidden && (it.section == HubSection.GAMES || it.section == HubSection.CONSOLES) }
+        mapOf(
+            GamesSubFilter.ALL to games.size,
+            GamesSubFilter.STORE to games.count { it.sourceOrigin == SourceOrigin.OFFICIAL_STORE },
+            GamesSubFilter.RECOMP_PORTS to games.count { it.sourceOrigin == SourceOrigin.RECOMP_PORT_APK },
+            GamesSubFilter.FAVORITES to games.count { it.isFavorite }
+        )
+    }
     val tools = HubToolActions(
         layoutMode = layoutMode,
         searchActive = searchVisible,
         onSearch = { if (searchVisible) closeSearch() else searchVisible = true },
         onAdd = { openAddModal(selectedConsole) },
         onCycleLayout = ::cycleLayout,
-        onMenu = { showSettings = true }
+        onMenu = { showSettings = true },
+        menuOpen = optionsOpen,
+        onMenuOpenChange = { optionsOpen = it },
+        gamesFilter = if (section == HubSection.GAMES) gamesFilter else null,
+        filterCounts = filterCounts,
+        onFilter = { viewModel.setGamesFilter(it) },
+        onSelectLayout = { viewModel.setLayoutMode(it) }
     )
     val drilledConsole = selectedConsole
     val sectionTitle = if (section == HubSection.CONSOLES && drilledConsole != null) drilledConsole.displayName else section.label
@@ -295,7 +311,8 @@ fun PrismHubAppRoot(
         } else {
             if (n == 1) "item" else "itens"
         }
-        "$n $noun · ${layoutMode.label}"
+        val filterTag = if (section == HubSection.GAMES && gamesFilter != GamesSubFilter.ALL) " · ${gamesFilter.label}" else ""
+        "$n $noun$filterTag · ${layoutMode.label}"
     }
 
     CompositionLocalProvider(LocalInputMode provides inputMode) {
@@ -416,26 +433,6 @@ fun PrismHubAppRoot(
                 }
             }
 
-            val filterRow: @Composable (Dp) -> Unit = { hPad ->
-                AnimatedVisibility(visible = section == HubSection.GAMES) {
-                    val counts = remember(entries) {
-                        val games = entries.filter { !it.isHidden && (it.section == HubSection.GAMES || it.section == HubSection.CONSOLES) }
-                        mapOf(
-                            GamesSubFilter.ALL to games.size,
-                            GamesSubFilter.STORE to games.count { it.sourceOrigin == SourceOrigin.OFFICIAL_STORE },
-                            GamesSubFilter.RECOMP_PORTS to games.count { it.sourceOrigin == SourceOrigin.RECOMP_PORT_APK },
-                            GamesSubFilter.FAVORITES to games.count { it.isFavorite }
-                        )
-                    }
-                    GamesFilterRow(
-                        current = gamesFilter,
-                        counts = counts,
-                        horizontalPadding = hPad,
-                        onSelect = { viewModel.setGamesFilter(it) }
-                    )
-                }
-            }
-
             if (isLandscape) {
                 Row(
                     modifier = Modifier
@@ -460,9 +457,8 @@ fun PrismHubAppRoot(
                             onSearchChange = { viewModel.setSearchQuery(it) },
                             onCloseSearch = ::closeSearch,
                             onSearchFocusChanged = { controllerNavigator.textInputFocused = it },
-                            modifier = Modifier.padding(start = 8.dp, end = 24.dp, top = 12.dp, bottom = 8.dp)
+                            modifier = Modifier.padding(start = 8.dp, end = 20.dp, top = 8.dp, bottom = 4.dp)
                         )
-                        filterRow(8.dp)
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) { mainContent() }
                     }
                 }
@@ -483,9 +479,8 @@ fun PrismHubAppRoot(
                         onSearchChange = { viewModel.setSearchQuery(it) },
                         onCloseSearch = ::closeSearch,
                         onSearchFocusChanged = { controllerNavigator.textInputFocused = it },
-                        modifier = Modifier.padding(start = 20.dp, end = 12.dp, top = 10.dp, bottom = 10.dp)
+                        modifier = Modifier.padding(start = 20.dp, end = 12.dp, top = 6.dp, bottom = 4.dp)
                     )
-                    filterRow(20.dp)
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) { mainContent() }
                     HubNavDock(
                         section = section,
@@ -696,7 +691,7 @@ private fun ControlsReference() {
         ControllerAction.MOVE_RIGHT to "Navegar",
         ControllerAction.PREV_SECTION to "Seção anterior",
         ControllerAction.NEXT_SECTION to "Próxima seção",
-        ControllerAction.EDIT_STEAM_ARTWORK to "Personalizar arte",
+        ControllerAction.EDIT_STEAM_ARTWORK to "Detalhes / editar",
         ControllerAction.TOGGLE_FAVORITE to "Favoritar",
         ControllerAction.ADD_GAME_APK to "Adicionar jogo",
         ControllerAction.OPEN_SEARCH to "Buscar",
@@ -749,49 +744,5 @@ private fun SettingsActionRow(
     ) {
         Icon(icon, null, tint = PrismColors.PureWhite, modifier = Modifier.size(18.dp))
         Text(title, color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-    }
-}
-
-@Composable
-private fun GamesFilterRow(
-    current: GamesSubFilter,
-    counts: Map<GamesSubFilter, Int>,
-    horizontalPadding: Dp,
-    onSelect: (GamesSubFilter) -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(start = horizontalPadding, end = horizontalPadding, bottom = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        GamesSubFilter.entries.forEach { f ->
-            val active = f == current
-            Row(
-                modifier = Modifier
-                    .clip(PrismShapes.Pill)
-                    .background(if (active) PrismColors.PureWhite else Color(0x66101013))
-                    .border(1.dp, if (active) PrismColors.PureWhite else PrismColors.GlassBorder, PrismShapes.Pill)
-                    .clickable { onSelect(f) }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = f.label,
-                    color = if (active) PrismColors.PureBlack else PrismColors.SubtleLight,
-                    fontFamily = PrismFonts.Inter,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                    fontSize = 12.sp
-                )
-                Text(
-                    text = (counts[f] ?: 0).toString(),
-                    color = if (active) Color(0x99000000) else PrismColors.MutedZinc,
-                    fontFamily = PrismFonts.JetBrainsMono,
-                    fontSize = 10.sp
-                )
-            }
-        }
     }
 }

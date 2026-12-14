@@ -7,12 +7,18 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -31,7 +37,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons as MIcons
-import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Download
@@ -100,29 +106,28 @@ fun ShelfViewport(
     if (items.isEmpty()) return
     val safeIndex = selectedIndex.coerceIn(0, items.lastIndex)
     val selected = items[safeIndex]
+    val hPad = if (isLandscape) 8.dp else 16.dp
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(bottom = if (isLandscape) 10.dp else 16.dp)
-    ) {
+    Column(modifier = Modifier.fillMaxSize().padding(bottom = 6.dp)) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
         ) {
-            val shelfH = (maxHeight - 12.dp).coerceIn(140.dp, 340.dp)
-            val spineW = (shelfH * 0.17f).coerceIn(30.dp, 52.dp)
-            val faceW = shelfH * 0.68f
-            val sidePad = ((maxWidth - faceW) / 2).coerceAtLeast(0.dp)
+            // The shelf takes all the height there is
+            val shelfH = (maxHeight - 8.dp).coerceAtLeast(140.dp)
+            val faceW = (shelfH * 0.72f).coerceAtMost(maxWidth * 0.62f)
+            val spineW = (shelfH * 0.15f).coerceIn(30.dp, 64.dp)
+            val focusedW = faceW + 16.dp
+            val sidePad = ((maxWidth - focusedW) / 2).coerceAtLeast(0.dp)
             val rowState = rememberLazyListState(initialFirstVisibleItemIndex = safeIndex)
             LaunchedEffect(safeIndex) { rowState.animateScrollToItem(safeIndex) }
 
             LazyRow(
                 state = rowState,
                 contentPadding = PaddingValues(horizontal = sidePad),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.Bottom,
                 modifier = Modifier.fillMaxSize()
             ) {
                 itemsIndexed(items, key = { _, it -> it.id }) { idx, item ->
@@ -142,104 +147,24 @@ fun ShelfViewport(
                     )
                 }
             }
-        }
-
-        // Caption (reference: title, coloured original title, year)
-        val art = artworks[selected.id]
-        val accent = labelAccent(gamePrimaryColor(selected, art))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = if (isLandscape) 8.dp else 16.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            GlassIconButton(
-                MIcons.Rounded.ChevronLeft, "Anterior",
-                onClick = { if (safeIndex > 0) onSelectIndex(safeIndex - 1) },
-                size = 38.dp, hint = ControllerAction.MOVE_LEFT
+            // Shelf plank the volumes stand on
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .background(Brush.verticalGradient(listOf(Color(0x40FFFFFF), Color(0x00FFFFFF))))
             )
-            AnimatedContent(
-                targetState = selected,
-                transitionSpec = { fadeIn(PrismMotion.baseTween()) togetherWith fadeOut(PrismMotion.fastTween()) },
-                contentKey = { it.id },
-                label = "ShelfCaption",
-                modifier = Modifier.weight(1f)
-            ) { e ->
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        e.title,
-                        color = PrismColors.PureWhite,
-                        fontFamily = PrismFonts.Outfit,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 22.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center
-                    )
-                    Text(
-                        entryOriginLabel(e).uppercase(),
-                        color = accent,
-                        fontFamily = PrismFonts.JetBrainsMono,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 10.sp,
-                        letterSpacing = 1.sp
-                    )
-                    Text(
-                        when (e.launchCount) {
-                            0 -> "Nunca jogado"
-                            1 -> "1 sessão · ${relativeTime(e.lastPlayedEpochMs)}"
-                            else -> "${e.launchCount} sessões · ${relativeTime(e.lastPlayedEpochMs)}"
-                        },
-                        color = PrismColors.MutedZinc,
-                        fontFamily = PrismFonts.Inter,
-                        fontSize = 11.sp
-                    )
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (isLandscape) {
-                    GlassIconButton(
-                        if (selected.isFavorite) MIcons.Rounded.Star else MIcons.Rounded.StarBorder,
-                        "Favoritar", onClick = { onToggleFavorite(selected) },
-                        size = 38.dp, hint = ControllerAction.TOGGLE_FAVORITE, active = selected.isFavorite
-                    )
-                    GlassIconButton(MIcons.Rounded.Brush, "Arte", onClick = { onEditArtwork(selected) }, size = 38.dp, hint = ControllerAction.EDIT_STEAM_ARTWORK)
-                    val needsInstall = !selected.isInstalled && !selected.apkPathOrUri.isNullOrBlank()
-                    PrimaryPillButton(
-                        label = if (needsInstall) "Instalar" else "Jogar",
-                        icon = if (needsInstall) MIcons.Rounded.Download else MIcons.Rounded.PlayArrow,
-                        onClick = { onLaunch(selected) },
-                        hint = ControllerAction.PRIMARY_LAUNCH
-                    )
-                }
-                GlassIconButton(
-                    MIcons.Rounded.ChevronRight, "Próximo",
-                    onClick = { if (safeIndex < items.lastIndex) onSelectIndex(safeIndex + 1) },
-                    size = 38.dp, hint = ControllerAction.MOVE_RIGHT
-                )
-            }
         }
-        if (!isLandscape) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                GlassIconButton(
-                    if (selected.isFavorite) MIcons.Rounded.Star else MIcons.Rounded.StarBorder,
-                    "Favoritar", onClick = { onToggleFavorite(selected) },
-                    size = 42.dp, hint = ControllerAction.TOGGLE_FAVORITE, active = selected.isFavorite
-                )
-                val needsInstall = !selected.isInstalled && !selected.apkPathOrUri.isNullOrBlank()
-                PrimaryPillButton(
-                    label = if (needsInstall) "Instalar" else "Jogar",
-                    icon = if (needsInstall) MIcons.Rounded.Download else MIcons.Rounded.PlayArrow,
-                    onClick = { onLaunch(selected) },
-                    hint = ControllerAction.PRIMARY_LAUNCH
-                )
-                GlassIconButton(MIcons.Rounded.Brush, "Arte", onClick = { onEditArtwork(selected) }, size = 42.dp, hint = ControllerAction.EDIT_STEAM_ARTWORK)
-            }
-        }
+        LayoutActionBar(
+            entry = selected,
+            artworks = artworks,
+            onLaunch = onLaunch,
+            onEditArtwork = onEditArtwork,
+            onToggleFavorite = onToggleFavorite,
+            position = "${safeIndex + 1}/${items.size}",
+            modifier = Modifier.padding(horizontal = hPad)
+        )
     }
 }
 
@@ -256,16 +181,20 @@ private fun Cartridge(
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
-    val w by animateDpAsState(if (focused) faceW + 14.dp else spineW, PrismMotion.TactileDpSpring, label = "CartW")
-    val progress = ((w - spineW) / (faceW + 14.dp - spineW)).coerceIn(0f, 1f)
+    val sideW = 14.dp
+    val focusedW = faceW + sideW + 2.dp
+    val w by animateDpAsState(if (focused) focusedW else spineW, PrismMotion.TactileDpSpring, label = "CartW")
+    val progress = ((w - spineW) / (focusedW - spineW)).coerceIn(0f, 1f)
     val primary = gamePrimaryColor(entry, art)
     val secondary = gameSecondaryColor(entry, art)
-    val shell = lerp(primary, Color.Black, 0.35f)
+    // Volumes on a real shelf are never all the same height
+    val seed = entry.id.hashCode()
+    val heightFactor = 0.8f + ((seed ushr 3) and 0xF) / 15f * 0.1f
 
     Box(
         modifier = Modifier
             .width(w)
-            .height(if (focused) height else height * 0.9f)
+            .height(height * androidx.compose.ui.util.lerp(heightFactor, 1f, progress))
             .combinedClickable(
                 interactionSource = remember(entry.id) { MutableInteractionSource() },
                 indication = null,
@@ -273,42 +202,30 @@ private fun Cartridge(
                 onLongClick = onLongClick
             )
     ) {
-        // Spine
         if (progress < 0.98f) {
-            Box(
+            VolumeSpine(
+                entry = entry,
+                art = art,
+                base = primary,
+                accent = secondary,
+                seed = seed,
+                spineW = spineW,
                 modifier = Modifier
                     .fillMaxHeight()
                     .width(spineW)
                     .graphicsLayer { alpha = 1f - progress }
-                    .shadow(6.dp, SpineShape)
-                    .clip(SpineShape)
-                    .background(Brush.horizontalGradient(listOf(lerp(shell, Color.White, 0.12f), shell, lerp(shell, Color.Black, 0.35f))))
-            ) {
-                SpineContent(entry, art, primary = shell, secondary = secondary, spineW = spineW)
-            }
+            )
         }
-        // Front (cartridge case with a stack of cases behind, like the reference)
         if (progress > 0.02f) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer { alpha = progress }
             ) {
-                listOf(12.dp to 0.55f, 6.dp to 0.35f).forEach { (dx, dark) ->
-                    Box(
-                        modifier = Modifier
-                            .offset(x = dx)
-                            .width(faceW)
-                            .fillMaxHeight()
-                            .padding(vertical = 4.dp)
-                            .clip(CartShape)
-                            .background(lerp(shell, Color.Black, dark))
-                    )
-                }
                 CartridgeFront(
                     entry = entry,
                     art = art,
-                    shell = shell,
+                    shell = primary,
                     modifier = Modifier
                         .width(faceW)
                         .fillMaxHeight()
@@ -319,37 +236,220 @@ private fun Cartridge(
                             } else Modifier
                         )
                 )
+                // The volume's side in perspective: you see its thickness, like a book turned to you
+                VolumeSide(
+                    base = primary,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .width(sideW + 2.dp)
+                        .fillMaxHeight()
+                )
+            }
+        }
+    }
+}
+
+/** Perspective side of the focused volume: a trapezoid in the spine colour, receding to the right. */
+@Composable
+private fun VolumeSide(base: Color, modifier: Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val inset = h * 0.025f
+        val path = Path().apply {
+            moveTo(0f, 6f)
+            lineTo(w, inset + 6f)
+            lineTo(w, h - inset - 6f)
+            lineTo(0f, h - 6f)
+            close()
+        }
+        val dark = lerp(base, Color.Black, 0.55f)
+        drawPath(path, Brush.horizontalGradient(listOf(lerp(base, Color.Black, 0.25f), dark)))
+        // Binding bands carried round the side
+        listOf(0.08f, 0.92f).forEach { f ->
+            drawLine(Color(0x33FFFFFF), Offset(0f, h * f), Offset(w, h * f + (if (f < 0.5f) inset * 0.6f else -inset * 0.6f)), strokeWidth = 1.5f)
+        }
+        drawLine(Color(0x40FFFFFF), Offset(0.5f, 6f), Offset(0.5f, h - 6f), strokeWidth = 1f)
+    }
+}
+
+/**
+ * A spine that reads as a physical volume: rounded cylindrical shading, binding bands top and
+ * bottom, a pale label sticker with the icon, a light worn-sleeve grain, and the title or logo.
+ */
+@Composable
+private fun VolumeSpine(
+    entry: HubEntry,
+    art: EntryArtworkBundle?,
+    base: Color,
+    accent: Color,
+    seed: Int,
+    spineW: Dp,
+    modifier: Modifier
+) {
+    // Muddy or too-dark icon colours make dull spines: lift them a little
+    val body = if (base.luminance() < 0.08f) lerp(base, Color.White, 0.12f) else base
+    val ink = readableOn(body, accent)
+    Box(
+        modifier = modifier
+            .shadow(8.dp, SpineShape, spotColor = Color.Black)
+            .clip(SpineShape)
+            .drawBehind {
+                // Cylindrical shading: dark edge, highlight at a third, dark edge
+                drawRect(
+                    Brush.horizontalGradient(
+                        0.0f to lerp(body, Color.Black, 0.5f),
+                        0.12f to lerp(body, Color.Black, 0.12f),
+                        0.32f to lerp(body, Color.White, 0.22f),
+                        0.55f to body,
+                        0.88f to lerp(body, Color.Black, 0.25f),
+                        1.0f to lerp(body, Color.Black, 0.6f)
+                    )
+                )
+                // Worn sleeve grain (deterministic per game)
+                val rnd = java.util.Random(seed.toLong())
+                repeat(70) {
+                    val x = rnd.nextFloat() * size.width
+                    val y = rnd.nextFloat() * size.height
+                    val light = rnd.nextBoolean()
+                    drawRect(
+                        if (light) Color(0x14FFFFFF) else Color(0x1A000000),
+                        topLeft = Offset(x, y),
+                        size = androidx.compose.ui.geometry.Size(1.5f + rnd.nextFloat() * 3f, 1f + rnd.nextFloat() * 1.5f)
+                    )
+                }
+                // Binding bands
+                val bandY = listOf(size.height * 0.06f, size.height * 0.94f)
+                bandY.forEach { y ->
+                    drawLine(lerp(body, Color.Black, 0.45f), Offset(0f, y - 2f), Offset(size.width, y - 2f), strokeWidth = 1.5f)
+                    drawLine(Color(0x33FFFFFF), Offset(0f, y + 1f), Offset(size.width, y + 1f), strokeWidth = 1f)
+                }
+            }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = 14.dp, bottom = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            entry.consolePlatform?.let {
+                ConsolePlatformBadge(platform = it, size = (spineW - 14.dp).coerceAtMost(24.dp))
+                Spacer(Modifier.height(6.dp))
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                val logo = art?.logoBitmap
+                if (logo != null) {
+                    Image(
+                        bitmap = logo,
+                        contentDescription = entry.title,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .verticalSpine()
+                            .padding(horizontal = 4.dp)
+                            .height(spineW - 14.dp)
+                    )
+                } else {
+                    Text(
+                        text = entry.title,
+                        color = ink,
+                        fontFamily = PrismFonts.Outfit,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = with(LocalDensity.current) { (spineW * 0.4f).toSp() },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.verticalSpine()
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            // Pale label sticker with the app icon (the publisher logo on a real spine)
+            val icon = art?.iconBitmap
+            Box(
+                modifier = Modifier
+                    .width(spineW - 8.dp)
+                    .aspectRatio(0.82f)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(Color(0xFFEDEAE3))
+                    .padding(3.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (icon != null) {
+                    Image(
+                        bitmap = icon,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(2.dp))
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun SpineContent(entry: HubEntry, art: EntryArtworkBundle?, primary: Color, secondary: Color, spineW: Dp) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+private fun CartridgeFront(entry: HubEntry, art: EntryArtworkBundle?, shell: Color, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .shadow(22.dp, CartShape, spotColor = Color.Black)
+            .clip(CartShape)
+            .background(PrismColors.SurfaceElevated)
     ) {
-        // Platform / origin mark at the top
-        if (entry.consolePlatform != null) {
-            ConsolePlatformBadge(platform = entry.consolePlatform, size = (spineW - 12.dp).coerceAtMost(26.dp))
-        } else {
-            Box(
-                Modifier
-                    .width(spineW - 14.dp)
-                    .height(3.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(readableOn(primary, secondary).copy(alpha = 0.7f))
+        when {
+            art?.hasRealHeroArt == true && art.heroBitmap != null -> Image(
+                bitmap = art.heroBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
             )
+            entry.consolePlatform != null -> ProceduralConsoleBackdrop(platform = entry.consolePlatform)
+            else -> Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Brush.verticalGradient(listOf(lerp(shell, Color.White, 0.15f), lerp(shell, Color.Black, 0.5f)))),
+                contentAlignment = Alignment.Center
+            ) {
+                art?.iconBitmap?.let {
+                    Image(
+                        bitmap = it,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth(0.5f)
+                            .aspectRatio(1f)
+                            .shadow(16.dp, RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(18.dp))
+                    )
+                }
+            }
         }
-        Spacer(Modifier.height(8.dp))
-        // Logo or name, read bottom → top
+        // Bottom shade for the logo + plastic gloss on top
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(0.55f to Color.Transparent, 1f to Color(0xE6000000)))
+        )
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Brush.linearGradient(listOf(Color(0x2EFFFFFF), Color.Transparent), end = androidx.compose.ui.geometry.Offset(400f, 400f)))
+        )
+        // Case hinge on the left edge
+        Box(
+            Modifier
+                .fillMaxHeight()
+                .width(7.dp)
+                .background(Brush.horizontalGradient(listOf(Color(0x66000000), Color(0x22FFFFFF), Color.Transparent)))
+        )
         Box(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
             contentAlignment = Alignment.Center
         ) {
             val logo = art?.logoBitmap
@@ -359,135 +459,25 @@ private fun SpineContent(entry: HubEntry, art: EntryArtworkBundle?, primary: Col
                     contentDescription = entry.title,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
-                        .verticalSpine()
-                        .padding(horizontal = 6.dp)
-                        .height(spineW - 12.dp)
+                        .fillMaxWidth(0.9f)
+                        .height(72.dp)
                 )
             } else {
                 Text(
-                    text = entry.title,
-                    color = readableOn(primary, secondary),
+                    entry.title,
+                    color = PrismColors.PureWhite,
                     fontFamily = PrismFonts.Outfit,
                     fontWeight = FontWeight.Bold,
-                    fontSize = with(LocalDensity.current) { (spineW * 0.42f).toSp() },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.verticalSpine()
+                    fontSize = 22.sp,
+                    maxLines = 2,
+                    textAlign = TextAlign.Center,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
-        Spacer(Modifier.height(8.dp))
-        // App icon at the bottom (publisher-logo spot)
-        val icon = art?.iconBitmap
-        if (icon != null) {
-            Image(
-                bitmap = icon,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size((spineW - 12.dp).coerceAtMost(28.dp))
-                    .clip(RoundedCornerShape(6.dp))
-            )
+        entry.consolePlatform?.let {
+            ConsolePlatformBadge(platform = it, size = 24.dp, modifier = Modifier.align(Alignment.TopStart).padding(12.dp))
         }
-    }
-}
-
-@Composable
-private fun CartridgeFront(entry: HubEntry, art: EntryArtworkBundle?, shell: Color, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .shadow(18.dp, CartShape, spotColor = shell)
-            .clip(CartShape)
-            .background(Brush.verticalGradient(listOf(lerp(shell, Color.White, 0.1f), shell)))
-            .border(1.dp, Color(0x33FFFFFF), CartShape)
-    ) {
-        Column(modifier = Modifier.fillMaxSize().padding(8.dp)) {
-            // Grip ridges
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                repeat(3) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(2.dp)
-                            .clip(RoundedCornerShape(1.dp))
-                            .background(Color(0x33000000))
-                    )
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            // Label: the game's art + logo
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(PrismColors.SurfaceElevated)
-            ) {
-                when {
-                    art?.hasRealHeroArt == true && art.heroBitmap != null -> Image(
-                        bitmap = art.heroBitmap,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    entry.consolePlatform != null -> ProceduralConsoleBackdrop(platform = entry.consolePlatform)
-                    art?.iconBitmap != null -> Image(
-                        bitmap = art.iconBitmap,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize().graphicsLayer { alpha = 0.9f }
-                    )
-                    art?.heroBitmap != null -> Image(
-                        bitmap = art.heroBitmap,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to Color(0xD9000000)))
-                )
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    val logo = art?.logoBitmap
-                    if (logo != null) {
-                        Image(
-                            bitmap = logo,
-                            contentDescription = entry.title,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxWidth(0.86f)
-                                .height(56.dp)
-                        )
-                    } else {
-                        Text(
-                            entry.title,
-                            color = PrismColors.PureWhite,
-                            fontFamily = PrismFonts.Outfit,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp,
-                            maxLines = 2,
-                            textAlign = TextAlign.Center,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                entry.consolePlatform?.let {
-                    ConsolePlatformBadge(platform = it, size = 22.dp, modifier = Modifier.align(Alignment.TopStart).padding(8.dp))
-                }
-            }
-        }
+        Box(Modifier.fillMaxSize().border(1.dp, Color(0x33FFFFFF), CartShape))
     }
 }

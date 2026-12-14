@@ -30,7 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons as MIcons
-import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
@@ -150,9 +150,10 @@ fun OrbitViewport(
                 }
         ) {
             val density = LocalDensity.current
-            val cardH = (maxHeight * if (isLandscape) 0.5f else 0.3f).coerceAtLeast(90.dp)
-            val cardW = cardH * 1.32f
-            val radiusPx = with(density) { (maxWidth * if (isLandscape) 0.26f else 0.34f).toPx() }
+            // Front card takes most of the height; the spiral fans out around it
+            val cardH = (maxHeight * if (isLandscape) 0.74f else 0.42f).coerceAtLeast(110.dp)
+            val cardW = (cardH * 1.32f).coerceAtMost(maxWidth * 0.8f)
+            val radiusPx = with(density) { (maxWidth * if (isLandscape) 0.3f else 0.36f).toPx() }
             val risePx = with(density) { (cardH * 0.2f).toPx() }
 
             // Light flare at the centre of the spiral (reference)
@@ -174,7 +175,7 @@ fun OrbitViewport(
                 // Spiral: radius tightens and the queue rises as cards go round
                 val r = radiusPx * (1f - (abs(d) * 0.06f).coerceAtMost(0.5f))
                 val x = r * sin(theta)
-                val y = -d * risePx * 0.55f - (1f - depth) * risePx * 0.6f
+                val y = risePx * 0.6f - d * risePx * 0.45f - (1f - depth) * risePx * 0.9f
                 val near = ((depth + 1f) / 2f)
                 val scale = (0.42f + 0.58f * near) * (1f - (abs(d) * 0.025f))
                 val isFront = i == safeIndex && abs(d) < 0.5f
@@ -213,62 +214,15 @@ fun OrbitViewport(
             }
         }
 
-        // Caption + actions (reference: big title bottom-left, counter, controls)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = if (isLandscape) 8.dp else 20.dp, end = if (isLandscape) 8.dp else 16.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.Bottom
-        ) {
-            AnimatedContent(
-                targetState = selected,
-                contentKey = { it.id },
-                transitionSpec = { fadeIn(PrismMotion.baseTween()) togetherWith fadeOut(PrismMotion.fastTween()) },
-                label = "OrbitCaption",
-                modifier = Modifier.weight(1f)
-            ) { e ->
-                Column {
-                    Text(
-                        text = "%02d / %02d".format(items.indexOf(e) + 1, items.size),
-                        color = PrismColors.MutedZinc,
-                        fontFamily = PrismFonts.JetBrainsMono,
-                        fontSize = 10.sp
-                    )
-                    Text(
-                        e.title,
-                        color = PrismColors.PureWhite,
-                        fontFamily = PrismFonts.Outfit,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = if (isLandscape) 30.sp else 26.sp,
-                        letterSpacing = (-0.6).sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        entryOriginLabel(e),
-                        color = labelAccent(gamePrimaryColor(e, artworks[e.id])),
-                        fontFamily = PrismFonts.Inter,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 12.sp
-                    )
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                GlassIconButton(
-                    if (selected.isFavorite) MIcons.Rounded.Star else MIcons.Rounded.StarBorder,
-                    "Favoritar", onClick = { onToggleFavorite(selected) },
-                    size = 40.dp, hint = ControllerAction.TOGGLE_FAVORITE, active = selected.isFavorite
-                )
-                GlassIconButton(MIcons.Rounded.Brush, "Arte", onClick = { onEditArtwork(selected) }, size = 40.dp, hint = ControllerAction.EDIT_STEAM_ARTWORK)
-                val needsInstall = !selected.isInstalled && !selected.apkPathOrUri.isNullOrBlank()
-                PrimaryPillButton(
-                    label = if (needsInstall) "Instalar" else "Jogar",
-                    icon = if (needsInstall) MIcons.Rounded.Download else MIcons.Rounded.PlayArrow,
-                    onClick = { onLaunch(selected) },
-                    hint = ControllerAction.PRIMARY_LAUNCH
-                )
-            }
-        }
+        LayoutActionBar(
+            entry = selected,
+            artworks = artworks,
+            onLaunch = onLaunch,
+            onEditArtwork = onEditArtwork,
+            onToggleFavorite = onToggleFavorite,
+            position = "${safeIndex + 1}/${items.size}",
+            modifier = Modifier.padding(horizontal = if (isLandscape) 8.dp else 16.dp).padding(bottom = 6.dp)
+        )
     }
 }
 

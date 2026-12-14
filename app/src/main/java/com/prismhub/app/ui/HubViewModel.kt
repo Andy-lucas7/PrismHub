@@ -157,6 +157,7 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
             val targets = items.filter { item ->
                 !item.isHidden && !item.isDemoSeed &&
                     (forceRefresh || item.customBackgroundPath.isNullOrBlank() ||
+                        OnlineArtworkFetcher.needsArtworkUpgrade(appCtx, item) ||
                         (item.section == HubSection.GAMES && item.customLogoPath.isNullOrBlank()))
             }
             if (targets.isEmpty()) return@launch
@@ -181,11 +182,16 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
                                 else fetched.backgroundPath ?: current.customBackgroundPath
                             val newLogo = if (userChangedLogo) current.customLogoPath
                                 else fetched.logoPath ?: current.customLogoPath
-                            if (newBg == current.customBackgroundPath && newLogo == current.customLogoPath) return@withLock
-                            anyChanged = true
+                            val pathsChanged = newBg != current.customBackgroundPath || newLogo != current.customLogoPath
+                            // Same auto file re-downloaded (e.g. upgraded to logo-free art): only the bitmap changes
+                            val fileRefreshed = !userChangedBg && fetched.backgroundPath != null && fetched.backgroundPath == current.customBackgroundPath
+                            if (!pathsChanged && !fileRefreshed) return@withLock
                             val updated = current.copy(customBackgroundPath = newBg, customLogoPath = newLogo)
-                            list[idx] = updated
-                            _entries.value = list
+                            if (pathsChanged) {
+                                anyChanged = true
+                                list[idx] = updated
+                                _entries.value = list
+                            }
                             val bundle = PrismArtworkCache.loadOrGenerate(appCtx, updated)
                             _artworks.value = _artworks.value + (updated.id to bundle)
                         }

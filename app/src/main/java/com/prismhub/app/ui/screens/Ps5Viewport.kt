@@ -43,7 +43,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons as MIcons
-import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
@@ -224,7 +224,7 @@ fun Ps5Viewport(
                     "Favoritar", onClick = { onToggleFavorite(selected) },
                     size = 42.dp, hint = ControllerAction.TOGGLE_FAVORITE, active = selected.isFavorite
                 )
-                GlassIconButton(MIcons.Rounded.Brush, "Personalizar arte", onClick = { onEditArtwork(selected) }, size = 42.dp, hint = ControllerAction.EDIT_STEAM_ARTWORK)
+                GlassIconButton(MIcons.Rounded.MoreHoriz, "Detalhes", onClick = { onEditArtwork(selected) }, size = 42.dp, hint = ControllerAction.EDIT_STEAM_ARTWORK)
             }
         }
     }

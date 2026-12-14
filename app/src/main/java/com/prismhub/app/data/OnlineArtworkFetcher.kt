@@ -40,6 +40,10 @@ object OnlineArtworkFetcher {
         "nuvola", "edit-clear", "wikimedia", "portal"
     )
 
+    /** Bump to re-fetch auto artwork once (v5: Steam logo-free hero first, Play feature graphic first). */
+    private const val ART_VERSION = "v5"
+    private val OLD_ART_VERSIONS = listOf("v3", "v4")
+
     private fun artworkDir(context: Context): File =
         File(context.filesDir, "prism_artwork").apply { mkdirs() }
 
@@ -51,7 +55,8 @@ object OnlineArtworkFetcher {
         entry: HubEntry,
         forceRefresh: Boolean = false
     ): FetchedArtworkResult = withContext(Dispatchers.IO) {
-        val needBg = forceRefresh || entry.customBackgroundPath.isNullOrBlank() || !File(entry.customBackgroundPath).exists()
+        val needBg = forceRefresh || entry.customBackgroundPath.isNullOrBlank() || !File(entry.customBackgroundPath).exists() ||
+            needsArtworkUpgrade(context, entry)
         val needLogo = forceRefresh || (entry.section == HubSection.GAMES &&
             (entry.customLogoPath.isNullOrBlank() || !File(entry.customLogoPath).exists()))
 
@@ -61,13 +66,21 @@ object OnlineArtworkFetcher {
 
         val dir = artworkDir(context)
         val sid = sanitizeId(entry.id)
-        val stampFile = File(dir, "auto_v3_$sid.stamp")
-        val existingBg = File(dir, "auto_bg_$sid.webp").takeIf { it.exists() }?.absolutePath
+        val stampFile = File(dir, "auto_${ART_VERSION}_$sid.stamp")
+        val autoBgFile = File(dir, "auto_bg_$sid.webp")
+        // v4 prefers logo-free art: art fetched by older versions (often with the logo baked in) is re-fetched once
+        val oldStamps = OLD_ART_VERSIONS.map { File(dir, "auto_${it}_$sid.stamp") }.filter { it.exists() }
+        if (!stampFile.exists() && oldStamps.isNotEmpty()) {
+            autoBgFile.delete()
+            oldStamps.forEach { it.delete() }
+        }
+        val userBg = entry.customBackgroundPath?.takeUnless { it == autoBgFile.absolutePath }
+        val existingBg = autoBgFile.takeIf { it.exists() }?.absolutePath
         val existingLogo = File(dir, "auto_logo_$sid.png").takeIf { it.exists() }?.absolutePath
 
         if (!forceRefresh && stampFile.exists()) {
             return@withContext FetchedArtworkResult(
-                backgroundPath = entry.customBackgroundPath ?: existingBg,
+                backgroundPath = userBg ?: existingBg,
                 logoPath = entry.customLogoPath ?: existingLogo
             )
         }
@@ -78,7 +91,7 @@ object OnlineArtworkFetcher {
             if (f.exists()) f.delete()
         }
 
-        var resolvedBg: String? = entry.customBackgroundPath ?: existingBg
+        var resolvedBg: String? = userBg ?: existingBg
         var resolvedLogo: String? = entry.customLogoPath ?: existingLogo
         var anyNetworkSuccess = false
 
@@ -101,9 +114,10 @@ object OnlineArtworkFetcher {
                         }
                     }
                     if (needBg && resolvedBg.isNullOrBlank()) {
+                        // library_hero is Steam's logo-free key art; the other two have the logo baked in
                         val heroUrls = listOf(
-                            "https://cdn.cloudflare.steamstatic.com/steam/apps/$appId/library_600x900_2x.jpg",
                             "https://cdn.cloudflare.steamstatic.com/steam/apps/$appId/library_hero.jpg",
+                            "https://cdn.cloudflare.steamstatic.com/steam/apps/$appId/library_600x900_2x.jpg",
                             "https://cdn.cloudflare.steamstatic.com/steam/apps/$appId/header.jpg"
                         )
                         for (hu in heroUrls) {
@@ -166,21 +180,22 @@ object OnlineArtworkFetcher {
         //    Title search fallback is ONLY used for GAMES/CONSOLES (never for emulators/hubs).
         if (needBg && resolvedBg.isNullOrBlank()) {
             val allowTitleSearch = (entry.section == HubSection.GAMES || entry.section == HubSection.CONSOLES)
-            val playUrl = findPlayStoreHeroUrl(entry.packageName, entry.title, allowTitleSearch)
-            if (playUrl != null) {
+            // Feature graphic, falling back to a landscape store screenshot
+            for ((url, hasLogo) in findPlayStoreArtCandidates(entry.packageName, entry.title, allowTitleSearch)) {
                 anyNetworkSuccess = true
-                downloadBitmap(playUrl)?.let { bmp ->
-                    if (bmp.width >= 360) {
-                        val out = File(dir, "auto_bg_$sid.webp")
-                        if (saveWebp(bmp, out)) resolvedBg = out.absolutePath
-                    }
-                    if (!bmp.isRecycled) bmp.recycle()
+                val bmp = downloadBitmap(url) ?: continue
+                val usable = bmp.width >= 600 && (hasLogo || bmp.width >= bmp.height * 1.3f)
+                if (usable) {
+                    val out = File(dir, "auto_bg_$sid.webp")
+                    if (saveWebp(bmp, out)) resolvedBg = out.absolutePath
                 }
+                if (!bmp.isRecycled) bmp.recycle()
+                if (usable && !resolvedBg.isNullOrBlank()) break
             }
         }
 
         if (anyNetworkSuccess || !resolvedBg.isNullOrBlank() || !resolvedLogo.isNullOrBlank()) {
-            runCatching { stampFile.writeText("v3") }
+            runCatching { stampFile.writeText(ART_VERSION) }
         }
 
         FetchedArtworkResult(
@@ -322,9 +337,11 @@ object OnlineArtworkFetcher {
         }.getOrNull()
     }
 
-    private fun findPlayStoreHeroUrl(packageName: String?, title: String, allowTitleSearch: Boolean): String? {
+    /** Store art in order of preference: the feature graphic, then landscape screenshots. */
+    private fun findPlayStoreArtCandidates(packageName: String?, title: String, allowTitleSearch: Boolean): List<Pair<String, Boolean>> {
         val fgPattern = Regex("""500\s*,\s*1024\][^\]]*?,\s*"(https://play-lh\.googleusercontent\.com/[^"]+)"""")
-        val ssPattern = Regex("""data-screenshot-index="0"[^>]*><img[^>]+src="(https://play-lh\.googleusercontent\.com/[^"=]+)""")
+        val ssPattern = Regex("""data-screenshot-index="\d+"[^>]*><img[^>]+src="(https://play-lh\.googleusercontent\.com/[^"=]+)""")
+        val out = mutableListOf<Pair<String, Boolean>>()
 
         if (!packageName.isNullOrBlank()) {
             val html = httpGetString(
@@ -332,22 +349,29 @@ object OnlineArtworkFetcher {
                 DESKTOP_UA
             )
             if (html != null) {
-                val fg = fgPattern.find(html)?.groupValues?.getOrNull(1)
-                if (!fg.isNullOrBlank()) return normalizePlayLhUrl(fg, 1280)
-                val ss = ssPattern.find(html)?.groupValues?.getOrNull(1)
-                if (!ss.isNullOrBlank()) return normalizePlayLhUrl(ss, 1280)
+                // Feature graphic first: store screenshots carry marketing text ("Join 70M+ players")
+                fgPattern.find(html)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+                    ?.let { out += normalizePlayLhUrl(it, 1280) to true }
+                ssPattern.findAll(html).mapNotNull { it.groupValues.getOrNull(1) }.distinct().take(2)
+                    .forEach { out += normalizePlayLhUrl(it, 1600) to false }
             }
         }
-
-        if (allowTitleSearch && title.isNotBlank()) {
+        if (out.isEmpty() && allowTitleSearch && title.isNotBlank()) {
             val searchUrl = "https://play.google.com/store/search?q=${URLEncoder.encode(title, "UTF-8")}&c=apps&hl=en&gl=US"
-            val sHtml = httpGetString(searchUrl, DESKTOP_UA)
-            if (sHtml != null) {
-                val fg = fgPattern.find(sHtml)?.groupValues?.getOrNull(1)
-                if (!fg.isNullOrBlank()) return normalizePlayLhUrl(fg, 1280)
+            httpGetString(searchUrl, DESKTOP_UA)?.let { sHtml ->
+                fgPattern.find(sHtml)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+                    ?.let { out += normalizePlayLhUrl(it, 1280) to true }
             }
         }
-        return null
+        return out
+    }
+
+    /** Auto-fetched art from before v4 (likely with the logo baked in) that should be replaced once. */
+    fun needsArtworkUpgrade(context: Context, entry: HubEntry): Boolean {
+        val dir = artworkDir(context)
+        val sid = sanitizeId(entry.id)
+        val autoBg = File(dir, "auto_bg_$sid.webp").absolutePath
+        return entry.customBackgroundPath == autoBg && !File(dir, "auto_${ART_VERSION}_$sid.stamp").exists()
     }
 
     private fun normalizePlayLhUrl(raw: String, width: Int): String =

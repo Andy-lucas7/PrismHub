@@ -36,6 +36,15 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import com.prismhub.app.ui.GamesSubFilter
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.ViewWeek
 import androidx.compose.material.icons.rounded.SportsEsports
@@ -103,8 +112,110 @@ class HubToolActions(
     val onSearch: () -> Unit,
     val onAdd: () -> Unit,
     val onCycleLayout: () -> Unit,
-    val onMenu: () -> Unit
+    val onMenu: () -> Unit,
+    /** Options menu (filters + layout + settings); null filters = section has none. */
+    val menuOpen: Boolean = false,
+    val onMenuOpenChange: (Boolean) -> Unit = {},
+    val gamesFilter: GamesSubFilter? = null,
+    val filterCounts: Map<GamesSubFilter, Int> = emptyMap(),
+    val onFilter: (GamesSubFilter) -> Unit = {},
+    val onSelectLayout: (HubLayoutMode) -> Unit = {}
 )
+
+/**
+ * One "options" button instead of a row of filter chips + layout + menu buttons: filters,
+ * layout and settings live in a dropdown so the content keeps the space.
+ */
+@Composable
+fun HubOptionsMenu(tools: HubToolActions, size: androidx.compose.ui.unit.Dp) {
+    Box {
+        GlassIconButton(
+            MIcons.Rounded.Tune, "Opções", { tools.onMenuOpenChange(!tools.menuOpen) },
+            size = size, hint = ControllerAction.OPEN_SETTINGS,
+            active = tools.menuOpen || (tools.gamesFilter != null && tools.gamesFilter != GamesSubFilter.ALL)
+        )
+        DropdownMenu(
+            expanded = tools.menuOpen,
+            onDismissRequest = { tools.onMenuOpenChange(false) },
+            shape = PrismShapes.Tile,
+            containerColor = Color(0xF2141418),
+            border = androidx.compose.foundation.BorderStroke(1.dp, PrismColors.GlassBorderStrong),
+            modifier = Modifier.widthIn(min = 220.dp)
+        ) {
+            if (tools.gamesFilter != null) {
+                MenuHeader("MOSTRAR")
+                GamesSubFilter.entries.forEach { f ->
+                    MenuRow(
+                        icon = when (f) {
+                            GamesSubFilter.ALL -> MIcons.Rounded.Apps
+                            GamesSubFilter.STORE -> MIcons.Rounded.Storefront
+                            GamesSubFilter.RECOMP_PORTS -> MIcons.Rounded.Memory
+                            GamesSubFilter.FAVORITES -> MIcons.Rounded.Star
+                        },
+                        label = f.label,
+                        trailing = (tools.filterCounts[f] ?: 0).toString(),
+                        selected = f == tools.gamesFilter,
+                        onClick = { tools.onFilter(f); tools.onMenuOpenChange(false) }
+                    )
+                }
+                HorizontalDivider(color = PrismColors.GlassBorder, modifier = Modifier.padding(vertical = 4.dp))
+            }
+            MenuHeader("LAYOUT")
+            HubLayoutMode.entries.forEach { m ->
+                MenuRow(
+                    icon = m.icon,
+                    label = m.label,
+                    trailing = null,
+                    selected = m == tools.layoutMode,
+                    onClick = { tools.onSelectLayout(m); tools.onMenuOpenChange(false) }
+                )
+            }
+            HorizontalDivider(color = PrismColors.GlassBorder, modifier = Modifier.padding(vertical = 4.dp))
+            MenuRow(
+                icon = MIcons.Rounded.Settings,
+                label = "Configurações e controles",
+                trailing = null,
+                selected = false,
+                onClick = { tools.onMenuOpenChange(false); tools.onMenu() }
+            )
+        }
+    }
+}
+
+@Composable
+private fun MenuHeader(text: String) {
+    Text(
+        text,
+        color = PrismColors.MutedZinc,
+        fontFamily = PrismFonts.JetBrainsMono,
+        fontSize = 9.sp,
+        letterSpacing = 1.sp,
+        modifier = Modifier.padding(start = 14.dp, top = 8.dp, bottom = 2.dp)
+    )
+}
+
+@Composable
+private fun MenuRow(icon: ImageVector, label: String, trailing: String?, selected: Boolean, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = {
+            Text(
+                label,
+                color = PrismColors.PureWhite,
+                fontFamily = PrismFonts.Inter,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                fontSize = 13.sp
+            )
+        },
+        leadingIcon = { Icon(icon, null, tint = if (selected) PrismColors.PureWhite else PrismColors.MutedZinc, modifier = Modifier.size(18.dp)) },
+        trailingIcon = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (trailing != null) Text(trailing, color = PrismColors.MutedZinc, fontFamily = PrismFonts.JetBrainsMono, fontSize = 11.sp)
+                if (selected) Icon(MIcons.Rounded.Check, null, tint = PrismColors.PureWhite, modifier = Modifier.size(16.dp))
+            }
+        },
+        onClick = onClick
+    )
+}
 
 @Composable
 fun PrismBrandMark(modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 22.dp) {
@@ -301,15 +412,15 @@ fun HubTopBar(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     GlassIconButton(MIcons.Rounded.Search, "Buscar", tools.onSearch, size = 38.dp, hint = ControllerAction.OPEN_SEARCH, active = tools.searchActive)
                     GlassIconButton(tools.layoutMode.icon, "Layout: ${tools.layoutMode.label}", tools.onCycleLayout, size = 38.dp, hint = ControllerAction.CYCLE_LAYOUT)
-                    GlassIconButton(MIcons.Rounded.Menu, "Menu", tools.onMenu, size = 38.dp, hint = ControllerAction.OPEN_SETTINGS)
+                    HubOptionsMenu(tools, size = 38.dp)
                 }
                 StatusCluster(connectedController)
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(0.dp), verticalAlignment = Alignment.CenterVertically) {
                     GlassIconButton(MIcons.Rounded.Search, "Buscar", tools.onSearch, size = 36.dp, hint = ControllerAction.OPEN_SEARCH, active = tools.searchActive)
-                    GlassIconButton(MIcons.Rounded.Add, "Adicionar jogo", tools.onAdd, size = 36.dp, hint = ControllerAction.ADD_GAME_APK)
                     GlassIconButton(tools.layoutMode.icon, "Layout: ${tools.layoutMode.label}", tools.onCycleLayout, size = 36.dp, hint = ControllerAction.CYCLE_LAYOUT)
-                    GlassIconButton(MIcons.Rounded.Menu, "Menu", tools.onMenu, size = 36.dp, hint = ControllerAction.OPEN_SETTINGS)
+                    GlassIconButton(MIcons.Rounded.Add, "Adicionar jogo", tools.onAdd, size = 36.dp, hint = ControllerAction.ADD_GAME_APK)
+                    HubOptionsMenu(tools, size = 36.dp)
                 }
             }
         }
