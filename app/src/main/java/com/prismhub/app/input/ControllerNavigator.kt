@@ -73,6 +73,10 @@ class ControllerNavigator(context: Context) {
     private val _connectedControllerName = MutableStateFlow<String?>(null)
     val connectedControllerName: StateFlow<String?> = _connectedControllerName.asStateFlow()
 
+    /** Raw left stick (x right, y down), -1..1 with a small dead zone: the intro easter egg. */
+    private val _stick = MutableStateFlow(0f to 0f)
+    val stick: StateFlow<Pair<Float, Float>> = _stick.asStateFlow()
+
     private val _inputMode = MutableStateFlow(InputMode.TOUCH)
     val inputMode: StateFlow<InputMode> = _inputMode.asStateFlow()
 
@@ -214,6 +218,7 @@ class ControllerNavigator(context: Context) {
         val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
         val stickX = event.getAxisValue(MotionEvent.AXIS_X)
         val stickY = event.getAxisValue(MotionEvent.AXIS_Y)
+        _stick.value = (if (abs(stickX) > 0.12f) stickX else 0f) to (if (abs(stickY) > 0.12f) stickY else 0f)
         val x = if (abs(hatX) > 0.5f) hatX else stickX
         val y = if (abs(hatY) > 0.5f) hatY else stickY
 

@@ -603,6 +603,7 @@ fun PrismHubAppRoot(
             if (showIntro) {
                 PrismHeroIntro(
                     controllerEnterSignal = introEnterSignal,
+                    stick = controllerNavigator.stick,
                     onEnterComplete = { showIntro = false }
                 )
             }

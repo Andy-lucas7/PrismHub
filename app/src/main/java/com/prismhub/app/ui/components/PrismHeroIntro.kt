@@ -1,5 +1,11 @@
 package com.prismhub.app.ui.components
 
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import com.prismhub.app.audio.SaberHum
 import com.prismhub.app.input.InputMode
 import com.prismhub.app.input.ControllerAction
 import com.prismhub.app.audio.Sfx
@@ -84,6 +90,7 @@ private const val HERO_BEAM_AGSL = """
     uniform float2 uTitleCenter;
     uniform float uTime;
     uniform float uAmbientAngle;
+    uniform float2 uLightOffset;
 
     float spotlightCone(float2 uv, float2 origin, float2 aim, float startSigma, float endSigma) {
         float2 seg = aim - origin;
@@ -153,18 +160,42 @@ private const val HERO_BEAM_AGSL = """
         introCol *= introFadeOut;
 
         float ambientFade = smoothstep(0.30, 0.65, uTime);
-        float2 uvTitle = (fragCoord - uTitleCenter) / minDim;
+        float2 uvTitle = (fragCoord - uTitleCenter) / minDim - uLightOffset;
 
-        float r1 = revolvingSpotlight(uvTitle,  uAmbientAngle,               float2(0.32, 0.13), 0.36, 0.16);
-        float r2 = revolvingSpotlight(uvTitle, -uAmbientAngle * 0.85 + 2.1,  float2(0.36, 0.15), 0.40, 0.18);
-        float r3 = revolvingSpotlight(uvTitle,  uAmbientAngle * 1.10 + 4.2,  float2(0.28, 0.11), 0.34, 0.15);
-        float r4 = revolvingSpotlight(uvTitle, -uAmbientAngle * 0.70 + 5.2,  float2(0.38, 0.16), 0.42, 0.19);
+        // uAmbientAngle runs 0..2π over one long cycle. Every term below uses a whole
+        // multiple of it, so the end of a cycle matches its start exactly: no seam.
+        float a = uAmbientAngle;
+        // Orbits breathe in and out
+        float2 o1 = float2(0.32, 0.13) * (1.0 + 0.14 * sin(a * 2.0));
+        float2 o2 = float2(0.36, 0.15) * (1.0 + 0.12 * sin(a * 3.0 + 1.3));
+        float2 o3 = float2(0.28, 0.11) * (1.0 + 0.16 * sin(a * 2.0 + 2.6));
+        float2 o4 = float2(0.38, 0.16) * (1.0 + 0.10 * sin(a * 1.0 + 4.0));
+        float r1 = revolvingSpotlight(uvTitle,  a * 4.0,        o1, 0.36, 0.16);
+        float r2 = revolvingSpotlight(uvTitle, -a * 3.0 + 2.1,  o2, 0.40, 0.18);
+        float r3 = revolvingSpotlight(uvTitle,  a * 5.0 + 4.2,  o3, 0.34, 0.15);
+        float r4 = revolvingSpotlight(uvTitle, -a * 2.0 + 5.2,  o4, 0.42, 0.19);
+
+        // Each light pulses gently on its own rhythm
+        float p1 = 0.80 + 0.28 * sin(a * 6.0);
+        float p2 = 0.80 + 0.28 * sin(a * 5.0 + 1.7);
+        float p3 = 0.80 + 0.28 * sin(a * 7.0 + 3.1);
+        float p4 = 0.80 + 0.28 * sin(a * 4.0 + 4.6);
+
+        // Colours drift a little around their hue
+        float drift = sin(a * 1.0);
+        float3 cyan    = mix(float3(0.00, 0.84, 1.00), float3(0.10, 0.70, 1.00), 0.5 + 0.5 * drift);
+        float3 violet  = mix(float3(0.56, 0.34, 0.96), float3(0.70, 0.30, 0.95), 0.5 - 0.5 * drift);
+        float3 magenta = mix(float3(0.92, 0.24, 0.50), float3(0.98, 0.32, 0.62), 0.5 + 0.5 * sin(a * 2.0));
+        float3 blue    = mix(float3(0.22, 0.48, 0.98), float3(0.30, 0.40, 1.00), 0.5 - 0.5 * sin(a * 2.0));
 
         float3 ambientCol = float3(0.0);
-        ambientCol += float3(0.00, 0.84, 1.00) * r1 * 0.30;
-        ambientCol += float3(0.56, 0.34, 0.96) * r2 * 0.30;
-        ambientCol += float3(0.92, 0.24, 0.50) * r3 * 0.26;
-        ambientCol += float3(0.22, 0.48, 0.98) * r4 * 0.26;
+        ambientCol += cyan    * r1 * 0.32 * p1;
+        ambientCol += violet  * r2 * 0.32 * p2;
+        ambientCol += magenta * r3 * 0.28 * p3;
+        ambientCol += blue    * r4 * 0.28 * p4;
+        // Soft glow breathing behind the title
+        float core = exp(-dot(uvTitle, uvTitle) / 0.03);
+        ambientCol += float3(0.62, 0.70, 1.00) * core * (0.10 + 0.07 * sin(a * 3.0 + 0.5));
         ambientCol *= ambientFade;
 
         float3 total = clamp(introCol + ambientCol, 0.0, 1.0);
@@ -194,7 +225,8 @@ private fun HeroBeamBackground(
     beamShader: RuntimeShader,
     t: () -> Float,
     sweepProg: () -> Float,
-    reducedMotion: Boolean
+    reducedMotion: Boolean,
+    lightOffset: () -> Offset = { Offset.Zero }
 ) {
     val ambientAngle: State<Float>? = if (reducedMotion) {
         null
@@ -204,7 +236,8 @@ private fun HeroBeamBackground(
             initialValue = 0f,
             targetValue = 6.2831855f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 9000, easing = LinearEasing),
+                // One seamless cycle: the shader turns each light a whole number of times
+                animation = tween(durationMillis = 36000, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart
             ),
             label = "AmbientSpotlightAngle"
@@ -222,6 +255,8 @@ private fun HeroBeamBackground(
         beamShader.setFloatUniform("uTitleCenter", w * 0.5f, lerp(h * 0.42f, h * 0.28f, sweepProg()))
         beamShader.setFloatUniform("uTime", t())
         beamShader.setFloatUniform("uAmbientAngle", ambientAngle?.value ?: 0f)
+        val lo = lightOffset()
+        beamShader.setFloatUniform("uLightOffset", lo.x, lo.y)
         drawRect(brush = ShaderBrush(beamShader))
     }
 }
@@ -229,6 +264,7 @@ private fun HeroBeamBackground(
 @Composable
 fun PrismHeroIntro(
     controllerEnterSignal: Int = 0,
+    stick: kotlinx.coroutines.flow.StateFlow<Pair<Float, Float>>? = null,
     onIntroSettled: () -> Unit = {},
     onEnterComplete: () -> Unit
 ) {
@@ -372,6 +408,51 @@ fun PrismHeroIntro(
         }
     }
 
+    // ── Easter egg: the finger or the stick pull the lights around; a live saber hum
+    //    ("won", "wan", "wen") follows the movement ───────────────────────────────
+    var dragPx by remember { mutableStateOf(Offset.Zero) }
+    val stickState = stick?.collectAsState()
+    val minDimPx = with(density) { 360.dp.toPx() }
+    val lightTarget: Offset = run {
+        val (sx, sy) = stickState?.value ?: (0f to 0f)
+        val fromStick = Offset(sx, sy) * 0.16f
+        val fromDrag = dragPx / minDimPx * 0.35f
+        val o = fromStick + fromDrag
+        Offset(o.x.coerceIn(-0.22f, 0.22f), o.y.coerceIn(-0.22f, 0.22f))
+    }
+    val lightX = remember { Animatable(0f) }
+    val lightY = remember { Animatable(0f) }
+    LaunchedEffect(lightTarget) {
+        launch { lightX.animateTo(lightTarget.x, spring(dampingRatio = 0.55f, stiffness = 120f)) }
+        launch { lightY.animateTo(lightTarget.y, spring(dampingRatio = 0.55f, stiffness = 120f)) }
+    }
+    val currentTarget by rememberUpdatedState(lightTarget)
+    DisposableEffect(reducedMotion) {
+        if (!reducedMotion) SaberHum.start()
+        onDispose { SaberHum.stop() }
+    }
+    LaunchedEffect(Unit) {
+        var last = Offset.Zero
+        var lastNs = 0L
+        var speed = 0f
+        while (true) {
+            withFrameNanos { now ->
+                val dt = if (lastNs == 0L) 0.016f else ((now - lastNs) / 1e9f).coerceIn(0.001f, 0.1f)
+                lastNs = now
+                val cur = currentTarget
+                val inst = (cur - last).getDistance() / dt
+                last = cur
+                speed += (inst - speed) * 0.25f
+                val reach = cur.getDistance() / 0.22f
+                SaberHum.update(
+                    gain = (speed * 0.55f + reach * 0.22f).coerceIn(0f, 1f),
+                    vowel = cur.x / 0.22f,
+                    pitch = -cur.y / 0.22f
+                )
+            }
+        }
+    }
+
     val needsPortalOffscreen = isEntering || revealProgress.value > 0.001f
     BoxWithConstraints(
         modifier = Modifier
@@ -379,10 +460,20 @@ fun PrismHeroIntro(
             .onGloballyPositioned { coords -> heroOriginInRoot = coords.positionInRoot() }
             .pointerInput(Unit) {
                 awaitPointerEventScope {
+                    var pressAt: Offset? = null
                     while (true) {
                         val event = awaitPointerEvent()
-                        if (event.type == PointerEventType.Press && !isEntering && timeline.value < 1f) {
-                            skipIntro()
+                        val pos = event.changes.firstOrNull()?.position
+                        when (event.type) {
+                            PointerEventType.Press -> {
+                                if (!isEntering && timeline.value < 1f) skipIntro()
+                                pressAt = pos
+                            }
+                            PointerEventType.Move -> {
+                                val start = pressAt
+                                if (start != null && pos != null) dragPx = pos - start
+                            }
+                            PointerEventType.Release -> { pressAt = null; dragPx = Offset.Zero }
                         }
                     }
                 }
@@ -424,7 +515,8 @@ fun PrismHeroIntro(
             beamShader = beamShader,
             t = { timeline.value },
             sweepProg = { smoothPhase(timeline.value, 0.38f, 0.80f) },
-            reducedMotion = reducedMotion
+            reducedMotion = reducedMotion,
+            lightOffset = { Offset(lightX.value, lightY.value) }
         )
 
         val finalWordLeft = (screenW - fullW) * 0.5f
