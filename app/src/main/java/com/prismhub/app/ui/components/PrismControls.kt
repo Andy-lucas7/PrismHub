@@ -1,5 +1,6 @@
 package com.prismhub.app.ui.components
 
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -182,7 +183,8 @@ fun GlassIconButton(
     modifier: Modifier = Modifier,
     size: Dp = 42.dp,
     hint: ControllerAction? = null,
-    active: Boolean = false
+    active: Boolean = false,
+    onLongClick: (() -> Unit)? = null
 ) {
     val inter = remember { MutableInteractionSource() }
     Box(modifier = modifier.size(size + 6.dp)) {
@@ -194,7 +196,10 @@ fun GlassIconButton(
                 .clip(PrismShapes.Pill)
                 .background(if (active) PrismColors.PureWhite else Color(0x1FFFFFFF))
                 .border(1.dp, if (active) PrismColors.PureWhite else PrismColors.GlassBorder, PrismShapes.Pill)
-                .clickable(interactionSource = inter, indication = null, onClick = onClick),
+                .combinedClickable(
+                    interactionSource = inter, indication = null,
+                    onClick = onClick, onLongClick = onLongClick
+                ),
             contentAlignment = Alignment.Center
         ) {
             Icon(

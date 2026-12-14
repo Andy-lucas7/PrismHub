@@ -1,5 +1,7 @@
 package com.prismhub.app.ui.components
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -160,24 +162,48 @@ fun HubOptionsMenu(tools: HubToolActions, size: androidx.compose.ui.unit.Dp) {
                 }
                 HorizontalDivider(color = PrismColors.GlassBorder, modifier = Modifier.padding(vertical = 4.dp))
             }
-            MenuHeader("LAYOUT")
+            MenuRow(
+                icon = MIcons.Rounded.Settings,
+                label = "Configurações",
+                trailing = null,
+                selected = false,
+                onClick = { tools.onMenuOpenChange(false); tools.onMenu() }
+            )
+        }
+    }
+}
+
+/**
+ * The hub style button: a tap switches to the next style, holding it opens a popup
+ * with every style.
+ */
+@Composable
+fun HubLayoutMenu(tools: HubToolActions, size: androidx.compose.ui.unit.Dp) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        GlassIconButton(
+            tools.layoutMode.icon, "Estilo: ${tools.layoutMode.label}", tools.onCycleLayout,
+            size = size, hint = ControllerAction.CYCLE_LAYOUT, active = open,
+            onLongClick = { open = true }
+        )
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            shape = PrismShapes.Tile,
+            containerColor = Color(0xF2141418),
+            border = androidx.compose.foundation.BorderStroke(1.dp, PrismColors.GlassBorderStrong),
+            modifier = Modifier.widthIn(min = 200.dp)
+        ) {
+            MenuHeader("ESTILO DO HUB")
             HubLayoutMode.entries.forEach { m ->
                 MenuRow(
                     icon = m.icon,
                     label = m.label,
                     trailing = null,
                     selected = m == tools.layoutMode,
-                    onClick = { tools.onSelectLayout(m); tools.onMenuOpenChange(false) }
+                    onClick = { tools.onSelectLayout(m); open = false }
                 )
             }
-            HorizontalDivider(color = PrismColors.GlassBorder, modifier = Modifier.padding(vertical = 4.dp))
-            MenuRow(
-                icon = MIcons.Rounded.Settings,
-                label = "Configurações e controles",
-                trailing = null,
-                selected = false,
-                onClick = { tools.onMenuOpenChange(false); tools.onMenu() }
-            )
         }
     }
 }
@@ -294,6 +320,7 @@ fun HubNavRail(
         Spacer(Modifier.weight(1f))
 
         GlassIconButton(MIcons.Rounded.Add, "Adicionar jogo", tools.onAdd, size = 40.dp, hint = ControllerAction.ADD_GAME_APK)
+        GlassIconButton(MIcons.Rounded.Settings, "Configurações", tools.onMenu, size = 40.dp)
     }
 }
 
@@ -411,14 +438,14 @@ fun HubTopBar(
             if (isLandscape) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     GlassIconButton(MIcons.Rounded.Search, "Buscar", tools.onSearch, size = 38.dp, hint = ControllerAction.OPEN_SEARCH, active = tools.searchActive)
-                    GlassIconButton(tools.layoutMode.icon, "Layout: ${tools.layoutMode.label}", tools.onCycleLayout, size = 38.dp, hint = ControllerAction.CYCLE_LAYOUT)
+                    HubLayoutMenu(tools, size = 38.dp)
                     HubOptionsMenu(tools, size = 38.dp)
                 }
                 StatusCluster(connectedController)
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(0.dp), verticalAlignment = Alignment.CenterVertically) {
                     GlassIconButton(MIcons.Rounded.Search, "Buscar", tools.onSearch, size = 36.dp, hint = ControllerAction.OPEN_SEARCH, active = tools.searchActive)
-                    GlassIconButton(tools.layoutMode.icon, "Layout: ${tools.layoutMode.label}", tools.onCycleLayout, size = 36.dp, hint = ControllerAction.CYCLE_LAYOUT)
+                    HubLayoutMenu(tools, size = 36.dp)
                     GlassIconButton(MIcons.Rounded.Add, "Adicionar jogo", tools.onAdd, size = 36.dp, hint = ControllerAction.ADD_GAME_APK)
                     HubOptionsMenu(tools, size = 36.dp)
                 }

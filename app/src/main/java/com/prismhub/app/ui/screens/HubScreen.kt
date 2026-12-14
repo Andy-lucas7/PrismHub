@@ -1,5 +1,10 @@
 package com.prismhub.app.ui.screens
 
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.CheckCircle
 import android.app.Activity
 import android.content.res.Configuration
 import androidx.compose.ui.platform.LocalView
@@ -632,9 +637,11 @@ private fun PrismSettingsDialog(
     steamGridDbKey: String = "",
     onSaveSteamGridDbKey: (String, (Boolean) -> Unit) -> Unit = { _, _ -> }
 ) {
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(onDismissRequest = onDismiss, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
             modifier = Modifier
+                .padding(16.dp)
+                .widthIn(max = 640.dp)
                 .fillMaxWidth()
                 .frostedChrome(shape = PrismShapes.Card, dense = true, elevation = 24.dp, borderColor = PrismColors.GlassBorderStrong)
                 .verticalScroll(rememberScrollState())
@@ -646,7 +653,7 @@ private fun PrismSettingsDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Menu", color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
+                Text("Configurações", color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
                 Box(
                     modifier = Modifier
                         .size(34.dp)
@@ -659,6 +666,9 @@ private fun PrismSettingsDialog(
                 }
             }
 
+            SteamGridDbKeyField(current = steamGridDbKey, onSave = onSaveSteamGridDbKey)
+
+            SettingsHeader("BIBLIOTECA")
             SettingsActionRow(icon = MIcons.Rounded.Refresh, title = "Reescanear apps e buscar capas", onClick = onRescan)
             SettingsActionRow(icon = MIcons.Rounded.Visibility, title = "Restaurar itens ocultos", onClick = onRestoreHidden)
             SettingsActionRow(icon = MIcons.Rounded.AutoAwesome, title = "Rever abertura holográfica", onClick = onReplayIntro)
@@ -684,72 +694,168 @@ private fun PrismSettingsDialog(
                 )
             }
 
-            SteamGridDbKeyField(current = steamGridDbKey, onSave = onSaveSteamGridDbKey)
-
             ControlsReference()
         }
     }
 }
 
+@Composable
+private fun SettingsHeader(text: String) {
+    Text(text, color = PrismColors.MutedZinc, fontFamily = PrismFonts.JetBrainsMono, fontSize = 10.sp, letterSpacing = 0.8.sp)
+}
+
+private const val SGDB_API_PAGE = "https://www.steamgriddb.com/profile/preferences/api"
+
 /**
- * The user's own SteamGridDB key: with it, covers come from SteamGridDB heroes (logo-free art
- * in Steam's format, also for games that are not on Steam). Validated before saving.
+ * "Quer seus jogos mais bonitos automaticamente?": a step-by-step to create a free
+ * SteamGridDB key, a button that opens the right page, and a masked field to paste it.
+ * The key stays on this phone and is only ever sent to SteamGridDB.
  */
 @Composable
 private fun SteamGridDbKeyField(current: String, onSave: (String, (Boolean) -> Unit) -> Unit) {
-    var text by remember(current) { mutableStateOf(current) }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val connected = current.isNotBlank()
+    var editing by remember(current) { mutableStateOf(!connected) }
+    var text by remember(current) { mutableStateOf("") }
+    var reveal by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
-    var status by remember(current) { mutableStateOf(if (current.isNotBlank()) "Conectado" else null) }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("CAPAS SEM LOGO · STEAMGRIDDB", color = PrismColors.MutedZinc, fontFamily = PrismFonts.JetBrainsMono, fontSize = 10.sp, letterSpacing = 0.8.sp)
-        Text(
-            "Cole a chave da API (steamgriddb.com → Preferences → API). O app passa a buscar fundos sem logo e logos transparentes lá.",
-            color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 11.sp
-        )
+    var error by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(PrismShapes.Tile)
+            .background(Brush.linearGradient(listOf(Color(0x2E3B82F6), Color(0x14A855F7))))
+            .border(1.dp, PrismColors.GlassBorderStrong, PrismShapes.Tile)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Icon(MIcons.Rounded.AutoAwesome, null, tint = PrismColors.PureWhite, modifier = Modifier.size(20.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (connected) "Capas automáticas ativadas" else "Quer seus jogos mais bonitos automaticamente?",
+                    color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.SemiBold, fontSize = 15.sp
+                )
+                Text(
+                    if (connected) "Fundos sem logo, logos e ícones vêm do SteamGridDB, também para jogos fora da Steam."
+                    else "Com uma chave grátis do SteamGridDB, o PrismHub busca fundos sem logo, logos e ícones para todos os seus jogos.",
+                    color = PrismColors.SubtleLight, fontFamily = PrismFonts.Inter, fontSize = 11.sp
+                )
+            }
+            if (connected) {
+                Icon(MIcons.Rounded.CheckCircle, "Conectado", tint = Color(0xFF4ADE80), modifier = Modifier.size(22.dp))
+            }
+        }
+
+        if (!editing) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallSettingsPill("Trocar chave") { editing = true }
+                SmallSettingsPill("Remover") { onSave("") { } }
+            }
+            return@Column
+        }
+
+        listOf(
+            "Toque em Abrir site e entre com sua conta Steam (é o login do próprio SteamGridDB).",
+            "Na página de API, toque em Generate API Key.",
+            "Copie a chave, volte aqui, cole abaixo e toque em Salvar."
+        ).forEachIndexed { i, step ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
+                Box(
+                    modifier = Modifier.size(20.dp).clip(CircleShape).background(Color(0x33FFFFFF)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("${i + 1}", color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                }
+                Text(step, color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            }
+        }
+        SmallSettingsPill("Abrir site", icon = MIcons.Rounded.OpenInNew) {
+            runCatching {
+                ctx.startActivity(
+                    android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(SGDB_API_PAGE))
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(
+            Row(
                 modifier = Modifier
                     .weight(1f)
                     .clip(PrismShapes.Control)
-                    .background(PrismColors.GlassFill)
-                    .border(1.dp, PrismColors.GlassBorder, PrismShapes.Control)
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .background(Color(0x66000000))
+                    .border(1.dp, if (error != null) Color(0xFFFF6B6B) else PrismColors.GlassBorder, PrismShapes.Control)
+                    .padding(start = 12.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (text.isEmpty()) {
-                    Text("Chave da API", color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 13.sp)
+                Box(Modifier.weight(1f).padding(vertical = 10.dp)) {
+                    if (text.isEmpty()) {
+                        Text("Cole a chave aqui", color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 13.sp)
+                    }
+                    androidx.compose.foundation.text.BasicTextField(
+                        value = text,
+                        onValueChange = { text = it.trim(); error = null },
+                        singleLine = true,
+                        visualTransformation = if (reveal) androidx.compose.ui.text.input.VisualTransformation.None
+                            else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Password,
+                            autoCorrectEnabled = false
+                        ),
+                        textStyle = androidx.compose.ui.text.TextStyle(color = PrismColors.PureWhite, fontFamily = PrismFonts.JetBrainsMono, fontSize = 13.sp),
+                        cursorBrush = androidx.compose.ui.graphics.SolidColor(PrismColors.PureWhite),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
-                androidx.compose.foundation.text.BasicTextField(
-                    value = text,
-                    onValueChange = { text = it.trim() },
-                    singleLine = true,
-                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                    textStyle = androidx.compose.ui.text.TextStyle(color = PrismColors.PureWhite, fontFamily = PrismFonts.JetBrainsMono, fontSize = 13.sp),
-                    cursorBrush = androidx.compose.ui.graphics.SolidColor(PrismColors.PureWhite),
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Box(
+                    modifier = Modifier.size(36.dp).clip(CircleShape).clickable { reveal = !reveal },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        if (reveal) MIcons.Rounded.VisibilityOff else MIcons.Rounded.Visibility,
+                        contentDescription = if (reveal) "Esconder chave" else "Mostrar chave",
+                        tint = PrismColors.MutedZinc, modifier = Modifier.size(18.dp)
+                    )
+                }
             }
             PrimaryPillButton(
-                label = if (busy) "…" else "Salvar",
+                label = if (busy) "Verificando…" else "Salvar",
                 icon = MIcons.Rounded.Check,
                 onClick = {
-                    if (!busy) {
+                    if (!busy && text.isNotBlank()) {
                         busy = true
-                        status = "Verificando…"
                         onSave(text) { ok ->
                             busy = false
-                            status = when {
-                                text.isBlank() -> null
-                                ok -> "Conectado · buscando capas"
-                                else -> "Chave inválida"
-                            }
+                            error = if (ok) null else "O SteamGridDB recusou essa chave. Confira se copiou ela inteira."
                         }
                     }
                 }
             )
         }
-        status?.let {
-            Text(it, color = if (it == "Chave inválida") Color(0xFFFF6B6B) else PrismColors.SubtleLight, fontFamily = PrismFonts.Inter, fontSize = 11.sp)
-        }
+        error?.let { Text(it, color = Color(0xFFFF6B6B), fontFamily = PrismFonts.Inter, fontSize = 11.sp) }
+        Text(
+            "A chave fica só neste aparelho e é enviada apenas ao SteamGridDB. Sem ela, as capas da Steam continuam funcionando.",
+            color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 10.sp
+        )
+    }
+}
+
+@Composable
+private fun SmallSettingsPill(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector? = null, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(Color(0x26FFFFFF))
+            .border(1.dp, PrismColors.GlassBorder, CircleShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        icon?.let { Icon(it, null, tint = PrismColors.PureWhite, modifier = Modifier.size(14.dp)) }
+        Text(label, color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontWeight = FontWeight.Medium, fontSize = 12.sp)
     }
 }
 
