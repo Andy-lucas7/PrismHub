@@ -62,12 +62,13 @@ import com.prismhub.app.ui.theme.BlurRevealText
 import com.prismhub.app.ui.theme.PrismColors
 import com.prismhub.app.ui.theme.PrismFonts
 import com.prismhub.app.ui.theme.PrismMotion
+import com.prismhub.app.ui.theme.PrismShapes
 import com.prismhub.app.ui.theme.pressScale
 import com.prismhub.app.ui.theme.prismFocusBorder
 
 /**
  * PS5 Media Bar style for 21:9 screens:
- * - Compact top selector row (`6.dp` architectural corners, `1.5.dp` white focus border).
+ * - Compact top selector row (Prism control corners, white focus border).
  * - Full-bleed Hero stage showing ONLY Background + Logo/Name (zero app icon clutter).
  */
 @Composable
@@ -177,7 +178,7 @@ fun Ps5Viewport(
                         animationSpec = PrismMotion.TactileDpSpring,
                         label = "Ps5TileSize"
                     )
-                    val tileShape = RoundedCornerShape(6.dp)
+                    val tileShape = PrismShapes.Control
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -235,12 +236,7 @@ fun Ps5Viewport(
                     .padding(bottom = if (isLandscape) 14.dp else 20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                val originText = when {
-                    selected.consolePlatform != null -> selected.consolePlatform.displayName.uppercase()
-                    selected.sourceOrigin == SourceOrigin.OFFICIAL_STORE -> "LOJA OFICIAL"
-                    selected.sourceOrigin == SourceOrigin.RECOMP_PORT_APK -> "PORT · RECOMP APK"
-                    else -> selected.section.label.uppercase()
-                }
+                val originText = entryOriginLabel(selected)
                 Text(
                     text = originText,
                     color = PrismColors.MutedZinc,
@@ -295,65 +291,22 @@ fun Ps5Viewport(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val playInter = remember { MutableInteractionSource() }
                     val needsInstall = !selected.isInstalled && !selected.apkPathOrUri.isNullOrBlank()
-                    Row(
-                        modifier = Modifier
-                            .pressScale(playInter)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(PrismColors.PureWhite)
-                            .clickable(interactionSource = playInter, indication = null) { onLaunch(selected) }
-                            .padding(horizontal = 22.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (needsInstall) MIcons.Rounded.Download else MIcons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            tint = PrismColors.PureBlack,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = if (needsInstall) "Instalar APK" else "Jogar",
-                            color = PrismColors.PureBlack,
-                            fontFamily = PrismFonts.Outfit,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        )
-                    }
-
-                    val artInter = remember { MutableInteractionSource() }
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .pressScale(artInter)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0x9916171C))
-                            .border(0.5.dp, PrismColors.GlassBorderStrong, RoundedCornerShape(6.dp))
-                            .clickable(interactionSource = artInter, indication = null) { onEditArtwork(selected) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(MIcons.Rounded.Brush, "Personalizar Arte", tint = PrismColors.PureWhite, modifier = Modifier.size(17.dp))
-                    }
-
-                    val favInter = remember { MutableInteractionSource() }
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .pressScale(favInter)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0x9916171C))
-                            .border(0.5.dp, PrismColors.GlassBorder, RoundedCornerShape(6.dp))
-                            .clickable(interactionSource = favInter, indication = null) { onToggleFavorite(selected) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (selected.isFavorite) MIcons.Rounded.Star else MIcons.Rounded.StarBorder,
-                            contentDescription = "Favorito",
-                            tint = PrismColors.PureWhite,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    PrimaryPillButton(
+                        label = if (needsInstall) "Instalar APK" else "Jogar",
+                        icon = if (needsInstall) MIcons.Rounded.Download else MIcons.Rounded.PlayArrow,
+                        onClick = { onLaunch(selected) }
+                    )
+                    GlassIconButton(
+                        icon = MIcons.Rounded.Brush,
+                        contentDescription = "Personalizar arte",
+                        onClick = { onEditArtwork(selected) }
+                    )
+                    GlassIconButton(
+                        icon = if (selected.isFavorite) MIcons.Rounded.Star else MIcons.Rounded.StarBorder,
+                        contentDescription = if (selected.isFavorite) "Remover dos favoritos" else "Favoritar",
+                        onClick = { onToggleFavorite(selected) }
+                    )
                 }
             }
         }

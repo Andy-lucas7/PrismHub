@@ -15,7 +15,10 @@ import com.prismhub.app.model.HubEntry
 import com.prismhub.app.model.HubLayoutMode
 import com.prismhub.app.model.HubSection
 import com.prismhub.app.model.SourceOrigin
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -35,6 +38,9 @@ enum class GamesSubFilter(val label: String) {
     RECOMP_PORTS("Ports & APKs"),
     FAVORITES("Favoritos")
 }
+
+/** One-shot toast: the id makes the same text shown twice still re-trigger the pill. */
+data class HubToast(val id: Long, val text: String)
 
 class HubViewModel(application: Application) : AndroidViewModel(application) {
     private val appCtx = application.applicationContext
@@ -61,8 +67,16 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
     private val _artworks = MutableStateFlow<Map<String, EntryArtworkBundle>>(emptyMap())
     val artworks: StateFlow<Map<String, EntryArtworkBundle>> = _artworks.asStateFlow()
 
-    private val _toastMessage = MutableStateFlow<String?>(null)
-    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+    private val _toastMessage = MutableStateFlow<HubToast?>(null)
+    val toastMessage: StateFlow<HubToast?> = _toastMessage.asStateFlow()
+    private var toastSeq = 0L
+
+    private fun toast(text: String) {
+        _toastMessage.value = HubToast(++toastSeq, text)
+    }
+
+    private var refreshJob: Job? = null
+    private var enrichJob: Job? = null
 
     val layoutMode: StateFlow<HubLayoutMode> = HubRepository.layoutModeFlow(appCtx)
         .stateIn(viewModelScope, SharingStarted.Eagerly, HubLayoutMode.CAROUSEL)
@@ -104,24 +118,41 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshLibrary(forceArtworkRefresh: Boolean = false) {
-        viewModelScope.launch {
-            val merged = HubRepository.scanAndMergeLibrary(appCtx)
-            _entries.value = merged
+        // Package broadcasts, demo toggle and manual rescan can fire together: only the latest
+        // scan wins, otherwise an older scan could overwrite a newer library state.
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
+            val merged = entryUpdateMutex.withLock {
+                // Persist in-memory edits first so the scan never resurrects stale JSON.
+                if (_entries.value.isNotEmpty()) HubRepository.saveLibrary(appCtx, _entries.value)
+                HubRepository.scanAndMergeLibrary(appCtx).also { _entries.value = it }
+            }
             preloadArtworks(merged)
             enrichMissingOnlineArtworks(merged, forceRefresh = forceArtworkRefresh)
+            if (forceArtworkRefresh) toast("Biblioteca atualizada · ${merged.count { !it.isHidden }} itens")
         }
     }
 
     private suspend fun preloadArtworks(items: List<HubEntry>) {
-        val map = HashMap<String, EntryArtworkBundle>(items.size)
-        for (item in items) {
-            map[item.id] = PrismArtworkCache.loadOrGenerate(appCtx, item)
+        // Decode in parallel (bounded) and publish progressively so visible cards get art quickly.
+        val ids = items.mapTo(HashSet(items.size)) { it.id }
+        _artworks.value = _artworks.value.filterKeys { it in ids }
+        val sem = Semaphore(4)
+        coroutineScope {
+            items.map { item ->
+                async {
+                    sem.withPermit {
+                        val bundle = PrismArtworkCache.loadOrGenerate(appCtx, item)
+                        _artworks.update { it + (item.id to bundle) }
+                    }
+                }
+            }.awaitAll()
         }
-        _artworks.value = map
     }
 
     private fun enrichMissingOnlineArtworks(items: List<HubEntry>, forceRefresh: Boolean) {
-        viewModelScope.launch {
+        enrichJob?.cancel()
+        enrichJob = viewModelScope.launch {
             val sem = Semaphore(4)
             val targets = items.filter { item ->
                 !item.isHidden && !item.isDemoSeed &&
@@ -135,31 +166,35 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
                 async {
                     sem.withPermit {
                         val fetched = OnlineArtworkFetcher.fetchForEntry(appCtx, item, forceRefresh = forceRefresh)
-                        val newBg = fetched.backgroundPath ?: item.customBackgroundPath
-                        val newLogo = fetched.logoPath ?: item.customLogoPath
-                        if (newBg != item.customBackgroundPath || newLogo != item.customLogoPath) {
+                        if (fetched.backgroundPath == null && fetched.logoPath == null) return@withPermit
+                        entryUpdateMutex.withLock {
+                            // Merge into the CURRENT entry (the user may have favorited, edited or
+                            // removed it while the download ran) instead of the stale snapshot.
+                            val list = _entries.value.toMutableList()
+                            val idx = list.indexOfFirst { it.id == item.id }
+                            if (idx < 0) return@withLock
+                            val current = list[idx]
+                            // Never replace artwork the user picked manually in the meantime.
+                            val userChangedBg = current.customBackgroundPath != item.customBackgroundPath
+                            val userChangedLogo = current.customLogoPath != item.customLogoPath
+                            val newBg = if (userChangedBg) current.customBackgroundPath
+                                else fetched.backgroundPath ?: current.customBackgroundPath
+                            val newLogo = if (userChangedLogo) current.customLogoPath
+                                else fetched.logoPath ?: current.customLogoPath
+                            if (newBg == current.customBackgroundPath && newLogo == current.customLogoPath) return@withLock
                             anyChanged = true
-                            val updated = item.copy(
-                                customBackgroundPath = newBg,
-                                customLogoPath = newLogo
-                            )
+                            val updated = current.copy(customBackgroundPath = newBg, customLogoPath = newLogo)
+                            list[idx] = updated
+                            _entries.value = list
                             val bundle = PrismArtworkCache.loadOrGenerate(appCtx, updated)
-                            entryUpdateMutex.withLock {
-                                val list = _entries.value.toMutableList()
-                                val idx = list.indexOfFirst { it.id == updated.id }
-                                if (idx >= 0) {
-                                    list[idx] = updated
-                                    _entries.value = list
-                                }
-                                _artworks.value = _artworks.value + (updated.id to bundle)
-                            }
+                            _artworks.value = _artworks.value + (updated.id to bundle)
                         }
                     }
                 }
             }.awaitAll()
 
             if (anyChanged) {
-                HubRepository.saveLibrary(appCtx, _entries.value)
+                entryUpdateMutex.withLock { HubRepository.saveLibrary(appCtx, _entries.value) }
             }
         }
     }
@@ -202,73 +237,89 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
         _selectedIndex.value = index.coerceAtLeast(0)
     }
 
-    fun saveEntry(entry: HubEntry) {
+    fun saveEntry(entry: HubEntry, message: String? = "${entry.title} salvo no PrismHub") {
         viewModelScope.launch {
-            val cur = _entries.value.toMutableList()
-            val idx = cur.indexOfFirst { it.id == entry.id }
-            if (idx >= 0) cur[idx] = entry else cur.add(0, entry)
-            _entries.value = cur
-            HubRepository.saveLibrary(appCtx, cur)
+            entryUpdateMutex.withLock {
+                val cur = _entries.value.toMutableList()
+                val idx = cur.indexOfFirst { it.id == entry.id }
+                if (idx >= 0) cur[idx] = entry else cur.add(0, entry)
+                _entries.value = cur
+                HubRepository.saveLibrary(appCtx, cur)
+            }
             val bundle = PrismArtworkCache.loadOrGenerate(appCtx, entry)
             _artworks.value = _artworks.value + (entry.id to bundle)
-            _toastMessage.value = "${entry.title} salvo no PrismHub"
+            if (message != null) toast(message)
         }
     }
 
     fun removeEntry(entry: HubEntry) {
         viewModelScope.launch {
-            val cur = _entries.value.toMutableList()
-            if (entry.packageName != null || entry.isDemoSeed) {
-                val idx = cur.indexOfFirst { it.id == entry.id }
-                if (idx >= 0) cur[idx] = entry.copy(isHidden = true)
-            } else {
-                cur.removeAll { it.id == entry.id }
-                ArtworkStorage.deleteFileIfInternal(appCtx, entry.customBackgroundPath)
-                ArtworkStorage.deleteFileIfInternal(appCtx, entry.customLogoPath)
-                ArtworkStorage.deleteFileIfInternal(appCtx, entry.customIconPath)
+            val hideOnly = entry.packageName != null || entry.isDemoSeed
+            entryUpdateMutex.withLock {
+                val cur = _entries.value.toMutableList()
+                if (hideOnly) {
+                    // Installed apps would come back on the next scan: hide instead of deleting.
+                    val idx = cur.indexOfFirst { it.id == entry.id }
+                    if (idx >= 0) cur[idx] = cur[idx].copy(isHidden = true)
+                } else {
+                    cur.removeAll { it.id == entry.id }
+                    ArtworkStorage.deleteFileIfInternal(appCtx, entry.customBackgroundPath)
+                    ArtworkStorage.deleteFileIfInternal(appCtx, entry.customLogoPath)
+                    ArtworkStorage.deleteFileIfInternal(appCtx, entry.customIconPath)
+                }
+                _entries.value = cur
+                HubRepository.saveLibrary(appCtx, cur)
             }
-            _entries.value = cur
-            HubRepository.saveLibrary(appCtx, cur)
-            _toastMessage.value = "${entry.title} removido da visualização"
+            toast(if (hideOnly) "${entry.title} ocultado · restaure em Opções" else "${entry.title} removido")
         }
     }
 
     fun unhideAllEntries() {
         viewModelScope.launch {
-            val cur = _entries.value.map { it.copy(isHidden = false) }
-            _entries.value = cur
-            HubRepository.saveLibrary(appCtx, cur)
-            _toastMessage.value = "Itens ocultos restaurados"
+            entryUpdateMutex.withLock {
+                val cur = _entries.value.map { it.copy(isHidden = false) }
+                _entries.value = cur
+                HubRepository.saveLibrary(appCtx, cur)
+            }
+            toast("Itens ocultos restaurados")
         }
     }
 
     fun toggleFavorite(entry: HubEntry) {
-        saveEntry(entry.copy(isFavorite = !entry.isFavorite))
+        // Read the live copy: the UI may hold a stale entry while a scan/enrichment updated it.
+        val live = _entries.value.firstOrNull { it.id == entry.id } ?: entry
+        val nowFavorite = !live.isFavorite
+        saveEntry(
+            live.copy(isFavorite = nowFavorite),
+            message = if (nowFavorite) "${live.title} adicionado aos favoritos" else "${live.title} removido dos favoritos"
+        )
     }
 
     fun launchEntry(entry: HubEntry) {
         val outcome = GameLauncher.launch(appCtx, entry)
         when (outcome) {
             is LaunchOutcome.Launched -> {
-                val updated = entry.copy(
-                    launchCount = entry.launchCount + 1,
-                    lastPlayedEpochMs = System.currentTimeMillis()
-                )
                 viewModelScope.launch {
-                    val cur = _entries.value.toMutableList()
-                    val idx = cur.indexOfFirst { it.id == updated.id }
-                    if (idx >= 0) {
-                        cur[idx] = updated
-                        _entries.value = cur
-                        HubRepository.saveLibrary(appCtx, cur)
+                    entryUpdateMutex.withLock {
+                        val cur = _entries.value.toMutableList()
+                        val idx = cur.indexOfFirst { it.id == entry.id }
+                        if (idx >= 0) {
+                            val live = cur[idx]
+                            cur[idx] = live.copy(
+                                launchCount = live.launchCount + 1,
+                                lastPlayedEpochMs = System.currentTimeMillis()
+                            )
+                            _entries.value = cur
+                            HubRepository.saveLibrary(appCtx, cur)
+                        }
                     }
                 }
             }
             is LaunchOutcome.InstallRequested -> {
-                _toastMessage.value = "Instalando ${outcome.label}..."
+                toast("Abrindo instalador de ${outcome.label}…")
             }
             is LaunchOutcome.Error -> {
-                _toastMessage.value = outcome.message
+                toast(outcome.message)
             }
         }
     }

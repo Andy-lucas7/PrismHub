@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -26,6 +28,33 @@ import androidx.compose.ui.unit.sp
 import com.prismhub.app.model.ConsolePlatform
 import com.prismhub.app.ui.theme.PrismColors
 import com.prismhub.app.ui.theme.PrismFonts
+
+/** Platform identity colours (used for platform icons, badges and platform buttons). */
+val ConsolePlatform.accent: Color get() = Color(accentPrimary)
+val ConsolePlatform.accentAlt: Color get() = Color(accentSecondary)
+
+/**
+ * Platform badge: rounded square in the platform colour with its white glyph.
+ * Used on cards, chips, the console grid and the add/edit sheet.
+ */
+@Composable
+fun ConsolePlatformBadge(
+    platform: ConsolePlatform,
+    modifier: Modifier = Modifier,
+    size: androidx.compose.ui.unit.Dp = 28.dp
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(size * 0.3f))
+            .background(
+                Brush.linearGradient(listOf(platform.accent, platform.accentAlt.copy(alpha = 0.85f)))
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        ConsoleVectorIcon(platform = platform, modifier = Modifier.size(size * 0.62f), tint = Color.White)
+    }
+}
 
 @Composable
 fun ConsoleVectorIcon(
@@ -61,7 +90,7 @@ fun ConsoleVectorIcon(
                 drawCircle(color = tint, radius = w * 0.065f, center = Offset(w * 0.29f, h * 0.36f))
                 drawCircle(color = tint, radius = w * 0.065f, center = Offset(w * 0.71f, h * 0.62f))
                 if (platform == ConsolePlatform.SWITCH_2) {
-                    drawCircle(color = Color(platform.accentSecondary), radius = w * 0.08f, center = Offset(w * 0.86f, h * 0.18f))
+                    drawCircle(color = platform.accentAlt, radius = w * 0.08f, center = Offset(w * 0.86f, h * 0.18f))
                 }
             }
             ConsolePlatform.PC -> {
@@ -126,8 +155,11 @@ fun ProceduralConsoleBackdrop(
     platform: ConsolePlatform,
     modifier: Modifier = Modifier
 ) {
-    val c1 = Color(platform.accentPrimary)
-    val c2 = Color(platform.accentSecondary)
+    // Carbon base + the platform's own identity colours (Switch red, PlayStation blue...).
+    val c1 = platform.accent
+    val c2 = platform.accentAlt
+    val glowX = 0.78f
+    val glowY = 0.25f
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -138,14 +170,14 @@ fun ProceduralConsoleBackdrop(
             val h = size.height
             drawRect(
                 brush = Brush.radialGradient(
-                    colors = listOf(c1.copy(alpha = 0.34f), Color.Transparent),
-                    center = Offset(w * 0.78f, h * 0.25f),
+                    colors = listOf(c1.copy(alpha = 0.42f), Color.Transparent),
+                    center = Offset(w * glowX, h * glowY),
                     radius = maxOf(w, h) * 0.8f
                 )
             )
             drawRect(
                 brush = Brush.radialGradient(
-                    colors = listOf(c2.copy(alpha = 0.22f), Color.Transparent),
+                    colors = listOf(c2.copy(alpha = 0.24f), Color.Transparent),
                     center = Offset(w * 0.20f, h * 0.78f),
                     radius = maxOf(w, h) * 0.7f
                 )

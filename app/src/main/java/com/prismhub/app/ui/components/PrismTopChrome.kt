@@ -3,6 +3,7 @@ package com.prismhub.app.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +49,11 @@ import com.prismhub.app.input.ControllerNavigationMath
 import com.prismhub.app.model.HubLayoutMode
 import com.prismhub.app.model.HubSection
 import com.prismhub.app.ui.theme.PrismColors
+import com.prismhub.app.ui.theme.PrismMotion
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.getValue
+import com.prismhub.app.ui.theme.PrismShapes
 import com.prismhub.app.ui.theme.PrismFonts
 import com.prismhub.app.ui.theme.frostedChrome
 import com.prismhub.app.ui.theme.pressScale
@@ -130,15 +136,15 @@ fun PrismTopChrome(
                     onOpenSettings = onOpenSettings
                 )
             }
-            UnderlineSectionTabs(selected = section, onSelect = onSelectSection)
+            UnderlineSectionTabs(selected = section, onSelect = onSelectSection, fill = true)
         }
 
         AnimatedVisibility(visible = searchVisible) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .frostedChrome(shape = RoundedCornerShape(10.dp), dense = true, elevation = 6.dp)
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                    .frostedChrome(shape = PrismShapes.Pill, dense = true, elevation = 6.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -227,41 +233,53 @@ private fun EditorialBrandMark(connectedController: String?) {
     }
 }
 
+/**
+ * Glass segmented control for the hub sections (white pill = active section).
+ * [fill] stretches the segments across the width (portrait).
+ */
 @Composable
 fun UnderlineSectionTabs(
     selected: HubSection,
-    onSelect: (HubSection) -> Unit
+    onSelect: (HubSection) -> Unit,
+    fill: Boolean = false
 ) {
     Row(
-        horizontalArrangement = Arrangement.spacedBy(22.dp),
+        modifier = (if (fill) Modifier.fillMaxWidth() else Modifier)
+            .clip(PrismShapes.Pill)
+            .background(PrismColors.GlassFill)
+            .border(1.dp, PrismColors.GlassBorder, PrismShapes.Pill)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         HubSection.entries.forEach { item ->
             val active = selected == item
             val interaction = remember(item) { MutableInteractionSource() }
-            Column(
-                modifier = Modifier
-                    .width(IntrinsicSize.Max)
-                    .clickable(interactionSource = interaction, indication = null) {
-                        onSelect(item)
-                    }
-                    .padding(vertical = 3.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+            val bg by animateColorAsState(
+                targetValue = if (active) PrismColors.PureWhite else Color.Transparent,
+                animationSpec = tween(PrismMotion.Duration.FAST),
+                label = "SectionTabBg"
+            )
+            val fg by animateColorAsState(
+                targetValue = if (active) PrismColors.PureBlack else PrismColors.SubtleLight,
+                animationSpec = tween(PrismMotion.Duration.FAST),
+                label = "SectionTabFg"
+            )
+            Box(
+                modifier = (if (fill) Modifier.weight(1f) else Modifier)
+                    .clip(PrismShapes.Pill)
+                    .background(bg)
+                    .clickable(interactionSource = interaction, indication = null) { onSelect(item) }
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = item.label,
-                    color = if (active) PrismColors.PureWhite else PrismColors.MutedZinc,
+                    color = fg,
                     fontFamily = PrismFonts.Inter,
                     fontSize = 13.sp,
-                    fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1
-                )
-                Spacer(Modifier.height(5.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.5.dp)
-                        .background(if (active) PrismColors.PureWhite else Color.Transparent)
                 )
             }
         }
@@ -333,7 +351,7 @@ private fun CleanToolbarIcon(
         modifier = Modifier
             .size(34.dp)
             .pressScale(interaction)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(PrismShapes.Control)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {

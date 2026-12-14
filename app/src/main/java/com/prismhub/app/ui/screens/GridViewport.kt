@@ -24,6 +24,7 @@ import com.prismhub.app.data.EntryArtworkBundle
 import com.prismhub.app.model.HubEntry
 import com.prismhub.app.model.HubLayoutMode
 import com.prismhub.app.ui.components.PrismGameCard
+import com.prismhub.app.ui.theme.PrismShapes
 import com.prismhub.app.ui.theme.pressAndFocusScale
 import com.prismhub.app.ui.theme.staggeredEnter
 
@@ -71,7 +72,7 @@ fun GridViewport(
                 artwork = artworks[item.id],
                 layoutMode = HubLayoutMode.GRID,
                 isFocused = focused,
-                cornerDp = 6.dp,
+                cornerDp = PrismShapes.TileRadius,
                 modifier = Modifier
                     .animateItem()
                     .staggeredEnter(idx)

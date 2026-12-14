@@ -37,14 +37,19 @@ import com.prismhub.app.data.EntryArtworkBundle
 import com.prismhub.app.model.CardDisplayPolicy
 import com.prismhub.app.model.HubEntry
 import com.prismhub.app.model.HubLayoutMode
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material.icons.rounded.Star
+import com.prismhub.app.ui.screens.entryOriginLabel
 import com.prismhub.app.ui.theme.PrismColors
+import com.prismhub.app.ui.theme.PrismShapes
 import com.prismhub.app.ui.theme.PrismFonts
 import com.prismhub.app.ui.theme.prismFocusBorder
 import com.prismhub.app.ui.theme.prismSpotlight
 
 /**
- * Editorial Steam/PS5-inspired Prism game card:
- * - Sharp 6dp architectural corners + crisp 1.5dp PureWhite border when focused.
+ * Prism game card (optical-glass identity shared with PrismLock/PrismView):
+ * - Soft Prism corners ([PrismShapes]) + crisp PureWhite border when focused.
  * - GRID: Background + Logo (as name) or Title + clear 42dp App Icon badge at top-left.
  * - CAROUSEL / PS5: Background + Logo (as name) or Title ONLY — zero app icon.
  */
@@ -54,7 +59,7 @@ fun PrismGameCard(
     artwork: EntryArtworkBundle?,
     layoutMode: HubLayoutMode,
     isFocused: Boolean,
-    cornerDp: Dp = 6.dp,
+    cornerDp: Dp = PrismShapes.CardRadius,
     compactTile: Boolean = false,
     modifier: Modifier = Modifier,
     overlayContent: @Composable BoxScope.() -> Unit = {}
@@ -198,6 +203,48 @@ fun PrismGameCard(
                         vertical = if (compactTile) 9.dp else 10.dp
                     )
             )
+        }
+
+        // 5. Status row: source pill (top-start, non-grid) + favorite + platform badge (top-end)
+        if (!compactTile) {
+            if (!showIcon && entry.consolePlatform == null) {
+                Text(
+                    text = entryOriginLabel(entry),
+                    color = PrismColors.PureWhite,
+                    fontFamily = PrismFonts.JetBrainsMono,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 9.sp,
+                    letterSpacing = 0.6.sp,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(12.dp)
+                        .clip(PrismShapes.Pill)
+                        .background(Color(0x8C000000))
+                        .border(1.dp, PrismColors.GlassBorder, PrismShapes.Pill)
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (entry.isFavorite) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(PrismShapes.Pill)
+                            .background(Color(0x8C000000))
+                            .border(1.dp, PrismColors.GlassBorder, PrismShapes.Pill),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(MIcons.Rounded.Star, contentDescription = "Favorito", tint = PrismColors.PureWhite, modifier = Modifier.size(14.dp))
+                    }
+                }
+                entry.consolePlatform?.let { ConsolePlatformBadge(platform = it, size = 26.dp) }
+            }
         }
 
         overlayContent()

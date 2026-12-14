@@ -67,8 +67,9 @@ object PrismArtworkCache {
             // 2. Extract rich palette from icon or console platform
             val (c1, c2) = when {
                 iconBmp != null -> extractColors(iconBmp)
-                entry.consolePlatform != null -> (entry.consolePlatform.accentPrimary.toInt() to entry.consolePlatform.accentSecondary.toInt())
-                else -> (entry.primaryColorArgb to entry.secondaryColorArgb)
+                entry.consolePlatform != null ->
+                    (entry.consolePlatform.accentPrimary.toInt() to entry.consolePlatform.accentSecondary.toInt())
+                else -> (0xFF3A3A44.toInt() to 0xFF23232E.toInt())
             }
 
             // 3. Resolve Hero Background: custom/auto hero -> Android TV banner -> clean dark matte fallback

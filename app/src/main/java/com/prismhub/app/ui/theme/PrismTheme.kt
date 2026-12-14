@@ -24,20 +24,34 @@ import com.prismhub.app.R
 
 object PrismColors {
     val PureBlack = Color(0xFF000000)
-    val MatteCarbon = Color(0xFF0B0C0E)
-    val CarbonBlack = Color(0xFF111216)
-    val SurfaceElevated = Color(0xFF16171C)
+    val MatteCarbon = Color(0xFF060607)
+    val CarbonBlack = Color(0xFF0D0D0F)
+    val SurfaceElevated = Color(0xFF141418)
     val GlassCarbon = Color(0xCC0D0D0F)
     val GlassCarbonDense = Color(0xE80D0D0F)
     val GlassHighlight = Color(0x16FFFFFF)
-    val GlassBorder = Color(0x16FFFFFF)
+    val GlassBorder = Color(0x1FFFFFFF) // White 12% (same as PrismLock)
+    val GlassFill = Color(0x14FFFFFF)
     val GlassBorderStrong = Color(0x38FFFFFF)
     val PureWhite = Color(0xFFFFFFFF)
     val OffWhite = Color(0xFFF4F4F6)
-    val MutedZinc = Color(0xFF8A8A93)
+    val MutedZinc = Color(0xFFA1A1AA)
     val SubtleLight = Color(0xFFD4D4D8)
     val TrackZinc = Color(0xFF27272A)
     val DangerRed = Color(0xFFFF6B6B)
+}
+
+/**
+ * Prism shape scale shared with PrismLock/PrismView: soft optical-glass corners,
+ * pill controls. Never use ad-hoc radii in screens; pick one of these.
+ */
+object PrismShapes {
+    val Card = RoundedCornerShape(22.dp)
+    val Tile = RoundedCornerShape(16.dp)
+    val Control = RoundedCornerShape(12.dp)
+    val Pill = RoundedCornerShape(percent = 50)
+    val CardRadius = 22.dp
+    val TileRadius = 16.dp
 }
 
 object PrismFonts {
@@ -125,7 +139,7 @@ fun PrismHubTheme(content: @Composable () -> Unit) {
 }
 
 fun Modifier.frostedChrome(
-    shape: Shape = RoundedCornerShape(16.dp),
+    shape: Shape = RoundedCornerShape(22.dp),
     dense: Boolean = false,
     elevation: Dp = 14.dp,
     borderColor: Color = PrismColors.GlassBorder
@@ -144,10 +158,10 @@ fun Modifier.frostedChrome(
 
 fun Modifier.prismFocusBorder(
     focused: Boolean,
-    shape: Shape = RoundedCornerShape(6.dp),
+    shape: Shape = PrismShapes.Control,
     idleColor: Color = PrismColors.GlassBorder
 ): Modifier = this.border(
-    width = if (focused) 1.5.dp else 0.5.dp,
+    width = if (focused) 2.dp else 1.dp,
     color = if (focused) PrismColors.PureWhite else idleColor,
     shape = shape
 )

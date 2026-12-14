@@ -118,6 +118,12 @@ class ControllerNavigator(context: Context) {
             (event.source and InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD ||
             (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
 
+        // Arrow keys from a hardware keyboard stay with the focused text field (search,
+        // card name...). Gamepads and TV remotes report SOURCE_GAMEPAD / SOURCE_DPAD.
+        val isDirectional = keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
+            keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+        if (isDirectional && !isGamepadSource) return false
+
         val action = when (keyCode) {
             KeyEvent.KEYCODE_DPAD_LEFT -> ControllerAction.MOVE_LEFT
             KeyEvent.KEYCODE_DPAD_RIGHT -> ControllerAction.MOVE_RIGHT

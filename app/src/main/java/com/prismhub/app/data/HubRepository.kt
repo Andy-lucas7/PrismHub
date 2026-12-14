@@ -75,15 +75,27 @@ object HubRepository {
             val file = libraryFile(context)
             val tmp = File(context.filesDir, "prism_library.json.tmp")
             tmp.writeText(json.encodeToString(entries))
-            if (file.exists()) file.delete()
-            tmp.renameTo(file)
+            // renameTo replaces atomically on Android's filesystems; deleting first could lose
+            // the whole library if the process died between the two calls.
+            if (!tmp.renameTo(file)) {
+                file.writeText(tmp.readText())
+                tmp.delete()
+            }
         }
     }
 
     suspend fun scanAndMergeLibrary(context: Context): List<HubEntry> = withContext(Dispatchers.IO) {
         val saved = loadSavedLibrary(context)
         val savedById = saved.associateBy { it.id }
-        val savedByPkg = saved.filter { !it.packageName.isNullOrBlank() }.associateBy { it.packageName!! }
+        // When a package has both an auto-scanned ("pkg:") and a user-created entry, the user's
+        // entry wins; otherwise the package showed up twice in the library.
+        val savedByPkg = saved
+            .filter { !it.packageName.isNullOrBlank() && !it.isDemoSeed }
+            .sortedBy { if (it.id.startsWith("pkg:")) 1 else 0 }
+            .reversed()
+            .associateBy { it.packageName!! }
+        val customPkgs = saved.filter { !it.id.startsWith("pkg:") && !it.isDemoSeed }
+            .mapNotNull { it.packageName }.toSet()
 
         val pm = context.packageManager
         val selfPkg = context.packageName
@@ -124,7 +136,7 @@ object HubRepository {
 
             val existing = savedByPkg[pkg]
             if (existing != null) {
-                if (existing.id.startsWith("pkg:")) {
+                if (existing.id.startsWith("pkg:") && pkg !in customPkgs) {
                     // Auto-scanned entries always follow fresh classification so false positives get purged
                     if (classified != null) {
                         merged[existing.id] = existing.copy(
@@ -209,9 +221,9 @@ object HubRepository {
                 val isStore = !installer.isNullOrBlank() && installer.lowercase() in KnownCatalog.OFFICIAL_STORE_INSTALLERS
                 out.add(LaunchableAppCandidate(pkg, label, isStore, isGame))
             }
+            // Games first, then everything else alphabetically
             out.sortedWith(
-                compareBy<LaunchableAppCandidate> { it.isOfficialStore }
-                    .thenByDescending { it.isCategoryGame }
+                compareByDescending<LaunchableAppCandidate> { it.isCategoryGame }
                     .thenBy { it.label.lowercase() }
             )
         }

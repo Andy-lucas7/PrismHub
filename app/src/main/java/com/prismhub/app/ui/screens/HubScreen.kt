@@ -1,6 +1,7 @@
 package com.prismhub.app.ui.screens
 
 import android.content.res.Configuration
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -44,6 +45,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -70,6 +72,7 @@ import com.prismhub.app.model.ConsolePlatform
 import com.prismhub.app.model.HubEntry
 import com.prismhub.app.model.HubLayoutMode
 import com.prismhub.app.model.HubSection
+import com.prismhub.app.model.SourceOrigin
 import com.prismhub.app.ui.GamesSubFilter
 import com.prismhub.app.ui.HubViewModel
 import com.prismhub.app.ui.components.ControllerLegendBar
@@ -78,6 +81,7 @@ import com.prismhub.app.ui.components.LaunchPortalOverlay
 import com.prismhub.app.ui.components.PrismHeroIntro
 import com.prismhub.app.ui.components.PrismTopChrome
 import com.prismhub.app.ui.theme.PrismColors
+import com.prismhub.app.ui.theme.PrismShapes
 import com.prismhub.app.ui.theme.PrismFonts
 import com.prismhub.app.ui.theme.PrismMotion
 import com.prismhub.app.ui.theme.frostedChrome
@@ -120,7 +124,7 @@ fun PrismHubAppRoot(
     val cardBounds = remember { mutableStateMapOf<String, Rect>() }
     val portalController = remember(scope) { LaunchPortalController(scope) }
 
-    LaunchedEffect(toastMessage) {
+    LaunchedEffect(toastMessage?.id) {
         if (toastMessage != null) {
             delay(2400L)
             viewModel.clearToast()
@@ -145,7 +149,7 @@ fun PrismHubAppRoot(
             snap = snap,
             rect = cardBounds[entry.id],
             cornerDp = 6f,
-            reducedMotion = reducedMotion || layoutMode == HubLayoutMode.PS5,
+            reducedMotion = reducedMotion || (layoutMode == HubLayoutMode.PS5 && section != HubSection.CONSOLES),
             onDispatchLaunch = { viewModel.launchEntry(entry) }
         )
     }
@@ -162,17 +166,36 @@ fun PrismHubAppRoot(
         showAddModal = true
     }
 
-    // Unified Controller Action Handler
-    LaunchedEffect(
-        showIntro, showAddModal, showSettings, section, selectedConsole,
-        layoutMode, selectedIndex, activeListForNavigation, isLandscape
-    ) {
-        controllerNavigator.actions.collect { action ->
+    // Keep the selection valid when the list shrinks (item removed/hidden, filter, rescan)
+    val navCount = if (section == HubSection.CONSOLES && selectedConsole == null) {
+        ConsolePlatform.entries.size
+    } else {
+        activeListForNavigation.size
+    }
+    LaunchedEffect(navCount) {
+        if (navCount > 0 && selectedIndex > navCount - 1) viewModel.setSelectedIndex(navCount - 1)
+    }
+
+    // Android Back: close overlays / search / console drill-down before leaving the app
+    BackHandler(enabled = !showIntro && (searchVisible || (section == HubSection.CONSOLES && selectedConsole != null))) {
+        if (section == HubSection.CONSOLES && selectedConsole != null) {
+            viewModel.selectConsole(null)
+        } else {
+            searchVisible = false
+            viewModel.setSearchQuery("")
+        }
+    }
+
+    // Unified Controller Action Handler.
+    // Collect ONCE and read the latest state through rememberUpdatedState: restarting the
+    // collector on every selection change dropped gamepad events emitted in between.
+    val handleControllerAction by rememberUpdatedState<(ControllerAction) -> Unit> { action ->
+        run {
             if (showIntro) {
                 if (action == ControllerAction.PRIMARY_LAUNCH || action == ControllerAction.OPEN_SETTINGS) {
                     introEnterSignal++
                 }
-                return@collect
+                return@run
             }
 
             if (showAddModal || showSettings) {
@@ -180,7 +203,7 @@ fun PrismHubAppRoot(
                     showAddModal = false
                     showSettings = false
                 }
-                return@collect
+                return@run
             }
 
             when (action) {
@@ -207,7 +230,7 @@ fun PrismHubAppRoot(
                     }
                 }
                 ControllerAction.EDIT_STEAM_ARTWORK -> {
-                    if (section == HubSection.CONSOLES && selectedConsole == null) return@collect
+                    if (section == HubSection.CONSOLES && selectedConsole == null) return@run
                     activeListForNavigation.getOrNull(selectedIndex)?.let { openEditModal(it) }
                 }
                 ControllerAction.PRIMARY_LAUNCH -> {
@@ -243,7 +266,11 @@ fun PrismHubAppRoot(
                     }
                 }
             }
+            Unit
         }
+    }
+    LaunchedEffect(controllerNavigator) {
+        controllerNavigator.actions.collect { handleControllerAction(it) }
     }
 
     Box(
@@ -264,7 +291,8 @@ fun PrismHubAppRoot(
             selectedIndex.coerceIn(0, (activeListForNavigation.size - 1).coerceAtLeast(0))
         )
         val ambientBmp = focusedItem?.let { artworks[it.id]?.ambientBitmap }
-        if (layoutMode != HubLayoutMode.PS5) {
+        val fullBleedStage = layoutMode == HubLayoutMode.PS5 && section != HubSection.CONSOLES
+        if (!fullBleedStage) {
             Crossfade(
                 targetState = ambientBmp,
                 animationSpec = tween(PrismMotion.Duration.BASE),
@@ -324,6 +352,27 @@ fun PrismHubAppRoot(
                 onOpenSettings = { showSettings = true }
             )
 
+            // Games sub-filters as a visible chip row (was hidden inside the Options dialog)
+            AnimatedVisibility(visible = section == HubSection.GAMES && !(isLandscape && layoutMode == HubLayoutMode.PS5)) {
+                val counts = remember(entries) {
+                    val games = entries.filter {
+                        !it.isHidden && (it.section == HubSection.GAMES || it.section == HubSection.CONSOLES)
+                    }
+                    mapOf(
+                        GamesSubFilter.ALL to games.size,
+                        GamesSubFilter.STORE to games.count { it.sourceOrigin == SourceOrigin.OFFICIAL_STORE },
+                        GamesSubFilter.RECOMP_PORTS to games.count { it.sourceOrigin == SourceOrigin.RECOMP_PORT_APK },
+                        GamesSubFilter.FAVORITES to games.count { it.isFavorite }
+                    )
+                }
+                GamesFilterRow(
+                    current = gamesFilter,
+                    counts = counts,
+                    horizontalPadding = if (isLandscape) 24.dp else 20.dp,
+                    onSelect = { viewModel.setGamesFilter(it) }
+                )
+            }
+
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -374,7 +423,9 @@ fun PrismHubAppRoot(
                                 cardBounds = cardBounds,
                                 onSelectIndex = { viewModel.setSelectedIndex(it) },
                                 onLaunch = ::triggerLaunch,
-                                onEditArtwork = ::openEditModal
+                                onEditArtwork = ::openEditModal,
+                                onToggleFavorite = { viewModel.toggleFavorite(it) },
+                                reducedMotion = reducedMotion
                             )
                             HubLayoutMode.PS5 -> Ps5Viewport(
                                 items = visibleItems,
@@ -442,17 +493,17 @@ fun PrismHubAppRoot(
             enter = fadeIn(PrismMotion.fastTween()),
             exit = fadeOut(PrismMotion.fastTween()),
             modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = 56.dp)
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = if (controllerActive) 64.dp else 24.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .frostedChrome(shape = RoundedCornerShape(10.dp), dense = true, elevation = 14.dp)
+                    .frostedChrome(shape = PrismShapes.Pill, dense = true, elevation = 14.dp)
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
                 Text(
-                    text = toastMessage.orEmpty(),
+                    text = toastMessage?.text.orEmpty(),
                     color = PrismColors.PureWhite,
                     fontFamily = PrismFonts.Inter,
                     fontSize = 12.sp,
@@ -480,6 +531,9 @@ fun PrismHubAppRoot(
                 onDelete = { toDelete ->
                     viewModel.removeEntry(toDelete)
                     showAddModal = false
+                },
+                libraryPackages = remember(entries) {
+                    entries.filter { !it.isHidden }.mapNotNull { it.packageName }.toSet()
                 }
             )
         }
@@ -552,7 +606,7 @@ private fun EmptyHubState(
             )
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(PrismShapes.Control)
                     .background(PrismColors.PureWhite)
                     .clickable(onClick = onAddClick)
                     .padding(horizontal = 18.dp, vertical = 10.dp),
@@ -587,7 +641,7 @@ private fun PrismSettingsDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .frostedChrome(shape = RoundedCornerShape(16.dp), dense = true, elevation = 24.dp, borderColor = PrismColors.GlassBorderStrong)
+                .frostedChrome(shape = PrismShapes.Card, dense = true, elevation = 24.dp, borderColor = PrismColors.GlassBorderStrong)
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -628,9 +682,9 @@ private fun PrismSettingsDialog(
                         val active = gamesFilter == f
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(PrismShapes.Control)
                                 .background(if (active) PrismColors.PureWhite else Color(0x1EFFFFFF))
-                                .border(0.5.dp, if (active) PrismColors.PureWhite else PrismColors.GlassBorder, RoundedCornerShape(6.dp))
+                                .border(0.5.dp, if (active) PrismColors.PureWhite else PrismColors.GlassBorder, PrismShapes.Control)
                                 .clickable { onSelectFilter(f) }
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
@@ -683,9 +737,9 @@ private fun SettingsActionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(PrismShapes.Control)
             .background(Color(0x1EFFFFFF))
-            .border(0.5.dp, PrismColors.GlassBorder, RoundedCornerShape(8.dp))
+            .border(0.5.dp, PrismColors.GlassBorder, PrismShapes.Control)
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -693,5 +747,49 @@ private fun SettingsActionRow(
     ) {
         Icon(icon, null, tint = PrismColors.PureWhite, modifier = Modifier.size(18.dp))
         Text(title, color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun GamesFilterRow(
+    current: GamesSubFilter,
+    counts: Map<GamesSubFilter, Int>,
+    horizontalPadding: androidx.compose.ui.unit.Dp,
+    onSelect: (GamesSubFilter) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(start = horizontalPadding, end = horizontalPadding, bottom = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        GamesSubFilter.entries.forEach { f ->
+            val active = f == current
+            Row(
+                modifier = Modifier
+                    .clip(PrismShapes.Pill)
+                    .background(if (active) PrismColors.PureWhite else Color.Transparent)
+                    .border(1.dp, if (active) PrismColors.PureWhite else PrismColors.GlassBorder, PrismShapes.Pill)
+                    .clickable { onSelect(f) }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = f.label,
+                    color = if (active) PrismColors.PureBlack else PrismColors.SubtleLight,
+                    fontFamily = PrismFonts.Inter,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    fontSize = 12.sp
+                )
+                Text(
+                    text = (counts[f] ?: 0).toString(),
+                    color = if (active) Color(0x99000000) else PrismColors.MutedZinc,
+                    fontFamily = PrismFonts.JetBrainsMono,
+                    fontSize = 10.sp
+                )
+            }
+        }
     }
 }
