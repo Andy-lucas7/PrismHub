@@ -300,7 +300,7 @@ private fun VolumeSide(base: Color, art: EntryArtworkBundle?, modifier: Modifier
             // Vertical strip from the middle of the art, scaled to the side's height
             val src = img?.let {
                 val stripW = (it.height * (w / h)).toInt().coerceIn(1, it.width)
-                androidx.compose.ui.unit.IntOffset((it.width - stripW) / 2, 0) to
+                androidx.compose.ui.unit.IntOffset(((it.width - stripW) * (1f + HERO_CHARACTER_BIAS) / 2f).toInt(), 0) to
                     androidx.compose.ui.unit.IntSize(stripW, it.height)
             }
             val dst = androidx.compose.ui.unit.IntSize(w.toInt().coerceAtLeast(1), h.toInt().coerceAtLeast(1))
@@ -346,6 +346,8 @@ private fun VolumeSpine(
                 bitmap = img,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                // Hero banners keep the character on the right: show that part on the spine
+                alignment = androidx.compose.ui.BiasAlignment(HERO_CHARACTER_BIAS, 0f),
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -413,6 +415,9 @@ private fun VolumeSpine(
         }
     }
 }
+
+/** -1 = left edge of the hero art, 1 = right edge; heroes usually put the character right of centre. */
+private const val HERO_CHARACTER_BIAS = 0.55f
 
 private val SpineEdgeShade = Brush.horizontalGradient(
     0.0f to Color(0x99000000),
