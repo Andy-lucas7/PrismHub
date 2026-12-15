@@ -6,7 +6,9 @@ data class EmulatorCatalogSpec(
     val packageTokens: List<String>,
     val labelPrefixes: List<String> = emptyList(),
     val consolePlatform: ConsolePlatform,
-    val displayHint: String
+    val displayHint: String,
+    /** Other consoles the same emulator also runs (multi-system emulators). */
+    val alsoRuns: List<ConsolePlatform> = emptyList()
 )
 
 data class HubCatalogSpec(
@@ -115,26 +117,134 @@ object KnownCatalog {
             consolePlatform = ConsolePlatform.PS2,
             displayHint = "PlayStation 2"
         ),
-        // Retro & Handhelds
+        // Classic consoles and handhelds, one spec per emulator family
         EmulatorCatalogSpec(
-            packageTokens = listOf(
-                "org.dolphinemu", "org.ppsspp", "org.vita3k", "org.citra", "org.azahar",
-                "io.github.lime3ds", "com.github.stenzek.duckstation", "me.magnum.melonds",
-                "com.dsemu.drastic", "info.cemu", "com.retroarch",
-                // N64, SNES/NES, Game Boy, Sega, Dreamcast, Saturn, arcade
-                "org.mupen64plusae", "com.m64.fx.plus.emulate", "com.explusalpha.", "com.fastemulator.gba",
-                "it.dbtecno.pizzaboy", "io.mgba", "com.github.mgba", "com.flycast.emulator", "com.reicast.emulator",
-                "org.uoyabause", "com.seleuco.mame4", "com.epsxe.", "com.emulator.fpse", "com.lemuroid",
-                "com.swordfish.lemuroid", "org.citra.emu", "skyline.emu", "com.nesoid", "com.snes9x"
-            ),
-            labelPrefixes = listOf(
-                "dolphin", "ppsspp", "vita3k", "azahar", "citra", "duckstation", "melonds", "drastic", "retroarch",
-                "mupen64", "m64plus", "snes9x", "my boy", "my oldboy", "pizza boy", "mgba", "flycast", "reicast",
-                "yaba sanshiro", "uoyabause", "mame4", "epsxe", "fpse", "lemuroid", "md.emu", "nes.emu", "snes9x ex",
-                "gba.emu", "gbc.emu", "saturn.emu", "neo.emu", "lime3ds"
-            ),
-            consolePlatform = ConsolePlatform.RETRO,
-            displayHint = "Portáteis & Retro"
+            packageTokens = listOf("com.retroarch"),
+            labelPrefixes = listOf("retroarch"),
+            consolePlatform = ConsolePlatform.ARCADE,
+            displayHint = "RetroArch",
+            alsoRuns = listOf(ConsolePlatform.NES, ConsolePlatform.SNES, ConsolePlatform.N64, ConsolePlatform.GB, ConsolePlatform.GBC, ConsolePlatform.GBA, ConsolePlatform.NDS, ConsolePlatform.PS1, ConsolePlatform.PSP, ConsolePlatform.MASTER_SYSTEM, ConsolePlatform.MEGA_DRIVE, ConsolePlatform.SATURN, ConsolePlatform.DREAMCAST, ConsolePlatform.NEO_GEO, ConsolePlatform.ATARI_2600)
+        ),
+        EmulatorCatalogSpec(
+            packageTokens = listOf("com.swordfish.lemuroid", "com.lemuroid"),
+            labelPrefixes = listOf("lemuroid"),
+            consolePlatform = ConsolePlatform.NES,
+            displayHint = "Lemuroid",
+            alsoRuns = listOf(ConsolePlatform.SNES, ConsolePlatform.N64, ConsolePlatform.GB, ConsolePlatform.GBC, ConsolePlatform.GBA, ConsolePlatform.NDS, ConsolePlatform.PS1, ConsolePlatform.PSP, ConsolePlatform.MASTER_SYSTEM, ConsolePlatform.MEGA_DRIVE, ConsolePlatform.ARCADE, ConsolePlatform.ATARI_2600, ConsolePlatform.NEO_GEO)
+        ),
+        EmulatorCatalogSpec(
+            packageTokens = listOf("org.dolphinemu"),
+            labelPrefixes = listOf("dolphin"),
+            consolePlatform = ConsolePlatform.GAMECUBE,
+            displayHint = "Dolphin",
+            alsoRuns = listOf(ConsolePlatform.WII)
+        ),
+        EmulatorCatalogSpec(
+            packageTokens = listOf("info.cemu"),
+            labelPrefixes = listOf("cemu"),
+            consolePlatform = ConsolePlatform.WII_U,
+            displayHint = "Cemu"
+        ),
+        EmulatorCatalogSpec(
+            packageTokens = listOf("org.citra", "org.citra.emu", "org.azahar", "io.github.lime3ds"),
+            labelPrefixes = listOf("azahar", "citra", "lime3ds"),
+            consolePlatform = ConsolePlatform.N3DS,
+            displayHint = "3DS"
+        ),
+        EmulatorCatalogSpec(
+            packageTokens = listOf("me.magnum.melonds", "com.dsemu.drastic"),
+            labelPrefixes = listOf("melonds", "drastic"),
+            consolePlatform = ConsolePlatform.NDS,
+            displayHint = "DS"
+        ),
+        EmulatorCatalogSpec(
+            packageTokens = listOf("org.mupen64plusae", "com.m64.fx.plus.emulate"),
+            labelPrefixes = listOf("mupen64", "m64plus"),
+            consolePlatform = ConsolePlatform.N64,
+            displayHint = "Nintendo 64"
+        ),
+        EmulatorCatalogSpec(
+            packageTokens = listOf("com.snes9x"),
+            labelPrefixes = listOf("snes9x"),
+            consolePlatform = ConsolePlatform.SNES,
+            displayHint = "Super Nintendo"
+        ),
+        EmulatorCatalogSpec(
+            packageTokens = listOf("com.nesoid"),
+            labelPrefixes = listOf("nesoid", "nes.emu"),
+            consolePlatform = ConsolePlatform.NES,
+            displayHint = "Nintendo"
+        ),
+        EmulatorCatalogSpec(
+            packageTokens = listOf("com.fastemulator.gba", "io.mgba", "com.github.mgba"),
+            labelPrefixes = listOf("my boy", "mgba", "gba.emu"),
+            consolePlatform = ConsolePlatform.GBA,
+            displayHint = "Game Boy Advance",
+            alsoRuns = listOf(ConsolePlatform.GB, ConsolePlatform.GBC)
+        ),
+        EmulatorCatalogSpec(
+            packageTokens = listOf("it.dbtecno.pizzaboy"),
+            labelPrefixes = listOf("pizza boy", "my oldboy", "gbc.emu"),
+            consolePlatform = ConsolePlatform.GBC,
+            displayHint = "Game Boy Color",
+            alsoRuns = listOf(ConsolePlatform.GB)
+        ),
+        EmulatorCatalogSpec(
+            packageTokens = listOf("com.github.stenzek.duckstation", "com.epsxe.", "com.emulator.fpse"),
+            labelPrefixes = listOf("duckstation", "epsxe", "fpse"),
+            consolePlatform = ConsolePlatform.PS1,
+            displayHint = "PlayStation"
+        ),
+        EmulatorCatalogSpec(
+            packageTokens = listOf("org.ppsspp"),
+            labelPrefixes = listOf("ppsspp"),
+            consolePlatform = ConsolePlatform.PSP,
+            displayHint = "PSP"
+        ),
+        EmulatorCatalogSpec(
+            packageTokens = listOf("org.vita3k"),
+            labelPrefixes = listOf("vita3k"),
+            consolePlatform = ConsolePlatform.VITA,
+            displayHint = "PS Vita"
+        ),
+        EmulatorCatalogSpec(
+            packageTokens = listOf("com.flycast.emulator", "com.reicast.emulator"),
+            labelPrefixes = listOf("flycast", "reicast"),
+            consolePlatform = ConsolePlatform.DREAMCAST,
+            displayHint = "Dreamcast"
+        ),
+        EmulatorCatalogSpec(
+            packageTokens = listOf("org.uoyabause"),
+            labelPrefixes = listOf("yaba sanshiro", "uoyabause", "saturn.emu"),
+            consolePlatform = ConsolePlatform.SATURN,
+            displayHint = "Saturn"
+        ),
+        EmulatorCatalogSpec(
+            packageTokens = listOf(),
+            labelPrefixes = listOf("md.emu"),
+            consolePlatform = ConsolePlatform.MEGA_DRIVE,
+            displayHint = "Mega Drive",
+            alsoRuns = listOf(ConsolePlatform.MASTER_SYSTEM)
+        ),
+        EmulatorCatalogSpec(
+            packageTokens = listOf("com.seleuco.mame4"),
+            labelPrefixes = listOf("mame4"),
+            consolePlatform = ConsolePlatform.ARCADE,
+            displayHint = "Arcade",
+            alsoRuns = listOf(ConsolePlatform.NEO_GEO)
+        ),
+        EmulatorCatalogSpec(
+            packageTokens = listOf(),
+            labelPrefixes = listOf("neo.emu"),
+            consolePlatform = ConsolePlatform.NEO_GEO,
+            displayHint = "Neo Geo"
+        ),
+        EmulatorCatalogSpec(
+            packageTokens = listOf("com.explusalpha."),
+            labelPrefixes = listOf(),
+            consolePlatform = ConsolePlatform.MEGA_DRIVE,
+            displayHint = "EX emulators",
+            alsoRuns = listOf(ConsolePlatform.NES, ConsolePlatform.SNES, ConsolePlatform.GBA, ConsolePlatform.GBC, ConsolePlatform.GB, ConsolePlatform.NEO_GEO, ConsolePlatform.SATURN, ConsolePlatform.MASTER_SYSTEM, ConsolePlatform.ATARI_2600)
         )
     )
 

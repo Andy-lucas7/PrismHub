@@ -170,6 +170,7 @@ fun PrismHubAppRoot(
     val keyNav = inputMode != InputMode.TOUCH
 
     var searchVisible by remember { mutableStateOf(false) }
+    var showAllConsoles by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var modalTarget by remember { mutableStateOf<HubEntry?>(null) }
     var showAddModal by remember { mutableStateOf(false) }
     var addConsolePreset by remember { mutableStateOf<ConsolePlatform?>(null) }
@@ -286,7 +287,8 @@ fun PrismHubAppRoot(
     }
 
     // Keep the selection valid when the list shrinks (item removed/hidden, filter, rescan)
-    val navCount = if (consoleOverview) ConsolePlatform.entries.size else activeListForNavigation.size
+    val consoleItems = remember(entries, showAllConsoles) { consoleOverviewItems(entries, showAllConsoles) }
+    val navCount = if (consoleOverview) consoleItems.size else activeListForNavigation.size
     LaunchedEffect(navCount) {
         if (navCount > 0 && selectedIndex > navCount - 1) viewModel.setSelectedIndex(navCount - 1)
     }
@@ -331,7 +333,10 @@ fun PrismHubAppRoot(
                 ControllerAction.TOGGLE_FAVORITE -> if (!consoleOverview) focusedItem?.let { viewModel.toggleFavorite(it) }
                 ControllerAction.EDIT_STEAM_ARTWORK -> if (!consoleOverview) focusedItem?.let { openEditModal(it) }
                 ControllerAction.PRIMARY_LAUNCH -> if (consoleOverview) {
-                    orderedConsolePlatforms(entries).getOrNull(selectedIndex)?.let { viewModel.selectConsole(it) }
+                    if (selectedIndex in consoleItems.indices) {
+                        val item = consoleItems[selectedIndex]
+                        if (item == null) showAllConsoles = !showAllConsoles else viewModel.selectConsole(item)
+                    }
                 } else {
                     focusedItem?.let { triggerLaunch(it) }
                 }
@@ -350,7 +355,7 @@ fun PrismHubAppRoot(
                     }
                     val next = when {
                         consoleOverview ->
-                            ControllerNavigationMath.stepGridIndex(selectedIndex, action, ConsolePlatform.entries.size, cols)
+                            ControllerNavigationMath.stepGridIndex(selectedIndex, action, consoleItems.size, cols)
                         layoutMode == HubLayoutMode.GRID ->
                             ControllerNavigationMath.stepGridIndex(selectedIndex, action, activeListForNavigation.size, cols)
                         else -> ControllerNavigationMath.stepLinearIndex(selectedIndex, action, activeListForNavigation.size)
@@ -402,7 +407,7 @@ fun PrismHubAppRoot(
     val drilledConsole = selectedConsole
     val sectionTitle = if (section == HubSection.CONSOLES && drilledConsole != null) drilledConsole.displayName else section.label
     val sectionSubtitle = if (consoleOverview) {
-        "${ConsolePlatform.entries.size} plataformas"
+        "${consoleItems.count { it != null }} consoles"
     } else {
         val n = activeListForNavigation.size
         val noun = if (section == HubSection.GAMES || section == HubSection.CONSOLES) {
@@ -471,6 +476,8 @@ fun PrismHubAppRoot(
                             cardBounds = cardBounds,
                             onSelectConsole = { viewModel.selectConsole(it) },
                             onSelectIndex = { viewModel.setSelectedIndex(it) },
+                            showAllConsoles = showAllConsoles,
+                            onToggleShowAll = { showAllConsoles = !showAllConsoles },
                             onLaunch = ::triggerLaunch,
                             onEditArtwork = ::openEditModal,
                             onToggleFavorite = { viewModel.toggleFavorite(it) },

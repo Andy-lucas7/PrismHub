@@ -1028,9 +1028,9 @@ private fun PlaceTab(
         SelectableChipPill(label = "Port APK", selected = consolePlatform == null && isPort, onClick = {
             onConsoleChange(null); onPortChange(true)
         })
-        ConsolePlatform.entries.forEach { plat ->
+        (ConsolePlatform.ordered + listOfNotNull(ConsolePlatform.RETRO.takeIf { consolePlatform == it })).forEach { plat ->
             SelectableChipPill(
-                label = plat.shortCode,
+                label = plat.displayName,
                 selected = consolePlatform == plat,
                 accent = plat.accent,
                 leading = { ConsolePlatformBadge(platform = plat, size = 18.dp) },
@@ -1040,7 +1040,7 @@ private fun PlaceTab(
     }
 
     if (consolePlatform != null) {
-        val matchingEmus = installedEmulators.filter { it.consolePlatform == consolePlatform && !it.packageName.isNullOrBlank() }
+        val matchingEmus = installedEmulators.filter { it.belongsTo(consolePlatform) && !it.packageName.isNullOrBlank() }
         ModalSectionLabel("EMULADOR E ROM")
         if (matchingEmus.isEmpty()) {
             Text(

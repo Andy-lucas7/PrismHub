@@ -1,5 +1,7 @@
 package com.prismhub.app.ui.components
 
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Canvas
@@ -48,9 +50,11 @@ fun ConsolePlatformBadge(
     /** Coloured tile behind the logo: only in the Consoles tab; elsewhere just the white logo. */
     tile: Boolean = false
 ) {
+    val res = platform.logoRes()
     if (!tile) {
         // White logo with a faint dark copy under it, so it reads on bright covers too
-        Box(modifier.size(size * 0.86f)) {
+        val box = logoBox(platform, res, height = size * 0.86f, maxWidth = size * 3.2f)
+        Box(modifier.size(box.first, box.second)) {
             ConsoleVectorIcon(
                 platform = platform,
                 modifier = Modifier.matchParentSize().offset(y = 1.dp).graphicsLayer { alpha = 0.45f },
@@ -60,17 +64,58 @@ fun ConsolePlatformBadge(
         }
         return
     }
+    val inner = logoBox(platform, res, height = size * 0.56f, maxWidth = size * 2.6f)
     Box(
         modifier = modifier
-            .size(size)
+            .height(size)
+            .widthIn(min = size)
             .clip(androidx.compose.foundation.shape.RoundedCornerShape(size * 0.3f))
             .background(
                 Brush.linearGradient(listOf(platform.accent, platform.accentAlt.copy(alpha = 0.85f)))
-            ),
+            )
+            .padding(horizontal = if (inner.first > size * 0.7f) size * 0.22f else 0.dp),
         contentAlignment = Alignment.Center
     ) {
-        ConsoleVectorIcon(platform = platform, modifier = Modifier.size(size * 0.62f), tint = Color.White)
+        ConsoleVectorIcon(platform = platform, modifier = Modifier.size(inner.first, inner.second), tint = Color.White)
     }
+}
+
+/** Official white logos supplied by the user; consoles without one use the drawn icon. */
+fun ConsolePlatform.logoRes(): Int? = when (this) {
+    ConsolePlatform.SWITCH_1 -> com.prismhub.app.R.drawable.console_logo_switch_1
+    ConsolePlatform.SWITCH_2 -> com.prismhub.app.R.drawable.console_logo_switch_2
+    ConsolePlatform.WII_U -> com.prismhub.app.R.drawable.console_logo_wii_u
+    ConsolePlatform.WII -> com.prismhub.app.R.drawable.console_logo_wii
+    ConsolePlatform.GAMECUBE -> com.prismhub.app.R.drawable.console_logo_gamecube
+    ConsolePlatform.N64 -> com.prismhub.app.R.drawable.console_logo_n64
+    ConsolePlatform.SNES -> com.prismhub.app.R.drawable.console_logo_snes
+    ConsolePlatform.N3DS -> com.prismhub.app.R.drawable.console_logo_n3ds
+    ConsolePlatform.GBA -> com.prismhub.app.R.drawable.console_logo_gba
+    ConsolePlatform.GBC -> com.prismhub.app.R.drawable.console_logo_gbc
+    ConsolePlatform.GB -> com.prismhub.app.R.drawable.console_logo_gb
+    ConsolePlatform.PS1 -> com.prismhub.app.R.drawable.console_logo_ps1
+    ConsolePlatform.PS2 -> com.prismhub.app.R.drawable.console_logo_ps2
+    ConsolePlatform.PS3 -> com.prismhub.app.R.drawable.console_logo_ps3
+    ConsolePlatform.PS4 -> com.prismhub.app.R.drawable.console_logo_ps4
+    ConsolePlatform.PSP -> com.prismhub.app.R.drawable.console_logo_psp
+    ConsolePlatform.VITA -> com.prismhub.app.R.drawable.console_logo_vita
+    else -> null
+}
+
+/** Width and height for a logo of [height], keeping its proportions, no wider than [maxWidth]. */
+@Composable
+private fun logoBox(
+    platform: ConsolePlatform,
+    res: Int?,
+    height: androidx.compose.ui.unit.Dp,
+    maxWidth: androidx.compose.ui.unit.Dp
+): Pair<androidx.compose.ui.unit.Dp, androidx.compose.ui.unit.Dp> {
+    if (res == null) return height to height
+    val painter = androidx.compose.ui.res.painterResource(res)
+    val s = painter.intrinsicSize
+    val aspect = if (s.height > 0f) s.width / s.height else 1f
+    val w = height * aspect
+    return if (w <= maxWidth) w to height else maxWidth to (maxWidth / aspect)
 }
 
 @Composable
@@ -79,6 +124,17 @@ fun ConsoleVectorIcon(
     modifier: Modifier = Modifier,
     tint: Color = PrismColors.PureWhite
 ) {
+    val res = platform.logoRes()
+    if (res != null) {
+        androidx.compose.foundation.Image(
+            painter = androidx.compose.ui.res.painterResource(res),
+            contentDescription = platform.displayName,
+            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+            colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(tint),
+            modifier = modifier
+        )
+        return
+    }
     // Solid white silhouettes of each console's hardware, details cut out (one offscreen
     // layer, only for this small icon)
     Canvas(modifier = modifier.graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }) {
@@ -89,6 +145,12 @@ fun ConsoleVectorIcon(
             drawRoundRect(tint, Offset(w * x, h * y), Size(w * rw, h * rh), CornerRadius(w * rad, w * rad), blendMode = blend)
         fun dot(x: Float, y: Float, rad: Float, blend: androidx.compose.ui.graphics.BlendMode = cut) =
             drawCircle(tint, w * rad, Offset(w * x, h * y), blendMode = blend)
+        // A D-pad cut out of the shape, centred at (x, y), [len] wide
+        fun dpad(x: Float, y: Float, len: Float) {
+            val t = w * len * 0.34f
+            drawRect(tint, Offset(w * x - t / 2, h * y - w * len / 2), Size(t, w * len), blendMode = cut)
+            drawRect(tint, Offset(w * x - w * len / 2, h * y - t / 2), Size(w * len, t), blendMode = cut)
+        }
 
         when (platform) {
             ConsolePlatform.SWITCH_1, ConsolePlatform.SWITCH_2 -> {
@@ -119,7 +181,7 @@ fun ConsoleVectorIcon(
                     drawPath(p2, tint, style = Stroke(w * 0.065f, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
                 }
             }
-            ConsolePlatform.PS2, ConsolePlatform.PS3, ConsolePlatform.PS4 -> {
+            ConsolePlatform.PS1, ConsolePlatform.PS2, ConsolePlatform.PS3, ConsolePlatform.PS4 -> {
                 // The PlayStation symbol: a standing P with a flat S lying in front of it,
                 // and the generation number beside it
                 val sc = 0.80f
@@ -169,6 +231,11 @@ fun ConsoleVectorIcon(
                             cubicTo(r2, t + (b - t) * 0.5f, l + (r2 - l) * 0.2f, t + (b - t) * 0.7f, l, b)
                             lineTo(r2, b)
                         }
+                        ConsolePlatform.PS1 -> {
+                            moveTo(l + (r2 - l) * 0.15f, t + (b - t) * 0.2f)
+                            lineTo(l + (r2 - l) * 0.6f, t)
+                            lineTo(l + (r2 - l) * 0.6f, b)
+                        }
                         ConsolePlatform.PS3 -> {
                             moveTo(l, t); lineTo(r2, t); lineTo(l + (r2 - l) * 0.4f, m)
                             cubicTo(r2 + (r2 - l) * 0.2f, m, r2 + (r2 - l) * 0.1f, b + (b - t) * 0.05f, l, b - (b - t) * 0.08f)
@@ -187,6 +254,173 @@ fun ConsoleVectorIcon(
                 for (cx in 0..1) for (cy in 0..1) {
                     drawRect(tint, Offset(w * (o + cx * (side + g)), h * (o + cy * (side + g))), Size(w * side, h * side))
                 }
+            }
+            ConsolePlatform.NES, ConsolePlatform.MASTER_SYSTEM -> {
+                // Rectangular pad: D-pad and two buttons (NES adds Select / Start)
+                r(0.04f, 0.30f, 0.92f, 0.40f, if (platform == ConsolePlatform.NES) 0.03f else 0.06f)
+                dpad(0.22f, 0.50f, 0.18f)
+                if (platform == ConsolePlatform.NES) {
+                    r(0.38f, 0.54f, 0.08f, 0.04f, 0.02f, cut)
+                    r(0.50f, 0.54f, 0.08f, 0.04f, 0.02f, cut)
+                    dot(0.70f, 0.54f, 0.055f)
+                    dot(0.84f, 0.54f, 0.055f)
+                } else {
+                    r(0.62f, 0.44f, 0.11f, 0.12f, 0.02f, cut)
+                    r(0.78f, 0.44f, 0.11f, 0.12f, 0.02f, cut)
+                }
+            }
+            ConsolePlatform.SNES -> {
+                // Dog-bone pad: D-pad and the four-button diamond
+                r(0.03f, 0.28f, 0.94f, 0.44f, 0.22f)
+                dpad(0.25f, 0.50f, 0.18f)
+                dot(0.75f, 0.39f, 0.045f); dot(0.75f, 0.61f, 0.045f)
+                dot(0.65f, 0.50f, 0.045f); dot(0.85f, 0.50f, 0.045f)
+            }
+            ConsolePlatform.N64 -> {
+                // Three-prong pad with the analog stick in the middle
+                r(0.04f, 0.22f, 0.92f, 0.26f, 0.12f)
+                r(0.06f, 0.30f, 0.22f, 0.48f, 0.11f)
+                r(0.39f, 0.30f, 0.22f, 0.60f, 0.11f)
+                r(0.72f, 0.30f, 0.22f, 0.48f, 0.11f)
+                dot(0.50f, 0.46f, 0.065f)
+                dpad(0.17f, 0.36f, 0.12f)
+                dot(0.80f, 0.33f, 0.03f); dot(0.88f, 0.39f, 0.03f)
+            }
+            ConsolePlatform.GAMECUBE -> {
+                // The cube with its handle and round lid
+                drawArc(tint, 200f, 140f, false, Offset(w * 0.28f, h * 0.04f), Size(w * 0.44f, h * 0.30f), style = Stroke(w * 0.07f))
+                r(0.12f, 0.20f, 0.76f, 0.70f, 0.10f)
+                dot(0.50f, 0.52f, 0.22f)
+                dot(0.50f, 0.52f, 0.07f, androidx.compose.ui.graphics.BlendMode.SrcOver)
+            }
+            ConsolePlatform.WII -> {
+                // The Wii Remote standing up
+                r(0.37f, 0.04f, 0.26f, 0.92f, 0.11f)
+                dpad(0.50f, 0.22f, 0.15f)
+                dot(0.50f, 0.42f, 0.05f)
+                dot(0.50f, 0.70f, 0.025f); dot(0.50f, 0.80f, 0.025f)
+            }
+            ConsolePlatform.WII_U -> {
+                // GamePad: screen between the sticks
+                r(0.02f, 0.22f, 0.96f, 0.56f, 0.14f)
+                r(0.25f, 0.30f, 0.50f, 0.40f, 0.02f, cut)
+                dot(0.13f, 0.38f, 0.045f); dot(0.87f, 0.38f, 0.045f)
+                dpad(0.13f, 0.60f, 0.10f)
+                dot(0.87f, 0.60f, 0.03f)
+            }
+            ConsolePlatform.N3DS, ConsolePlatform.NDS -> {
+                // Clamshell, open: two screens (the 3DS's top one is wider)
+                val wide = platform == ConsolePlatform.N3DS
+                r(0.14f, 0.04f, 0.72f, 0.42f, 0.05f)
+                if (wide) r(0.21f, 0.10f, 0.58f, 0.30f, 0.02f, cut) else r(0.30f, 0.10f, 0.40f, 0.30f, 0.02f, cut)
+                r(0.14f, 0.50f, 0.72f, 0.44f, 0.05f)
+                r(0.32f, 0.56f, 0.36f, 0.30f, 0.02f, cut)
+                if (wide) dot(0.23f, 0.62f, 0.035f) else dpad(0.23f, 0.66f, 0.09f)
+                dot(0.77f, 0.64f, 0.03f)
+            }
+            ConsolePlatform.GB, ConsolePlatform.GBC -> {
+                // Upright handheld (the original Game Boy keeps its big rounded corner)
+                val x0 = if (platform == ConsolePlatform.GB) 0.20f else 0.23f
+                val bw = if (platform == ConsolePlatform.GB) 0.60f else 0.54f
+                if (platform == ConsolePlatform.GB) {
+                    val body = Path().apply {
+                        addRoundRect(
+                            androidx.compose.ui.geometry.RoundRect(
+                                left = w * x0, top = h * 0.04f, right = w * (x0 + bw), bottom = h * 0.96f,
+                                topLeftCornerRadius = CornerRadius(w * 0.04f), topRightCornerRadius = CornerRadius(w * 0.04f),
+                                bottomLeftCornerRadius = CornerRadius(w * 0.04f), bottomRightCornerRadius = CornerRadius(w * 0.20f)
+                            )
+                        )
+                    }
+                    drawPath(body, tint)
+                } else {
+                    r(x0, 0.04f, bw, 0.92f, 0.08f)
+                }
+                r(x0 + 0.07f, 0.11f, bw - 0.14f, 0.34f, 0.03f, cut)
+                dpad(x0 + 0.15f, 0.66f, 0.15f)
+                dot(x0 + bw - 0.12f, 0.62f, 0.045f)
+                dot(x0 + bw - 0.22f, 0.70f, 0.045f)
+            }
+            ConsolePlatform.GBA -> {
+                // Wide handheld, screen in the middle
+                r(0.02f, 0.24f, 0.96f, 0.52f, 0.22f)
+                r(0.29f, 0.32f, 0.42f, 0.36f, 0.02f, cut)
+                dpad(0.15f, 0.50f, 0.14f)
+                dot(0.80f, 0.54f, 0.04f); dot(0.88f, 0.45f, 0.04f)
+            }
+            ConsolePlatform.PSP, ConsolePlatform.VITA -> {
+                // Long handheld; the Vita adds two sticks
+                r(0.01f, 0.30f, 0.98f, 0.40f, 0.19f)
+                r(0.22f, 0.35f, 0.56f, 0.30f, 0.015f, cut)
+                val vita = platform == ConsolePlatform.VITA
+                dpad(0.11f, if (vita) 0.44f else 0.50f, 0.10f)
+                val by = if (vita) 0.44f else 0.50f
+                dot(0.89f, by - 0.05f, 0.02f); dot(0.89f, by + 0.05f, 0.02f)
+                dot(0.85f, by, 0.02f); dot(0.93f, by, 0.02f)
+                if (vita) { dot(0.11f, 0.60f, 0.03f); dot(0.89f, 0.60f, 0.03f) }
+            }
+            ConsolePlatform.DREAMCAST -> {
+                // The swirl
+                val spiral = Path()
+                val cx = w * 0.52f; val cy = h * 0.52f
+                val steps = 60
+                for (k in 0..steps) {
+                    val th = k / steps.toFloat() * (3.3f * Math.PI.toFloat())
+                    val rr = w * (0.04f + 0.040f * th)
+                    val px = cx + rr * kotlin.math.cos(th)
+                    val py = cy - rr * kotlin.math.sin(th)
+                    if (k == 0) spiral.moveTo(px, py) else spiral.lineTo(px, py)
+                }
+                drawPath(spiral, tint, style = Stroke(w * 0.09f, cap = StrokeCap.Round))
+            }
+            ConsolePlatform.SATURN -> {
+                // A ringed planet
+                dot(0.50f, 0.50f, 0.24f, androidx.compose.ui.graphics.BlendMode.SrcOver)
+                rotate(-20f, pivot = Offset(w * 0.5f, h * 0.5f)) {
+                    drawOval(tint, Offset(w * 0.04f, h * 0.38f), Size(w * 0.92f, h * 0.24f), style = Stroke(w * 0.11f), blendMode = cut)
+                    drawOval(tint, Offset(w * 0.04f, h * 0.38f), Size(w * 0.92f, h * 0.24f), style = Stroke(w * 0.05f))
+                }
+            }
+            ConsolePlatform.MEGA_DRIVE -> {
+                // Curved three-button pad
+                val pad = Path().apply {
+                    moveTo(w * 0.10f, h * 0.36f)
+                    cubicTo(w * 0.30f, h * 0.24f, w * 0.70f, h * 0.24f, w * 0.90f, h * 0.36f)
+                    cubicTo(w * 1.02f, h * 0.46f, w * 0.96f, h * 0.80f, w * 0.80f, h * 0.76f)
+                    cubicTo(w * 0.66f, h * 0.70f, w * 0.34f, h * 0.70f, w * 0.20f, h * 0.76f)
+                    cubicTo(w * 0.04f, h * 0.80f, w * -0.02f, h * 0.46f, w * 0.10f, h * 0.36f)
+                    close()
+                }
+                drawPath(pad, tint)
+                dpad(0.24f, 0.50f, 0.16f)
+                dot(0.62f, 0.56f, 0.04f); dot(0.72f, 0.51f, 0.04f); dot(0.82f, 0.46f, 0.04f)
+            }
+            ConsolePlatform.NEO_GEO -> {
+                // Arcade stick: lever and four buttons
+                r(0.03f, 0.52f, 0.94f, 0.34f, 0.05f)
+                drawLine(tint, Offset(w * 0.24f, h * 0.54f), Offset(w * 0.24f, h * 0.26f), w * 0.05f)
+                dot(0.24f, 0.22f, 0.09f, androidx.compose.ui.graphics.BlendMode.SrcOver)
+                dot(0.50f, 0.68f, 0.04f); dot(0.62f, 0.64f, 0.04f); dot(0.74f, 0.64f, 0.04f); dot(0.86f, 0.68f, 0.04f)
+            }
+            ConsolePlatform.ARCADE -> {
+                // Arcade cabinet
+                val cab = Path().apply {
+                    moveTo(w * 0.24f, h * 0.03f); lineTo(w * 0.76f, h * 0.03f); lineTo(w * 0.76f, h * 0.48f)
+                    lineTo(w * 0.86f, h * 0.58f); lineTo(w * 0.80f, h * 0.64f); lineTo(w * 0.80f, h * 0.97f)
+                    lineTo(w * 0.20f, h * 0.97f); lineTo(w * 0.20f, h * 0.64f); lineTo(w * 0.14f, h * 0.58f)
+                    lineTo(w * 0.24f, h * 0.48f); close()
+                }
+                drawPath(cab, tint)
+                r(0.30f, 0.14f, 0.40f, 0.28f, 0.02f, cut)
+                dot(0.40f, 0.57f, 0.03f); dot(0.60f, 0.57f, 0.03f)
+                r(0.34f, 0.74f, 0.32f, 0.04f, 0.02f, cut)
+            }
+            ConsolePlatform.ATARI_2600 -> {
+                // The classic joystick
+                r(0.16f, 0.56f, 0.68f, 0.32f, 0.07f)
+                drawLine(tint, Offset(w * 0.52f, h * 0.58f), Offset(w * 0.52f, h * 0.20f), w * 0.07f)
+                dot(0.52f, 0.17f, 0.08f, androidx.compose.ui.graphics.BlendMode.SrcOver)
+                dot(0.30f, 0.66f, 0.05f)
             }
             ConsolePlatform.RETRO -> {
                 // Classic handheld: screen, D-pad and A/B cut out of the body
@@ -299,11 +533,11 @@ fun ConsoleTitlePlate(
         Spacer(Modifier.height(3.dp))
         Text(
             // Only the first descriptor (the full line never fits)
-            text = platform.subtitle.replace(" · ", ", "),
+            text = platform.subtitle,
             color = Color(0xB3FFFFFF),
             fontFamily = PrismFonts.Inter,
             fontSize = 11.sp,
-            maxLines = 2,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
         Spacer(Modifier.height(8.dp))

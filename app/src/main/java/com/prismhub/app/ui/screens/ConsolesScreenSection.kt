@@ -74,10 +74,26 @@ import com.prismhub.app.ui.theme.pressScale
 import com.prismhub.app.ui.theme.prismFocusBorder
 import com.prismhub.app.ui.theme.staggeredEnter
 
-fun orderedConsolePlatforms(allEntries: List<HubEntry>): List<ConsolePlatform> {
-    return ConsolePlatform.entries.sortedByDescending { platform ->
-        allEntries.count { !it.isHidden && it.consolePlatform == platform }
-    }
+/** True when [this] entry is a game of [platform], or an emulator that runs it. */
+fun HubEntry.belongsTo(platform: ConsolePlatform): Boolean {
+    if (consolePlatform == platform) return true
+    if (section != HubSection.EMULATORS) return false
+    return platform in com.prismhub.app.data.CategoryClassifier.emulatorPlatforms(
+        packageName.orEmpty().lowercase(), title.lowercase()
+    )
+}
+
+/**
+ * Cards of the Consoles tab, grouped by maker. By default only the consoles you have an
+ * emulator or a game for; the last card (null) switches to every console and back.
+ */
+fun consoleOverviewItems(allEntries: List<HubEntry>, showAll: Boolean): List<ConsolePlatform?> {
+    val visible = allEntries.filter { !it.isHidden }
+    val all = ConsolePlatform.ordered +
+        (if (visible.any { it.consolePlatform == ConsolePlatform.RETRO }) listOf(ConsolePlatform.RETRO) else emptyList())
+    val mine = all.filter { p -> visible.any { it.belongsTo(p) } }
+    if (mine.isEmpty() || mine.size == all.size) return all
+    return (if (showAll) all else mine) + listOf(null)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -93,6 +109,8 @@ fun ConsolesScreenSection(
     cardBounds: MutableMap<String, Rect>,
     onSelectConsole: (ConsolePlatform?) -> Unit,
     onSelectIndex: (Int) -> Unit,
+    showAllConsoles: Boolean = false,
+    onToggleShowAll: () -> Unit = {},
     onLaunch: (HubEntry) -> Unit,
     onEditArtwork: (HubEntry) -> Unit,
     onToggleFavorite: (HubEntry) -> Unit,
@@ -107,7 +125,7 @@ fun ConsolesScreenSection(
         modifier = Modifier.fillMaxSize()
     ) { activeConsole ->
         if (activeConsole == null) {
-            val platforms = remember(allEntries) { orderedConsolePlatforms(allEntries) }
+            val platforms = remember(allEntries, showAllConsoles) { consoleOverviewItems(allEntries, showAllConsoles) }
             val safeIdx = selectedIndex.coerceIn(0, platforms.lastIndex)
 
             LazyVerticalGrid(
@@ -122,9 +140,41 @@ fun ConsolesScreenSection(
                 verticalArrangement = Arrangement.spacedBy(if (isLandscape) 12.dp else 10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                itemsIndexed(platforms, key = { _, p -> p.name }) { idx, platform ->
+                itemsIndexed(platforms, key = { _, p -> p?.name ?: "toggle" }) { idx, item ->
+                    if (item == null) {
+                        // "Ver todos" / back to only yours
+                        val focusedToggle = controllerActive && idx == safeIdx
+                        val tInter = remember { MutableInteractionSource() }
+                        Box(
+                            modifier = Modifier
+                                .staggeredEnter(idx)
+                                .pressAndFocusScale(tInter, focusedToggle)
+                                .fillMaxWidth()
+                                .aspectRatio(if (isLandscape) 1.08f else 0.94f)
+                                .clip(PrismShapes.Tile)
+                                .background(if (focusedToggle) PrismColors.PureWhite else Color(0x14FFFFFF))
+                                .prismFocusBorder(focused = focusedToggle, shape = PrismShapes.Tile, idleColor = Color(0x33FFFFFF))
+                                .clickable(interactionSource = tInter, indication = null) {
+                                    onSelectIndex(idx)
+                                    onToggleShowAll()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                if (showAllConsoles) "Mostrar só os meus" else "Ver todos os consoles",
+                                color = if (focusedToggle) Color.Black else PrismColors.PureWhite,
+                                fontFamily = PrismFonts.Outfit,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                        return@itemsIndexed
+                    }
+                    val platform: ConsolePlatform = item
                     val emulators = allEntries.filter {
-                        !it.isHidden && it.section == HubSection.EMULATORS && it.consolePlatform == platform
+                        !it.isHidden && it.section == HubSection.EMULATORS && it.belongsTo(platform)
                     }
                     val gameCount = allEntries.count {
                         !it.isHidden && it.section != HubSection.EMULATORS && it.consolePlatform == platform
@@ -180,7 +230,7 @@ fun ConsolesScreenSection(
             }
         } else {
             val consoleEmulators = allEntries.filter {
-                !it.isHidden && it.section == HubSection.EMULATORS && it.consolePlatform == activeConsole
+                !it.isHidden && it.section == HubSection.EMULATORS && it.belongsTo(activeConsole)
             }
             val consoleGames = allEntries.filter {
                 !it.isHidden && it.section != HubSection.EMULATORS && it.consolePlatform == activeConsole

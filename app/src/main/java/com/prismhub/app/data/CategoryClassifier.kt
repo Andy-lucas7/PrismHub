@@ -77,6 +77,29 @@ object CategoryClassifier {
         }
     }
 
+    /** Every console an emulator runs (its main one first), from the catalog. */
+    fun emulatorPlatforms(pkgLower: String, labelLower: String): List<ConsolePlatform> {
+        val out = LinkedHashSet<ConsolePlatform>()
+        for (spec in KnownCatalog.EMULATOR_SPECS) {
+            if (specMatches(spec, pkgLower, labelLower)) {
+                out += spec.consolePlatform
+                out += spec.alsoRuns
+            }
+        }
+        return out.toList()
+    }
+
+    private fun specMatches(spec: EmulatorCatalogSpec, pkgLower: String, labelLower: String): Boolean {
+        val pkgHit = spec.packageTokens.any { token ->
+            if (token.endsWith(".")) pkgLower.startsWith(token)
+            else pkgLower == token || pkgLower.startsWith("$token.") || pkgLower.contains(".$token")
+        }
+        val labelHit = spec.labelPrefixes.any { prefix ->
+            labelLower == prefix || labelLower.startsWith("$prefix ") || labelLower.startsWith("$prefix-")
+        }
+        return pkgHit || labelHit
+    }
+
     fun matchEmulatorConsole(pkgLower: String, labelLower: String): ConsolePlatform? {
         for (spec in KnownCatalog.EMULATOR_SPECS) {
             val pkgHit = spec.packageTokens.any { token ->
