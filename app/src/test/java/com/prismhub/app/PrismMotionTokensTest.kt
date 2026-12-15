@@ -31,6 +31,7 @@ class PrismMotionTokensTest {
         assertEquals(dur["slow"]!!.jsonPrimitive.int, PrismMotion.Duration.SLOW)
         assertEquals(dur["hero"]!!.jsonPrimitive.int, PrismMotion.Duration.HERO)
         assertEquals(dur["intro"]!!.jsonPrimitive.int, PrismMotion.Duration.INTRO)
+        assertEquals(dur["catEaster"]!!.jsonPrimitive.int, PrismMotion.Duration.CAT_EASTER)
 
         val spring = root["spring"]!!.jsonObject
         val tactile = spring["tactile"]!!.jsonObject

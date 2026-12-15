@@ -265,6 +265,20 @@ private fun HeroBeamBackground(
     }
 }
 
+private object HeroTimeline {
+    const val CAT_IGNITE_START = 0.13f
+    const val CAT_READY = 0.22f
+    const val WINK_START = 0.30f
+    const val WINK_END = 0.355f
+    const val SLIDE_START = 0.38f
+    const val SLIDE_END = 0.64f
+    const val SWEEP_START = 0.50f
+    const val SWEEP_END = 0.84f
+    const val CTA_START = 0.78f
+    const val CTA_END = 0.98f
+    const val SETTLED = 0.82f
+}
+
 @Composable
 fun PrismHeroIntro(
     controllerEnterSignal: Int = 0,
@@ -326,28 +340,17 @@ fun PrismHeroIntro(
     val fullLayout = remember(textMeasurer, baseTextStyle) {
         textMeasurer.measure(AnnotatedString("PrismHub"), style = baseTextStyle)
     }
-    val pLayout = remember(textMeasurer, baseTextStyle) {
-        textMeasurer.measure(AnnotatedString("P"), style = baseTextStyle)
-    }
-
     val fullW = fullLayout.size.width.toFloat().coerceAtLeast(1f)
     val fullH = fullLayout.size.height.toFloat().coerceAtLeast(1f)
-    val pW = pLayout.size.width.toFloat().coerceAtLeast(1f)
-    val restStartOffsetInFull = remember(fullLayout, pW) {
-        if (fullLayout.layoutInput.text.length > 1) {
-            fullLayout.getHorizontalPosition(1, usePrimaryDirection = true)
-        } else pW
-    }
 
     // ── Easter egg 2: shake hard and the page trembles, everything falls, a little
-    //    Android drops in, waves and leaves, then the hub opens by itself ────────
+    //    the cat takes the stage, grows a prismatic body, sits, waves maneki-neko style,
+    //    then the entrance animation replays from the lit cat ─────────────────────
     var eggStage by remember { mutableIntStateOf(0) }
     var frameT by remember { mutableFloatStateOf(0f) }
     val shakeAmp = remember { Animatable(0f) }
     val fall = remember { Animatable(0f) }
-    val botIn = remember { Animatable(0f) }
-    val botWave = remember { Animatable(0f) }
-    val botOut = remember { Animatable(0f) }
+    val easter = remember { Animatable(0f) }
 
     fun skipIntro() {
         // The boot sound is timed to the animation: skipping cuts it
@@ -397,23 +400,28 @@ fun PrismHeroIntro(
         PrismSounds.play(Sfx.BACK)
         scope.launch { shakeAmp.animateTo(0f, tween(450)) }
         fall.animateTo(1f, tween(850, easing = androidx.compose.animation.core.FastOutLinearInEasing))
-        delay(350)
         eggStage = 2
         PrismSounds.play(Sfx.OPEN)
-        // Unhurried: a soft bouncy drop, three easy waves, a beat, then up and away
-        botIn.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = 55f))
-        delay(250)
-        botWave.animateTo(3f, tween(3300, easing = LinearEasing))
-        delay(600)
-        botOut.animateTo(1f, tween(1100, easing = androidx.compose.animation.core.CubicBezierEasing(0.5f, 0f, 0.75f, 0.2f)))
-        eggStage = 3
-        launchPortal()
+        easter.snapTo(0f)
+        easter.animateTo(1f, tween(durationMillis = PrismMotion.Duration.CAT_EASTER, easing = LinearEasing))
+        // Replay the entrance from the moment the cat is lit
+        timeline.snapTo(HeroTimeline.CAT_READY)
+        fall.snapTo(0f)
+        easter.snapTo(0f)
+        eggStage = 0
+        timeline.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(
+                durationMillis = ((1f - HeroTimeline.CAT_READY) * PrismMotion.Duration.INTRO).toInt(),
+                easing = LinearEasing
+            )
+        )
     }
 
     // Only presses made during this intro count (the counter lives on in the hub)
     val signalAtStart = remember { controllerEnterSignal }
     LaunchedEffect(controllerEnterSignal) {
-        if (controllerEnterSignal > signalAtStart) {
+        if (controllerEnterSignal > signalAtStart && eggStage == 0) {
             if (timeline.value < 0.92f) skipIntro() else launchPortal()
         }
     }
@@ -429,7 +437,7 @@ fun PrismHeroIntro(
             targetValue = 1f,
             animationSpec = tween(durationMillis = PrismMotion.Duration.INTRO, easing = LinearEasing)
         ) {
-            if (!introSettledNotified && value >= 0.82f) {
+            if (!introSettledNotified && value >= HeroTimeline.SETTLED) {
                 introSettledNotified = true
                 onIntroSettled()
             }
@@ -441,10 +449,13 @@ fun PrismHeroIntro(
     }
 
     val t = timeline.value
-    val pIgnite = smoothPhase(t, 0.13f, 0.23f)
-    val slideProg = smoothPhase(t, 0.22f, 0.57f)
-    val sweepProg = smoothPhase(t, 0.38f, 0.80f)
-    val btnProg = smoothPhase(t, 0.74f, 0.98f)
+    val e = easter.value
+    val catIgnite = smoothPhase(t, HeroTimeline.CAT_IGNITE_START, HeroTimeline.CAT_READY)
+    val winkProg = smoothPhase(t, HeroTimeline.WINK_START, HeroTimeline.WINK_END)
+    val slideProg = smoothPhase(t, HeroTimeline.SLIDE_START, HeroTimeline.SLIDE_END)
+    val sweepProg = smoothPhase(t, HeroTimeline.SWEEP_START, HeroTimeline.SWEEP_END)
+    val btnProg = smoothPhase(t, HeroTimeline.CTA_START, HeroTimeline.CTA_END)
+    val easterActive = eggStage == 2
 
     val taglineVisible = btnProg > 0.05f
     LaunchedEffect(taglineVisible) {
@@ -589,26 +600,27 @@ fun PrismHeroIntro(
         HeroBeamBackground(
             beamShader = beamShader,
             t = { timeline.value },
-            sweepProg = { smoothPhase(timeline.value, 0.38f, 0.80f) },
+            sweepProg = { smoothPhase(timeline.value, HeroTimeline.SWEEP_START, HeroTimeline.SWEEP_END) },
             reducedMotion = reducedMotion,
             lightOffset = { lightPos }
         )
 
-        val finalWordLeft = (screenW - fullW) * 0.5f
-        val initialPLeft = (screenW - pW) * 0.5f
-        val pLeft = lerp(initialPLeft, finalWordLeft, slideProg)
+        // Lockup: [cat] PrismHub. The cat lights up where the P used to, opens both eyes,
+        // winks, then slides left while the full name is revealed to its right.
+        val catLock = fullH * 1.02f
+        val catGap = catLock * 0.16f
+        val lockLeft = (screenW - (catLock + catGap + fullW)) * 0.5f
+        val wordFinalLeft = lockLeft + catLock + catGap
 
         val slideRightPx = with(density) { 42.dp.toPx() }
-        val restTargetLeft = finalWordLeft + restStartOffsetInFull
-        val restLeft = lerp(restTargetLeft + slideRightPx, restTargetLeft, slideProg)
-        val restBlurDp = (16f * (1f - slideProg)).dp
+        val wordLeft = lerp(wordFinalLeft + slideRightPx, wordFinalLeft, slideProg)
+        val wordBlurDp = (16f * (1f - slideProg)).dp
 
-        val restW = (fullW - restStartOffsetInFull).coerceAtLeast(1f)
-        val featherW = restW * 0.65f
-        val revealEndX = lerp(0f, restW + featherW * 1.15f, slideProg)
+        val featherW = fullW * 0.65f
+        val revealEndX = lerp(0f, fullW + featherW * 1.15f, slideProg)
         val revealStartX = revealEndX - featherW
 
-        val restColorToWhiteBrush = remember(revealStartX, revealEndX) {
+        val wordColorToWhiteBrush = remember(revealStartX, revealEndX) {
             Brush.horizontalGradient(
                 0.00f to Color.White,
                 0.28f to Color(0xFF00E5FF),
@@ -619,14 +631,7 @@ fun PrismHeroIntro(
                 endX = revealEndX
             )
         }
-        val pWhiteShadow = remember(slideProg) {
-            Shadow(
-                color = Color.White.copy(alpha = (0.85f - 0.45f * slideProg).coerceIn(0.35f, 0.90f)),
-                offset = Offset.Zero,
-                blurRadius = lerp(38f, 16f, slideProg)
-            )
-        }
-        val restWhiteShadow = remember(slideProg) {
+        val wordWhiteShadow = remember(slideProg) {
             Shadow(
                 color = Color.White.copy(alpha = 0.35f * slideProg),
                 offset = Offset.Zero,
@@ -646,45 +651,89 @@ fun PrismHeroIntro(
                 },
             contentAlignment = Alignment.TopStart
         ) {
-            Box(
-                modifier = Modifier
-                    .wrapContentSize(align = Alignment.TopStart, unbounded = true)
-                    .graphicsLayer {
-                        translationX = pLeft
-                        translationY = brandTopY
-                        alpha = pIgnite
-                    }
-            ) {
-                Text(
-                    text = "P",
-                    style = baseTextStyle.copy(color = Color.White, shadow = pWhiteShadow),
-                    softWrap = false,
-                    maxLines = 1
-                )
-            }
-
             if (slideProg > 0.005f) {
-                val blurMod = if (restBlurDp > 0.25.dp) {
-                    Modifier.blur(radius = restBlurDp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+                val blurMod = if (wordBlurDp > 0.25.dp) {
+                    Modifier.blur(radius = wordBlurDp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
                 } else Modifier
                 Box(
                     modifier = Modifier
                         .wrapContentSize(align = Alignment.TopStart, unbounded = true)
                         .graphicsLayer {
-                            translationX = restLeft
+                            translationX = wordLeft
                             translationY = brandTopY
                             alpha = slideProg
                         }
                         .then(blurMod)
                 ) {
                     Text(
-                        text = "rismHub",
-                        style = baseTextStyle.copy(brush = restColorToWhiteBrush, shadow = restWhiteShadow),
+                        text = "PrismHub",
+                        style = baseTextStyle.copy(brush = wordColorToWhiteBrush, shadow = wordWhiteShadow),
                         softWrap = false,
                         maxLines = 1
                     )
                 }
             }
+        }
+
+        // The cat: lit at the centre, then part of the lockup; in the shake easter egg its head
+        // takes the stage, grows a prismatic body that settles white, sits, lifts its paws,
+        // turns ~30° left with ^ ^ eyes and waves its right paw.
+        val catLocalX = lerp(screenW * 0.5f, lockLeft + catLock * 0.5f, slideProg)
+        val catLocalY = titleCenterY - fullH * 0.03f
+        val lockCatX = screenW * 0.5f + (catLocalX - screenW * 0.5f) * wordScale
+        val lockCatY = titleCenterY + (catLocalY - titleCenterY) * wordScale
+        val lockCatSize = catLock * wordScale * lerp(0.6f, 1f, catIgnite)
+
+        val stageHead = kotlin.math.min(screenW * 0.30f, screenH * 0.36f)
+        val stageCx = screenW * 0.5f
+        val stageCy = (screenH - stageHead * PrismCatFigureSpace.SITTING_HEIGHT) * 0.5f + stageHead * 0.5f
+        val introCx = screenW * 0.5f
+        val introCy = screenH * 0.42f - fullH * 0.03f * 0.92f
+        val introSize = catLock * 0.92f
+
+        val gatherIn = if (easterActive) CatEasterChoreography.gatherIn(e) else 0f
+        val release = if (easterActive) CatEasterChoreography.release(e) else 0f
+        val headX = lerp(lerp(lockCatX, stageCx, gatherIn), introCx, release)
+        val headY = lerp(lerp(lockCatY, stageCy, gatherIn), introCy, release)
+        val headSize = lerp(lerp(lockCatSize, stageHead, gatherIn), introSize, release)
+
+        val catPose = if (!easterActive) {
+            PrismCatPose(
+                rightEyeClosed = winkProg,
+                headHalo = catIgnite * lerp(0.85f, 0.35f, slideProg)
+            )
+        } else {
+            val closed = CatEasterChoreography.eyesClosed(e)
+            PrismCatPose(
+                leftEyeClosed = closed,
+                rightEyeClosed = kotlin.math.max(closed, CatEasterChoreography.winkHold(e)),
+                headTurn = CatEasterChoreography.headTurn(e),
+                headHalo = 0.35f,
+                bodyForm = CatEasterChoreography.bodyForm(e),
+                bodyGlow = CatEasterChoreography.bodyGlow(e),
+                pawsUp = CatEasterChoreography.pawsUp(e),
+                waveDegrees = CatEasterChoreography.waveAngle(e),
+                shimmerTime = e * PrismMotion.Duration.CAT_EASTER / 1000f
+            )
+        }
+        val catAlpha = if (easterActive) 1f else catIgnite
+        val figW = stageHead * PrismCatFigureSpace.WIDTH / PrismCatGeometry.VIEWPORT
+        val figH = stageHead * PrismCatFigureSpace.HEIGHT / PrismCatGeometry.VIEWPORT
+        if (catAlpha > 0.001f) {
+            PrismCatFigure(
+                pose = { catPose },
+                modifier = Modifier
+                    .size(with(density) { figW.toDp() }, with(density) { figH.toDp() })
+                    .graphicsLayer {
+                        translationX = headX - PrismCatFigureSpace.HEAD_CENTER_FX * figW
+                        translationY = headY - PrismCatFigureSpace.HEAD_CENTER_FY * figH
+                        val sc = headSize / stageHead
+                        scaleX = sc
+                        scaleY = sc
+                        transformOrigin = TransformOrigin(PrismCatFigureSpace.HEAD_CENTER_FX, PrismCatFigureSpace.HEAD_CENTER_FY)
+                        alpha = catAlpha
+                    }
+            )
         }
 
         Box(
@@ -747,23 +796,6 @@ fun PrismHeroIntro(
             }
         }
 
-        // The little Android of the shake easter egg
-        if (eggStage >= 2) {
-            val botW = with(density) { 150.dp.toPx() }
-            val restY = screenH * 0.34f - botW * 0.6f
-            val y = lerp(-botW * 1.6f, restY, botIn.value) - botOut.value * (restY + botW * 1.8f)
-            WavingAndroid(
-                wave = botWave.value,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .graphicsLayer {
-                        translationY = y
-                        rotationZ = (1f - botIn.value) * -8f + botOut.value * 6f
-                    }
-                    .size(150.dp, 190.dp)
-            )
-        }
-
         val ctaInteraction = remember { MutableInteractionSource() }
         Box(
             modifier = Modifier
@@ -786,7 +818,7 @@ fun PrismHeroIntro(
                 .clip(CircleShape)
                 .background(Color.White)
                 .clickable(
-                    enabled = btnProg > 0.35f && !isEntering,
+                    enabled = btnProg > 0.35f && !isEntering && eggStage == 0,
                     interactionSource = ctaInteraction,
                     indication = null,
                     onClick = ::launchPortal
