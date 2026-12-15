@@ -77,76 +77,101 @@ fun ConsoleVectorIcon(
 
         when (platform) {
             ConsolePlatform.SWITCH_1, ConsolePlatform.SWITCH_2 -> {
+                // The Switch emblem: outlined left Joy-Con with its dot on top, solid right
+                // Joy-Con with its dot cut out at the bottom (Switch 2 adds the "2")
                 val two = platform == ConsolePlatform.SWITCH_2
-                val top = if (two) 0.24f else 0.22f
-                val hh = if (two) 0.52f else 0.56f
-                val jw = if (two) 0.15f else 0.17f
-                // Joy-Cons
-                r(0.04f, top, jw + 0.06f, hh, 0.09f)
-                r(0.96f - jw - 0.06f, top, jw + 0.06f, hh, 0.09f)
-                // Tablet body with the screen cut out
-                r(0.04f + jw, top, 0.92f - 2 * jw, hh, 0.02f)
-                r(0.04f + jw + 0.04f, top + 0.06f, 0.92f - 2 * jw - 0.08f, hh - 0.12f, 0.015f, cut)
-                // Gaps between the Joy-Cons and the tablet
-                drawLine(tint, Offset(w * (0.04f + jw), h * top), Offset(w * (0.04f + jw), h * (top + hh)), w * 0.022f, blendMode = cut)
-                drawLine(tint, Offset(w * (0.96f - jw), h * top), Offset(w * (0.96f - jw), h * (top + hh)), w * 0.022f, blendMode = cut)
-                // Sticks and buttons
-                dot(0.04f + jw * 0.55f, top + hh * 0.30f, 0.035f)
-                dot(0.96f - jw * 0.55f, top + hh * 0.65f, 0.035f)
+                val sc = if (two) 0.78f else 1f
+                val ox = if (two) -0.06f else 0f
+                fun X(v: Float) = w * (0.5f + ox + (v - 0.5f) * sc)
+                fun Y(v: Float) = h * (0.5f + (v - 0.5f) * sc)
+                val pw = 0.36f; val gap = 0.06f; val top = 0.08f; val bot = 0.92f
+                val lx = 0.5f - gap / 2 - pw; val rx = 0.5f + gap / 2
+                val rad = w * sc * pw * 0.55f
+                val sw = w * sc * 0.075f
+                drawRoundRect(tint, Offset(X(lx) + sw / 2, Y(top) + sw / 2), Size(w * sc * pw - sw, h * sc * (bot - top) - sw),
+                    CornerRadius(rad, rad), style = Stroke(sw))
+                drawCircle(tint, w * sc * 0.075f, Offset(X(lx + pw * 0.5f), Y(0.30f)))
+                drawRoundRect(tint, Offset(X(rx), Y(top)), Size(w * sc * pw, h * sc * (bot - top)), CornerRadius(rad, rad))
+                drawCircle(tint, w * sc * 0.085f, Offset(X(rx + pw * 0.5f), Y(0.58f)), blendMode = cut)
                 if (two) {
-                    // Small "2" mark under the console
-                    r(0.44f, 0.84f, 0.12f, 0.05f, 0.025f)
+                    // "2" drawn from strokes, to the right of the emblem
+                    val p2 = Path().apply {
+                        moveTo(w * 0.80f, h * 0.40f)
+                        cubicTo(w * 0.80f, h * 0.30f, w * 0.97f, h * 0.30f, w * 0.97f, h * 0.41f)
+                        cubicTo(w * 0.97f, h * 0.50f, w * 0.86f, h * 0.56f, w * 0.80f, h * 0.66f)
+                        lineTo(w * 0.98f, h * 0.66f)
+                    }
+                    drawPath(p2, tint, style = Stroke(w * 0.065f, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
                 }
             }
-            ConsolePlatform.PS2 -> {
-                // Standing tower on its stand, with the horizontal ribs
-                val sl = Path().apply {
-                    moveTo(w * 0.34f, h * 0.06f)
-                    lineTo(w * 0.66f, h * 0.06f)
-                    lineTo(w * 0.66f, h * 0.84f)
-                    lineTo(w * 0.34f, h * 0.84f)
+            ConsolePlatform.PS2, ConsolePlatform.PS3, ConsolePlatform.PS4 -> {
+                // The PlayStation symbol: a standing P with a flat S lying in front of it,
+                // and the generation number beside it
+                val sc = 0.80f
+                fun X(v: Float) = w * (0.02f + v * sc)
+                fun Y(v: Float) = h * (0.08f + v * sc)
+                // P: tall stem leaning slightly, bowl on top
+                val pShape = Path().apply {
+                    moveTo(X(0.36f), Y(0.02f))
+                    lineTo(X(0.50f), Y(0.06f))
+                    cubicTo(X(0.80f), Y(0.12f), X(0.88f), Y(0.34f), X(0.70f), Y(0.44f))
+                    cubicTo(X(0.64f), Y(0.47f), X(0.58f), Y(0.46f), X(0.54f), Y(0.44f))
+                    lineTo(X(0.54f), Y(0.30f))
+                    cubicTo(X(0.62f), Y(0.33f), X(0.66f), Y(0.26f), X(0.60f), Y(0.20f))
+                    cubicTo(X(0.57f), Y(0.17f), X(0.52f), Y(0.16f), X(0.50f), Y(0.16f))
+                    lineTo(X(0.50f), Y(0.86f))
+                    lineTo(X(0.36f), Y(0.81f))
                     close()
                 }
-                drawPath(sl, tint)
-                for (k in 0 until 4) {
-                    val y = h * (0.20f + k * 0.07f)
-                    drawLine(tint, Offset(w * 0.40f, y), Offset(w * 0.66f, y), w * 0.025f, blendMode = cut)
-                }
-                drawLine(tint, Offset(w * 0.34f, h * 0.56f), Offset(w * 0.66f, h * 0.56f), w * 0.03f, blendMode = cut)
-                r(0.26f, 0.87f, 0.48f, 0.07f, 0.03f)
-            }
-            ConsolePlatform.PS3 -> {
-                // The rounded "fat" body, a disc slot cut across it
-                val body = Path().apply {
-                    moveTo(w * 0.08f, h * 0.70f)
-                    lineTo(w * 0.08f, h * 0.52f)
-                    cubicTo(w * 0.08f, h * 0.22f, w * 0.92f, h * 0.22f, w * 0.92f, h * 0.52f)
-                    lineTo(w * 0.92f, h * 0.70f)
+                drawPath(pShape, tint)
+                // S lying flat: two sweeps in perspective, crossing under the P
+                val sShape = Path().apply {
+                    moveTo(X(0.30f), Y(0.62f))
+                    cubicTo(X(0.10f), Y(0.68f), X(0.00f), Y(0.74f), X(0.14f), Y(0.78f))
+                    lineTo(X(0.34f), Y(0.82f))
+                    lineTo(X(0.34f), Y(0.74f))
+                    lineTo(X(0.20f), Y(0.73f))
+                    cubicTo(X(0.18f), Y(0.71f), X(0.24f), Y(0.69f), X(0.30f), Y(0.68f))
+                    close()
+                    moveTo(X(0.56f), Y(0.56f))
+                    cubicTo(X(0.80f), Y(0.50f), X(1.02f), Y(0.56f), X(0.92f), Y(0.66f))
+                    cubicTo(X(0.86f), Y(0.72f), X(0.68f), Y(0.78f), X(0.56f), Y(0.82f))
+                    lineTo(X(0.56f), Y(0.73f))
+                    cubicTo(X(0.66f), Y(0.70f), X(0.82f), Y(0.66f), X(0.78f), Y(0.62f))
+                    cubicTo(X(0.74f), Y(0.60f), X(0.62f), Y(0.62f), X(0.56f), Y(0.64f))
                     close()
                 }
-                drawPath(body, tint)
-                drawLine(tint, Offset(w * 0.16f, h * 0.56f), Offset(w * 0.84f, h * 0.56f), w * 0.03f, blendMode = cut)
-                dot(0.80f, 0.63f, 0.022f)
-                r(0.08f, 0.73f, 0.84f, 0.05f, 0.02f)
-            }
-            ConsolePlatform.PS4 -> {
-                // Two slanted slabs with the light bar gap between them
-                fun slab(y0: Float, y1: Float) = drawPath(Path().apply {
-                    moveTo(w * 0.16f, h * y0)
-                    lineTo(w * 0.94f, h * y0)
-                    lineTo(w * 0.84f, h * y1)
-                    lineTo(w * 0.06f, h * y1)
-                    close()
-                }, tint)
-                slab(0.26f, 0.48f)
-                slab(0.54f, 0.74f)
+                drawPath(sShape, tint)
+                // Generation number, top right, drawn from strokes
+                val nw = w * 0.06f
+                val st = Stroke(nw, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round)
+                val l = w * 0.80f; val r2 = w * 0.96f; val t = h * 0.06f; val b = h * 0.34f; val m = (t + b) / 2
+                val num = Path().apply {
+                    when (platform) {
+                        ConsolePlatform.PS2 -> {
+                            moveTo(l, t + (b - t) * 0.22f)
+                            cubicTo(l, t - (b - t) * 0.05f, r2, t - (b - t) * 0.05f, r2, t + (b - t) * 0.25f)
+                            cubicTo(r2, t + (b - t) * 0.5f, l + (r2 - l) * 0.2f, t + (b - t) * 0.7f, l, b)
+                            lineTo(r2, b)
+                        }
+                        ConsolePlatform.PS3 -> {
+                            moveTo(l, t); lineTo(r2, t); lineTo(l + (r2 - l) * 0.4f, m)
+                            cubicTo(r2 + (r2 - l) * 0.2f, m, r2 + (r2 - l) * 0.1f, b + (b - t) * 0.05f, l, b - (b - t) * 0.08f)
+                        }
+                        else -> {
+                            moveTo(l + (r2 - l) * 0.7f, b); lineTo(l + (r2 - l) * 0.7f, t)
+                            lineTo(l, t + (b - t) * 0.68f); lineTo(r2, t + (b - t) * 0.68f)
+                        }
+                    }
+                }
+                drawPath(num, tint, style = st)
             }
             ConsolePlatform.PC -> {
-                // Monitor and stand, screen cut out
-                r(0.06f, 0.12f, 0.88f, 0.58f, 0.06f)
-                r(0.12f, 0.18f, 0.76f, 0.46f, 0.03f, cut)
-                r(0.44f, 0.70f, 0.12f, 0.14f, 0f)
-                r(0.26f, 0.83f, 0.48f, 0.07f, 0.035f)
+                // The Windows logo: four panes
+                val g = 0.06f; val side = (0.84f - g) / 2; val o = 0.08f
+                for (cx in 0..1) for (cy in 0..1) {
+                    drawRect(tint, Offset(w * (o + cx * (side + g)), h * (o + cy * (side + g))), Size(w * side, h * side))
+                }
             }
             ConsolePlatform.RETRO -> {
                 // Classic handheld: screen, D-pad and A/B cut out of the body
