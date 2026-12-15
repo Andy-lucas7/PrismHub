@@ -445,7 +445,7 @@ private val SpineEndShade = Brush.verticalGradient(
 private fun CartridgeFront(
     entry: HubEntry,
     art: EntryArtworkBundle?,
-    grid: androidx.compose.ui.graphics.ImageBitmap?,
+    grid: com.prismhub.app.data.GridCover?,
     shell: Color,
     modifier: Modifier = Modifier
 ) {
@@ -455,11 +455,14 @@ private fun CartridgeFront(
             .clip(CartShape)
             .background(PrismColors.SurfaceElevated)
     ) {
+        // Logo on top: always on a composed cover; on a grid cover only when the cover is clean
+        // (no logo printed on it), unless the user chose otherwise in the editor
+        val showLogo = grid == null || (entry.gridLogoOverlay ?: !grid.hasLogo)
         // Front of the case: the game's vertical grid cover (its logo is printed on it);
         // until it loads, or when the game has none, the key art with the logo on top. No icon.
         when {
             grid != null -> Image(
-                bitmap = grid,
+                bitmap = grid.bitmap,
                 contentDescription = entry.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -486,6 +489,12 @@ private fun CartridgeFront(
                     .fillMaxSize()
                     .background(Brush.radialGradient(listOf(Color(0x66000000), Color(0x22000000))))
             )
+        } else if (showLogo) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Brush.verticalGradient(0.6f to Color.Transparent, 1f to Color(0xCC000000)))
+            )
         }
         Box(
             Modifier
@@ -499,9 +508,9 @@ private fun CartridgeFront(
                 .width(7.dp)
                 .background(Brush.horizontalGradient(listOf(Color(0x66000000), Color(0x22FFFFFF), Color.Transparent)))
         )
-        if (grid == null) Box(
+        if (showLogo) Box(
             modifier = Modifier
-                .align(Alignment.Center)
+                .align(if (grid == null) Alignment.Center else Alignment.BottomCenter)
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp, vertical = 14.dp),
             contentAlignment = Alignment.Center

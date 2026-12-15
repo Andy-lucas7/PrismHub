@@ -78,10 +78,14 @@ fun LayoutActionBar(
                     overflow = TextOverflow.Ellipsis
                 )
                 // Origin tags in small blurred boxes (no "·" and no position counter)
-                com.prismhub.app.ui.theme.PrismTagRow(
-                    entryOriginTags(e).map { it.uppercase() },
-                    modifier = Modifier.padding(top = 4.dp)
-                )
+                // A console game shows its white logo; a port its PORT / APK tags; else nothing
+                val plat = e.consolePlatform
+                if (plat != null) {
+                    com.prismhub.app.ui.components.ConsolePlatformBadge(plat, size = 26.dp, modifier = Modifier.padding(top = 4.dp))
+                } else {
+                    val tags = entryOriginTags(e)
+                    if (tags.isNotEmpty()) com.prismhub.app.ui.theme.PrismTagRow(tags, modifier = Modifier.padding(top = 4.dp))
+                }
             }
         }
         if (onToggleFavorite != null) {

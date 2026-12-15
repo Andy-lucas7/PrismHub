@@ -1,5 +1,6 @@
 package com.prismhub.app.ui.components
 
+import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -43,8 +44,22 @@ val ConsolePlatform.accentAlt: Color get() = Color(accentSecondary)
 fun ConsolePlatformBadge(
     platform: ConsolePlatform,
     modifier: Modifier = Modifier,
-    size: androidx.compose.ui.unit.Dp = 28.dp
+    size: androidx.compose.ui.unit.Dp = 28.dp,
+    /** Coloured tile behind the logo: only in the Consoles tab; elsewhere just the white logo. */
+    tile: Boolean = false
 ) {
+    if (!tile) {
+        // White logo with a faint dark copy under it, so it reads on bright covers too
+        Box(modifier.size(size * 0.86f)) {
+            ConsoleVectorIcon(
+                platform = platform,
+                modifier = Modifier.matchParentSize().offset(y = 1.dp).graphicsLayer { alpha = 0.45f },
+                tint = Color.Black
+            )
+            ConsoleVectorIcon(platform = platform, modifier = Modifier.matchParentSize(), tint = Color.White)
+        }
+        return
+    }
     Box(
         modifier = modifier
             .size(size)
@@ -284,11 +299,11 @@ fun ConsoleTitlePlate(
         Spacer(Modifier.height(3.dp))
         Text(
             // Only the first descriptor (the full line never fits)
-            text = platform.subtitle.substringBefore(" · "),
+            text = platform.subtitle.replace(" · ", ", "),
             color = Color(0xB3FFFFFF),
             fontFamily = PrismFonts.Inter,
             fontSize = 11.sp,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
         Spacer(Modifier.height(8.dp))

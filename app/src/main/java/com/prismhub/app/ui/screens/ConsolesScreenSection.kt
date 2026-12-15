@@ -163,6 +163,7 @@ fun ConsolesScreenSection(
                                 ConsolePlatformBadge(
                                     platform = platform,
                                     size = 40.dp,
+                                    tile = true,
                                     modifier = Modifier.shadow(10.dp, iconShape, ambientColor = Color.Black, spotColor = platform.accent)
                                 )
                                 // Only the console's white icon here (the emulator app icons are gone)
@@ -213,7 +214,7 @@ fun ConsolesScreenSection(
                             Icon(MIcons.AutoMirrored.Rounded.ArrowBack, "Consoles", tint = PrismColors.PureWhite, modifier = Modifier.size(15.dp))
                             Text("Consoles", color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 12.sp)
                         }
-                        ConsolePlatformBadge(platform = activeConsole, size = 28.dp)
+                        ConsolePlatformBadge(platform = activeConsole, size = 28.dp, tile = true)
                         Text(
                             text = activeConsole.displayName,
                             color = PrismColors.PureWhite,

@@ -120,9 +120,19 @@ object KnownCatalog {
             packageTokens = listOf(
                 "org.dolphinemu", "org.ppsspp", "org.vita3k", "org.citra", "org.azahar",
                 "io.github.lime3ds", "com.github.stenzek.duckstation", "me.magnum.melonds",
-                "com.dsemu.drastic", "info.cemu", "com.retroarch"
+                "com.dsemu.drastic", "info.cemu", "com.retroarch",
+                // N64, SNES/NES, Game Boy, Sega, Dreamcast, Saturn, arcade
+                "org.mupen64plusae", "com.m64.fx.plus.emulate", "com.explusalpha.", "com.fastemulator.gba",
+                "it.dbtecno.pizzaboy", "io.mgba", "com.github.mgba", "com.flycast.emulator", "com.reicast.emulator",
+                "org.uoyabause", "com.seleuco.mame4", "com.epsxe.", "com.emulator.fpse", "com.lemuroid",
+                "com.swordfish.lemuroid", "org.citra.emu", "skyline.emu", "com.nesoid", "com.snes9x"
             ),
-            labelPrefixes = listOf("dolphin", "ppsspp", "vita3k", "azahar", "citra", "duckstation", "melonds", "drastic", "retroarch"),
+            labelPrefixes = listOf(
+                "dolphin", "ppsspp", "vita3k", "azahar", "citra", "duckstation", "melonds", "drastic", "retroarch",
+                "mupen64", "m64plus", "snes9x", "my boy", "my oldboy", "pizza boy", "mgba", "flycast", "reicast",
+                "yaba sanshiro", "uoyabause", "mame4", "epsxe", "fpse", "lemuroid", "md.emu", "nes.emu", "snes9x ex",
+                "gba.emu", "gbc.emu", "saturn.emu", "neo.emu", "lime3ds"
+            ),
             consolePlatform = ConsolePlatform.RETRO,
             displayHint = "Portáteis & Retro"
         )

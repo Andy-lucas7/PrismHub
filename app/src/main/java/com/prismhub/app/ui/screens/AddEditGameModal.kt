@@ -153,6 +153,8 @@ fun AddEditGameModal(
         )
     }
     var consolePlatform by remember(initialEntry) { mutableStateOf(initialEntry?.consolePlatform ?: defaultConsole) }
+    var showPortTag by remember(initialEntry) { mutableStateOf(initialEntry?.showPortTag ?: false) }
+    var gridLogoOverlay by remember(initialEntry) { mutableStateOf(initialEntry?.gridLogoOverlay) }
     var targetEmulatorPkg by remember(initialEntry) { mutableStateOf(initialEntry?.targetEmulatorPackage ?: "") }
     var customBgPath by remember(initialEntry) { mutableStateOf(initialEntry?.customBackgroundPath) }
     var customLogoPath by remember(initialEntry) { mutableStateOf(initialEntry?.customLogoPath) }
@@ -316,7 +318,8 @@ fun AddEditGameModal(
 
     val previewEntry = remember(
         draftId, title, packageName, apkPathOrUri, romOrLaunchUri, targetEmulatorPkg, section, sourceOrigin,
-        consolePlatform, customBgPath, customLogoPath, customIconPath, logoScale, isFavorite, isInstalled
+        consolePlatform, customBgPath, customLogoPath, customIconPath, logoScale, isFavorite, isInstalled,
+        showPortTag, gridLogoOverlay
     ) {
         HubEntry(
             id = draftId,
@@ -337,7 +340,9 @@ fun AddEditGameModal(
             isFavorite = isFavorite,
             isDemoSeed = false,
             lastPlayedEpochMs = initialEntry?.lastPlayedEpochMs ?: 0L,
-            launchCount = initialEntry?.launchCount ?: 0
+            launchCount = initialEntry?.launchCount ?: 0,
+            showPortTag = showPortTag && consolePlatform == null,
+            gridLogoOverlay = gridLogoOverlay
         )
     }
 
@@ -444,17 +449,7 @@ fun AddEditGameModal(
                             ModalTab.GAME -> GameTab(
                                 title = title,
                                 onTitleChange = { title = it },
-                                lookup = {
-                                    GameLookupField(
-                                        query = lookupQuery,
-                                        onQueryChange = { lookupQuery = it },
-                                        onSearch = ::runLookup,
-                                        busy = lookupBusy,
-                                        searched = lookupSearched,
-                                        results = lookupResults,
-                                        onPick = ::pickMatch
-                                    )
-                                }
+                                lookup = {}
                             )
                             ModalTab.ART -> ArtTab(
                                 title = title,
@@ -477,12 +472,17 @@ fun AddEditGameModal(
                                 searchBusy = lookupBusy,
                                 searched = lookupSearched,
                                 results = lookupResults,
-                                onPick = ::pickMatch
+                                onPick = ::pickMatch,
+                                // Default: off when the grid cover already has the logo printed on it
+                                logoOverCover = gridLogoOverlay ?: !OnlineArtworkFetcher.gridHasLogo(ctx, draftId),
+                                onLogoOverCoverChange = { gridLogoOverlay = it }
                             )
                             ModalTab.PLACE -> PlaceTab(
                                 section = section,
                                 onSectionChange = { section = it },
                                 consolePlatform = consolePlatform,
+                                isPort = showPortTag,
+                                onPortChange = { showPortTag = it },
                                 onConsoleChange = {
                                     consolePlatform = it
                                     if (it != null && sourceOrigin != SourceOrigin.OFFICIAL_STORE && packageName.isBlank()) {
@@ -908,7 +908,9 @@ private fun ArtTab(
     searchBusy: Boolean = false,
     searched: Boolean = false,
     results: List<GameMatch> = emptyList(),
-    onPick: (GameMatch) -> Unit = {}
+    onPick: (GameMatch) -> Unit = {},
+    logoOverCover: Boolean = true,
+    onLogoOverCoverChange: (Boolean) -> Unit = {}
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -941,6 +943,13 @@ private fun ArtTab(
             results.forEach { m -> GameMatchRow(m, onClick = { onPick(m) }) }
         }
     }
+
+    ModalSectionLabel("CAPA DA ESTANTE")
+    SelectableChipPill(
+        label = "Mostrar logo sobre a capa",
+        selected = logoOverCover,
+        onClick = { onLogoOverCoverChange(!logoOverCover) }
+    )
 
     ModalSectionLabel("ARTE DO CARD")
     Row(
@@ -987,6 +996,8 @@ private fun PlaceTab(
     section: HubSection,
     onSectionChange: (HubSection) -> Unit,
     consolePlatform: ConsolePlatform?,
+    isPort: Boolean,
+    onPortChange: (Boolean) -> Unit,
     onConsoleChange: (ConsolePlatform?) -> Unit,
     installedEmulators: List<HubEntry>,
     targetEmulatorPkg: String,
@@ -1009,14 +1020,21 @@ private fun PlaceTab(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        SelectableChipPill(label = "Android", selected = consolePlatform == null, onClick = { onConsoleChange(null) })
+        // What the game is: plain Android (no tag), a port (PORT / APK tags) or a console game
+        // (only the console's white logo is shown)
+        SelectableChipPill(label = "Android", selected = consolePlatform == null && !isPort, onClick = {
+            onConsoleChange(null); onPortChange(false)
+        })
+        SelectableChipPill(label = "Port APK", selected = consolePlatform == null && isPort, onClick = {
+            onConsoleChange(null); onPortChange(true)
+        })
         ConsolePlatform.entries.forEach { plat ->
             SelectableChipPill(
                 label = plat.shortCode,
                 selected = consolePlatform == plat,
                 accent = plat.accent,
                 leading = { ConsolePlatformBadge(platform = plat, size = 18.dp) },
-                onClick = { onConsoleChange(plat) }
+                onClick = { onConsoleChange(plat); onPortChange(false) }
             )
         }
     }

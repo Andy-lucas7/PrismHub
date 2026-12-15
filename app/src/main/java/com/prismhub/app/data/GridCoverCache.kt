@@ -23,17 +23,18 @@ import java.io.File
 object GridCoverCache {
     private const val MAX_EDGE = 900
 
-    private val memory = object : LruCache<String, ImageBitmap>(6) {}
+    private val memory = object : LruCache<String, GridCover>(6) {}
 
     fun clear() = memory.evictAll()
 
-    suspend fun load(context: Context, entry: HubEntry): ImageBitmap? {
+    suspend fun load(context: Context, entry: HubEntry): GridCover? {
         memory.get(entry.id)?.let { return it }
         val key = runCatching { HubRepository.steamGridDbKeyFlow(context).first() }.getOrNull()
         val path = OnlineArtworkFetcher.fetchGridCover(context, entry, key) ?: return null
         val bmp = withContext(Dispatchers.IO) { decodeDownsampled(File(path)) } ?: return null
-        memory.put(entry.id, bmp)
-        return bmp
+        val cover = GridCover(bmp, OnlineArtworkFetcher.gridHasLogo(context, entry.id))
+        memory.put(entry.id, cover)
+        return cover
     }
 
     private fun decodeDownsampled(file: File): ImageBitmap? = runCatching {
@@ -49,11 +50,14 @@ object GridCoverCache {
     }.getOrNull()
 }
 
+/** A grid cover and whether the game's logo is already printed on it. */
+class GridCover(val bitmap: ImageBitmap, val hasLogo: Boolean)
+
 /** The entry's grid cover once loaded (null until then, or when the game has none). */
 @Composable
-fun rememberGridCover(entry: HubEntry, enabled: Boolean): State<ImageBitmap?> {
+fun rememberGridCover(entry: HubEntry, enabled: Boolean): State<GridCover?> {
     val ctx = LocalContext.current
-    return produceState<ImageBitmap?>(initialValue = null, entry.id, enabled) {
+    return produceState<GridCover?>(initialValue = null, entry.id, enabled) {
         if (enabled) value = GridCoverCache.load(ctx.applicationContext, entry)
     }
 }

@@ -343,13 +343,14 @@ private fun CarouselPager(
 
 fun entryOriginLabel(entry: HubEntry): String = entryOriginTags(entry).joinToString(" ")
 
-/** Origin as separate tags (PORT and APK are two boxes, never "PORT · APK"). */
-fun entryOriginTags(entry: HubEntry): List<String> = when {
-    entry.sourceOrigin == SourceOrigin.RECOMP_PORT_APK &&
-        !(entry.consolePlatform != null && entry.section != com.prismhub.app.model.HubSection.GAMES) -> listOf("PORT", "APK")
-    else -> listOf(entryOriginLabelSingle(entry))
-}
+/**
+ * Text tags for a game: only PORT and APK, when the user marked it as a port in the editor.
+ * A console game shows its white logo instead, and anything else shows nothing.
+ */
+fun entryOriginTags(entry: HubEntry): List<String> =
+    if (entry.consolePlatform == null && entry.showPortTag) listOf("PORT", "APK") else emptyList()
 
+@Suppress("unused")
 private fun entryOriginLabelSingle(entry: HubEntry): String = when {
     entry.consolePlatform != null && entry.section != com.prismhub.app.model.HubSection.GAMES ->
         entry.consolePlatform.shortCode

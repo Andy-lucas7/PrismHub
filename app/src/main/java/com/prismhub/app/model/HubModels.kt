@@ -80,7 +80,7 @@ enum class ConsolePlatform(
     RETRO(
         displayName = "Portáteis & Retro",
         shortCode = "RETRO",
-        subtitle = "PSP · Vita · 3DS · GC/Wii · PS1",
+        subtitle = "PSP, Vita, DS, 3DS, GameCube, Wii, Wii U, PS1, N64, SNES, NES, Game Boy, GBA, Mega Drive, Saturn, Dreamcast, Neo Geo, Arcade",
         accentPrimary = 0xFFA855F7,
         accentSecondary = 0xFFEC4899
     )
@@ -109,7 +109,11 @@ data class HubEntry(
     val isHidden: Boolean = false,
     val isDemoSeed: Boolean = false,
     val lastPlayedEpochMs: Long = 0L,
-    val launchCount: Int = 0
+    val launchCount: Int = 0,
+    /** The user marked this as a port (shows the PORT / APK tags); never set automatically. */
+    val showPortTag: Boolean = false,
+    /** Logo over the grid cover: null = automatic (only when the cover has no logo printed on it). */
+    val gridLogoOverlay: Boolean? = null
 )
 
 /**

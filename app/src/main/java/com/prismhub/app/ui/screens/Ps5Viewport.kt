@@ -235,9 +235,8 @@ private fun HeroBlock(entry: HubEntry, art: EntryArtworkBundle?, compact: Boolea
     Column(verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)) {
         // Platform tag (reference: "PS5 | Digital Deluxe Edition")
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            entry.consolePlatform?.let { ConsolePlatformBadge(platform = it, size = 20.dp) }
-            if (entry.consolePlatform != null) HeroTag(entry.consolePlatform.displayName)
-            else entryOriginTags(entry).forEach { HeroTag(it) }
+            entry.consolePlatform?.let { ConsolePlatformBadge(platform = it, size = 24.dp) }
+            entryOriginTags(entry).forEach { HeroTag(it) }
             if (entry.isFavorite) HeroTag("Favorito")
         }
         val logo = art?.logoBitmap
