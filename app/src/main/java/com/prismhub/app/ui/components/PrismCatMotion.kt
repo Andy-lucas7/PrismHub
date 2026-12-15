@@ -115,6 +115,11 @@ object CatEasterChoreography {
      */
     const val WAVE_SLOWDOWN = 1.35f
 
+    /** The paw raise ([RAISE_START]..[RAISE_END]) plays 20% slower in absolute time. */
+    const val RAISE_START = 0.42f
+    const val RAISE_END = 0.50f
+    const val RAISE_SLOWDOWN = 1.2f
+
     /** Progress at which the portal to the hub opens from the cat. */
     const val PORTAL_AT = 0.88f
 
@@ -148,7 +153,7 @@ object CatEasterChoreography {
     }
 
     /** Lift of the waving paw (viewer's right); the other paw always stays resting. */
-    fun pawsUp(t: Float): Float = phase(t, 0.42f, 0.50f) * (1f - phase(t, WAVE_END, 0.90f))
+    fun pawsUp(t: Float): Float = phase(t, RAISE_START, RAISE_END) * (1f - phase(t, WAVE_END, 0.90f))
 
     fun headTurn(t: Float): Float = phase(t, 0.46f, 0.54f) * (1f - phase(t, WAVE_END, 0.92f))
 

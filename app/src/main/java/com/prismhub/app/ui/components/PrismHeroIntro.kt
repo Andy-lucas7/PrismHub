@@ -408,10 +408,13 @@ fun PrismHeroIntro(
         // Right after the wave the portal opens from the cat and the hub comes in
         // (no return to the hero); the body keeps dissolving into light meanwhile.
         val total = PrismMotion.Duration.CAT_EASTER
-        easter.animateTo(
-            CatEasterChoreography.WAVE_START,
-            tween(durationMillis = (CatEasterChoreography.WAVE_START * total).toInt(), easing = LinearEasing)
-        )
+        suspend fun segment(from: Float, to: Float, slowdown: Float = 1f) {
+            easter.animateTo(to, tween(durationMillis = ((to - from) * total * slowdown).toInt(), easing = LinearEasing))
+        }
+        segment(0f, CatEasterChoreography.RAISE_START)
+        // The paw rises 20% slower
+        segment(CatEasterChoreography.RAISE_START, CatEasterChoreography.RAISE_END, CatEasterChoreography.RAISE_SLOWDOWN)
+        segment(CatEasterChoreography.RAISE_END, CatEasterChoreography.WAVE_START)
         // The paw swings 35% slower: only the wave segment is stretched in time
         easter.animateTo(
             CatEasterChoreography.WAVE_END,
