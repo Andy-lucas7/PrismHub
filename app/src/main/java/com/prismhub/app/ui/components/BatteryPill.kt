@@ -13,6 +13,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -136,32 +139,21 @@ fun BatteryPill(modifier: Modifier = Modifier) {
             .size(width = 40.dp, height = 20.dp)
             .drawBehind {
                 if (glow.alpha <= 0.01f) return@drawBehind
-                // Gentle pulse tied to the wave clock (no extra frames)
-                val pulse = 0.78f + 0.22f * sin(phase.floatValue * 0.9f)
-                // Two layers: a wide soft halo and a tight bright rim, added on top of what is
-                // behind (Plus), so the glass and blur of the bar never wash it out
-                val wide = size.width * 1.15f
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        listOf(glow.copy(alpha = glow.alpha * 0.55f * pulse), Color.Transparent),
-                        center = center,
-                        radius = wide
-                    ),
-                    radius = wide,
-                    center = center,
-                    blendMode = androidx.compose.ui.graphics.BlendMode.Plus
-                )
-                val tight = size.width * 0.72f
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        listOf(glow.copy(alpha = glow.alpha * 0.7f * pulse), Color.Transparent),
-                        center = center,
-                        radius = tight
-                    ),
-                    radius = tight,
-                    center = center,
-                    blendMode = androidx.compose.ui.graphics.BlendMode.Plus
-                )
+                // A tight halo that hugs the capsule: the pill's own shape, ~2dp larger,
+                // softened by a small blur, gently pulsing between ~30% and ~50%
+                val pulse = 0.4f + 0.1f * sin(phase.floatValue * 0.9f)
+                val grow = 2.dp.toPx()
+                val radius = size.height / 2f + grow
+                drawIntoCanvas { canvas ->
+                    val paint = androidx.compose.ui.graphics.Paint().asFrameworkPaint().apply {
+                        isAntiAlias = true
+                        color = glow.copy(alpha = glow.alpha * pulse).toArgb()
+                        maskFilter = android.graphics.BlurMaskFilter(5.dp.toPx(), android.graphics.BlurMaskFilter.Blur.NORMAL)
+                    }
+                    canvas.nativeCanvas.drawRoundRect(
+                        -grow, -grow, size.width + grow, size.height + grow, radius, radius, paint
+                    )
+                }
             }
             .clip(PrismShapes.Pill)
     ) {

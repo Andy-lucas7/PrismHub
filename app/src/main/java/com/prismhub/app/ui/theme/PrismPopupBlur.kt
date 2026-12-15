@@ -89,7 +89,7 @@ fun Modifier.prismPopupBackdropSource(state: PrismPopupBlurState): Modifier {
 }
 
 private const val PANEL_DOWNSCALE = 4f
-private val PanelTint = Color(0x52101115)      // light dark tint over the blur
+private val PanelTint = Color(0xC70C0D10)      // dark tint over the blur (~78%), for legible menus
 private val PanelFallback = Color(0xEB111216)  // no hub behind (nested dialog): plain dark glass
 
 /** Frosted glass panel: strong real blur of the hub behind it, light dark tint, no outline. */
