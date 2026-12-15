@@ -50,11 +50,14 @@ object PrismArtworkCache {
         val bgStamp = entry.customBackgroundPath?.let { File(it).lastModified() } ?: 0L
         val logoStamp = entry.customLogoPath?.let { File(it).lastModified() } ?: 0L
         val iconStamp = entry.customIconPath?.let { File(it).lastModified() } ?: 0L
-        return "${entry.id}|${entry.packageName}|${entry.customBackgroundPath}:$bgStamp|${entry.customLogoPath}:$logoStamp|${entry.customIconPath}:$iconStamp|${entry.consolePlatform}|${entry.primaryColorArgb}|${entry.secondaryColorArgb}"
+        // A grid cover arriving later must rebuild the wide art of a game that had none
+        val gridStamp = gridFiles[entry.id]?.let { if (it.exists()) it.lastModified() else 0L } ?: 0L
+        return "${entry.id}|${entry.packageName}|${entry.customBackgroundPath}:$bgStamp|${entry.customLogoPath}:$logoStamp|${entry.customIconPath}:$iconStamp|${entry.consolePlatform}|${entry.primaryColorArgb}|${entry.secondaryColorArgb}|g$gridStamp"
     }
 
     suspend fun loadOrGenerate(context: Context, entry: HubEntry): EntryArtworkBundle =
         withContext(Dispatchers.IO) {
+            gridFiles[entry.id] = OnlineArtworkFetcher.gridCoverFile(context, entry.id)
             val sig = signatureFor(entry)
             memoryCache.get(entry.id)?.let { existing ->
                 if (existing.signature == sig) return@withContext existing.bundle
@@ -73,9 +76,19 @@ object PrismArtworkCache {
             }
 
             // 3. Resolve Hero Background: custom/auto hero -> Android TV banner -> clean dark matte fallback
+            // An automatic background that came out almost black gives way to the game's own
+            // vertical cover when there is one (a dark auto match reads as an empty card)
+            val gridBmp = loadCustomBitmap(gridFiles[entry.id]?.takeIf { it.exists() }?.absolutePath, maxEdge = 900)
             val customBg = loadCustomBitmap(entry.customBackgroundPath, maxEdge = 1280)
+                ?.takeUnless { entry.customBackgroundPath.orEmpty().contains("auto_") && gridBmp != null && looksEmpty(it) }
             val tvBanner = if (customBg == null) loadPackageBannerBitmap(context, entry.packageName) else null
-            val realHero = customBg ?: tvBanner
+            // No wide art: compose one from the game's vertical cover, else from its icon,
+            // so no style is ever left empty; the plain matte only when there is no image at all
+            val composed = if (customBg == null && tvBanner == null) {
+                gridBmp?.let { composeWideFrom(it, featureScale = 1f) }
+                    ?: iconBmp?.let { composeWideFrom(it, featureScale = 0.55f) }
+            } else null
+            val realHero = customBg ?: tvBanner ?: composed
             val rawHero = realHero ?: bakeCleanMatteHero(c1, c2)
 
             // 4. Resolve custom/auto transparent logo (Steam-style)
@@ -147,6 +160,56 @@ object PrismArtworkCache {
             val bannerDrawable = pm.getApplicationBanner(appInfo) ?: return@runCatching null
             ApkArchiveInspector.drawableToBitmap(bannerDrawable, targetSize = 720)
         }.getOrNull()
+    }
+
+    private val gridFiles = java.util.concurrent.ConcurrentHashMap<String, File>()
+
+    /** True for a nearly uniform dark picture: low brightness and almost no detail. */
+    private fun looksEmpty(bmp: Bitmap): Boolean {
+        val small = Bitmap.createScaledBitmap(bmp, 32, 18, true)
+        var sum = 0.0
+        var sq = 0.0
+        val n = 32 * 18
+        for (y in 0 until 18) for (x in 0 until 32) {
+            val c = small.getPixel(x, y)
+            val l = (0.299 * ((c shr 16) and 0xFF) + 0.587 * ((c shr 8) and 0xFF) + 0.114 * (c and 0xFF)) / 255.0
+            sum += l
+            sq += l * l
+        }
+        if (small !== bmp && !small.isRecycled) small.recycle()
+        val mean = sum / n
+        val sd = kotlin.math.sqrt((sq / n - mean * mean).coerceAtLeast(0.0))
+        return mean < 0.16 || (mean < 0.22 && sd < 0.06)
+    }
+
+    /**
+     * A 16:9 picture from a portrait cover or an icon: the image blurred to fill the frame,
+     * with the image itself sharp on the right (where heroes usually keep the art).
+     */
+    private fun composeWideFrom(src: Bitmap, featureScale: Float): Bitmap {
+        val w = 1280
+        val h = 720
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        // Blurred fill: scale down hard, then back up with filtering
+        // Fill from the top band of the picture (covers keep their title lower down), so the
+        // blurred backdrop is the art's colours and not a smear of its logo
+        val band = Bitmap.createBitmap(src, 0, 0, src.width, (src.height * 0.3f).toInt().coerceAtLeast(1))
+        val tiny = Bitmap.createScaledBitmap(band, 24, 14, true)
+        if (band !== src && !band.isRecycled) band.recycle()
+        val fill = Bitmap.createScaledBitmap(tiny, w, (w.toFloat() * tiny.height / tiny.width).toInt().coerceAtLeast(h), true)
+        canvas.drawBitmap(fill, 0f, (h - fill.height) / 2f, Paint(Paint.FILTER_BITMAP_FLAG))
+        canvas.drawColor(0x40000000)
+        // The image itself, fitted to the height
+        val fh = h * featureScale
+        val fw = fh * src.width / src.height
+        val left = w * 0.74f - fw / 2f
+        val top = (h - fh) / 2f
+        val dst = android.graphics.RectF(left, top, left + fw, top + fh)
+        canvas.drawBitmap(src, null, dst, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+        if (!tiny.isRecycled) tiny.recycle()
+        if (!fill.isRecycled) fill.recycle()
+        return out
     }
 
     /**

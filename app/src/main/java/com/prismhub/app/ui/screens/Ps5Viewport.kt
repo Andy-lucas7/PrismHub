@@ -235,11 +235,16 @@ private fun HeroBlock(entry: HubEntry, art: EntryArtworkBundle?, compact: Boolea
     Column(verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)) {
         // Platform tag (reference: "PS5 | Digital Deluxe Edition")
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            entry.consolePlatform?.let { ConsolePlatformBadge(platform = it, size = 24.dp) }
             entryOriginTags(entry).forEach { HeroTag(it) }
             if (entry.isFavorite) HeroTag("Favorito")
         }
         val logo = art?.logoBitmap
+        // Game logo (or name) with the platform logo to its right, down at its base
+        Row(
+            modifier = Modifier.fillMaxWidth(if (isLandscape) 0.85f else 0.75f),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
         if (logo != null) {
             Image(
                 bitmap = logo,
@@ -247,7 +252,7 @@ private fun HeroBlock(entry: HubEntry, art: EntryArtworkBundle?, compact: Boolea
                 contentScale = ContentScale.Fit,
                 alignment = Alignment.BottomStart,
                 modifier = Modifier
-                    .fillMaxWidth(if (isLandscape) 0.85f else 0.75f)
+                    .weight(1f, fill = false)
                     .heightIn(max = if (compact) 64.dp else 104.dp)
                     .graphicsLayer {
                         val s = entry.logoScale.coerceIn(0.6f, 1.5f)
@@ -267,8 +272,13 @@ private fun HeroBlock(entry: HubEntry, art: EntryArtworkBundle?, compact: Boolea
                 lineHeight = if (compact) 32.sp else 42.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                style = TextStyle(shadow = Shadow(Color(0x99000000), Offset(0f, 2f), 12f))
+                style = TextStyle(shadow = Shadow(Color(0x99000000), Offset(0f, 2f), 12f)),
+                modifier = Modifier.weight(1f, fill = false)
             )
+        }
+        entry.consolePlatform?.let {
+            ConsolePlatformBadge(platform = it, size = 30.dp, modifier = Modifier.padding(bottom = 2.dp))
+        }
         }
         Text(
             text = when (entry.launchCount) {

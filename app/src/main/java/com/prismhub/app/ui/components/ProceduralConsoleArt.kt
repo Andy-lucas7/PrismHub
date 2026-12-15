@@ -51,6 +51,12 @@ fun ConsolePlatformBadge(
     tile: Boolean = false
 ) {
     val res = platform.logoRes()
+    // A logo that spells the console's name stands on its own: white, no coloured tile
+    if (tile && platform.hasWordmark) {
+        val box = logoBox(platform, res, height = size * 0.8f, maxWidth = size * 4f)
+        ConsoleVectorIcon(platform = platform, modifier = modifier.size(box.first, box.second), tint = Color.White)
+        return
+    }
     if (!tile) {
         // White logo with a faint dark copy under it, so it reads on bright covers too
         val box = logoBox(platform, res, height = size * 0.86f, maxWidth = size * 3.2f)
@@ -79,6 +85,15 @@ fun ConsolePlatformBadge(
         ConsoleVectorIcon(platform = platform, modifier = Modifier.size(inner.first, inner.second), tint = Color.White)
     }
 }
+
+/** The logo includes the console's name (a wordmark), so it needs no coloured tile. */
+val ConsolePlatform.hasWordmark: Boolean
+    get() = when (this) {
+        ConsolePlatform.WII_U, ConsolePlatform.WII, ConsolePlatform.SNES, ConsolePlatform.N3DS,
+        ConsolePlatform.GBA, ConsolePlatform.GBC, ConsolePlatform.GB,
+        ConsolePlatform.PS2, ConsolePlatform.PS3, ConsolePlatform.PS4, ConsolePlatform.PSP, ConsolePlatform.VITA -> true
+        else -> false
+    }
 
 /** Official white logos supplied by the user; consoles without one use the drawn icon. */
 fun ConsolePlatform.logoRes(): Int? = when (this) {

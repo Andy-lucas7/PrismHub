@@ -51,7 +51,9 @@ fun LayoutActionBar(
     onEditArtwork: (HubEntry) -> Unit,
     onToggleFavorite: ((HubEntry) -> Unit)?,
     modifier: Modifier = Modifier,
-    position: String? = null
+    position: String? = null,
+    /** Platform logo to the right of the name (off where the card already shows it). */
+    showPlatform: Boolean = true
 ) {
     Row(
         modifier = modifier
@@ -67,7 +69,8 @@ fun LayoutActionBar(
             label = "ActionBarTitle",
             modifier = Modifier.weight(1f)
         ) { e ->
-            Column {
+            // Name, then to its right (centred on it) the platform logo or the PORT / APK tags
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     e.title,
                     color = PrismColors.PureWhite,
@@ -75,16 +78,15 @@ fun LayoutActionBar(
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 19.sp,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
-                // Origin tags in small blurred boxes (no "·" and no position counter)
-                // A console game shows its white logo; a port its PORT / APK tags; else nothing
                 val plat = e.consolePlatform
                 if (plat != null) {
-                    com.prismhub.app.ui.components.ConsolePlatformBadge(plat, size = 26.dp, modifier = Modifier.padding(top = 4.dp))
+                    if (showPlatform) com.prismhub.app.ui.components.ConsolePlatformBadge(plat, size = 24.dp)
                 } else {
                     val tags = entryOriginTags(e)
-                    if (tags.isNotEmpty()) com.prismhub.app.ui.theme.PrismTagRow(tags, modifier = Modifier.padding(top = 4.dp))
+                    if (tags.isNotEmpty()) com.prismhub.app.ui.theme.PrismTagRow(tags)
                 }
             }
         }

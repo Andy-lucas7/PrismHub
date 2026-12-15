@@ -192,6 +192,7 @@ fun ShelfViewport(
             onEditArtwork = onEditArtwork,
             onToggleFavorite = onToggleFavorite,
             position = "${safeIndex + 1}/${items.size}",
+            showPlatform = false, // the box already shows it
             modifier = Modifier.padding(horizontal = hPad)
         )
     }

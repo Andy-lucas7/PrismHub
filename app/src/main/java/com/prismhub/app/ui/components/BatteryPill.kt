@@ -8,7 +8,11 @@ import android.hardware.input.InputManager
 import android.os.BatteryManager
 import android.os.SystemClock
 import android.view.InputDevice
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -48,6 +52,8 @@ private data class BatteryReading(val percent: Int, val charging: Boolean)
 private val PillGray = Color(0xFF8E8E93)
 private val InkOnGray = Color(0xFF3A3A3A)
 private val TwoPi = (2 * PI).toFloat()
+private val WaveLow = Color(0xFFFF3B47)
+private val WaveCharging = Color(0xFF2EF2C0)
 
 /**
  * Battery of the connected controller (polled every 60 s) or, when it reports none, of the
@@ -109,10 +115,40 @@ fun BatteryPill(modifier: Modifier = Modifier) {
     val back = remember { Path() }
     val front = remember { Path() }
     val level = reading.percent / 100f
+    // Charging (aqua green with a soft glow) wins over low battery (red at 15% or less)
+    val waveColor by animateColorAsState(
+        when {
+            reading.charging -> WaveCharging
+            reading.percent <= 15 -> WaveLow
+            else -> Color.White
+        },
+        animationSpec = tween(400),
+        label = "BatteryWave"
+    )
+    val glow by animateColorAsState(
+        if (reading.charging) WaveCharging else Color.Transparent,
+        animationSpec = tween(400),
+        label = "BatteryGlow"
+    )
 
     Canvas(
         modifier = modifier
             .size(width = 40.dp, height = 20.dp)
+            .drawBehind {
+                if (glow.alpha <= 0.01f) return@drawBehind
+                // Gentle pulse tied to the wave clock (no extra frames)
+                val pulse = 0.75f + 0.25f * sin(phase.floatValue * 0.9f)
+                val r = size.width * 0.95f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        listOf(glow.copy(alpha = glow.alpha * 0.42f * pulse), Color.Transparent),
+                        center = center,
+                        radius = r
+                    ),
+                    radius = r,
+                    center = center
+                )
+            }
             .clip(PrismShapes.Pill)
     ) {
         val w = size.width
@@ -137,8 +173,8 @@ fun BatteryPill(modifier: Modifier = Modifier) {
         wave(front, p, amp, 0.9f)
 
         drawRect(PillGray)
-        drawPath(back, Color.White.copy(alpha = 0.6f))
-        drawPath(front, Color.White)
+        drawPath(back, waveColor.copy(alpha = 0.6f))
+        drawPath(front, waveColor)
 
         val origin = Offset((w - layout.size.width) / 2f, (h - layout.size.height) / 2f)
         clipPath(front, ClipOp.Difference) { drawText(layout, color = InkOnGray, topLeft = origin) }

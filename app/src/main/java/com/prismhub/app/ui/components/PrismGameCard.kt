@@ -62,6 +62,8 @@ fun PrismGameCard(
     cornerDp: Dp = PrismShapes.CardRadius,
     compactTile: Boolean = false,
     modifier: Modifier = Modifier,
+    /** Platform logo on the card; off in Carrossel, where it sits next to the name instead. */
+    showPlatformBadge: Boolean = true,
     overlayContent: @Composable BoxScope.() -> Unit = {}
 ) {
     val shape = RoundedCornerShape(cornerDp)
@@ -202,7 +204,7 @@ fun PrismGameCard(
                         Icon(MIcons.Rounded.Star, contentDescription = "Favorito", tint = PrismColors.PureWhite, modifier = Modifier.size(14.dp))
                     }
                 }
-                entry.consolePlatform?.let { ConsolePlatformBadge(platform = it, size = 26.dp) }
+                if (showPlatformBadge) entry.consolePlatform?.let { ConsolePlatformBadge(platform = it, size = 26.dp) }
             }
         }
 

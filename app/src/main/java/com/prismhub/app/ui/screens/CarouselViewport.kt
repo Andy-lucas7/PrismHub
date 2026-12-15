@@ -244,6 +244,7 @@ private fun CarouselPager(
                 layoutMode = HubLayoutMode.CAROUSEL,
                 isFocused = false,
                 cornerDp = PrismShapes.CardRadius,
+                showPlatformBadge = false,
                 modifier = Modifier
                     .size(cardW, cardH)
                     .onGloballyPositioned { coords ->

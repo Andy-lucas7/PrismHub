@@ -217,7 +217,7 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
                         OnlineArtworkFetcher.needsArtworkUpgrade(appCtx, item) ||
                         (item.section == HubSection.GAMES && item.customLogoPath.isNullOrBlank()))
             }
-            if (targets.isEmpty()) return@launch
+            // (no early return: the cover pass below still runs)
 
             var anyChanged = false
             val sgdbKey = HubRepository.steamGridDbKeyFlow(appCtx).first()
@@ -252,6 +252,21 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             val bundle = PrismArtworkCache.loadOrGenerate(appCtx, updated)
                             _artworks.value = _artworks.value + (updated.id to bundle)
+                        }
+                    }
+                }
+            }.awaitAll()
+
+            // Games still without wide art: their vertical cover becomes the picture
+            _entries.value.filter {
+                !it.isHidden && it.section == HubSection.GAMES && _artworks.value[it.id]?.hasRealHeroArt != true
+            }.map { item ->
+                async {
+                    sem.withPermit {
+                        val grid = OnlineArtworkFetcher.fetchGridCover(appCtx, item, sgdbKey) ?: return@withPermit
+                        if (grid.isNotEmpty()) {
+                            val bundle = PrismArtworkCache.loadOrGenerate(appCtx, item)
+                            _artworks.value = _artworks.value + (item.id to bundle)
                         }
                     }
                 }
