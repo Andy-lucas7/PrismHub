@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons as MIcons
@@ -35,7 +36,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
@@ -49,8 +51,10 @@ import com.prismhub.app.model.HubLayoutMode
 import com.prismhub.app.model.HubSection
 import com.prismhub.app.ui.theme.PrismColors
 import com.prismhub.app.ui.theme.PrismFonts
-import com.prismhub.app.ui.theme.frostedChrome
-import com.prismhub.app.ui.theme.pressScale
+import com.prismhub.app.ui.theme.PrismGlass
+import com.prismhub.app.ui.theme.prismButton
+import com.prismhub.app.ui.theme.prismFocusHighlight
+import com.prismhub.app.ui.theme.prismGlass
 
 @Composable
 fun PrismTopChrome(
@@ -67,12 +71,15 @@ fun PrismTopChrome(
     onToggleSearch: () -> Unit,
     onSearchChange: (String) -> Unit,
     onAddClick: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+    activeTabFocusRequester: FocusRequester? = null,
+    searchFocusRequester: FocusRequester? = null
 ) {
     val hPad = if (isLandscape) 24.dp else 20.dp
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(
                 start = hPad,
@@ -94,7 +101,7 @@ fun PrismTopChrome(
                     horizontalArrangement = Arrangement.spacedBy(22.dp)
                 ) {
                     EditorialBrandMark(connectedController = connectedController)
-                    UnderlineSectionTabs(selected = section, onSelect = onSelectSection)
+                    UnderlineSectionTabs(selected = section, onSelect = onSelectSection, activeFocusRequester = activeTabFocusRequester)
                 }
                 EditorialActionIcons(
                     layoutMode = layoutMode,
@@ -130,14 +137,14 @@ fun PrismTopChrome(
                     onOpenSettings = onOpenSettings
                 )
             }
-            UnderlineSectionTabs(selected = section, onSelect = onSelectSection)
+            UnderlineSectionTabs(selected = section, onSelect = onSelectSection, activeFocusRequester = activeTabFocusRequester)
         }
 
         AnimatedVisibility(visible = searchVisible) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .frostedChrome(shape = RoundedCornerShape(10.dp), dense = true, elevation = 6.dp)
+                    .prismGlass(shape = RoundedCornerShape(10.dp))
                     .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -162,18 +169,25 @@ fun PrismTopChrome(
                             fontSize = 13.sp
                         ),
                         cursorBrush = SolidColor(PrismColors.PureWhite),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(searchFocusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
                     )
                 }
                 if (searchQuery.isNotEmpty()) {
-                    Icon(
-                        MIcons.Rounded.Close,
-                        contentDescription = "Limpar busca",
-                        tint = PrismColors.MutedZinc,
+                    Box(
                         modifier = Modifier
-                            .size(16.dp)
-                            .clickable { onSearchChange("") }
-                    )
+                            .size(26.dp)
+                            .prismButton(onClick = { onSearchChange("") }, shape = CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            MIcons.Rounded.Close,
+                            contentDescription = "Limpar busca",
+                            tint = PrismColors.PureWhite,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
                 }
             }
         }
@@ -230,10 +244,11 @@ private fun EditorialBrandMark(connectedController: String?) {
 @Composable
 fun UnderlineSectionTabs(
     selected: HubSection,
-    onSelect: (HubSection) -> Unit
+    onSelect: (HubSection) -> Unit,
+    activeFocusRequester: FocusRequester? = null
 ) {
     Row(
-        horizontalArrangement = Arrangement.spacedBy(22.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         HubSection.entries.forEach { item ->
@@ -242,10 +257,12 @@ fun UnderlineSectionTabs(
             Column(
                 modifier = Modifier
                     .width(IntrinsicSize.Max)
+                    .prismFocusHighlight(interaction)
+                    .then(if (active && activeFocusRequester != null) Modifier.focusRequester(activeFocusRequester) else Modifier)
                     .clickable(interactionSource = interaction, indication = null) {
                         onSelect(item)
                     }
-                    .padding(vertical = 3.dp),
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
@@ -285,7 +302,7 @@ private fun EditorialActionIcons(
         HubLayoutMode.GRID -> MIcons.Rounded.GridView
     }
     Row(
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         CleanToolbarIcon(
@@ -303,13 +320,13 @@ private fun EditorialActionIcons(
         CleanToolbarIcon(
             icon = layoutIcon,
             contentDescription = "Layout: ${layoutMode.label}",
-            active = true,
+            active = false,
             onClick = onCycleLayout
         )
         CleanToolbarIcon(
             icon = MIcons.Rounded.Add,
             contentDescription = "Adicionar Jogo / APK",
-            active = true,
+            active = false,
             onClick = onAddClick
         )
         CleanToolbarIcon(
@@ -328,19 +345,16 @@ private fun CleanToolbarIcon(
     active: Boolean,
     onClick: () -> Unit
 ) {
-    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
-            .size(34.dp)
-            .pressScale(interaction)
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+            .size(38.dp)
+            .prismButton(onClick = onClick, shape = CircleShape, selected = active),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (active) PrismColors.PureWhite else PrismColors.SubtleLight,
+            tint = PrismGlass.contentColor(active),
             modifier = Modifier.size(19.dp)
         )
     }

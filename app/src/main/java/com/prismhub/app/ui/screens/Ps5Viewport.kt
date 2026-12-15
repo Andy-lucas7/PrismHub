@@ -23,6 +23,12 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.focus.FocusRequester
+import com.prismhub.app.ui.theme.LocalPrismBackdrop
+import com.prismhub.app.ui.theme.prismBackdropSource
+import com.prismhub.app.ui.theme.prismButton
+import com.prismhub.app.ui.theme.rememberPrismBackdrop
 import androidx.compose.material.icons.Icons as MIcons
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Download
@@ -80,9 +86,12 @@ fun Ps5Viewport(
     onSelectIndex: (Int) -> Unit,
     onLaunch: (HubEntry) -> Unit,
     onEditArtwork: (HubEntry) -> Unit,
-    onToggleFavorite: (HubEntry) -> Unit
+    onToggleFavorite: (HubEntry) -> Unit,
+    actionsFocusRequester: FocusRequester? = null,
+    actionsZoneModifier: Modifier = Modifier
 ) {
     if (items.isEmpty()) return
+    val heroBackdrop = rememberPrismBackdrop()
 
     val safeIndex = selectedIndex.coerceIn(0, items.lastIndex)
     val selected = items[safeIndex]
@@ -101,6 +110,8 @@ fun Ps5Viewport(
                 if (r.width > 12f && r.height > 12f) cardBounds[selected.id] = r
             }
     ) {
+        // Hero art + vignettes are the backdrop that the glass action buttons blur.
+        Box(modifier = Modifier.fillMaxSize().prismBackdropSource(heroBackdrop)) {
         Crossfade(
             targetState = selected.id,
             animationSpec = tween(durationMillis = PrismMotion.Duration.SLOW, easing = PrismMotion.Easing.Decelerate),
@@ -155,6 +166,7 @@ fun Ps5Viewport(
                     )
                 )
         )
+        }
 
         Column(
             modifier = Modifier
@@ -291,18 +303,21 @@ fun Ps5Viewport(
                     style = TextStyle(shadow = Shadow(Color.Black, Offset(0f, 1f), 6f))
                 )
 
+                CompositionLocalProvider(LocalPrismBackdrop provides heroBackdrop) {
                 Row(
+                    modifier = actionsZoneModifier,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val playInter = remember { MutableInteractionSource() }
                     val needsInstall = !selected.isInstalled && !selected.apkPathOrUri.isNullOrBlank()
                     Row(
                         modifier = Modifier
-                            .pressScale(playInter)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(PrismColors.PureWhite)
-                            .clickable(interactionSource = playInter, indication = null) { onLaunch(selected) }
+                            .prismButton(
+                                onClick = { onLaunch(selected) },
+                                shape = RoundedCornerShape(10.dp),
+                                selected = true,
+                                focusRequester = actionsFocusRequester
+                            )
                             .padding(horizontal = 22.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -322,29 +337,19 @@ fun Ps5Viewport(
                         )
                     }
 
-                    val artInter = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
                             .size(40.dp)
-                            .pressScale(artInter)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0x9916171C))
-                            .border(0.5.dp, PrismColors.GlassBorderStrong, RoundedCornerShape(6.dp))
-                            .clickable(interactionSource = artInter, indication = null) { onEditArtwork(selected) },
+                            .prismButton(onClick = { onEditArtwork(selected) }, shape = RoundedCornerShape(10.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(MIcons.Rounded.Brush, "Personalizar Arte", tint = PrismColors.PureWhite, modifier = Modifier.size(17.dp))
                     }
 
-                    val favInter = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
                             .size(40.dp)
-                            .pressScale(favInter)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0x9916171C))
-                            .border(0.5.dp, PrismColors.GlassBorder, RoundedCornerShape(6.dp))
-                            .clickable(interactionSource = favInter, indication = null) { onToggleFavorite(selected) },
+                            .prismButton(onClick = { onToggleFavorite(selected) }, shape = RoundedCornerShape(10.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -354,6 +359,7 @@ fun Ps5Viewport(
                             modifier = Modifier.size(18.dp)
                         )
                     }
+                }
                 }
             }
         }
