@@ -93,9 +93,10 @@ private fun phase(t: Float, start: Float, end: Float): Float {
  *
  * 1. Hero items fall with gravity, the cat head travels to the stage center and grows.
  * 2. A body materializes below it from prismatic colors that settle into white, sitting.
- * 3. Both paws lift, the face turns ~30° to the left and both eyes close into "^ ^".
+ * 3. Only the cat's right paw lifts (the left one stays resting), the face turns ~30° to the
+ *    left and both eyes close into "^ ^".
  * 4. The cat's right paw waves maneki-neko style.
- * 5. Everything releases back to the intro pose so the entrance animation can replay.
+ * 5. At [PORTAL_AT] the portal opens from the cat into the hub while the body dissolves into light.
  */
 object CatEasterChoreography {
     const val FALL_END = 0.16f
@@ -104,6 +105,8 @@ object CatEasterChoreography {
     const val WAVE_CYCLES = 5f
     const val HEAD_TURN_DEGREES = 30f
     const val WAVE_DEGREES = 58f
+    /** Progress at which the portal to the hub opens from the cat. */
+    const val PORTAL_AT = 0.88f
 
     /** Per-item fall progress (0 resting, 1 off screen), staggered by [index]. */
     fun fall(t: Float, index: Int): Float {
@@ -124,13 +127,17 @@ object CatEasterChoreography {
     /** Body materialization: 0 nothing, 1 solid white body. */
     fun bodyForm(t: Float): Float = phase(t, 0.15f, 0.40f) * (1f - phase(t, 0.86f, 0.95f))
 
-    /** Prismatic glow intensity peaking mid-materialization and while dissolving. */
+    /**
+     * Light of the body: bright through the whole materialization, until the body has turned
+     * white (≈0.40), then it fades; it flares again while the body dissolves into the portal.
+     */
     fun bodyGlow(t: Float): Float {
-        val inGlow = phase(t, 0.14f, 0.26f) * (1f - phase(t, 0.32f, 0.44f))
+        val inGlow = phase(t, 0.13f, 0.20f) * (1f - phase(t, 0.40f, 0.50f))
         val outGlow = phase(t, 0.85f, 0.89f) * (1f - phase(t, 0.91f, 0.96f))
         return maxOf(inGlow, outGlow)
     }
 
+    /** Lift of the waving paw (the cat's right one); the left paw always stays resting. */
     fun pawsUp(t: Float): Float = phase(t, 0.42f, 0.50f) * (1f - phase(t, 0.84f, 0.90f))
 
     fun headTurn(t: Float): Float = phase(t, 0.46f, 0.54f) * (1f - phase(t, 0.84f, 0.92f))

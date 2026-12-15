@@ -268,9 +268,9 @@ private fun HeroBeamBackground(
 private object HeroTimeline {
     const val CAT_IGNITE_START = 0.13f
     const val CAT_READY = 0.22f
-    const val WINK_START = 0.30f
-    const val WINK_END = 0.355f
     const val SLIDE_START = 0.38f
+    /** The right eye closes only as the cat starts sliding into the lockup. */
+    const val WINK_LENGTH = 0.05f
     const val SLIDE_END = 0.64f
     const val SWEEP_START = 0.50f
     const val SWEEP_END = 0.84f
@@ -299,6 +299,8 @@ fun PrismHeroIntro(
     var introSettledNotified by remember { mutableStateOf(false) }
     var heroOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     var buttonCenterInRoot by remember { mutableStateOf(Offset.Unspecified) }
+    // After the shake easter egg the portal opens from the cat instead of the CTA
+    var portalFromCat by remember { mutableStateOf(false) }
 
     // Lines of light, peace and a hero's heart, with Revelation 22:13 at the centre
     val phrases = remember {
@@ -345,7 +347,7 @@ fun PrismHeroIntro(
 
     // ── Easter egg 2: shake hard and the page trembles, everything falls, a little
     //    the cat takes the stage, grows a prismatic body, sits, waves maneki-neko style,
-    //    then the entrance animation replays from the lit cat ─────────────────────
+    //    then the portal opens from the cat straight into the hub ─────────────────
     var eggStage by remember { mutableIntStateOf(0) }
     var frameT by remember { mutableFloatStateOf(0f) }
     val shakeAmp = remember { Animatable(0f) }
@@ -403,19 +405,18 @@ fun PrismHeroIntro(
         eggStage = 2
         PrismSounds.play(Sfx.OPEN)
         easter.snapTo(0f)
-        easter.animateTo(1f, tween(durationMillis = PrismMotion.Duration.CAT_EASTER, easing = LinearEasing))
-        // Replay the entrance from the moment the cat is lit
-        timeline.snapTo(HeroTimeline.CAT_READY)
-        fall.snapTo(0f)
-        easter.snapTo(0f)
-        eggStage = 0
-        timeline.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(
-                durationMillis = ((1f - HeroTimeline.CAT_READY) * PrismMotion.Duration.INTRO).toInt(),
-                easing = LinearEasing
-            )
-        )
+        // Right after the wave the portal opens from the cat and the hub comes in
+        // (no return to the hero); the body keeps dissolving into light meanwhile.
+        easter.animateTo(1f, tween(durationMillis = PrismMotion.Duration.CAT_EASTER, easing = LinearEasing)) {
+            if (value >= CatEasterChoreography.PORTAL_AT && !isEntering) {
+                portalFromCat = true
+                launchPortal()
+            }
+        }
+        if (!isEntering) {
+            portalFromCat = true
+            launchPortal()
+        }
     }
 
     // Only presses made during this intro count (the counter lives on in the hub)
@@ -451,7 +452,7 @@ fun PrismHeroIntro(
     val t = timeline.value
     val e = easter.value
     val catIgnite = smoothPhase(t, HeroTimeline.CAT_IGNITE_START, HeroTimeline.CAT_READY)
-    val winkProg = smoothPhase(t, HeroTimeline.WINK_START, HeroTimeline.WINK_END)
+    val winkProg = smoothPhase(t, HeroTimeline.SLIDE_START, HeroTimeline.SLIDE_START + HeroTimeline.WINK_LENGTH)
     val slideProg = smoothPhase(t, HeroTimeline.SLIDE_START, HeroTimeline.SLIDE_END)
     val sweepProg = smoothPhase(t, HeroTimeline.SWEEP_START, HeroTimeline.SWEEP_END)
     val btnProg = smoothPhase(t, HeroTimeline.CTA_START, HeroTimeline.CTA_END)
@@ -569,7 +570,12 @@ fun PrismHeroIntro(
                 drawContent()
                 val rp = revealProgress.value
                 if (rp > 0.001f) {
-                    val center = if (buttonCenterInRoot != Offset.Unspecified) {
+                    val center = if (portalFromCat) {
+                        // Centre of the sitting cat on the stage (same layout as the figure below)
+                        val stage = kotlin.math.min(size.width * 0.30f, size.height * 0.36f)
+                        val headCy = (size.height - stage * PrismCatFigureSpace.SITTING_HEIGHT) * 0.5f + stage * 0.5f
+                        Offset(size.width * 0.5f, headCy + stage * 0.55f)
+                    } else if (buttonCenterInRoot != Offset.Unspecified) {
                         buttonCenterInRoot - heroOriginInRoot
                     } else {
                         Offset(size.width * 0.5f, size.height * 0.80f)
@@ -692,7 +698,8 @@ fun PrismHeroIntro(
         val introSize = catLock * 0.92f
 
         val gatherIn = if (easterActive) CatEasterChoreography.gatherIn(e) else 0f
-        val release = if (easterActive) CatEasterChoreography.release(e) else 0f
+        // The egg ends in the portal to the hub, so the cat stays on stage (no release)
+        val release = 0f
         val headX = lerp(lerp(lockCatX, stageCx, gatherIn), introCx, release)
         val headY = lerp(lerp(lockCatY, stageCy, gatherIn), introCy, release)
         val headSize = lerp(lerp(lockCatSize, stageHead, gatherIn), introSize, release)

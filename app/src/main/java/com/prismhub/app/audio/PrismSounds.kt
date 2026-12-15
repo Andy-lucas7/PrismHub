@@ -32,7 +32,7 @@ enum class SoundTheme(val label: String, val description: String) {
  */
 object PrismSounds {
     private const val RATE = 44100
-    private const val VERSION = "v6"
+    private const val VERSION = "v7" // bump: regenerates the cached WAVs
 
     private var pool: SoundPool? = null
     private var appContext: Context? = null
@@ -169,11 +169,17 @@ object PrismSounds {
             pads = listOf(Pad(listOf(329.63, 493.88), glideSemis = -3.0, attack = 0.02, decay = 0.13,
                 cutFrom = 2000.0, cutPeak = 2200.0, cutTo = 400.0)),
             air = 0.0)
-        // "zuãn": airy swoosh with a warm tone underneath
-        Sfx.SECTION -> modern(0.75, reverb = 0.28,
-            pads = listOf(Pad(listOf(293.66, 440.0), glideSemis = 0.8, attack = 0.06, decay = 0.17,
-                cutFrom = 300.0, cutPeak = 1800.0, cutTo = 700.0, start = 0.03, level = 0.8)),
-            air = 0.35, airFrom = 300.0, airTo = 1400.0)
+        // "zuãn": a purely tonal swoosh. It used to be band-passed white noise ("air") over a
+        // weak two-note pad; peak normalisation then pushed the noise up into a loud hiss.
+        // Now the swoosh is the filter sweep of a gliding chord, so it is clean.
+        Sfx.SECTION -> modern(0.7, reverb = 0.26,
+            pads = listOf(
+                Pad(listOf(293.66, 440.0), glideSemis = 2.0, attack = 0.07, decay = 0.16,
+                    cutFrom = 250.0, cutPeak = 2000.0, cutTo = 650.0),
+                Pad(listOf(587.33, 880.0), glideSemis = 2.0, attack = 0.09, decay = 0.12,
+                    cutFrom = 400.0, cutPeak = 2400.0, cutTo = 900.0, start = 0.02, level = 0.4)
+            ),
+            air = 0.0)
         // "wân": quick open
         Sfx.LAYOUT -> modern(0.6, reverb = 0.24,
             pads = listOf(Pad(listOf(392.0, 587.33), glideSemis = 0.7, attack = 0.025, decay = 0.13,
@@ -415,10 +421,11 @@ object PrismSounds {
             val rnd = Random(7)
             var lp = 0.0
             buffer(0.22) { t ->
-                val cutoff = 0.04 + 0.22 * (t / 0.22)
+                // Dark, quiet noise (low cutoff) so the swish never turns into hiss
+                val cutoff = 0.01 + 0.04 * (t / 0.22)
                 lp += cutoff * ((rnd.nextDouble() * 2 - 1) - lp)
                 val swell = sin(PI * (t / 0.22).coerceIn(0.0, 1.0))
-                lp * swell * 0.9 + env(t - 0.05, 0.004, 0.07) * tone(t, 1567.98) * 0.35
+                lp * swell * 0.8 + env(t - 0.05, 0.004, 0.07) * tone(t, 1567.98) * 0.4
             }
         }
         // Rounded "pop" that rises
@@ -437,8 +444,12 @@ object PrismSounds {
 
     /** Scales a rendered signal sample by sample (no time→index round trip) with a click-free tail. */
     private fun finish(x: DoubleArray, gain: Double): FloatArray {
-        val fadeN = RATE * 0.004
-        return FloatArray(x.size) { i -> (x[i] * gain * ((x.size - i) / fadeN).coerceAtMost(1.0)).toFloat() }
+        val fadeOutN = RATE * 0.004
+        val fadeInN = RATE * 0.002
+        return FloatArray(x.size) { i ->
+            val fade = (i / fadeInN).coerceAtMost(1.0) * ((x.size - i) / fadeOutN).coerceAtMost(1.0)
+            (x[i] * gain * fade).toFloat()
+        }
     }
 
     private fun chimes(seconds: Double, notes: List<Pair<Double, Double>>): FloatArray =
@@ -448,7 +459,8 @@ object PrismSounds {
         val n = (seconds * RATE).toInt()
         val out = FloatArray(n)
         for (i in 0 until n) {
-            val fade = ((n - i) / (RATE * 0.004)).coerceAtMost(1.0) // click-free ending
+            // click-free start and ending
+            val fade = (i / (RATE * 0.002)).coerceAtMost(1.0) * ((n - i) / (RATE * 0.004)).coerceAtMost(1.0)
             out[i] = (f(i.toDouble() / RATE) * fade).toFloat()
         }
         return out
