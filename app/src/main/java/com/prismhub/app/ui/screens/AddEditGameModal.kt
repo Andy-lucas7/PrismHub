@@ -1,5 +1,6 @@
 package com.prismhub.app.ui.screens
 
+import com.prismhub.app.ui.theme.prismPopupPanel
 import android.content.Intent
 import android.net.Uri
 import android.view.KeyEvent as AndroidKeyEvent
@@ -198,9 +199,9 @@ fun AddEditGameModal(
                 if (savedIcon != null) customIconPath = savedIcon
             }
             statusNote = if (res.isInstalledOnDevice) {
-                "APK reconhecido (${res.packageName}) · Já instalado"
+                "APK reconhecido (${res.packageName}), já instalado"
             } else {
-                "APK reconhecido (${res.packageName}) · Pronto para instalar"
+                "APK reconhecido (${res.packageName}), pronto para instalar"
             }
         }
     }
@@ -387,7 +388,7 @@ fun AddEditGameModal(
                 .fillMaxWidth(if (isLandscape) 0.97f else 1f)
                 .widthIn(max = 1180.dp)
                 .fillMaxHeight(if (isLandscape) 0.97f else 0.95f)
-                .frostedChrome(shape = RoundedCornerShape(24.dp), dense = true, elevation = 24.dp, borderColor = Color.Transparent)
+                .prismPopupPanel(RoundedCornerShape(24.dp))
                 .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -468,7 +469,15 @@ fun AddEditGameModal(
                                 onClearLogo = { customLogoPath = null },
                                 onPickIcon = pickIcon,
                                 onClearIcon = { customIconPath = null },
-                                onFetchOnlineArtwork = ::fetchOnlineArtworkForDraft
+                                // Search by the name and list the matches; nothing is applied until one is picked
+                                onFetchOnlineArtwork = {
+                                    lookupQuery = title
+                                    runLookup()
+                                },
+                                searchBusy = lookupBusy,
+                                searched = lookupSearched,
+                                results = lookupResults,
+                                onPick = ::pickMatch
                             )
                             ModalTab.PLACE -> PlaceTab(
                                 section = section,
@@ -694,7 +703,7 @@ private fun PreviewRail(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ModalSectionLabel(if (previewMode == HubLayoutMode.GRID) "PRÉVIA · GRADE" else "PRÉVIA · CARROSSEL")
+            ModalSectionLabel(if (previewMode == HubLayoutMode.GRID) "PRÉVIA DA GRADE" else "PRÉVIA DO CARROSSEL")
             Row(
                 modifier = Modifier
                     .height(28.dp)
@@ -812,15 +821,13 @@ private fun SourceTab(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = when {
-                        !isInstalled -> "NÃO INSTALADO"
-                        sourceOrigin == SourceOrigin.OFFICIAL_STORE -> "INSTALADO · LOJA"
-                        else -> "INSTALADO · SIDELOAD"
+                com.prismhub.app.ui.theme.PrismTagRow(
+                    when {
+                        !isInstalled -> listOf("NÃO INSTALADO")
+                        sourceOrigin == SourceOrigin.OFFICIAL_STORE -> listOf("INSTALADO", "LOJA")
+                        else -> listOf("INSTALADO", "SIDELOAD")
                     },
-                    color = PrismColors.SubtleLight,
-                    fontFamily = PrismFonts.JetBrainsMono,
-                    fontSize = 9.sp
+                    modifier = Modifier.padding(top = 3.dp)
                 )
             }
             GlassActionButton(icon = MIcons.Rounded.SwapHoriz, label = "Trocar app", onClick = onOpenInstalledPicker)
@@ -897,7 +904,11 @@ private fun ArtTab(
     onClearLogo: () -> Unit,
     onPickIcon: () -> Unit,
     onClearIcon: () -> Unit,
-    onFetchOnlineArtwork: () -> Unit
+    onFetchOnlineArtwork: () -> Unit,
+    searchBusy: Boolean = false,
+    searched: Boolean = false,
+    results: List<GameMatch> = emptyList(),
+    onPick: (GameMatch) -> Unit = {}
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -917,6 +928,18 @@ private fun ArtTab(
             onClick = onFetchOnlineArtwork,
             selected = true
         )
+    }
+    // Search results to choose from (the art is only applied after a pick)
+    if (searchBusy) {
+        Text("Buscando…", color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 11.sp)
+    } else if (searched && results.isEmpty()) {
+        Text("Nada encontrado. Tente o nome em inglês, como na Steam.", color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 11.sp)
+    }
+    if (results.isNotEmpty()) {
+        Text("Escolha o jogo certo", color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            results.forEach { m -> GameMatchRow(m, onClick = { onPick(m) }) }
+        }
     }
 
     ModalSectionLabel("ARTE DO CARD")
@@ -1114,13 +1137,14 @@ private fun GameMatchRow(match: GameMatch, onClick: () -> Unit) {
         }
         Column(Modifier.weight(1f)) {
             Text(match.name, color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontWeight = FontWeight.Medium, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
+            com.prismhub.app.ui.theme.PrismTagRow(
                 listOfNotNull(
+                    match.year?.toString(),
                     "Steam".takeIf { match.steamAppId != null },
-                    "SteamGridDB".takeIf { match.steamGridDbId != null },
-                    match.year?.toString()
-                ).joinToString(" · "),
-                color = PrismColors.MutedZinc, fontFamily = PrismFonts.JetBrainsMono, fontSize = 9.sp
+                    "SteamGridDB".takeIf { match.steamGridDbId != null }
+                ),
+                modifier = Modifier.padding(top = 3.dp),
+                fontSize = 8.sp
             )
         }
         Text("Usar", color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, modifier = Modifier.padding(end = 8.dp))

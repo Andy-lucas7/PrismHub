@@ -165,8 +165,7 @@ fun ConsolesScreenSection(
                                     size = 40.dp,
                                     modifier = Modifier.shadow(10.dp, iconShape, ambientColor = Color.Black, spotColor = platform.accent)
                                 )
-                                Spacer(Modifier.weight(1f))
-                                EmulatorStack(emulators = emulators, artworks = artworks, accent = platform.accent)
+                                // Only the console's white icon here (the emulator app icons are gone)
                             }
                             Spacer(Modifier.weight(1f))
                             ConsoleTitlePlate(
@@ -286,16 +285,8 @@ fun ConsolesScreenSection(
                                             .background(Color(0xFF1E2028)),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        if (emuArt?.iconBitmap != null) {
-                                            Image(
-                                                bitmap = emuArt.iconBitmap,
-                                                contentDescription = emu.title,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        } else {
-                                            ConsoleVectorIcon(platform = activeConsole, modifier = Modifier.size(26.dp))
-                                        }
+                                        // The console's own white icon, not the emulator app's icon
+                                        ConsoleVectorIcon(platform = activeConsole, modifier = Modifier.size(30.dp))
                                     }
 
                                     Column(
@@ -476,6 +467,7 @@ fun ConsolesScreenSection(
 }
 
 /** Overlapping app icons of the installed emulators + count pill in the platform colour. */
+@Suppress("unused")
 @Composable
 private fun EmulatorStack(
     emulators: List<HubEntry>,

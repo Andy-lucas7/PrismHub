@@ -341,11 +341,20 @@ private fun CarouselPager(
     }
 }
 
-fun entryOriginLabel(entry: HubEntry): String = when {
+fun entryOriginLabel(entry: HubEntry): String = entryOriginTags(entry).joinToString(" ")
+
+/** Origin as separate tags (PORT and APK are two boxes, never "PORT · APK"). */
+fun entryOriginTags(entry: HubEntry): List<String> = when {
+    entry.sourceOrigin == SourceOrigin.RECOMP_PORT_APK &&
+        !(entry.consolePlatform != null && entry.section != com.prismhub.app.model.HubSection.GAMES) -> listOf("PORT", "APK")
+    else -> listOf(entryOriginLabelSingle(entry))
+}
+
+private fun entryOriginLabelSingle(entry: HubEntry): String = when {
     entry.consolePlatform != null && entry.section != com.prismhub.app.model.HubSection.GAMES ->
         entry.consolePlatform.shortCode
     entry.sourceOrigin == SourceOrigin.OFFICIAL_STORE -> "LOJA"
-    entry.sourceOrigin == SourceOrigin.RECOMP_PORT_APK -> "PORT · APK"
+    entry.sourceOrigin == SourceOrigin.RECOMP_PORT_APK -> "PORT"
     entry.sourceOrigin == SourceOrigin.CONSOLE_GAME -> entry.consolePlatform?.shortCode ?: "CONSOLE"
     else -> entry.section.label.uppercase()
 }

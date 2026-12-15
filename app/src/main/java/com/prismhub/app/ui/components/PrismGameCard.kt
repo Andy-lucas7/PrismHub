@@ -178,20 +178,9 @@ fun PrismGameCard(
         // 5. Status row: source pill (top-start, non-grid) + favorite + platform badge (top-end)
         if (!compactTile) {
             if (!showIcon && entry.consolePlatform == null) {
-                Text(
-                    text = entryOriginLabel(entry),
-                    color = PrismColors.PureWhite,
-                    fontFamily = PrismFonts.JetBrainsMono,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 9.sp,
-                    letterSpacing = 0.6.sp,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(12.dp)
-                        .clip(PrismShapes.Pill)
-                        .background(Color(0x8C000000))
-                        .border(1.dp, PrismColors.GlassBorder, PrismShapes.Pill)
-                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                com.prismhub.app.ui.theme.PrismTagRow(
+                    com.prismhub.app.ui.screens.entryOriginTags(entry),
+                    modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
                 )
             }
             Row(

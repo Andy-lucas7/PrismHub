@@ -14,6 +14,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
@@ -299,19 +300,12 @@ private fun VolumeSide(base: Color, art: EntryArtworkBundle?, modifier: Modifier
                 lineTo(0f, h - 6f)
                 close()
             }
-            // Vertical strip from the middle of the art, scaled to the side's height
-            val src = img?.let {
-                val stripW = (it.height * (w / h)).toInt().coerceIn(1, it.width)
-                androidx.compose.ui.unit.IntOffset(((it.width - stripW) * (1f + HERO_CHARACTER_BIAS) / 2f).toInt(), 0) to
-                    androidx.compose.ui.unit.IntSize(stripW, it.height)
-            }
-            val dst = androidx.compose.ui.unit.IntSize(w.toInt().coerceAtLeast(1), h.toInt().coerceAtLeast(1))
             val shade = Brush.horizontalGradient(listOf(Color.Black.copy(alpha = 0.35f), Color.Black.copy(alpha = 0.7f)))
             val matte = lerp(base, Color.Black, 0.55f)
             onDrawBehind {
                 clipPath(path) {
-                    if (img != null && src != null) {
-                        drawImage(img, srcOffset = src.first, srcSize = src.second, dstSize = dst)
+                    if (img != null) {
+                        drawRotatedCover(img)
                     } else {
                         drawRect(matte)
                     }
@@ -344,14 +338,8 @@ private fun VolumeSpine(
             .background(lerp(base, Color.Black, 0.6f))
     ) {
         if (img != null) {
-            Image(
-                bitmap = img,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                // Hero banners keep the character on the right: show that part on the spine
-                alignment = androidx.compose.ui.BiasAlignment(HERO_CHARACTER_BIAS, 0f),
-                modifier = Modifier.fillMaxSize()
-            )
+            // The banner lies along the spine (turned 90°), its long side running the full height
+            Spacer(Modifier.fillMaxSize().drawBehind { drawRotatedCover(img) })
         }
         // Plastic case: rounded-edge shading, and darker ends so the icon and logo read
         Box(
@@ -418,8 +406,26 @@ private fun VolumeSpine(
     }
 }
 
-/** -1 = left edge of the hero art, 1 = right edge; heroes usually put the character right of centre. */
-private const val HERO_CHARACTER_BIAS = 0.55f
+/**
+ * Draws [img] turned 90° so its long side runs along the height (a case spine), scaled to
+ * cover the whole area and centred.
+ */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawRotatedCover(img: androidx.compose.ui.graphics.ImageBitmap) {
+    val iw = img.width.toFloat().coerceAtLeast(1f)
+    val ih = img.height.toFloat().coerceAtLeast(1f)
+    // Turned, the image is ih wide and iw tall
+    val scale = maxOf(size.width / ih, size.height / iw)
+    val dw = iw * scale
+    val dh = ih * scale
+    val c = center
+    rotate(90f, pivot = c) {
+        drawImage(
+            img,
+            dstOffset = androidx.compose.ui.unit.IntOffset((c.x - dw / 2f).toInt(), (c.y - dh / 2f).toInt()),
+            dstSize = androidx.compose.ui.unit.IntSize(dw.toInt() + 1, dh.toInt() + 1)
+        )
+    }
+}
 
 private val SpineEdgeShade = Brush.horizontalGradient(
     0.0f to Color(0x99000000),
@@ -458,25 +464,27 @@ private fun CartridgeFront(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
-            art?.hasRealHeroArt == true && art.heroBitmap != null -> Image(
-                bitmap = art.heroBitmap,
+            // No grid cover for this game: a 2:3 cover composed from its blurred art with the
+            // logo in the middle (never the wide hero stretched into a portrait box)
+            entry.consolePlatform != null -> ProceduralConsoleBackdrop(platform = entry.consolePlatform)
+            art != null -> Image(
+                bitmap = art.ambientBitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
-            entry.consolePlatform != null -> ProceduralConsoleBackdrop(platform = entry.consolePlatform)
             else -> Box(
                 Modifier
                     .fillMaxSize()
                     .background(Brush.verticalGradient(listOf(lerp(shell, Color.White, 0.15f), lerp(shell, Color.Black, 0.5f))))
             )
         }
-        // Bottom shade for the logo + plastic gloss on top
+        // Soft vignette behind the centred logo of a composed cover
         if (grid == null) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(Brush.verticalGradient(0.55f to Color.Transparent, 1f to Color(0xE6000000)))
+                    .background(Brush.radialGradient(listOf(Color(0x66000000), Color(0x22000000))))
             )
         }
         Box(
@@ -493,9 +501,9 @@ private fun CartridgeFront(
         )
         if (grid == null) Box(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
+                .align(Alignment.Center)
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 14.dp),
+                .padding(horizontal = 18.dp, vertical = 14.dp),
             contentAlignment = Alignment.Center
         ) {
             val logo = art?.logoBitmap

@@ -77,14 +77,10 @@ fun LayoutActionBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    listOfNotNull(entryOriginLabel(e).uppercase(), position).joinToString("  ·  "),
-                    color = labelAccent(gamePrimaryColor(e, artworks[e.id])),
-                    fontFamily = PrismFonts.JetBrainsMono,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 10.sp,
-                    letterSpacing = 0.8.sp,
-                    maxLines = 1
+                // Origin tags in small blurred boxes (no "·" and no position counter)
+                com.prismhub.app.ui.theme.PrismTagRow(
+                    entryOriginTags(e).map { it.uppercase() },
+                    modifier = Modifier.padding(top = 4.dp)
                 )
             }
         }

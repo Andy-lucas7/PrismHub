@@ -445,7 +445,7 @@ fun PrismHeroIntro(
     val signalAtStart = remember { controllerEnterSignal }
     LaunchedEffect(controllerEnterSignal) {
         if (controllerEnterSignal > signalAtStart && eggStage == 0) {
-            if (timeline.value < 0.92f) skipIntro() else launchPortal()
+            launchPortal() // any button skips straight to the hub
         }
     }
 
@@ -568,15 +568,18 @@ fun PrismHeroIntro(
                         val event = awaitPointerEvent()
                         val pos = event.changes.firstOrNull()?.position
                         when (event.type) {
-                            PointerEventType.Press -> {
-                                if (!isEntering && timeline.value < 1f) skipIntro()
-                                pressAt = pos
-                            }
+                            PointerEventType.Press -> pressAt = pos
                             PointerEventType.Move -> {
                                 val start = pressAt
                                 if (start != null && pos != null) dragPx = pos - start
                             }
-                            PointerEventType.Release -> { pressAt = null; dragPx = Offset.Zero }
+                            PointerEventType.Release -> {
+                                // A tap (not a drag, which plays with the cat) skips straight to the hub
+                                val tapped = pressAt != null && dragPx.getDistance() < 30f
+                                pressAt = null
+                                dragPx = Offset.Zero
+                                if (tapped && eggStage == 0 && !isEntering) launchPortal()
+                            }
                         }
                     }
                 }

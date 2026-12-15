@@ -22,7 +22,7 @@ enum class HubLayoutMode(val label: String) {
 @Serializable
 enum class SourceOrigin(val badgeLabel: String) {
     OFFICIAL_STORE("LOJA"),
-    RECOMP_PORT_APK("PORT · APK"),
+    RECOMP_PORT_APK("PORT APK"),
     CONSOLE_GAME("CONSOLE"),
     SYSTEM_DETECTED("SISTEMA")
 }
@@ -50,7 +50,7 @@ enum class ConsolePlatform(
         accentSecondary = 0xFF38BDF8
     ),
     PC(
-        displayName = "PC · Windows",
+        displayName = "PC Windows",
         shortCode = "PC",
         subtitle = "x86_64 Translation · Winlator & Proton",
         accentPrimary = 0xFF38BDF8,

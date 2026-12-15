@@ -236,7 +236,8 @@ private fun HeroBlock(entry: HubEntry, art: EntryArtworkBundle?, compact: Boolea
         // Platform tag (reference: "PS5 | Digital Deluxe Edition")
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             entry.consolePlatform?.let { ConsolePlatformBadge(platform = it, size = 20.dp) }
-            HeroTag(entry.consolePlatform?.displayName ?: entryOriginLabel(entry))
+            if (entry.consolePlatform != null) HeroTag(entry.consolePlatform.displayName)
+            else entryOriginTags(entry).forEach { HeroTag(it) }
             if (entry.isFavorite) HeroTag("Favorito")
         }
         val logo = art?.logoBitmap
@@ -272,9 +273,9 @@ private fun HeroBlock(entry: HubEntry, art: EntryArtworkBundle?, compact: Boolea
         }
         Text(
             text = when (entry.launchCount) {
-                0 -> "Ainda não jogado · ${entryOriginLabel(entry)}"
-                1 -> "1 sessão · jogado ${relativeTime(entry.lastPlayedEpochMs).lowercase()}"
-                else -> "${entry.launchCount} sessões · jogado ${relativeTime(entry.lastPlayedEpochMs).lowercase()}"
+                0 -> "Ainda não jogado"
+                1 -> "1 sessão, jogado ${relativeTime(entry.lastPlayedEpochMs).lowercase()}"
+                else -> "${entry.launchCount} sessões, jogado ${relativeTime(entry.lastPlayedEpochMs).lowercase()}"
             },
             color = PrismColors.OffWhite,
             fontFamily = PrismFonts.Inter,
@@ -287,18 +288,7 @@ private fun HeroBlock(entry: HubEntry, art: EntryArtworkBundle?, compact: Boolea
 
 @Composable
 private fun HeroTag(text: String) {
-    Text(
-        text = text,
-        color = PrismColors.PureWhite,
-        fontFamily = PrismFonts.Inter,
-        fontWeight = FontWeight.Medium,
-        fontSize = 10.sp,
-        maxLines = 1,
-        modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
-            .border(1.dp, Color(0x66FFFFFF), RoundedCornerShape(4.dp))
-            .padding(horizontal = 6.dp, vertical = 2.dp)
-    )
+    com.prismhub.app.ui.theme.PrismTag(text, fontSize = 10.sp)
 }
 
 @OptIn(ExperimentalFoundationApi::class)

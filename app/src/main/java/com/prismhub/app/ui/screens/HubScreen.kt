@@ -122,7 +122,8 @@ import com.prismhub.app.ui.theme.prismBackdropSource
 import com.prismhub.app.ui.theme.prismClickable
 import com.prismhub.app.ui.theme.LocalPrismPopupBlur
 import com.prismhub.app.ui.theme.rememberPrismPopupBlur
-import com.prismhub.app.ui.theme.prismPopupBlurTarget
+import com.prismhub.app.ui.theme.prismPopupBackdropSource
+import com.prismhub.app.ui.theme.prismPopupPanel
 import com.prismhub.app.ui.theme.prismButton
 import com.prismhub.app.ui.theme.prismFocusZone
 import com.prismhub.app.ui.theme.rememberPrismBackdrop
@@ -144,7 +145,9 @@ fun PrismHubAppRoot(
     val focusManager = LocalFocusManager.current
     val reducedMotion = remember(ctx) { PrismMotion.isPowerSaveOrReducedMotion(ctx) }
 
-    var showIntro by remember { mutableStateOf(false) }
+    // The intro plays every time PrismHub opens from scratch (a new activity without saved
+    // state); coming back from the background keeps the hub as it was.
+    var showIntro by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
     var introEnterSignal by remember { mutableIntStateOf(0) }
 
     val entries by viewModel.entries.collectAsStateWithLifecycle()
@@ -298,7 +301,8 @@ fun PrismHubAppRoot(
     val handleAction by rememberUpdatedState<(ControllerAction) -> Unit> { action ->
         run {
             if (showIntro) {
-                if (action == ControllerAction.PRIMARY_LAUNCH || action == ControllerAction.OPEN_SETTINGS) introEnterSignal++
+                // Any button skips the intro (the stick and d-pad stay free for the cat)
+                if (action !in INTRO_FREE_ACTIONS) introEnterSignal++
                 return@run
             }
             if (showAddModal || showSettings) {
@@ -406,8 +410,7 @@ fun PrismHubAppRoot(
         } else {
             if (n == 1) "item" else "itens"
         }
-        val filterTag = if (section == HubSection.GAMES && gamesFilter != GamesSubFilter.ALL) " · ${gamesFilter.label}" else ""
-        "$n $noun$filterTag · ${layoutMode.label}"
+        "$n $noun"
     }
 
     val popupBlur = rememberPrismPopupBlur()
@@ -415,7 +418,7 @@ fun PrismHubAppRoot(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .prismPopupBlurTarget(popupBlur, reducedMotion)
+                .prismPopupBackdropSource(popupBlur)
                 .background(PrismColors.MatteCarbon)
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
@@ -707,6 +710,11 @@ fun PrismHubAppRoot(
     }
 }
 
+private val INTRO_FREE_ACTIONS = setOf(
+    ControllerAction.MOVE_LEFT, ControllerAction.MOVE_RIGHT,
+    ControllerAction.MOVE_UP, ControllerAction.MOVE_DOWN
+)
+
 @Composable
 private fun EmptyHubState(
     section: HubSection,
@@ -770,7 +778,7 @@ private fun PrismSettingsDialog(
                 .padding(16.dp)
                 .widthIn(max = 720.dp)
                 .fillMaxWidth()
-                .frostedChrome(shape = PrismShapes.Card, dense = true, elevation = 24.dp, borderColor = Color.Transparent)
+                .prismPopupPanel(PrismShapes.Card)
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)

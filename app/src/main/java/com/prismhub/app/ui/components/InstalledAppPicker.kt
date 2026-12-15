@@ -1,5 +1,6 @@
 package com.prismhub.app.ui.components
 
+import com.prismhub.app.ui.theme.prismPopupPanel
 import android.content.Context
 import android.util.LruCache
 import androidx.compose.foundation.Image
@@ -143,7 +144,7 @@ fun InstalledAppPickerDialog(
                 .widthIn(max = 920.dp)
                 .fillMaxWidth()
                 .fillMaxHeight(0.94f)
-                .frostedChrome(shape = PrismShapes.Card, dense = true, elevation = 24.dp, borderColor = Color.Transparent)
+                .prismPopupPanel(PrismShapes.Card)
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {

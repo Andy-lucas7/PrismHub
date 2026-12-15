@@ -1,5 +1,7 @@
 package com.prismhub.app.ui.theme
 
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.sp
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -211,3 +213,31 @@ fun Modifier.prismFocusZone(
         onExit(dir)
     }
     .focusGroup()
+
+
+/** Small square tag (PORT, APK, LOJA…): rounded corners, real blur of what is behind, white text. */
+@Composable
+fun PrismTag(text: String, modifier: Modifier = Modifier, fontSize: androidx.compose.ui.unit.TextUnit = 9.sp) {
+    androidx.compose.material3.Text(
+        text = text,
+        color = PrismColors.PureWhite,
+        fontFamily = PrismFonts.JetBrainsMono,
+        fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+        fontSize = fontSize,
+        letterSpacing = 0.6.sp,
+        maxLines = 1,
+        modifier = modifier
+            .prismGlass(RoundedCornerShape(6.dp), Color(0x33000000))
+            .padding(horizontal = 7.dp, vertical = 3.dp)
+    )
+}
+
+/** Several tags side by side, no separators. */
+@Composable
+fun PrismTagRow(tags: List<String>, modifier: Modifier = Modifier, fontSize: androidx.compose.ui.unit.TextUnit = 9.sp) {
+    androidx.compose.foundation.layout.Row(
+        modifier = modifier,
+        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(5.dp),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+    ) { tags.forEach { PrismTag(it, fontSize = fontSize) } }
+}

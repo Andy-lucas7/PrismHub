@@ -89,6 +89,7 @@ import com.prismhub.app.ui.theme.PrismShapes
 import com.prismhub.app.ui.theme.prismClickable
 import com.prismhub.app.ui.theme.prismButton
 import com.prismhub.app.ui.theme.PrismPopupBlurWhile
+import com.prismhub.app.ui.theme.prismPopupPanel
 import com.prismhub.app.ui.theme.prismGlass
 import com.prismhub.app.ui.theme.prismFocusHighlight
 import com.prismhub.app.R
@@ -153,9 +154,11 @@ fun HubOptionsMenu(tools: HubToolActions, size: androidx.compose.ui.unit.Dp) {
             expanded = tools.menuOpen,
             onDismissRequest = { tools.onMenuOpenChange(false) },
             shape = PrismShapes.Tile,
-            containerColor = Color(0xE6141418),
+            containerColor = Color.Transparent,
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
             border = null,
-            modifier = Modifier.widthIn(min = 220.dp)
+            modifier = Modifier.widthIn(min = 220.dp).prismPopupPanel(PrismShapes.Tile, elevation = 0.dp)
         ) {
             if (tools.gamesFilter != null) {
                 MenuHeader("MOSTRAR")
@@ -196,9 +199,11 @@ fun HubLayoutMenu(tools: HubToolActions, size: androidx.compose.ui.unit.Dp) {
             expanded = open,
             onDismissRequest = { open = false },
             shape = PrismShapes.Tile,
-            containerColor = Color(0xE6141418),
+            containerColor = Color.Transparent,
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
             border = null,
-            modifier = Modifier.widthIn(min = 200.dp)
+            modifier = Modifier.widthIn(min = 200.dp).prismPopupPanel(PrismShapes.Tile, elevation = 0.dp)
         ) {
             MenuHeader("ESTILO DO HUB")
             HubLayoutMode.entries.forEach { m ->

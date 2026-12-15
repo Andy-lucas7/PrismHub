@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.runtime.remember
 import com.prismhub.app.ui.theme.LocalPrismPopupBlur
 import com.prismhub.app.ui.theme.PrismPopupBlurWhile
+import com.prismhub.app.ui.theme.LocalPrismNestedPopup
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.KeyEvent
@@ -55,28 +56,18 @@ fun PrismDialog(
         val density = LocalDensity.current
         val window = (view.parent as? DialogWindowProvider)?.window
 
-        // The app behind blurs itself (animated RenderEffect on the hub root, light scrim).
-        // A dialog opened over another dialog has no hub behind it to blur: that one keeps the
-        // window blur-behind with the same light darkening.
+        // Only the dialog's panel is frosted glass (it blurs the hub behind it); the rest of the
+        // screen stays sharp, so the window adds no dim and no blur of its own. A dialog opened
+        // over another one has no hub right behind it: its panel uses plain dark glass.
         val popupBlur = LocalPrismPopupBlur.current
         val nested = remember { popupBlur == null || popupBlur.openCount > 0 }
         PrismPopupBlurWhile(true)
         DisposableEffect(window) {
             if (window != null) {
-                if (nested) {
-                    val wm = window.windowManager
-                    window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                    if (wm.isCrossWindowBlurEnabled) {
-                        window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                        window.attributes = window.attributes.apply {
-                            blurBehindRadius = with(density) { 32.dp.roundToPx() }
-                        }
-                    }
-                    window.setDimAmount(0.18f)
-                } else {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                    window.setDimAmount(0f)
-                }
+                window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                // Nested: a light darkening so the dialog underneath recedes
+                window.setDimAmount(if (nested) 0.18f else 0f)
             }
             onDispose { }
         }
@@ -89,7 +80,7 @@ fun PrismDialog(
             }
         }
 
-        CompositionLocalProvider(LocalPrismBackdrop provides null) {
+        CompositionLocalProvider(LocalPrismBackdrop provides null, LocalPrismNestedPopup provides nested) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()

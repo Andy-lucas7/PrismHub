@@ -1,5 +1,6 @@
 package com.prismhub.app.ui.components
 
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -63,89 +64,98 @@ fun ConsoleVectorIcon(
     modifier: Modifier = Modifier,
     tint: Color = PrismColors.PureWhite
 ) {
-    Canvas(modifier = modifier) {
+    // Solid white silhouettes of each console's hardware, details cut out (one offscreen
+    // layer, only for this small icon)
+    Canvas(modifier = modifier.graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }) {
         val w = size.width
         val h = size.height
-        val stroke = Stroke(width = (minOf(w, h) * 0.085f).coerceAtLeast(1.8f), cap = StrokeCap.Round)
+        val cut = androidx.compose.ui.graphics.BlendMode.Clear
+        fun r(x: Float, y: Float, rw: Float, rh: Float, rad: Float, blend: androidx.compose.ui.graphics.BlendMode = androidx.compose.ui.graphics.BlendMode.SrcOver) =
+            drawRoundRect(tint, Offset(w * x, h * y), Size(w * rw, h * rh), CornerRadius(w * rad, w * rad), blendMode = blend)
+        fun dot(x: Float, y: Float, rad: Float, blend: androidx.compose.ui.graphics.BlendMode = cut) =
+            drawCircle(tint, w * rad, Offset(w * x, h * y), blendMode = blend)
 
         when (platform) {
             ConsolePlatform.SWITCH_1, ConsolePlatform.SWITCH_2 -> {
-                // Split Joy-Con silhouette
-                val padW = w * 0.34f
-                val padH = h * 0.72f
-                val topY = h * 0.14f
-                drawRoundRect(
-                    color = tint,
-                    topLeft = Offset(w * 0.12f, topY),
-                    size = Size(padW, padH),
-                    cornerRadius = CornerRadius(padW * 0.45f, padW * 0.45f),
-                    style = stroke
-                )
-                drawRoundRect(
-                    color = tint,
-                    topLeft = Offset(w * 0.54f, topY),
-                    size = Size(padW, padH),
-                    cornerRadius = CornerRadius(padW * 0.45f, padW * 0.45f),
-                    style = stroke
-                )
-                drawCircle(color = tint, radius = w * 0.065f, center = Offset(w * 0.29f, h * 0.36f))
-                drawCircle(color = tint, radius = w * 0.065f, center = Offset(w * 0.71f, h * 0.62f))
-                if (platform == ConsolePlatform.SWITCH_2) {
-                    drawCircle(color = platform.accentAlt, radius = w * 0.08f, center = Offset(w * 0.86f, h * 0.18f))
+                val two = platform == ConsolePlatform.SWITCH_2
+                val top = if (two) 0.24f else 0.22f
+                val hh = if (two) 0.52f else 0.56f
+                val jw = if (two) 0.15f else 0.17f
+                // Joy-Cons
+                r(0.04f, top, jw + 0.06f, hh, 0.09f)
+                r(0.96f - jw - 0.06f, top, jw + 0.06f, hh, 0.09f)
+                // Tablet body with the screen cut out
+                r(0.04f + jw, top, 0.92f - 2 * jw, hh, 0.02f)
+                r(0.04f + jw + 0.04f, top + 0.06f, 0.92f - 2 * jw - 0.08f, hh - 0.12f, 0.015f, cut)
+                // Gaps between the Joy-Cons and the tablet
+                drawLine(tint, Offset(w * (0.04f + jw), h * top), Offset(w * (0.04f + jw), h * (top + hh)), w * 0.022f, blendMode = cut)
+                drawLine(tint, Offset(w * (0.96f - jw), h * top), Offset(w * (0.96f - jw), h * (top + hh)), w * 0.022f, blendMode = cut)
+                // Sticks and buttons
+                dot(0.04f + jw * 0.55f, top + hh * 0.30f, 0.035f)
+                dot(0.96f - jw * 0.55f, top + hh * 0.65f, 0.035f)
+                if (two) {
+                    // Small "2" mark under the console
+                    r(0.44f, 0.84f, 0.12f, 0.05f, 0.025f)
                 }
             }
-            ConsolePlatform.PC -> {
-                // Crisp monitor + stand
-                drawRoundRect(
-                    color = tint,
-                    topLeft = Offset(w * 0.10f, h * 0.16f),
-                    size = Size(w * 0.80f, h * 0.54f),
-                    cornerRadius = CornerRadius(w * 0.09f, w * 0.09f),
-                    style = stroke
-                )
-                drawLine(tint, Offset(w * 0.50f, h * 0.70f), Offset(w * 0.50f, h * 0.84f), strokeWidth = stroke.width)
-                drawLine(tint, Offset(w * 0.30f, h * 0.84f), Offset(w * 0.70f, h * 0.84f), strokeWidth = stroke.width)
-                drawLine(tint.copy(alpha = 0.75f), Offset(w * 0.50f, h * 0.26f), Offset(w * 0.50f, h * 0.60f), strokeWidth = stroke.width * 0.7f)
-                drawLine(tint.copy(alpha = 0.75f), Offset(w * 0.24f, h * 0.43f), Offset(w * 0.76f, h * 0.43f), strokeWidth = stroke.width * 0.7f)
-            }
-            ConsolePlatform.PS3, ConsolePlatform.PS4, ConsolePlatform.PS2 -> {
-                // PlayStation gamepad silhouette
-                val p = Path().apply {
-                    moveTo(w * 0.22f, h * 0.34f)
-                    lineTo(w * 0.78f, h * 0.34f)
-                    quadraticTo(w * 0.90f, h * 0.34f, w * 0.88f, h * 0.66f)
-                    quadraticTo(w * 0.84f, h * 0.80f, w * 0.72f, h * 0.68f)
-                    lineTo(w * 0.64f, h * 0.58f)
-                    lineTo(w * 0.36f, h * 0.58f)
-                    lineTo(w * 0.28f, h * 0.68f)
-                    quadraticTo(w * 0.16f, h * 0.80f, w * 0.12f, h * 0.66f)
-                    quadraticTo(w * 0.10f, h * 0.34f, w * 0.22f, h * 0.34f)
+            ConsolePlatform.PS2 -> {
+                // Standing tower on its stand, with the horizontal ribs
+                val sl = Path().apply {
+                    moveTo(w * 0.34f, h * 0.06f)
+                    lineTo(w * 0.66f, h * 0.06f)
+                    lineTo(w * 0.66f, h * 0.84f)
+                    lineTo(w * 0.34f, h * 0.84f)
                     close()
                 }
-                drawPath(p, color = tint, style = stroke)
-                drawCircle(tint, radius = w * 0.055f, center = Offset(w * 0.38f, h * 0.48f))
-                drawCircle(tint, radius = w * 0.055f, center = Offset(w * 0.62f, h * 0.48f))
+                drawPath(sl, tint)
+                for (k in 0 until 4) {
+                    val y = h * (0.20f + k * 0.07f)
+                    drawLine(tint, Offset(w * 0.40f, y), Offset(w * 0.66f, y), w * 0.025f, blendMode = cut)
+                }
+                drawLine(tint, Offset(w * 0.34f, h * 0.56f), Offset(w * 0.66f, h * 0.56f), w * 0.03f, blendMode = cut)
+                r(0.26f, 0.87f, 0.48f, 0.07f, 0.03f)
+            }
+            ConsolePlatform.PS3 -> {
+                // The rounded "fat" body, a disc slot cut across it
+                val body = Path().apply {
+                    moveTo(w * 0.08f, h * 0.70f)
+                    lineTo(w * 0.08f, h * 0.52f)
+                    cubicTo(w * 0.08f, h * 0.22f, w * 0.92f, h * 0.22f, w * 0.92f, h * 0.52f)
+                    lineTo(w * 0.92f, h * 0.70f)
+                    close()
+                }
+                drawPath(body, tint)
+                drawLine(tint, Offset(w * 0.16f, h * 0.56f), Offset(w * 0.84f, h * 0.56f), w * 0.03f, blendMode = cut)
+                dot(0.80f, 0.63f, 0.022f)
+                r(0.08f, 0.73f, 0.84f, 0.05f, 0.02f)
+            }
+            ConsolePlatform.PS4 -> {
+                // Two slanted slabs with the light bar gap between them
+                fun slab(y0: Float, y1: Float) = drawPath(Path().apply {
+                    moveTo(w * 0.16f, h * y0)
+                    lineTo(w * 0.94f, h * y0)
+                    lineTo(w * 0.84f, h * y1)
+                    lineTo(w * 0.06f, h * y1)
+                    close()
+                }, tint)
+                slab(0.26f, 0.48f)
+                slab(0.54f, 0.74f)
+            }
+            ConsolePlatform.PC -> {
+                // Monitor and stand, screen cut out
+                r(0.06f, 0.12f, 0.88f, 0.58f, 0.06f)
+                r(0.12f, 0.18f, 0.76f, 0.46f, 0.03f, cut)
+                r(0.44f, 0.70f, 0.12f, 0.14f, 0f)
+                r(0.26f, 0.83f, 0.48f, 0.07f, 0.035f)
             }
             ConsolePlatform.RETRO -> {
-                // Classic handheld frame with D-Pad & A/B buttons
-                drawRoundRect(
-                    color = tint,
-                    topLeft = Offset(w * 0.18f, h * 0.10f),
-                    size = Size(w * 0.64f, h * 0.80f),
-                    cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
-                    style = stroke
-                )
-                drawRoundRect(
-                    color = tint.copy(alpha = 0.8f),
-                    topLeft = Offset(w * 0.28f, h * 0.20f),
-                    size = Size(w * 0.44f, h * 0.28f),
-                    cornerRadius = CornerRadius(w * 0.04f, w * 0.04f),
-                    style = Stroke(width = stroke.width * 0.75f)
-                )
-                drawLine(tint, Offset(w * 0.34f, h * 0.60f), Offset(w * 0.34f, h * 0.74f), strokeWidth = stroke.width * 0.8f)
-                drawLine(tint, Offset(w * 0.27f, h * 0.67f), Offset(w * 0.41f, h * 0.67f), strokeWidth = stroke.width * 0.8f)
-                drawCircle(tint, radius = w * 0.045f, center = Offset(w * 0.67f, h * 0.63f))
-                drawCircle(tint, radius = w * 0.045f, center = Offset(w * 0.59f, h * 0.71f))
+                // Classic handheld: screen, D-pad and A/B cut out of the body
+                r(0.20f, 0.06f, 0.60f, 0.88f, 0.08f)
+                r(0.27f, 0.13f, 0.46f, 0.34f, 0.03f, cut)
+                drawLine(tint, Offset(w * 0.35f, h * 0.58f), Offset(w * 0.35f, h * 0.76f), w * 0.06f, blendMode = cut)
+                drawLine(tint, Offset(w * 0.26f, h * 0.67f), Offset(w * 0.44f, h * 0.67f), w * 0.06f, blendMode = cut)
+                dot(0.67f, 0.62f, 0.045f)
+                dot(0.58f, 0.71f, 0.045f)
             }
         }
     }
@@ -248,7 +258,7 @@ fun ConsoleTitlePlate(
         )
         Spacer(Modifier.height(3.dp))
         Text(
-            // Only the first descriptor: the full line never fits and ended in a dangling "·"
+            // Only the first descriptor (the full line never fits)
             text = platform.subtitle.substringBefore(" · "),
             color = Color(0xB3FFFFFF),
             fontFamily = PrismFonts.Inter,
@@ -262,7 +272,7 @@ fun ConsoleTitlePlate(
                 0 -> "Nenhum jogo"
                 1 -> "1 jogo"
                 else -> "$gameCount jogos"
-            } + if (emulatorCount == 0) "" else " · $emulatorCount ${if (emulatorCount == 1) "emulador" else "emuladores"}",
+            } + if (emulatorCount == 0) "" else ", $emulatorCount ${if (emulatorCount == 1) "emulador" else "emuladores"}",
             color = PrismColors.MutedZinc,
             fontFamily = PrismFonts.Inter,
             fontWeight = FontWeight.Medium,

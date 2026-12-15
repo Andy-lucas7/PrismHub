@@ -106,7 +106,7 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
             val ok = OnlineArtworkFetcher.validateSteamGridDbKey(clean)
             if (ok) {
                 HubRepository.setSteamGridDbKey(appCtx, clean)
-                toast("SteamGridDB conectado · buscando capas sem logo")
+                toast("SteamGridDB conectado, buscando capas sem logo")
                 refreshLibrary(forceArtworkRefresh = true)
             } else {
                 toast("Chave recusada pelo SteamGridDB")
@@ -159,8 +159,19 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
     init {
         com.prismhub.app.audio.PrismSounds.init(appCtx)
         viewModelScope.launch { soundTheme.collect { com.prismhub.app.audio.PrismSounds.setTheme(it) } }
-        refreshLibrary()
+        viewModelScope.launch {
+            // Show the saved library at once (one small JSON read) and start decoding its art,
+            // instead of waiting for the full scan of installed apps; the scan then updates it.
+            val saved = runCatching { HubRepository.loadSavedLibrary(appCtx) }.getOrDefault(emptyList())
+            if (saved.isNotEmpty() && _entries.value.isEmpty()) {
+                _entries.value = saved
+                initialPreloadJob = launch { preloadArtworks(saved) }
+            }
+            refreshLibrary()
+        }
     }
+
+    private var initialPreloadJob: Job? = null
 
     fun refreshLibrary(forceArtworkRefresh: Boolean = false) {
         // Package broadcasts, demo toggle and manual rescan can fire together: only the latest
@@ -172,9 +183,10 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
                 if (_entries.value.isNotEmpty()) HubRepository.saveLibrary(appCtx, _entries.value)
                 HubRepository.scanAndMergeLibrary(appCtx).also { _entries.value = it }
             }
+            initialPreloadJob?.cancel() // already-decoded art comes back from the memory cache
             preloadArtworks(merged)
             enrichMissingOnlineArtworks(merged, forceRefresh = forceArtworkRefresh)
-            if (forceArtworkRefresh) toast("Biblioteca atualizada · ${merged.count { !it.isHidden }} itens")
+            if (forceArtworkRefresh) toast("Biblioteca atualizada: ${merged.count { !it.isHidden }} itens")
         }
     }
 
@@ -322,7 +334,7 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
                 _entries.value = cur
                 HubRepository.saveLibrary(appCtx, cur)
             }
-            toast(if (hideOnly) "${entry.title} ocultado · restaure em Opções" else "${entry.title} removido")
+            toast(if (hideOnly) "${entry.title} ocultado, restaure em Opções" else "${entry.title} removido")
         }
     }
 

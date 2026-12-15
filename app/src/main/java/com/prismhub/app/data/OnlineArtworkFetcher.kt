@@ -275,7 +275,9 @@ object OnlineArtworkFetcher {
         val out = gridCoverFile(context, entry.id)
         if (out.exists() && out.length() > 0) return@withContext out.absolutePath
         if (entry.section != HubSection.GAMES && entry.section != HubSection.CONSOLES) return@withContext null
-        val checked = File(artworkDir(context), "auto_grid_checked_${sanitizeId(entry.id)}.stamp")
+        // A miss without a SteamGridDB key is retried once a key is added
+        val keyTag = if (steamGridDbKey.isNullOrBlank()) "nokey" else "key"
+        val checked = File(artworkDir(context), "auto_grid_checked_${keyTag}_${sanitizeId(entry.id)}.stamp")
         if (checked.exists()) return@withContext null
 
         val queries = buildTitleQueries(entry.title)
