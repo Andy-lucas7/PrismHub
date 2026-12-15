@@ -269,8 +269,8 @@ private object HeroTimeline {
     const val CAT_IGNITE_START = 0.13f
     const val CAT_READY = 0.22f
     const val SLIDE_START = 0.38f
-    /** The right eye closes only as the cat starts sliding into the lockup. */
-    const val WINK_LENGTH = 0.05f
+    /** The right eye closes only as the cat starts sliding into the lockup, over 620 ms. */
+    const val WINK_LENGTH = 620f / PrismMotion.Duration.INTRO
     const val SLIDE_END = 0.64f
     const val SWEEP_START = 0.50f
     const val SWEEP_END = 0.84f
@@ -407,7 +407,26 @@ fun PrismHeroIntro(
         easter.snapTo(0f)
         // Right after the wave the portal opens from the cat and the hub comes in
         // (no return to the hero); the body keeps dissolving into light meanwhile.
-        easter.animateTo(1f, tween(durationMillis = PrismMotion.Duration.CAT_EASTER, easing = LinearEasing)) {
+        val total = PrismMotion.Duration.CAT_EASTER
+        easter.animateTo(
+            CatEasterChoreography.WAVE_START,
+            tween(durationMillis = (CatEasterChoreography.WAVE_START * total).toInt(), easing = LinearEasing)
+        )
+        // The paw swings 35% slower: only the wave segment is stretched in time
+        easter.animateTo(
+            CatEasterChoreography.WAVE_END,
+            tween(
+                durationMillis = ((CatEasterChoreography.WAVE_END - CatEasterChoreography.WAVE_START) *
+                    total * CatEasterChoreography.WAVE_SLOWDOWN).toInt(),
+                easing = LinearEasing
+            )
+        )
+        // Hold the finished wave (paw up, ^ ^ eyes) before letting go
+        delay(CatEasterChoreography.HOLD_AFTER_WAVE_MS)
+        easter.animateTo(
+            1f,
+            tween(durationMillis = ((1f - CatEasterChoreography.WAVE_END) * total).toInt(), easing = LinearEasing)
+        ) {
             if (value >= CatEasterChoreography.PORTAL_AT && !isEntering) {
                 portalFromCat = true
                 launchPortal()

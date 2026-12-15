@@ -60,7 +60,7 @@ internal data class PrismCatPose(
     val bodyForm: Float = 0f,
     val bodyGlow: Float = 0f,
     val pawsUp: Float = 0f,
-    /** Fold of the waving (cat's right, viewer's left) paw in degrees. */
+    /** Fold of the waving paw (viewer's right) in degrees. */
     val waveDegrees: Float = 0f,
     /** Seconds, drives the prismatic shimmer of the materializing body. */
     val shimmerTime: Float = 0f
@@ -328,9 +328,9 @@ private fun DrawScope.drawArms(
     spread: Float = 0f,
     blendMode: BlendMode = BlendMode.SrcOver
 ) {
-    // Maneki-neko: only the cat's right paw rises and waves; the left one keeps resting.
-    drawArm(paths, RightPawArm, p.pawsUp, p.waveDegrees, brush, alpha, carveGaps, p.bodyForm, spread, blendMode)
-    drawArm(paths, LeftPawArm, 0f, 0f, brush, alpha, carveGaps, p.bodyForm, spread, blendMode)
+    // Maneki-neko: only the paw on the viewer's right rises and waves; the other keeps resting.
+    drawArm(paths, RightPawArm, 0f, 0f, brush, alpha, carveGaps, p.bodyForm, spread, blendMode)
+    drawArm(paths, LeftPawArm, p.pawsUp, p.waveDegrees, brush, alpha, carveGaps, p.bodyForm, spread, blendMode)
 }
 
 /**
