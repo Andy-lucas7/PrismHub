@@ -1,5 +1,7 @@
 package com.prismhub.app.ui.screens
 
+import com.prismhub.app.ui.theme.prismButton
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -204,11 +206,7 @@ fun ConsolesScreenSection(
                         val backInter = remember { MutableInteractionSource() }
                         Row(
                             modifier = Modifier
-                                .pressScale(backInter)
-                                .clip(PrismShapes.Control)
-                                .background(Color(0xFF16171C))
-                                .border(0.5.dp, PrismColors.GlassBorderStrong, PrismShapes.Control)
-                                .clickable(interactionSource = backInter, indication = null) { onSelectConsole(null) }
+                                .prismButton(onClick = { onSelectConsole(null) }, shape = PrismShapes.Control, interactionSource = backInter)
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -229,10 +227,8 @@ fun ConsolesScreenSection(
                     val addInter = remember { MutableInteractionSource() }
                     Row(
                         modifier = Modifier
-                            .pressScale(addInter)
-                            .clip(PrismShapes.Pill)
-                            .background(activeConsole.accent)
-                            .clickable(interactionSource = addInter, indication = null) { onAddConsoleGame(activeConsole) }
+                            .prismButton(onClick = { onAddConsoleGame(activeConsole) }, shape = PrismShapes.Pill, interactionSource = addInter)
+                            .background(activeConsole.accent.copy(alpha = 0.55f))
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -272,15 +268,12 @@ fun ConsolesScreenSection(
                                     modifier = Modifier
                                         .width(244.dp)
                                         .height(82.dp)
-                                        .pressScale(emuInter)
-                                        .clip(PrismShapes.Tile)
-                                        .background(PrismColors.SurfaceElevated)
-                                        .border(1.dp, activeConsole.accent.copy(alpha = 0.45f), PrismShapes.Tile)
-                                        .combinedClickable(
-                                            interactionSource = emuInter,
-                                            indication = null,
+                                        .prismButton(
                                             onClick = { onLaunch(emu) },
-                                            onLongClick = { onEditArtwork(emu) }
+                                            onLongClick = { onEditArtwork(emu) },
+                                            shape = PrismShapes.Tile,
+                                            interactionSource = emuInter,
+                                            focusedScale = 1.04f
                                         )
                                         .padding(horizontal = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -290,8 +283,7 @@ fun ConsolesScreenSection(
                                         modifier = Modifier
                                             .size(52.dp)
                                             .clip(RoundedCornerShape(12.dp))
-                                            .background(Color(0xFF1E2028))
-                                            .border(0.5.dp, Color(0x33FFFFFF), RoundedCornerShape(12.dp)),
+                                            .background(Color(0xFF1E2028)),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         if (emuArt?.iconBitmap != null) {
@@ -351,10 +343,7 @@ fun ConsolesScreenSection(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = hPad)
-                                .clip(PrismShapes.Control)
-                                .background(Color(0xFF14151A))
-                                .border(0.5.dp, PrismColors.GlassBorder, PrismShapes.Control)
-                                .clickable { onAddConsoleGame(activeConsole) }
+                                .prismButton(onClick = { onAddConsoleGame(activeConsole) }, shape = PrismShapes.Control, focusedScale = 1.02f)
                                 .padding(horizontal = 14.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -386,10 +375,7 @@ fun ConsolesScreenSection(
                             .fillMaxWidth()
                             .padding(horizontal = hPad)
                             .height(104.dp)
-                            .clip(PrismShapes.Control)
-                            .background(Color(0xFF111216))
-                            .border(0.5.dp, PrismColors.GlassBorder, PrismShapes.Control)
-                            .clickable { onAddConsoleGame(activeConsole) }
+                            .prismButton(onClick = { onAddConsoleGame(activeConsole) }, shape = PrismShapes.Control, focusedScale = 1.02f)
                             .padding(16.dp),
                         contentAlignment = Alignment.CenterStart
                     ) {
@@ -506,7 +492,6 @@ private fun EmulatorStack(
             modifier = Modifier
                 .clip(CircleShape)
                 .background(Color(0x66000000))
-                .border(1.dp, PrismColors.GlassBorder, CircleShape)
                 .padding(horizontal = 9.dp, vertical = 4.dp)
         )
         return

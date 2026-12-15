@@ -116,6 +116,7 @@ import com.prismhub.app.ui.theme.frostedChrome
 import com.prismhub.app.ui.theme.LocalPrismBackdrop
 import com.prismhub.app.ui.theme.prismBackdropSource
 import com.prismhub.app.ui.theme.prismClickable
+import com.prismhub.app.ui.theme.prismButton
 import com.prismhub.app.ui.theme.prismFocusZone
 import com.prismhub.app.ui.theme.rememberPrismBackdrop
 import com.prismhub.app.ui.components.PrismDialog
@@ -753,9 +754,7 @@ private fun PrismSettingsDialog(
                 Box(
                     modifier = Modifier
                         .size(34.dp)
-                        .focusRequester(closeFocus)
-                        .prismClickable(shape = PrismShapes.Pill, onClick = onDismiss)
-                        .background(PrismColors.GlassFill),
+                        .prismButton(onClick = onDismiss, shape = PrismShapes.Pill, focusRequester = closeFocus),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(MIcons.Rounded.Close, contentDescription = "Fechar", tint = PrismColors.PureWhite, modifier = Modifier.size(18.dp))
@@ -791,8 +790,7 @@ private fun SoundThemePicker(current: SoundTheme, onPick: (SoundTheme) -> Unit) 
                 val selected = t == current
                 Row(
                     modifier = Modifier
-                        .prismClickable(shape = CircleShape) { onPick(t) }
-                        .background(if (selected) PrismColors.PureWhite else Color(0x1AFFFFFF))
+                        .prismButton(onClick = { onPick(t) }, shape = CircleShape, selected = selected)
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -949,7 +947,7 @@ private fun SteamGridDbKeyField(current: String, onSave: (String, (Boolean) -> U
                     )
                 }
                 Box(
-                    modifier = Modifier.size(36.dp).prismClickable(shape = CircleShape) { reveal = !reveal },
+                    modifier = Modifier.size(36.dp).prismButton(onClick = { reveal = !reveal }, shape = CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -985,8 +983,7 @@ private fun SteamGridDbKeyField(current: String, onSave: (String, (Boolean) -> U
 private fun SmallSettingsPill(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector? = null, onClick: () -> Unit) {
     Row(
         modifier = Modifier
-            .prismClickable(shape = CircleShape, onClick = onClick)
-            .background(Color(0x26FFFFFF))
+            .prismButton(onClick = onClick, shape = CircleShape)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1048,8 +1045,7 @@ private fun SettingsActionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .prismClickable(shape = PrismShapes.Control, onClick = onClick)
-            .background(PrismColors.GlassFill)
+            .prismButton(onClick = onClick, shape = PrismShapes.Control, focusedScale = 1.02f)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)

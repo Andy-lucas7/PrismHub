@@ -58,6 +58,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.CircleShape
+import com.prismhub.app.ui.theme.PrismGlass
+import com.prismhub.app.ui.theme.prismButton
+import com.prismhub.app.ui.theme.prismGlass
 import com.prismhub.app.data.ApkArchiveInspector
 import com.prismhub.app.data.LaunchableAppCandidate
 import com.prismhub.app.ui.theme.PrismColors
@@ -124,134 +129,123 @@ fun InstalledAppPickerDialog(
     candidates: List<LaunchableAppCandidate>?,
     alreadyInLibrary: Set<String>,
     onPick: (LaunchableAppCandidate) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    controllerActive: Boolean = false
 ) {
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(PickerFilter.GAMES) }
+    val firstFocus = remember { androidx.compose.ui.focus.FocusRequester() }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-    ) {
-        Box(
+    PrismDialog(onDismiss = onDismiss, controllerActive = controllerActive, initialFocus = firstFocus) {
+        Column(
             modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0xC8000000))
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(12.dp),
-            contentAlignment = Alignment.Center
+                .padding(12.dp)
+                .widthIn(max = 920.dp)
+                .fillMaxWidth()
+                .fillMaxHeight(0.94f)
+                .frostedChrome(shape = PrismShapes.Card, dense = true, elevation = 24.dp, borderColor = Color.Transparent)
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 720.dp)
-                    .fillMaxWidth()
-                    .fillMaxHeight(0.92f)
-                    .frostedChrome(shape = PrismShapes.Card, dense = true, elevation = 24.dp, borderColor = PrismColors.GlassBorderStrong)
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Escolher app instalado", color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
-                        Text("Jogos, ports e launchers deste aparelho", color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 12.sp)
-                    }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Escolher app instalado", color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
+                    Text("Jogos, ports e launchers deste aparelho", color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 12.sp)
+                }
+                PickerFilter.entries.forEach { f ->
+                    val active = f == filter
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
-                            .clip(PrismShapes.Pill)
-                            .background(PrismColors.GlassFill)
-                            .clickable(onClick = onDismiss),
+                            .height(34.dp)
+                            .prismButton(
+                                onClick = { filter = f },
+                                shape = CircleShape,
+                                selected = active,
+                                focusRequester = if (f == PickerFilter.GAMES) firstFocus else null
+                            )
+                            .padding(horizontal = 14.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(MIcons.Rounded.Close, "Fechar", tint = PrismColors.PureWhite, modifier = Modifier.size(18.dp))
-                    }
-                }
-
-                // Search
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(PrismShapes.Pill)
-                        .background(PrismColors.GlassFill)
-                        .border(1.dp, PrismColors.GlassBorder, PrismShapes.Pill)
-                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(MIcons.Rounded.Search, null, tint = PrismColors.MutedZinc, modifier = Modifier.size(17.dp))
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (query.isEmpty()) {
-                            Text("Buscar por nome ou pacote", color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 14.sp)
-                        }
-                        BasicTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            singleLine = true,
-                            textStyle = TextStyle(color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 14.sp),
-                            cursorBrush = SolidColor(PrismColors.PureWhite),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PickerFilter.entries.forEach { f ->
-                        val active = f == filter
                         Text(
                             text = f.label,
-                            color = if (active) PrismColors.PureBlack else PrismColors.OffWhite,
+                            color = PrismGlass.contentColor(active),
                             fontFamily = PrismFonts.Inter,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            fontSize = 12.sp,
-                            modifier = Modifier
-                                .clip(PrismShapes.Pill)
-                                .background(if (active) PrismColors.PureWhite else PrismColors.GlassFill)
-                                .border(1.dp, if (active) PrismColors.PureWhite else PrismColors.GlassBorder, PrismShapes.Pill)
-                                .clickable { filter = f }
-                                .padding(horizontal = 14.dp, vertical = 7.dp)
+                            fontSize = 12.sp
                         )
                     }
                 }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .prismButton(onClick = onDismiss, shape = CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(MIcons.Rounded.Close, "Fechar", tint = PrismColors.PureWhite, modifier = Modifier.size(18.dp))
+                }
+            }
 
-                if (candidates == null) {
+            // Search (glass, no outline)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .prismGlass(CircleShape, PrismGlass.Idle)
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(MIcons.Rounded.Search, null, tint = PrismColors.MutedZinc, modifier = Modifier.size(17.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (query.isEmpty()) {
+                        Text("Buscar por nome ou pacote", color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 14.sp)
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 14.sp),
+                        cursorBrush = SolidColor(PrismColors.PureWhite),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            if (candidates == null) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = PrismColors.PureWhite, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
+                }
+            } else {
+                val q = query.trim()
+                val shown = remember(candidates, q, filter) {
+                    candidates.filter { c ->
+                        (filter == PickerFilter.ALL || c.isCategoryGame || c.packageName in alreadyInLibrary) &&
+                            (q.isEmpty() || c.label.contains(q, true) || c.packageName.contains(q, true))
+                    }
+                }
+                if (shown.isEmpty()) {
                     Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = PrismColors.PureWhite, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
+                        Text(
+                            text = if (filter == PickerFilter.GAMES) "Nenhum jogo encontrado.\nToque em \"Todos os apps\" para ver ports e launchers." else "Nenhum app encontrado.",
+                            color = PrismColors.MutedZinc,
+                            fontFamily = PrismFonts.Inter,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center
+                        )
                     }
                 } else {
-                    val q = query.trim()
-                    val shown = remember(candidates, q, filter) {
-                        candidates.filter { c ->
-                            (filter == PickerFilter.ALL || c.isCategoryGame || c.packageName in alreadyInLibrary) &&
-                                (q.isEmpty() || c.label.contains(q, true) || c.packageName.contains(q, true))
-                        }
-                    }
-                    if (shown.isEmpty()) {
-                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            Text(
-                                text = if (filter == PickerFilter.GAMES) "Nenhum jogo encontrado.\nToque em \"Todos os apps\" para ver ports e launchers." else "Nenhum app encontrado.",
-                                color = PrismColors.MutedZinc,
-                                fontFamily = PrismFonts.Inter,
-                                fontSize = 13.sp,
-                                textAlign = TextAlign.Center
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 104.dp),
+                        contentPadding = PaddingValues(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    ) {
+                        items(shown, key = { it.packageName }) { cand ->
+                            PickerTile(
+                                candidate = cand,
+                                inLibrary = cand.packageName in alreadyInLibrary,
+                                onClick = { onPick(cand) }
                             )
-                        }
-                    } else {
-                        LazyVerticalGrid(
-                            columns = GridCells.Adaptive(minSize = 96.dp),
-                            contentPadding = PaddingValues(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.weight(1f).fillMaxWidth()
-                        ) {
-                            items(shown, key = { it.packageName }) { cand ->
-                                PickerTile(
-                                    candidate = cand,
-                                    inLibrary = cand.packageName in alreadyInLibrary,
-                                    onClick = { onPick(cand) }
-                                )
-                            }
                         }
                     }
                 }
@@ -266,16 +260,11 @@ private fun PickerTile(
     inLibrary: Boolean,
     onClick: () -> Unit
 ) {
-    val inter = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(0.82f)
-            .pressScale(inter)
-            .clip(PrismShapes.Tile)
-            .background(PrismColors.GlassFill)
-            .border(1.dp, PrismColors.GlassBorder, PrismShapes.Tile)
-            .clickable(interactionSource = inter, indication = null, onClick = onClick)
+            .prismButton(onClick = onClick, shape = PrismShapes.Tile, focusedScale = 1.05f)
             .padding(10.dp)
     ) {
         Column(
