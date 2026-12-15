@@ -1,0 +1,172 @@
+package com.prismhub.app.ui.theme
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+
+/**
+ * PrismHub glass button language: frosted backdrop blur + whitish translucent fill, no outline.
+ * Focus (controller / keyboard) is shown by a brighter fill, a soft white glow and a slight scale-up.
+ */
+object PrismGlass {
+    val BlurRadius: Dp = 20.dp
+
+    val Idle = Color(0x24FFFFFF)
+    val Focused = Color(0x4DFFFFFF)
+    val Pressed = Color(0x5CFFFFFF)
+    /** Selected / primary buttons: near-opaque white glass, content goes dark. */
+    val Selected = Color(0xEBFFFFFF)
+    val SelectedFocused = Color(0xFFFFFFFF)
+
+    val FocusGlow: Dp = 14.dp
+
+    fun contentColor(selected: Boolean): Color = if (selected) PrismColors.PureBlack else PrismColors.PureWhite
+}
+
+/** Frosted glass surface (backdrop blur from [LocalPrismBackdrop] + whitish tint). No border. */
+@Composable
+fun Modifier.prismGlass(
+    shape: Shape = RoundedCornerShape(10.dp),
+    tint: Color = PrismGlass.Idle
+): Modifier = this
+    .clip(shape)
+    .prismBackdropBlur(LocalPrismBackdrop.current)
+    .background(
+        Brush.verticalGradient(
+            listOf(
+                tint.copy(alpha = (tint.alpha + 0.05f).coerceAtMost(1f)),
+                tint
+            )
+        )
+    )
+
+/**
+ * Glass button: clickable + focusable (D-pad / joystick via Compose focus) with press, focus and selected feedback.
+ * Put padding/size AFTER this modifier so the glass covers the whole touch target.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun Modifier.prismButton(
+    onClick: () -> Unit,
+    shape: Shape = RoundedCornerShape(10.dp),
+    selected: Boolean = false,
+    enabled: Boolean = true,
+    onLongClick: (() -> Unit)? = null,
+    focusRequester: FocusRequester? = null,
+    interactionSource: MutableInteractionSource? = null,
+    focusedScale: Float = 1.06f
+): Modifier {
+    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val focused by source.collectIsFocusedAsState()
+    val pressed by source.collectIsPressedAsState()
+    val targetTint = when {
+        selected && focused -> PrismGlass.SelectedFocused
+        selected -> PrismGlass.Selected
+        pressed -> PrismGlass.Pressed
+        focused -> PrismGlass.Focused
+        else -> PrismGlass.Idle
+    }
+    val tint by animateColorAsState(targetTint, PrismMotion.fastTween(), label = "PrismGlassTint")
+    val glow by animateDpAsState(if (focused) PrismGlass.FocusGlow else 0.dp, PrismMotion.fastTween(), label = "PrismGlassGlow")
+    return this
+        .pressAndFocusScale(source, focused = focused, enabled = enabled, focusedScale = focusedScale)
+        .then(
+            if (glow > 0.5.dp) {
+                Modifier.shadow(glow, shape, clip = false, ambientColor = Color.White, spotColor = Color.White)
+            } else {
+                Modifier
+            }
+        )
+        .prismGlass(shape, tint)
+        .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+        .combinedClickable(
+            interactionSource = source,
+            indication = null,
+            enabled = enabled,
+            onLongClick = onLongClick,
+            onClick = onClick
+        )
+}
+
+/**
+ * Focus highlight only (no resting fill) for text-like controls such as underline tabs:
+ * glass + glow appear while focused or pressed.
+ */
+@Composable
+fun Modifier.prismFocusHighlight(
+    interactionSource: MutableInteractionSource,
+    shape: Shape = RoundedCornerShape(8.dp)
+): Modifier {
+    val focused by interactionSource.collectIsFocusedAsState()
+    val pressed by interactionSource.collectIsPressedAsState()
+    val tint by animateColorAsState(
+        when {
+            pressed -> PrismGlass.Pressed
+            focused -> PrismGlass.Focused
+            else -> Color.Transparent
+        },
+        PrismMotion.fastTween(),
+        label = "PrismFocusHighlight"
+    )
+    return this
+        .pressAndFocusScale(interactionSource, focused = focused)
+        .then(
+            if (focused) {
+                Modifier.shadow(PrismGlass.FocusGlow, shape, clip = false, ambientColor = Color.White, spotColor = Color.White)
+            } else {
+                Modifier
+            }
+        )
+        .clip(shape)
+        .background(tint)
+}
+
+/**
+ * Marks a group of controls navigated by Compose focus (D-pad / joystick).
+ * [onExit] is asked for every directional key press inside the zone and returns true when it consumed it
+ * (e.g. to hand navigation back to the card selection model).
+ */
+fun Modifier.prismFocusZone(
+    onZoneFocusChanged: (Boolean) -> Unit,
+    onExit: (FocusDirection) -> Boolean
+): Modifier = this
+    .onFocusChanged { onZoneFocusChanged(it.hasFocus) }
+    .onPreviewKeyEvent { ev ->
+        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+        val dir = when (ev.key) {
+            Key.DirectionUp -> FocusDirection.Up
+            Key.DirectionDown -> FocusDirection.Down
+            Key.DirectionLeft -> FocusDirection.Left
+            Key.DirectionRight -> FocusDirection.Right
+            else -> return@onPreviewKeyEvent false
+        }
+        onExit(dir)
+    }
+    .focusGroup()

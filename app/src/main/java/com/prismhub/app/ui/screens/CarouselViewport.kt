@@ -50,6 +50,7 @@ import com.prismhub.app.model.HubEntry
 import com.prismhub.app.model.HubLayoutMode
 import com.prismhub.app.ui.components.PrismGameCard
 import com.prismhub.app.ui.theme.PrismColors
+import com.prismhub.app.ui.theme.prismButton
 import com.prismhub.app.ui.theme.PrismFonts
 import com.prismhub.app.ui.theme.PrismMotion
 import com.prismhub.app.ui.theme.pressScale
@@ -163,11 +164,8 @@ fun CarouselViewport(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
                                     .padding(8.dp)
-                                    .size(28.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(0x9E0B0C0E))
-                                    .border(0.5.dp, PrismColors.GlassBorderStrong, RoundedCornerShape(6.dp))
-                                    .clickable { onEditArtwork(item) },
+                                    .size(32.dp)
+                                    .prismButton(onClick = { onEditArtwork(item) }, shape = RoundedCornerShape(8.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -228,14 +226,10 @@ fun CarouselViewport(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val playInter = remember { MutableInteractionSource() }
                     val needsInstall = !selectedEntry.isInstalled && !selectedEntry.apkPathOrUri.isNullOrBlank()
                     Row(
                         modifier = Modifier
-                            .pressScale(playInter)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(PrismColors.PureWhite)
-                            .clickable(interactionSource = playInter, indication = null) { onLaunch(selectedEntry) }
+                            .prismButton(onClick = { onLaunch(selectedEntry) }, shape = RoundedCornerShape(10.dp), selected = true)
                             .padding(horizontal = 20.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -255,14 +249,9 @@ fun CarouselViewport(
                         )
                     }
 
-                    val artInter = remember { MutableInteractionSource() }
                     Row(
                         modifier = Modifier
-                            .pressScale(artInter)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xFF16171C))
-                            .border(0.5.dp, PrismColors.GlassBorderStrong, RoundedCornerShape(6.dp))
-                            .clickable(interactionSource = artInter, indication = null) { onEditArtwork(selectedEntry) }
+                            .prismButton(onClick = { onEditArtwork(selectedEntry) }, shape = RoundedCornerShape(10.dp))
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)

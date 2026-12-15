@@ -73,6 +73,13 @@ class ControllerNavigator(context: Context) {
     private val _actions = MutableSharedFlow<ControllerAction>(extraBufferCapacity = 24)
     val actions: SharedFlow<ControllerAction> = _actions.asSharedFlow()
 
+    /**
+     * When true, a Compose focus zone (top bar, action rows) owns navigation: D-pad / A / stick are handed to
+     * the Compose focus system instead of the card selection model. Set from the UI on focus changes.
+     */
+    @Volatile
+    var focusRoutingEnabled: Boolean = false
+
     private var lastAxisStepMs = 0L
     private var lastAxisDirection: ControllerAction? = null
 
@@ -112,6 +119,27 @@ class ControllerNavigator(context: Context) {
             // Keep pointer state non-intrusive; becomes true as soon as gamepad input arrives
         }
     }
+
+    /** True if this key must go to the Compose focus system (see [focusRoutingEnabled]). */
+    fun shouldRouteToFocusSystem(event: KeyEvent): Boolean =
+        focusRoutingEnabled && event.keyCode in FOCUS_SYSTEM_KEYS
+
+    /** Maps the gamepad confirm button to DPAD_CENTER, which Compose clickables understand. */
+    fun toFocusSystemEvent(event: KeyEvent): KeyEvent {
+        if (isGamepadSource(event.source) || event.keyCode in GAMEPAD_BUTTONS) {
+            _lastInputWasController.value = true
+        }
+        if (event.keyCode != KeyEvent.KEYCODE_BUTTON_A) return event
+        return KeyEvent(
+            event.downTime, event.eventTime, event.action, KeyEvent.KEYCODE_DPAD_CENTER,
+            event.repeatCount, event.metaState, event.deviceId, event.scanCode, event.flags, event.source
+        )
+    }
+
+    private fun isGamepadSource(source: Int): Boolean =
+        (source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+            (source and InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD ||
+            (source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
 
     fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         val isGamepadSource = (event.source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
@@ -163,6 +191,12 @@ class ControllerNavigator(context: Context) {
         val isJoystick = (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
             (event.source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
         if (!isJoystick || event.action != MotionEvent.ACTION_MOVE) return false
+        if (focusRoutingEnabled) {
+            // Unhandled joystick motion is turned into D-pad keys by the framework, which then reach Compose focus.
+            _lastInputWasController.value = true
+            lastAxisDirection = null
+            return false
+        }
 
         val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
         val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
@@ -199,3 +233,19 @@ class ControllerNavigator(context: Context) {
         return true
     }
 }
+
+private val FOCUS_SYSTEM_KEYS = setOf(
+    KeyEvent.KEYCODE_DPAD_LEFT,
+    KeyEvent.KEYCODE_DPAD_RIGHT,
+    KeyEvent.KEYCODE_DPAD_UP,
+    KeyEvent.KEYCODE_DPAD_DOWN,
+    KeyEvent.KEYCODE_DPAD_CENTER,
+    KeyEvent.KEYCODE_ENTER,
+    KeyEvent.KEYCODE_BUTTON_A
+)
+
+private val GAMEPAD_BUTTONS = setOf(
+    KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_X,
+    KeyEvent.KEYCODE_BUTTON_Y, KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_BUTTON_R1,
+    KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_BUTTON_R2, KeyEvent.KEYCODE_BUTTON_START
+)

@@ -1,18 +1,32 @@
 package com.prismhub.app.ui.screens
 
 import android.content.Intent
+import android.view.KeyEvent as AndroidKeyEvent
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import com.prismhub.app.input.ControllerNavigationMath
+import com.prismhub.app.ui.components.PrismDialog
+import com.prismhub.app.ui.theme.PrismGlass
+import com.prismhub.app.ui.theme.prismButton
+import com.prismhub.app.ui.theme.prismGlass
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -20,11 +34,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,15 +51,10 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,15 +65,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.prismhub.app.data.ApkArchiveInspector
 import com.prismhub.app.data.ArtworkStorage
 import com.prismhub.app.data.EntryArtworkBundle
@@ -96,6 +99,7 @@ fun AddEditGameModal(
     defaultConsole: ConsolePlatform?,
     installedEmulators: List<HubEntry>,
     isLandscape: Boolean,
+    controllerActive: Boolean,
     onDismiss: () -> Unit,
     onSave: (HubEntry) -> Unit,
     onDelete: ((HubEntry) -> Unit)? = null
@@ -129,6 +133,8 @@ fun AddEditGameModal(
     var isFavorite by remember(initialEntry) { mutableStateOf(initialEntry?.isFavorite ?: false) }
     var isInstalled by remember(initialEntry) { mutableStateOf(initialEntry?.isInstalled ?: false) }
     var previewMode by remember { mutableStateOf(HubLayoutMode.CAROUSEL) }
+    // Editing usually starts from "Arte Steam" (X); adding starts from picking the APK / installed app.
+    var activeTab by remember(initialEntry) { mutableStateOf(if (isEditing) ModalTab.ART else ModalTab.SOURCE) }
     var statusNote by remember { mutableStateOf<String?>(null) }
 
     var showInstalledPicker by remember { mutableStateOf(false) }
@@ -266,118 +272,74 @@ fun AddEditGameModal(
         previewArtwork = PrismArtworkCache.loadOrGenerate(ctx, previewEntry)
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0xB8000000))
-                .statusBarsPadding()
-                .padding(horizontal = if (isLandscape) 24.dp else 12.dp, vertical = 12.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth(if (isLandscape) 0.94f else 1f)
-                    .fillMaxHeight(0.95f)
-                    .frostedChrome(shape = RoundedCornerShape(26.dp), dense = true, elevation = 24.dp, borderColor = PrismColors.GlassBorderStrong)
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = if (isEditing) "Editar Jogo & Arte Steam" else "Adicionar Jogo / APK / Port",
-                            color = PrismColors.PureWhite,
-                            fontFamily = PrismFonts.Outfit,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp
-                        )
-                        Text(
-                            text = "Configure o caminho do APK, fundo Hero, logo transparente e console",
-                            color = PrismColors.MutedZinc,
-                            fontFamily = PrismFonts.Inter,
-                            fontSize = 11.sp
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(Color(0x22FFFFFF))
-                                .clickable { isFavorite = !isFavorite },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (isFavorite) MIcons.Rounded.Star else MIcons.Rounded.StarBorder,
-                                contentDescription = "Favorito",
-                                tint = PrismColors.PureWhite,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(Color(0x22FFFFFF))
-                                .clickable(onClick = onDismiss),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(MIcons.Rounded.Close, "Fechar", tint = PrismColors.PureWhite, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                }
+    val tabFocus = remember { FocusRequester() }
+    val pickApk = { apkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*")) }
+    val pickBg = { bgPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+    val pickLogo = { logoPicker.launch(arrayOf("image/png", "image/webp", "image/*")) }
+    val pickIcon = { iconPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
 
-                // Body (2 columns in landscape, single scrollable column in portrait)
-                if (isLandscape) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(0.45f)
-                                .fillMaxHeight(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            SteamLivePreviewPanel(
-                                entry = previewEntry,
-                                artwork = previewArtwork,
-                                previewMode = previewMode,
-                                onTogglePreviewMode = {
-                                    previewMode = if (previewMode == HubLayoutMode.GRID) HubLayoutMode.CAROUSEL else HubLayoutMode.GRID
-                                },
-                                logoScale = logoScale,
-                                onLogoScaleChange = { logoScale = it },
-                                hasLogo = !customLogoPath.isNullOrBlank()
-                            )
-                        }
-                        Column(
-                            modifier = Modifier
-                                .weight(0.55f)
-                                .fillMaxHeight()
-                                .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            ModalFormFields(
-                                title = title,
-                                onTitleChange = { title = it },
+    PrismDialog(
+        onDismiss = onDismiss,
+        controllerActive = controllerActive,
+        initialFocus = tabFocus,
+        onControllerKey = { ev ->
+            // L1 / R1 switch tabs, like the hub sections
+            val forward: Boolean? = when (ev.keyCode) {
+                AndroidKeyEvent.KEYCODE_BUTTON_R1 -> true
+                AndroidKeyEvent.KEYCODE_BUTTON_L1 -> false
+                else -> null
+            }
+            if (forward != null && ev.action == AndroidKeyEvent.ACTION_DOWN && ev.repeatCount == 0) {
+                activeTab = ControllerNavigationMath.cycleEnum(activeTab, ModalTab.entries, forward)
+            }
+            forward != null
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(if (isLandscape) 0.96f else 1f)
+                .widthIn(max = 1180.dp)
+                .fillMaxHeight(if (isLandscape) 0.96f else 0.94f)
+                .frostedChrome(shape = RoundedCornerShape(24.dp), elevation = 24.dp, borderColor = Color.Transparent)
+                .padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ModalHeader(
+                isEditing = isEditing,
+                isFavorite = isFavorite,
+                onToggleFavorite = { isFavorite = !isFavorite },
+                onDismiss = onDismiss
+            )
+
+            val previewRail: @Composable (Modifier) -> Unit = { mod ->
+                PreviewRail(
+                    entry = previewEntry,
+                    artwork = previewArtwork,
+                    previewMode = previewMode,
+                    onTogglePreviewMode = {
+                        previewMode = if (previewMode == HubLayoutMode.GRID) HubLayoutMode.CAROUSEL else HubLayoutMode.GRID
+                    },
+                    logoScale = logoScale,
+                    onLogoScaleChange = { logoScale = it },
+                    hasLogo = !customLogoPath.isNullOrBlank(),
+                    modifier = mod
+                )
+            }
+            val editorPane: @Composable (Modifier) -> Unit = { mod ->
+                Column(modifier = mod, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ModalTabSelector(active = activeTab, onSelect = { activeTab = it }, activeFocus = tabFocus)
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        when (activeTab) {
+                            ModalTab.SOURCE -> SourceTab(
                                 apkPathOrUri = apkPathOrUri,
                                 onApkPathChange = { apkPathOrUri = it },
-                                onPickApk = { apkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*")) },
+                                onPickApk = pickApk,
                                 onInspectPath = { inspectApkPath(apkPathOrUri) },
-                                onOpenInstalledPicker = { showInstalledPicker = !showInstalledPicker },
+                                packageName = packageName,
+                                isInstalled = isInstalled,
+                                statusNote = statusNote,
                                 showInstalledPicker = showInstalledPicker,
+                                onToggleInstalledPicker = { showInstalledPicker = !showInstalledPicker },
                                 installedCandidates = installedCandidates,
                                 candidateFilter = candidateFilter,
                                 onCandidateFilterChange = { candidateFilter = it },
@@ -387,7 +349,12 @@ fun AddEditGameModal(
                                     isInstalled = true
                                     sourceOrigin = if (cand.isOfficialStore) SourceOrigin.OFFICIAL_STORE else SourceOrigin.RECOMP_PORT_APK
                                     showInstalledPicker = false
-                                },
+                                    statusNote = "App vinculado: ${cand.label}"
+                                }
+                            )
+                            ModalTab.GAME -> GameTab(
+                                title = title,
+                                onTitleChange = { title = it },
                                 section = section,
                                 onSectionChange = { section = it },
                                 consolePlatform = consolePlatform,
@@ -396,152 +363,205 @@ fun AddEditGameModal(
                                 targetEmulatorPkg = targetEmulatorPkg,
                                 onEmulatorChange = { targetEmulatorPkg = it },
                                 romOrLaunchUri = romOrLaunchUri,
-                                onRomUriChange = { romOrLaunchUri = it },
+                                onRomUriChange = { romOrLaunchUri = it }
+                            )
+                            ModalTab.ART -> ArtTab(
+                                title = title,
+                                onTitleChange = { title = it },
                                 customBgPath = customBgPath,
                                 customLogoPath = customLogoPath,
                                 customIconPath = customIconPath,
-                                onPickBg = { bgPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                onPickBg = pickBg,
                                 onClearBg = { customBgPath = null },
-                                onPickLogo = { logoPicker.launch(arrayOf("image/png", "image/webp", "image/*")) },
+                                onPickLogo = pickLogo,
                                 onClearLogo = { customLogoPath = null },
-                                onPickIcon = { iconPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                onPickIcon = pickIcon,
                                 onClearIcon = { customIconPath = null },
                                 onFetchOnlineArtwork = ::fetchOnlineArtworkForDraft,
                                 statusNote = statusNote
                             )
                         }
                     }
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        SteamLivePreviewPanel(
-                            entry = previewEntry,
-                            artwork = previewArtwork,
-                            previewMode = previewMode,
-                            onTogglePreviewMode = {
-                                previewMode = if (previewMode == HubLayoutMode.GRID) HubLayoutMode.CAROUSEL else HubLayoutMode.GRID
-                            },
-                            logoScale = logoScale,
-                            onLogoScaleChange = { logoScale = it },
-                            hasLogo = !customLogoPath.isNullOrBlank()
-                        )
-                        ModalFormFields(
-                            title = title,
-                            onTitleChange = { title = it },
-                            apkPathOrUri = apkPathOrUri,
-                            onApkPathChange = { apkPathOrUri = it },
-                            onPickApk = { apkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*")) },
-                            onInspectPath = { inspectApkPath(apkPathOrUri) },
-                            onOpenInstalledPicker = { showInstalledPicker = !showInstalledPicker },
-                            showInstalledPicker = showInstalledPicker,
-                            installedCandidates = installedCandidates,
-                            candidateFilter = candidateFilter,
-                            onCandidateFilterChange = { candidateFilter = it },
-                            onSelectCandidate = { cand ->
-                                packageName = cand.packageName
-                                if (title.isBlank()) title = cand.label
-                                isInstalled = true
-                                sourceOrigin = if (cand.isOfficialStore) SourceOrigin.OFFICIAL_STORE else SourceOrigin.RECOMP_PORT_APK
-                                showInstalledPicker = false
-                            },
-                            section = section,
-                            onSectionChange = { section = it },
-                            consolePlatform = consolePlatform,
-                            onConsoleChange = { consolePlatform = it },
-                            installedEmulators = installedEmulators,
-                            targetEmulatorPkg = targetEmulatorPkg,
-                            onEmulatorChange = { targetEmulatorPkg = it },
-                            romOrLaunchUri = romOrLaunchUri,
-                            onRomUriChange = { romOrLaunchUri = it },
-                            customBgPath = customBgPath,
-                            customLogoPath = customLogoPath,
-                            customIconPath = customIconPath,
-                            onPickBg = { bgPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                            onClearBg = { customBgPath = null },
-                            onPickLogo = { logoPicker.launch(arrayOf("image/png", "image/webp", "image/*")) },
-                            onClearLogo = { customLogoPath = null },
-                            onPickIcon = { iconPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                            onClearIcon = { customIconPath = null },
-                            onFetchOnlineArtwork = ::fetchOnlineArtworkForDraft,
-                            statusNote = statusNote
-                        )
-                    }
-                }
-
-                // Footer Actions
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (initialEntry != null && onDelete != null) {
-                        TextButton(onClick = { onDelete(initialEntry) }) {
-                            Icon(MIcons.Rounded.DeleteOutline, null, tint = PrismColors.DangerRed, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Remover", color = PrismColors.DangerRed, fontSize = 12.sp)
-                        }
-                    } else {
-                        Spacer(Modifier.width(1.dp))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = onDismiss) {
-                            Text("Cancelar", color = PrismColors.MutedZinc, fontSize = 13.sp)
-                        }
-                        Button(
-                            onClick = { onSave(previewEntry) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = PrismColors.PureWhite,
-                                contentColor = PrismColors.PureBlack
-                            ),
-                            shape = CircleShape,
-                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp)
-                        ) {
-                            Text("Salvar no PrismHub", fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        }
-                    }
                 }
             }
+
+            if (isLandscape) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp)
+                ) {
+                    previewRail(Modifier.weight(0.34f).fillMaxHeight())
+                    editorPane(Modifier.weight(0.66f).fillMaxHeight())
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    previewRail(Modifier.fillMaxWidth().weight(0.38f))
+                    editorPane(Modifier.fillMaxWidth().weight(0.62f))
+                }
+            }
+
+            ModalFooter(
+                canDelete = initialEntry != null && onDelete != null,
+                onDelete = { if (initialEntry != null) onDelete?.invoke(initialEntry) },
+                onCancel = onDismiss,
+                onSave = { onSave(previewEntry) }
+            )
+        }
+    }
+}
+
+private enum class ModalTab(val label: String) {
+    SOURCE("APK / App"),
+    GAME("Jogo"),
+    ART("Arte Steam")
+}
+
+@Composable
+private fun ModalHeader(
+    isEditing: Boolean,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = if (isEditing) "Editar jogo" else "Adicionar jogo",
+                color = PrismColors.PureWhite,
+                fontFamily = PrismFonts.Outfit,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+                maxLines = 1
+            )
+            Text(
+                text = "APK ou app instalado · dados do jogo · arte estilo Steam",
+                color = PrismColors.MutedZinc,
+                fontFamily = PrismFonts.Inter,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Row(
+            modifier = Modifier
+                .height(36.dp)
+                .prismButton(onClick = onToggleFavorite, shape = CircleShape, selected = isFavorite)
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = if (isFavorite) MIcons.Rounded.Star else MIcons.Rounded.StarBorder,
+                contentDescription = null,
+                tint = PrismGlass.contentColor(isFavorite),
+                modifier = Modifier.size(17.dp)
+            )
+            Text(
+                text = "Favorito",
+                color = PrismGlass.contentColor(isFavorite),
+                fontFamily = PrismFonts.Inter,
+                fontWeight = FontWeight.Medium,
+                fontSize = 12.sp
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .prismButton(onClick = onDismiss, shape = CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(MIcons.Rounded.Close, "Fechar", tint = PrismColors.PureWhite, modifier = Modifier.size(18.dp))
         }
     }
 }
 
 @Composable
-private fun SteamLivePreviewPanel(
+private fun ModalTabSelector(
+    active: ModalTab,
+    onSelect: (ModalTab) -> Unit,
+    activeFocus: FocusRequester
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ModalTab.entries.forEach { tab ->
+            val selected = tab == active
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp)
+                    .prismButton(
+                        onClick = { onSelect(tab) },
+                        shape = CircleShape,
+                        selected = selected,
+                        focusRequester = if (selected) activeFocus else null,
+                        focusedScale = 1.03f
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = tab.label,
+                    color = PrismGlass.contentColor(selected),
+                    fontFamily = PrismFonts.Inter,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    fontSize = 12.sp,
+                    maxLines = 1
+                )
+            }
+        }
+        Text(
+            text = "L1 / R1",
+            color = PrismColors.MutedZinc,
+            fontFamily = PrismFonts.JetBrainsMono,
+            fontSize = 9.sp
+        )
+    }
+}
+
+@Composable
+private fun PreviewRail(
     entry: HubEntry,
     artwork: EntryArtworkBundle?,
     previewMode: HubLayoutMode,
     onTogglePreviewMode: () -> Unit,
     logoScale: Float,
     onLogoScaleChange: (Float) -> Unit,
-    hasLogo: Boolean
+    hasLogo: Boolean,
+    modifier: Modifier = Modifier
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = if (previewMode == HubLayoutMode.GRID) "PRÉVIA: GRADE (FUNDO + LOGO + ÍCONE)" else "PRÉVIA: CARROSSEL / PS5 (FUNDO + LOGO)",
-                color = PrismColors.MutedZinc,
-                fontFamily = PrismFonts.JetBrainsMono,
-                fontSize = 10.sp
-            )
+            ModalSectionLabel("PRÉVIA")
             Box(
                 modifier = Modifier
-                    .clip(CircleShape)
-                    .background(Color(0x26FFFFFF))
-                    .border(1.dp, PrismColors.GlassBorder, CircleShape)
-                    .clickable(onClick = onTogglePreviewMode)
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .height(28.dp)
+                    .prismButton(onClick = onTogglePreviewMode, shape = CircleShape)
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (previewMode == HubLayoutMode.GRID) "Ver Carrossel" else "Ver Grade",
+                    text = if (previewMode == HubLayoutMode.GRID) "Grade · ver Carrossel" else "Carrossel · ver Grade",
                     color = PrismColors.PureWhite,
                     fontFamily = PrismFonts.Inter,
                     fontSize = 10.sp,
@@ -550,26 +570,30 @@ private fun SteamLivePreviewPanel(
             }
         }
 
-        PrismGameCard(
-            entry = entry,
-            artwork = artwork,
-            layoutMode = previewMode,
-            isFocused = true,
-            cornerDp = 6.dp,
+        // Square card that always fits the rail (limited by height on short landscape screens)
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-        )
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            PrismGameCard(
+                entry = entry,
+                artwork = artwork,
+                layoutMode = previewMode,
+                isFocused = true,
+                cornerDp = 8.dp,
+                modifier = Modifier.aspectRatio(1f, matchHeightConstraintsFirst = true)
+            )
+        }
 
         if (hasLogo) {
-            Column {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Escala da Logo", color = PrismColors.MutedZinc, fontSize = 11.sp)
-                    Text("${(logoScale * 100).toInt()}%", color = PrismColors.PureWhite, fontFamily = PrismFonts.JetBrainsMono, fontSize = 11.sp)
-                }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Logo", color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 11.sp)
                 Slider(
                     value = logoScale,
                     onValueChange = onLogoScaleChange,
@@ -577,8 +601,17 @@ private fun SteamLivePreviewPanel(
                     colors = SliderDefaults.colors(
                         thumbColor = PrismColors.PureWhite,
                         activeTrackColor = PrismColors.PureWhite,
-                        inactiveTrackColor = PrismColors.TrackZinc
-                    )
+                        inactiveTrackColor = Color(0x33FFFFFF)
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(28.dp)
+                )
+                Text(
+                    text = "${(logoScale * 100).toInt()}%",
+                    color = PrismColors.PureWhite,
+                    fontFamily = PrismFonts.JetBrainsMono,
+                    fontSize = 11.sp
                 )
             }
         }
@@ -586,19 +619,130 @@ private fun SteamLivePreviewPanel(
 }
 
 @Composable
-private fun ModalFormFields(
-    title: String,
-    onTitleChange: (String) -> Unit,
+private fun SourceTab(
     apkPathOrUri: String,
     onApkPathChange: (String) -> Unit,
     onPickApk: () -> Unit,
     onInspectPath: () -> Unit,
-    onOpenInstalledPicker: () -> Unit,
+    packageName: String,
+    isInstalled: Boolean,
+    statusNote: String?,
     showInstalledPicker: Boolean,
+    onToggleInstalledPicker: () -> Unit,
     installedCandidates: List<LaunchableAppCandidate>,
     candidateFilter: String,
     onCandidateFilterChange: (String) -> Unit,
-    onSelectCandidate: (LaunchableAppCandidate) -> Unit,
+    onSelectCandidate: (LaunchableAppCandidate) -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            PrismTextField(
+                value = apkPathOrUri,
+                onValueChange = onApkPathChange,
+                label = "Caminho do APK (recomp / port)",
+                placeholder = "/storage/emulated/0/Games/port.apk ou content://...",
+                modifier = Modifier.weight(1f)
+            )
+            GlassActionButton(icon = MIcons.Rounded.Search, label = "Ler", onClick = onInspectPath)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            GlassActionButton(
+                icon = MIcons.Rounded.FolderOpen,
+                label = "Selecionar .APK",
+                onClick = onPickApk,
+                modifier = Modifier.weight(1f)
+            )
+            GlassActionButton(
+                icon = MIcons.Rounded.Android,
+                label = if (showInstalledPicker) "Fechar lista de apps" else "Usar app instalado",
+                onClick = onToggleInstalledPicker,
+                selected = showInstalledPicker,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        val linked = when {
+            !statusNote.isNullOrBlank() -> statusNote
+            packageName.isNotBlank() -> "Vinculado: $packageName" + if (isInstalled) " · instalado" else " · não instalado"
+            else -> null
+        }
+        if (linked != null) {
+            Text(
+                text = linked,
+                color = PrismColors.SubtleLight,
+                fontFamily = PrismFonts.JetBrainsMono,
+                fontSize = 10.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        if (showInstalledPicker) {
+            PrismTextField(
+                value = candidateFilter,
+                onValueChange = onCandidateFilterChange,
+                label = null,
+                placeholder = "Filtrar apps / ports instalados..."
+            )
+            val filtered = remember(installedCandidates, candidateFilter) {
+                installedCandidates.filter {
+                    candidateFilter.isBlank() ||
+                        it.label.contains(candidateFilter, ignoreCase = true) ||
+                        it.packageName.contains(candidateFilter, ignoreCase = true)
+                }
+            }
+            if (installedCandidates.isEmpty()) {
+                Text("Carregando apps instalados...", color = PrismColors.MutedZinc, fontSize = 11.sp)
+            }
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 220.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                items(filtered, key = { it.packageName }) { cand ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .prismButton(onClick = { onSelectCandidate(cand) }, shape = RoundedCornerShape(12.dp), focusedScale = 1.03f)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(cand.label, color = PrismColors.PureWhite, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(cand.packageName, color = PrismColors.MutedZinc, fontFamily = PrismFonts.JetBrainsMono, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text(
+                            text = if (cand.isOfficialStore) "LOJA" else "SIDELOAD",
+                            color = PrismColors.SubtleLight,
+                            fontFamily = PrismFonts.JetBrainsMono,
+                            fontSize = 9.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GameTab(
+    title: String,
+    onTitleChange: (String) -> Unit,
     section: HubSection,
     onSectionChange: (HubSection) -> Unit,
     consolePlatform: ConsolePlatform?,
@@ -607,7 +751,74 @@ private fun ModalFormFields(
     targetEmulatorPkg: String,
     onEmulatorChange: (String) -> Unit,
     romOrLaunchUri: String,
-    onRomUriChange: (String) -> Unit,
+    onRomUriChange: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        PrismTextField(
+            value = title,
+            onValueChange = onTitleChange,
+            label = "Nome do jogo / app",
+            placeholder = "Ex: Zelda 64 Recompiled"
+        )
+
+        ModalSectionLabel("SEÇÃO DO HUB")
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            HubSection.entries.forEach { sec ->
+                SelectableChipPill(label = sec.label, selected = section == sec, onClick = { onSectionChange(sec) })
+            }
+        }
+
+        ModalSectionLabel("CONSOLE")
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SelectableChipPill(label = "Nenhum", selected = consolePlatform == null, onClick = { onConsoleChange(null) })
+            ConsolePlatform.entries.forEach { plat ->
+                SelectableChipPill(label = plat.shortCode, selected = consolePlatform == plat, onClick = { onConsoleChange(plat) })
+            }
+        }
+
+        if (consolePlatform != null) {
+            val matchingEmus = installedEmulators.filter { it.consolePlatform == consolePlatform && !it.packageName.isNullOrBlank() }
+            if (matchingEmus.isNotEmpty()) {
+                ModalSectionLabel("EMULADOR VINCULADO")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    matchingEmus.forEach { emu ->
+                        val pkg = emu.packageName ?: ""
+                        SelectableChipPill(
+                            label = emu.title,
+                            selected = targetEmulatorPkg == pkg,
+                            onClick = { onEmulatorChange(if (targetEmulatorPkg == pkg) "" else pkg) }
+                        )
+                    }
+                }
+            }
+            PrismTextField(
+                value = romOrLaunchUri,
+                onValueChange = onRomUriChange,
+                label = "ROM / atalho URI (opcional)",
+                placeholder = "content://... ou caminho da ROM"
+            )
+        }
+    }
+}
+
+@Composable
+private fun ArtTab(
+    title: String,
+    onTitleChange: (String) -> Unit,
     customBgPath: String?,
     customLogoPath: String?,
     customIconPath: String?,
@@ -620,296 +831,233 @@ private fun ModalFormFields(
     onFetchOnlineArtwork: () -> Unit,
     statusNote: String?
 ) {
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = PrismColors.PureWhite,
-        unfocusedBorderColor = PrismColors.GlassBorderStrong,
-        focusedTextColor = PrismColors.PureWhite,
-        unfocusedTextColor = PrismColors.PureWhite,
-        cursorColor = PrismColors.PureWhite,
-        focusedContainerColor = Color(0x33000000),
-        unfocusedContainerColor = Color(0x26000000)
-    )
-
-    // 1. Nome do Jogo
-    OutlinedTextField(
-        value = title,
-        onValueChange = onTitleChange,
-        label = { Text("Nome do Jogo / App", color = PrismColors.MutedZinc, fontSize = 11.sp) },
-        placeholder = { Text("Ex: Zelda 64 Recompiled", color = PrismColors.MutedZinc, fontSize = 13.sp) },
-        singleLine = true,
-        colors = fieldColors,
-        shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.fillMaxWidth()
-    )
-
-    // 2. Caminho do APK + Botão Escolher APK / App Instalado
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            text = "CAMINHO DO APK (RECOMP / PORT) OU APP INSTALADO",
-            color = PrismColors.MutedZinc,
-            fontFamily = PrismFonts.JetBrainsMono,
-            fontSize = 10.sp
-        )
-        OutlinedTextField(
-            value = apkPathOrUri,
-            onValueChange = onApkPathChange,
-            placeholder = { Text("/storage/emulated/0/Games/port.apk ou content://...", color = PrismColors.MutedZinc, fontSize = 12.sp) },
-            singleLine = true,
-            colors = fieldColors,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth()
-        )
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Bottom
         ) {
-            SmallGlassActionPill(icon = MIcons.Rounded.FolderOpen, label = "Selecionar .APK", onClick = onPickApk)
-            SmallGlassActionPill(icon = MIcons.Rounded.Search, label = "Ler APK do caminho", onClick = onInspectPath)
-            SmallGlassActionPill(icon = MIcons.Rounded.Android, label = if (showInstalledPicker) "Fechar Apps" else "App/Port Instalado", onClick = onOpenInstalledPicker)
+            PrismTextField(
+                value = title,
+                onValueChange = onTitleChange,
+                label = "Nome usado na busca",
+                placeholder = "Ex: Zelda 64 Recompiled",
+                modifier = Modifier.weight(1f)
+            )
+            GlassActionButton(
+                icon = MIcons.Rounded.AutoAwesome,
+                label = "Buscar capa & logo",
+                onClick = onFetchOnlineArtwork,
+                selected = true
+            )
         }
         if (!statusNote.isNullOrBlank()) {
             Text(
                 text = statusNote,
-                color = Color(0xCCFFFFFF),
+                color = PrismColors.SubtleLight,
                 fontFamily = PrismFonts.JetBrainsMono,
-                fontSize = 10.sp
+                fontSize = 10.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         }
-    }
 
-    if (showInstalledPicker) {
-        Column(
+        ModalSectionLabel("ARTE MANUAL")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ArtworkSlot("Fundo Hero", "Imagem larga", !customBgPath.isNullOrBlank(), onPickBg, onClearBg, Modifier.weight(1f))
+            ArtworkSlot("Logo PNG", "Fundo transparente", !customLogoPath.isNullOrBlank(), onPickLogo, onClearLogo, Modifier.weight(1f))
+            ArtworkSlot("Ícone", "Usado na grade", !customIconPath.isNullOrBlank(), onPickIcon, onClearIcon, Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun ModalFooter(
+    canDelete: Boolean,
+    onDelete: () -> Unit,
+    onCancel: () -> Unit,
+    onSave: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (canDelete) {
+            Row(
+                modifier = Modifier
+                    .height(40.dp)
+                    .prismButton(onClick = onDelete, shape = CircleShape)
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(MIcons.Rounded.DeleteOutline, null, tint = PrismColors.DangerRed, modifier = Modifier.size(16.dp))
+                Text("Remover", color = PrismColors.DangerRed, fontFamily = PrismFonts.Inter, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+            }
+        }
+        Spacer(Modifier.weight(1f))
+        Box(
+            modifier = Modifier
+                .height(40.dp)
+                .prismButton(onClick = onCancel, shape = CircleShape)
+                .padding(horizontal = 18.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text("Cancelar", color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+        }
+        Box(
+            modifier = Modifier
+                .height(40.dp)
+                .prismButton(onClick = onSave, shape = CircleShape, selected = true)
+                .padding(horizontal = 22.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text("Salvar no PrismHub", color = PrismColors.PureBlack, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+private fun ModalSectionLabel(text: String) {
+    Text(
+        text = text,
+        color = PrismColors.MutedZinc,
+        fontFamily = PrismFonts.JetBrainsMono,
+        fontSize = 10.sp
+    )
+}
+
+/** Compact glass text field (44dp) without outline; focus shows the glass glow like buttons. */
+@Composable
+private fun PrismTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String?,
+    placeholder: String,
+    modifier: Modifier = Modifier
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(12.dp)
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (label != null) ModalSectionLabel(label.uppercase())
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            interactionSource = interaction,
+            textStyle = TextStyle(color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 13.sp),
+            cursorBrush = SolidColor(PrismColors.PureWhite),
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color(0x55000000))
-                .border(1.dp, PrismColors.GlassBorder, RoundedCornerShape(14.dp))
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            OutlinedTextField(
-                value = candidateFilter,
-                onValueChange = onCandidateFilterChange,
-                placeholder = { Text("Filtrar apps/ports instalados...", color = PrismColors.MutedZinc, fontSize = 12.sp) },
-                singleLine = true,
-                colors = fieldColors,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
-            val filtered = installedCandidates.filter {
-                candidateFilter.isBlank() ||
-                    it.label.contains(candidateFilter, ignoreCase = true) ||
-                    it.packageName.contains(candidateFilter, ignoreCase = true)
-            }.take(16)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 170.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                filtered.forEach { cand ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0x22FFFFFF))
-                            .clickable { onSelectCandidate(cand) }
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(cand.label, color = PrismColors.PureWhite, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(cand.packageName, color = PrismColors.MutedZinc, fontFamily = PrismFonts.JetBrainsMono, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Text(
-                            text = if (cand.isOfficialStore) "LOJA" else "SIDELOAD",
-                            color = PrismColors.PureWhite,
-                            fontFamily = PrismFonts.JetBrainsMono,
-                            fontSize = 9.sp
-                        )
+                .height(44.dp)
+                .then(
+                    if (focused) {
+                        Modifier.shadow(PrismGlass.FocusGlow, shape, clip = false, ambientColor = Color.White, spotColor = Color.White)
+                    } else {
+                        Modifier
                     }
-                }
-            }
-        }
-    }
-
-    // 3. Arte Steam (Fundo + Logo PNG + Ícone)
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "ARTE STEAM (FUNDO HERO + LOGO TRANSPARENTE)",
-                color = PrismColors.MutedZinc,
-                fontFamily = PrismFonts.JetBrainsMono,
-                fontSize = 10.sp
-            )
-            SmallGlassActionPill(
-                icon = MIcons.Rounded.AutoAwesome,
-                label = "Buscar Capa & Logo Online",
-                onClick = onFetchOnlineArtwork
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            ArtworkSlotButton(
-                title = "Fundo Hero",
-                hasValue = !customBgPath.isNullOrBlank(),
-                onPick = onPickBg,
-                onClear = onClearBg,
-                modifier = Modifier.weight(1f)
-            )
-            ArtworkSlotButton(
-                title = "Logo (PNG)",
-                hasValue = !customLogoPath.isNullOrBlank(),
-                onPick = onPickLogo,
-                onClear = onClearLogo,
-                modifier = Modifier.weight(1f)
-            )
-            ArtworkSlotButton(
-                title = "Ícone (Grade)",
-                hasValue = !customIconPath.isNullOrBlank(),
-                onPick = onPickIcon,
-                onClear = onClearIcon,
-                modifier = Modifier.weight(1f)
-            )
-        }
-    }
-
-    // 4. Categoria / Aba + Console
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("SEÇÃO DO HUB", color = PrismColors.MutedZinc, fontFamily = PrismFonts.JetBrainsMono, fontSize = 10.sp)
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            HubSection.entries.forEach { sec ->
-                SelectableChipPill(
-                    label = sec.label,
-                    selected = section == sec,
-                    onClick = { onSectionChange(sec) }
                 )
-            }
-        }
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("CONSOLE (SWITCH 1/2, PC, PS3, PS4...)", color = PrismColors.MutedZinc, fontFamily = PrismFonts.JetBrainsMono, fontSize = 10.sp)
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            SelectableChipPill(
-                label = "Nenhum",
-                selected = consolePlatform == null,
-                onClick = { onConsoleChange(null) }
-            )
-            ConsolePlatform.entries.forEach { plat ->
-                SelectableChipPill(
-                    label = plat.shortCode,
-                    selected = consolePlatform == plat,
-                    onClick = { onConsoleChange(plat) }
-                )
-            }
-        }
-    }
-
-    if (consolePlatform != null) {
-        val matchingEmus = installedEmulators.filter { it.consolePlatform == consolePlatform && !it.packageName.isNullOrBlank() }
-        if (matchingEmus.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("EMULADOR VINCULADO", color = PrismColors.MutedZinc, fontFamily = PrismFonts.JetBrainsMono, fontSize = 10.sp)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                .prismGlass(shape, if (focused) PrismGlass.Focused else PrismGlass.Idle),
+            decorationBox = { inner ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.CenterStart
                 ) {
-                    matchingEmus.forEach { emu ->
-                        val pkg = emu.packageName ?: ""
-                        SelectableChipPill(
-                            label = emu.title,
-                            selected = targetEmulatorPkg == pkg,
-                            onClick = { onEmulatorChange(if (targetEmulatorPkg == pkg) "" else pkg) }
-                        )
+                    if (value.isEmpty()) {
+                        Text(placeholder, color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
+                    inner()
                 }
             }
-        }
-        OutlinedTextField(
-            value = romOrLaunchUri,
-            onValueChange = onRomUriChange,
-            label = { Text("ROM / Atalho URI (opcional)", color = PrismColors.MutedZinc, fontSize = 11.sp) },
-            singleLine = true,
-            colors = fieldColors,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth()
         )
     }
 }
 
 @Composable
-private fun SmallGlassActionPill(
+private fun GlassActionButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    selected: Boolean = false
 ) {
     Row(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(Color(0x28FFFFFF))
-            .border(1.dp, PrismColors.GlassBorderStrong, CircleShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 7.dp),
+        modifier = modifier
+            .height(44.dp)
+            .prismButton(onClick = onClick, shape = RoundedCornerShape(12.dp), selected = selected, focusedScale = 1.04f)
+            .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)
     ) {
-        Icon(icon, null, tint = PrismColors.PureWhite, modifier = Modifier.size(14.dp))
-        Text(label, color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Icon(icon, null, tint = PrismGlass.contentColor(selected), modifier = Modifier.size(16.dp))
+        Text(
+            text = label,
+            color = PrismGlass.contentColor(selected),
+            fontFamily = PrismFonts.Inter,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
 @Composable
-private fun ArtworkSlotButton(
+private fun ArtworkSlot(
     title: String,
+    hint: String,
     hasValue: Boolean,
     onPick: () -> Unit,
     onClear: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (hasValue) Color(0x33FFFFFF) else Color(0x18FFFFFF))
-            .border(1.dp, if (hasValue) PrismColors.PureWhite else PrismColors.GlassBorder, RoundedCornerShape(14.dp))
-            .clickable(onClick = onPick)
-            .padding(horizontal = 10.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Icon(
-            imageVector = if (hasValue) MIcons.Rounded.Layers else MIcons.Rounded.Image,
-            contentDescription = null,
-            tint = PrismColors.PureWhite,
-            modifier = Modifier.size(18.dp)
-        )
-        Text(title, color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-        if (hasValue) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(84.dp)
+                .prismButton(onClick = onPick, shape = RoundedCornerShape(14.dp), selected = hasValue, focusedScale = 1.04f)
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                imageVector = if (hasValue) MIcons.Rounded.Layers else MIcons.Rounded.Image,
+                contentDescription = null,
+                tint = PrismGlass.contentColor(hasValue),
+                modifier = Modifier.size(20.dp)
+            )
+            Text(title, color = PrismGlass.contentColor(hasValue), fontFamily = PrismFonts.Inter, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
             Text(
-                text = "Limpar",
-                color = PrismColors.MutedZinc,
+                text = if (hasValue) "Definido · trocar" else hint,
+                color = if (hasValue) Color(0x99000000) else PrismColors.MutedZinc,
                 fontFamily = PrismFonts.JetBrainsMono,
                 fontSize = 9.sp,
-                modifier = Modifier.clickable(onClick = onClear)
+                maxLines = 1
             )
-        } else {
-            Text("Escolher", color = PrismColors.MutedZinc, fontFamily = PrismFonts.JetBrainsMono, fontSize = 9.sp)
+        }
+        if (hasValue) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(30.dp)
+                    .prismButton(onClick = onClear, shape = CircleShape, focusedScale = 1.04f),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("Limpar", color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 11.sp)
+            }
         }
     }
 }
@@ -922,18 +1070,18 @@ private fun SelectableChipPill(
 ) {
     Box(
         modifier = Modifier
-            .clip(CircleShape)
-            .background(if (selected) PrismColors.PureWhite else Color(0x1EFFFFFF))
-            .border(1.dp, if (selected) PrismColors.PureWhite else PrismColors.GlassBorder, CircleShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .height(34.dp)
+            .prismButton(onClick = onClick, shape = CircleShape, selected = selected)
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            color = if (selected) PrismColors.PureBlack else PrismColors.MutedZinc,
+            color = PrismGlass.contentColor(selected),
             fontFamily = PrismFonts.Inter,
-            fontSize = 11.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1
         )
     }
 }

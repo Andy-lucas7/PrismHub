@@ -62,6 +62,7 @@ import com.prismhub.app.ui.components.ConsoleTitlePlate
 import com.prismhub.app.ui.components.ConsoleVectorIcon
 import com.prismhub.app.ui.components.ProceduralConsoleBackdrop
 import com.prismhub.app.ui.theme.PrismColors
+import com.prismhub.app.ui.theme.prismButton
 import com.prismhub.app.ui.theme.PrismFonts
 import com.prismhub.app.ui.theme.PrismMotion
 import com.prismhub.app.ui.theme.pressAndFocusScale
@@ -285,14 +286,9 @@ fun ConsolesScreenSection(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        val backInter = remember { MutableInteractionSource() }
                         Row(
                             modifier = Modifier
-                                .pressScale(backInter)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xFF16171C))
-                                .border(0.5.dp, PrismColors.GlassBorderStrong, RoundedCornerShape(6.dp))
-                                .clickable(interactionSource = backInter, indication = null) { onSelectConsole(null) }
+                                .prismButton(onClick = { onSelectConsole(null) }, shape = RoundedCornerShape(10.dp))
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -314,13 +310,9 @@ fun ConsolesScreenSection(
                         )
                     }
 
-                    val addInter = remember { MutableInteractionSource() }
                     Row(
                         modifier = Modifier
-                            .pressScale(addInter)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(PrismColors.PureWhite)
-                            .clickable(interactionSource = addInter, indication = null) { onAddConsoleGame(activeConsole) }
+                            .prismButton(onClick = { onAddConsoleGame(activeConsole) }, shape = RoundedCornerShape(10.dp), selected = true)
                             .padding(horizontal = 11.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -439,10 +431,7 @@ fun ConsolesScreenSection(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = hPad)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xFF14151A))
-                                .border(0.5.dp, PrismColors.GlassBorder, RoundedCornerShape(8.dp))
-                                .clickable { onAddConsoleGame(activeConsole) }
+                                .prismButton(onClick = { onAddConsoleGame(activeConsole) }, shape = RoundedCornerShape(12.dp))
                                 .padding(horizontal = 14.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -474,10 +463,7 @@ fun ConsolesScreenSection(
                             .fillMaxWidth()
                             .padding(horizontal = hPad)
                             .height(104.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF111216))
-                            .border(0.5.dp, PrismColors.GlassBorder, RoundedCornerShape(8.dp))
-                            .clickable { onAddConsoleGame(activeConsole) }
+                            .prismButton(onClick = { onAddConsoleGame(activeConsole) }, shape = RoundedCornerShape(12.dp))
                             .padding(16.dp),
                         contentAlignment = Alignment.CenterStart
                     ) {
