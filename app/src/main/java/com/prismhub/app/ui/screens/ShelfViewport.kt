@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.prismhub.app.data.EntryArtworkBundle
+import com.prismhub.app.data.rememberGridCover
 import com.prismhub.app.input.ControllerAction
 import com.prismhub.app.model.HubEntry
 import com.prismhub.app.ui.components.ConsolePlatformBadge
@@ -249,6 +250,7 @@ private fun Cartridge(
                 CartridgeFront(
                     entry = entry,
                     art = art,
+                    grid = rememberGridCover(entry, enabled = focused).value,
                     shell = primary,
                     modifier = Modifier
                         .width(faceW)
@@ -434,14 +436,28 @@ private val SpineEndShade = Brush.verticalGradient(
 )
 
 @Composable
-private fun CartridgeFront(entry: HubEntry, art: EntryArtworkBundle?, shell: Color, modifier: Modifier = Modifier) {
+private fun CartridgeFront(
+    entry: HubEntry,
+    art: EntryArtworkBundle?,
+    grid: androidx.compose.ui.graphics.ImageBitmap?,
+    shell: Color,
+    modifier: Modifier = Modifier
+) {
     Box(
         modifier = modifier
             .shadow(22.dp, CartShape, spotColor = Color.Black)
             .clip(CartShape)
             .background(PrismColors.SurfaceElevated)
     ) {
+        // Front of the case: the game's vertical grid cover (its logo is printed on it);
+        // until it loads, or when the game has none, the key art with the logo on top. No icon.
         when {
+            grid != null -> Image(
+                bitmap = grid,
+                contentDescription = entry.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
             art?.hasRealHeroArt == true && art.heroBitmap != null -> Image(
                 bitmap = art.heroBitmap,
                 contentDescription = null,
@@ -452,29 +468,17 @@ private fun CartridgeFront(entry: HubEntry, art: EntryArtworkBundle?, shell: Col
             else -> Box(
                 Modifier
                     .fillMaxSize()
-                    .background(Brush.verticalGradient(listOf(lerp(shell, Color.White, 0.15f), lerp(shell, Color.Black, 0.5f)))),
-                contentAlignment = Alignment.Center
-            ) {
-                art?.iconBitmap?.let {
-                    Image(
-                        bitmap = it,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth(0.5f)
-                            .aspectRatio(1f)
-                            .shadow(16.dp, RoundedCornerShape(18.dp))
-                            .clip(RoundedCornerShape(18.dp))
-                    )
-                }
-            }
+                    .background(Brush.verticalGradient(listOf(lerp(shell, Color.White, 0.15f), lerp(shell, Color.Black, 0.5f))))
+            )
         }
         // Bottom shade for the logo + plastic gloss on top
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Brush.verticalGradient(0.55f to Color.Transparent, 1f to Color(0xE6000000)))
-        )
+        if (grid == null) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Brush.verticalGradient(0.55f to Color.Transparent, 1f to Color(0xE6000000)))
+            )
+        }
         Box(
             Modifier
                 .fillMaxSize()
@@ -487,7 +491,7 @@ private fun CartridgeFront(entry: HubEntry, art: EntryArtworkBundle?, shell: Col
                 .width(7.dp)
                 .background(Brush.horizontalGradient(listOf(Color(0x66000000), Color(0x22FFFFFF), Color.Transparent)))
         )
-        Box(
+        if (grid == null) Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()

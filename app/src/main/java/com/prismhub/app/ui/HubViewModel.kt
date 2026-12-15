@@ -351,6 +351,7 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
         // Hub closed (e.g. after opening a game): drop decoded art and, after the launch sound
         // had time to play, the sound pool. Opening PrismHub again rebuilds both.
         PrismArtworkCache.clear()
+        com.prismhub.app.data.GridCoverCache.clear()
         android.os.Handler(android.os.Looper.getMainLooper())
             .postDelayed({ com.prismhub.app.audio.PrismSounds.release() }, 1500L)
         super.onCleared()

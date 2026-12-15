@@ -262,6 +262,56 @@ object OnlineArtworkFetcher {
         )
     }
 
+    /** Disk path of the auto-fetched vertical grid cover (2:3) of an entry. */
+    fun gridCoverFile(context: Context, entryId: String): File =
+        File(artworkDir(context), "auto_grid_${sanitizeId(entryId)}.webp")
+
+    /**
+     * The game's vertical grid cover (2:3, the box front): Steam's library_600x900 art for the
+     * game's app id, else a SteamGridDB grid when a key is set. Fetched once and kept on disk;
+     * a failed lookup is remembered so it is not retried on every visit.
+     */
+    suspend fun fetchGridCover(context: Context, entry: HubEntry, steamGridDbKey: String?): String? = withContext(Dispatchers.IO) {
+        val out = gridCoverFile(context, entry.id)
+        if (out.exists() && out.length() > 0) return@withContext out.absolutePath
+        if (entry.section != HubSection.GAMES && entry.section != HubSection.CONSOLES) return@withContext null
+        val checked = File(artworkDir(context), "auto_grid_checked_${sanitizeId(entry.id)}.stamp")
+        if (checked.exists()) return@withContext null
+
+        val queries = buildTitleQueries(entry.title)
+        var network = false
+        var saved = false
+        fun keep(bmp: Bitmap): Boolean {
+            val ok = bmp.height > bmp.width && bmp.width >= 200 && saveWebp(bmp, out)
+            if (!bmp.isRecycled) bmp.recycle()
+            return ok
+        }
+        val appId = queries.firstNotNullOfOrNull { findSteamAppId(it) }
+        if (appId != null) {
+            network = true
+            for (u in listOf(
+                "https://cdn.cloudflare.steamstatic.com/steam/apps/$appId/library_600x900_2x.jpg",
+                "https://cdn.cloudflare.steamstatic.com/steam/apps/$appId/library_600x900.jpg"
+            )) {
+                val bmp = downloadBitmap(u) ?: continue
+                if (keep(bmp)) { saved = true; break }
+            }
+        }
+        val key = steamGridDbKey?.trim().orEmpty()
+        if (!saved && key.isNotEmpty()) {
+            val gameId = queries.firstNotNullOfOrNull { findSteamGridDbGameId(it, key) }
+            if (gameId != null) {
+                network = true
+                for (u in steamGridDbAssetUrls("grids", gameId, key)) {
+                    val bmp = downloadBitmap(u, userAgent = API_UA) ?: continue
+                    if (keep(bmp)) { saved = true; break }
+                }
+            }
+        }
+        if (saved || network) runCatching { checked.writeText("1") }
+        if (saved) out.absolutePath else null
+    }
+
     private fun buildTitleQueries(rawTitle: String): List<String> {
         val clean = rawTitle
             .replace(Regex("[:\\-–—]+"), " ")
@@ -545,6 +595,7 @@ object OnlineArtworkFetcher {
     private fun steamGridDbAssetUrls(kind: String, gameId: Int, key: String): List<String> = runCatching {
         val filters = when (kind) {
             "heroes" -> "?types=static&nsfw=false&humor=false&dimensions=1920x620,3840x1240,1600x650"
+            "grids" -> "?types=static&nsfw=false&humor=false&dimensions=600x900,660x930,342x482"
             "icons" -> "?types=static&nsfw=false&humor=false&mimes=image/png"
             else -> "?types=static&nsfw=false&humor=false&mimes=image/png"
         }

@@ -119,37 +119,7 @@ fun PrismGameCard(
                 )
         )
 
-        // 3. Clear 42dp App Icon Badge — strictly ONLY in GRID mode
-        if (showIcon) {
-            val iconShape = RoundedCornerShape(10.dp)
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(10.dp)
-                    .size(42.dp)
-                    .shadow(10.dp, iconShape, ambientColor = Color.Black, spotColor = Color.Black)
-                    .clip(iconShape)
-                    .background(Color(0xE0111216))
-                    .border(1.dp, Color(0x45FFFFFF), iconShape),
-                contentAlignment = Alignment.Center
-            ) {
-                if (iconBmp != null) {
-                    Image(
-                        bitmap = iconBmp,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Icon(
-                        imageVector = MIcons.Rounded.SportsEsports,
-                        contentDescription = null,
-                        tint = PrismColors.PureWhite,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
-        }
+        // 3. Grade cards show only the logo (or the name): no app icon badge
 
         // 4. Logo (acting as game name) OR Crisp Editorial Name Fallback
         if (logoBmp != null) {
