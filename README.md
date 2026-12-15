@@ -78,5 +78,5 @@ A chave fica só no seu aparelho e é enviada apenas ao SteamGridDB.
 ## Requisitos
 
 - Android 13 ou mais recente.
-- Funciona na vertical e na horizontal, em celulares e tablets.
+- Funciona na horizontal (o app fica fixo em paisagem), em celulares e tablets.
 - Controle Bluetooth ou USB e teclado são opcionais.
