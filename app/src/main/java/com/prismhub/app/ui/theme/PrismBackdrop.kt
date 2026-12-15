@@ -16,13 +16,16 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 
 /**
@@ -65,6 +68,9 @@ fun Modifier.prismBackdropSource(state: PrismBackdropState): Modifier {
         }
 }
 
+/** Backdrop is blurred at 1/4 resolution: 16x fewer pixels for the GPU blur, same look. */
+private const val BACKDROP_DOWNSCALE = 4f
+
 @Composable
 fun Modifier.prismBackdropBlur(
     state: PrismBackdropState?,
@@ -73,6 +79,12 @@ fun Modifier.prismBackdropBlur(
     if (state == null) return this
     val blurLayer = rememberGraphicsLayer()
     val position = remember { mutableStateOf(Offset.Zero) }
+    val density = LocalDensity.current
+    // One effect for the element's lifetime (no allocation per frame)
+    val effect = remember(radius, density) {
+        val px = with(density) { radius.toPx() } / BACKDROP_DOWNSCALE
+        BlurEffect(px, px, TileMode.Clamp)
+    }
     return this
         .onGloballyPositioned { position.value = it.positionInRoot() }
         .drawBehind {
@@ -80,12 +92,20 @@ fun Modifier.prismBackdropBlur(
             @Suppress("UNUSED_VARIABLE")
             val version = state.contentVersion
             val offset = position.value - state.positionInRoot
-            val px = radius.toPx()
-            blurLayer.renderEffect = BlurEffect(px, px, TileMode.Clamp)
-            blurLayer.record {
-                translate(-offset.x, -offset.y) { drawLayer(source) }
+            val q = BACKDROP_DOWNSCALE
+            val small = IntSize(
+                (size.width / q).toInt().coerceAtLeast(1),
+                (size.height / q).toInt().coerceAtLeast(1)
+            )
+            blurLayer.renderEffect = effect
+            blurLayer.pivotOffset = Offset.Zero
+            blurLayer.scaleX = q
+            blurLayer.scaleY = q
+            blurLayer.record(size = small) {
+                scale(1f / q, 1f / q, pivot = Offset.Zero) {
+                    translate(-offset.x, -offset.y) { drawLayer(source) }
+                }
             }
             drawLayer(blurLayer)
         }
 }
-

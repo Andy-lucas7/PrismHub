@@ -87,6 +87,8 @@ import com.prismhub.app.ui.theme.PrismFonts
 import com.prismhub.app.ui.theme.PrismMotion
 import com.prismhub.app.ui.theme.PrismShapes
 import com.prismhub.app.ui.theme.prismClickable
+import com.prismhub.app.ui.theme.prismButton
+import com.prismhub.app.ui.theme.PrismPopupBlurWhile
 import com.prismhub.app.ui.theme.prismGlass
 import com.prismhub.app.ui.theme.prismFocusHighlight
 import com.prismhub.app.R
@@ -146,11 +148,12 @@ fun HubOptionsMenu(tools: HubToolActions, size: androidx.compose.ui.unit.Dp) {
             size = size,
             active = tools.menuOpen || (tools.gamesFilter != null && tools.gamesFilter != GamesSubFilter.ALL)
         )
+        PrismPopupBlurWhile(tools.menuOpen)
         DropdownMenu(
             expanded = tools.menuOpen,
             onDismissRequest = { tools.onMenuOpenChange(false) },
             shape = PrismShapes.Tile,
-            containerColor = Color(0xF2141418),
+            containerColor = Color(0xE6141418),
             border = null,
             modifier = Modifier.widthIn(min = 220.dp)
         ) {
@@ -188,11 +191,12 @@ fun HubLayoutMenu(tools: HubToolActions, size: androidx.compose.ui.unit.Dp) {
             size = size, hint = ControllerAction.CYCLE_LAYOUT, active = open,
             onLongClick = { open = true }
         )
+        PrismPopupBlurWhile(open)
         DropdownMenu(
             expanded = open,
             onDismissRequest = { open = false },
             shape = PrismShapes.Tile,
-            containerColor = Color(0xF2141418),
+            containerColor = Color(0xE6141418),
             border = null,
             modifier = Modifier.widthIn(min = 200.dp)
         ) {
@@ -224,25 +228,34 @@ private fun MenuHeader(text: String) {
 
 @Composable
 private fun MenuRow(icon: ImageVector, label: String, trailing: String?, selected: Boolean, onClick: () -> Unit) {
-    DropdownMenuItem(
-        text = {
-            Text(
-                label,
-                color = PrismColors.PureWhite,
-                fontFamily = PrismFonts.Inter,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                fontSize = 13.sp
+    // Focus or press turns the option solid white with black text and icons (animated)
+    Row(
+        modifier = Modifier
+            .padding(horizontal = 6.dp, vertical = 1.dp)
+            .fillMaxWidth()
+            .prismButton(
+                onClick = onClick,
+                shape = PrismShapes.Control,
+                focusedScale = 1f,
+                invertOnFocus = true,
+                idleTint = Color.Transparent
             )
-        },
-        leadingIcon = { Icon(icon, null, tint = if (selected) PrismColors.PureWhite else PrismColors.MutedZinc, modifier = Modifier.size(18.dp)) },
-        trailingIcon = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (trailing != null) Text(trailing, color = PrismColors.MutedZinc, fontFamily = PrismFonts.JetBrainsMono, fontSize = 11.sp)
-                if (selected) Icon(MIcons.Rounded.Check, null, tint = PrismColors.PureWhite, modifier = Modifier.size(16.dp))
-            }
-        },
-        onClick = onClick
-    )
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(icon, null, tint = if (selected) PrismColors.PureWhite else PrismColors.MutedZinc, modifier = Modifier.size(18.dp))
+        Text(
+            label,
+            color = PrismColors.PureWhite,
+            fontFamily = PrismFonts.Inter,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            fontSize = 13.sp,
+            modifier = Modifier.weight(1f)
+        )
+        if (trailing != null) Text(trailing, color = PrismColors.MutedZinc, fontFamily = PrismFonts.JetBrainsMono, fontSize = 11.sp)
+        if (selected) Icon(MIcons.Rounded.Check, null, tint = PrismColors.PureWhite, modifier = Modifier.size(16.dp))
+    }
 }
 
 /** PrismHub cat mark: white silhouette with the eyes cut out (hollow logo), no container. */
@@ -477,26 +490,8 @@ private fun StatusCluster(connectedController: String?) {
         }
     }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (connectedController != null) {
-            Row(
-                modifier = Modifier
-                    .prismGlass(PrismShapes.Pill)
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(MIcons.Rounded.SportsEsports, null, tint = PrismColors.PureWhite, modifier = Modifier.size(15.dp))
-                Text(
-                    connectedController,
-                    color = PrismColors.SubtleLight,
-                    fontFamily = PrismFonts.Inter,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 140.dp)
-                )
-            }
-        }
+        // Battery of the controller (or of the phone when the controller reports none)
+        BatteryPill()
         Text(time, color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.Medium, fontSize = 17.sp)
     }
 }

@@ -59,7 +59,10 @@ object PrismSounds {
         else { pendingPreview = t to Sfx.SELECT; prepare(t) }
     }
 
+    private var users = 0
+
     fun init(context: Context) {
+        users++
         if (pool != null) return
         appContext = context.applicationContext
         val p = SoundPool.Builder()
@@ -95,6 +98,19 @@ object PrismSounds {
                 ids[t to sfx] = p.load(f.absolutePath, 1)
             }
         }.start()
+    }
+
+    /** Frees the sound pool once no screen uses it (the hub closed after launching a game). */
+    fun release() {
+        users = (users - 1).coerceAtLeast(0)
+        if (users > 0) return
+        val p = pool ?: return
+        pool = null
+        pendingPreview = null
+        ids.clear()
+        loaded.clear()
+        prepared.clear()
+        p.release()
     }
 
     /** Stops a stream started by [play] (e.g. the intro when it is skipped). */

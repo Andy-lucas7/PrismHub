@@ -74,6 +74,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import com.prismhub.app.ui.theme.PrismGlass
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -116,6 +120,9 @@ import com.prismhub.app.ui.theme.frostedChrome
 import com.prismhub.app.ui.theme.LocalPrismBackdrop
 import com.prismhub.app.ui.theme.prismBackdropSource
 import com.prismhub.app.ui.theme.prismClickable
+import com.prismhub.app.ui.theme.LocalPrismPopupBlur
+import com.prismhub.app.ui.theme.rememberPrismPopupBlur
+import com.prismhub.app.ui.theme.prismPopupBlurTarget
 import com.prismhub.app.ui.theme.prismButton
 import com.prismhub.app.ui.theme.prismFocusZone
 import com.prismhub.app.ui.theme.rememberPrismBackdrop
@@ -123,6 +130,7 @@ import com.prismhub.app.ui.components.PrismDialog
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.platform.LocalInputModeManager
 import kotlinx.coroutines.delay
 
@@ -176,9 +184,29 @@ fun PrismHubAppRoot(
         inputModeManager.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
         runCatching { target.requestFocus() }
     }
-    fun chromeExit(dir: FocusDirection, exitDir: FocusDirection): Boolean {
+    // The cards area is a focus target of its own. Leaving the chrome moves focus there instead of
+    // clearing it: a cleared focus outside touch mode makes Android re-focus the first focusable
+    // (the cat logo in the rail), which trapped the controller between the logo and the rail.
+    val cardsFocus = remember { FocusRequester() }
+    fun focusCards() {
+        if (runCatching { cardsFocus.requestFocus() }.getOrDefault(false) != true) focusManager.clearFocus()
+    }
+    fun railExit(dir: FocusDirection): Boolean {
         if (controllerNavigator.textInputFocused) return false
-        if (dir == exitDir) focusManager.clearFocus() else focusManager.moveFocus(dir)
+        when (dir) {
+            FocusDirection.Right -> focusCards()
+            FocusDirection.Up -> if (!focusManager.moveFocus(dir)) enterChrome(topBarFocus)
+            else -> focusManager.moveFocus(dir)
+        }
+        return true
+    }
+    fun topBarExit(dir: FocusDirection): Boolean {
+        if (controllerNavigator.textInputFocused) return false
+        when (dir) {
+            FocusDirection.Down -> focusCards()
+            FocusDirection.Left -> if (!focusManager.moveFocus(dir)) enterChrome(railFocus)
+            else -> focusManager.moveFocus(dir)
+        }
         return true
     }
     val backdrop = rememberPrismBackdrop()
@@ -246,7 +274,7 @@ fun PrismHubAppRoot(
     fun closeSearch() {
         searchVisible = false
         controllerNavigator.textInputFocused = false
-        focusManager.clearFocus()
+        focusCards()
         viewModel.setSearchQuery("")
     }
 
@@ -293,7 +321,7 @@ fun PrismHubAppRoot(
                 ControllerAction.OPEN_SEARCH -> searchVisible = true
                 ControllerAction.BACK_OR_DISMISS -> when {
                     searchVisible -> { PrismSounds.play(Sfx.BACK); closeSearch() }
-                    railFocused || topBarFocused -> focusManager.clearFocus()
+                    railFocused || topBarFocused -> focusCards()
                     section == HubSection.CONSOLES && selectedConsole != null -> viewModel.selectConsole(null)
                 }
                 ControllerAction.TOGGLE_FAVORITE -> if (!consoleOverview) focusedItem?.let { viewModel.toggleFavorite(it) }
@@ -382,10 +410,12 @@ fun PrismHubAppRoot(
         "$n $noun$filterTag · ${layoutMode.label}"
     }
 
-    CompositionLocalProvider(LocalInputMode provides inputMode) {
+    val popupBlur = rememberPrismPopupBlur()
+    CompositionLocalProvider(LocalInputMode provides inputMode, LocalPrismPopupBlur provides popupBlur) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .prismPopupBlurTarget(popupBlur, reducedMotion)
                 .background(PrismColors.MatteCarbon)
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
@@ -395,7 +425,7 @@ fun PrismHubAppRoot(
                             val ev = awaitPointerEvent(PointerEventPass.Initial)
                             if (ev.type == androidx.compose.ui.input.pointer.PointerEventType.Press) {
                                 controllerNavigator.notifyTouchInteraction()
-                                if (controllerNavigator.focusRoutingEnabled && !controllerNavigator.textInputFocused) focusManager.clearFocus()
+                                if (controllerNavigator.focusRoutingEnabled && !controllerNavigator.textInputFocused) focusCards()
                             }
                         }
                     }
@@ -523,7 +553,7 @@ fun PrismHubAppRoot(
                         sectionFocusRequester = railFocus,
                         modifier = Modifier.prismFocusZone(
                             onZoneFocusChanged = { railFocused = it; updateRouting() },
-                            onExit = { chromeExit(it, FocusDirection.Right) }
+                            onExit = { railExit(it) }
                         )
                     )
                     Column(modifier = Modifier.weight(1f).fillMaxSize()) {
@@ -543,10 +573,10 @@ fun PrismHubAppRoot(
                                 .padding(start = 8.dp, end = 20.dp, top = 8.dp, bottom = 4.dp)
                                 .prismFocusZone(
                                     onZoneFocusChanged = { topBarFocused = it; updateRouting() },
-                                    onExit = { chromeExit(it, FocusDirection.Down) }
+                                    onExit = { topBarExit(it) }
                                 )
                         )
-                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) { mainContent() }
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth().focusRequester(cardsFocus).focusTarget()) { mainContent() }
                     }
                 }
             } else {
@@ -571,10 +601,10 @@ fun PrismHubAppRoot(
                             .padding(start = 20.dp, end = 12.dp, top = 6.dp, bottom = 4.dp)
                             .prismFocusZone(
                                 onZoneFocusChanged = { topBarFocused = it; updateRouting() },
-                                onExit = { chromeExit(it, FocusDirection.Down) }
+                                onExit = { topBarExit(it) }
                             )
                     )
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) { mainContent() }
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth().focusRequester(cardsFocus).focusTarget()) { mainContent() }
                     HubNavDock(
                         section = section,
                         onSelectSection = { viewModel.selectSection(it) },
@@ -790,7 +820,7 @@ private fun SoundThemePicker(current: SoundTheme, onPick: (SoundTheme) -> Unit) 
                 val selected = t == current
                 Row(
                     modifier = Modifier
-                        .prismButton(onClick = { onPick(t) }, shape = CircleShape, selected = selected)
+                        .prismButton(onClick = { onPick(t) }, shape = CircleShape, selected = selected, invertOnFocus = true)
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -813,24 +843,38 @@ private fun SoundThemePicker(current: SoundTheme, onPick: (SoundTheme) -> Unit) 
 
 @Composable
 private fun SettingsSwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val focused by source.collectIsFocusedAsState()
+    val pressed by source.collectIsPressedAsState()
+    val on = focused || pressed
+    // Focused option: solid white with black content (the switch keeps its own look)
+    val fg by animateColorAsState(if (on) PrismColors.PureBlack else PrismColors.PureWhite, PrismGlass.invertTween(), label = "SwitchRowFg")
+    val sub by animateColorAsState(if (on) Color(0xFF55555C) else PrismColors.MutedZinc, PrismGlass.invertTween(), label = "SwitchRowSub")
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .prismClickable(shape = PrismShapes.Control) { onChange(!checked) }
+            .prismButton(
+                onClick = { onChange(!checked) },
+                shape = PrismShapes.Control,
+                focusedScale = 1.02f,
+                interactionSource = source,
+                idleTint = Color.Transparent,
+                invertOnFocus = false
+            )
             .padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            Text(subtitle, color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 11.sp)
+            Text(title, color = fg, fontFamily = PrismFonts.Inter, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = sub, fontFamily = PrismFonts.Inter, fontSize = 11.sp)
         }
         Switch(
             checked = checked,
             onCheckedChange = null,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = PrismColors.PureBlack,
-                checkedTrackColor = PrismColors.PureWhite,
+                checkedThumbColor = if (on) PrismColors.PureWhite else PrismColors.PureBlack,
+                checkedTrackColor = if (on) PrismColors.PureBlack else PrismColors.PureWhite,
                 uncheckedThumbColor = PrismColors.MutedZinc,
                 uncheckedTrackColor = PrismColors.TrackZinc
             )
@@ -983,7 +1027,7 @@ private fun SteamGridDbKeyField(current: String, onSave: (String, (Boolean) -> U
 private fun SmallSettingsPill(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector? = null, onClick: () -> Unit) {
     Row(
         modifier = Modifier
-            .prismButton(onClick = onClick, shape = CircleShape)
+            .prismButton(onClick = onClick, shape = CircleShape, invertOnFocus = true)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1045,7 +1089,7 @@ private fun SettingsActionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .prismButton(onClick = onClick, shape = PrismShapes.Control, focusedScale = 1.02f)
+            .prismButton(onClick = onClick, shape = PrismShapes.Control, focusedScale = 1.02f, invertOnFocus = true)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)

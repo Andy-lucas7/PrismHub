@@ -12,6 +12,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
@@ -211,7 +213,6 @@ private fun Cartridge(
     val w by animateDpAsState(if (focused) focusedW else spineW, PrismMotion.TactileDpSpring, label = "CartW")
     val progress = ((w - spineW) / (focusedW - spineW)).coerceIn(0f, 1f)
     val primary = gamePrimaryColor(entry, art)
-    val secondary = gameSecondaryColor(entry, art)
     // Volumes on a real shelf are never all the same height
     val seed = entry.id.hashCode()
     val heightFactor = 0.8f + ((seed ushr 3) and 0xF) / 15f * 0.1f
@@ -232,8 +233,6 @@ private fun Cartridge(
                 entry = entry,
                 art = art,
                 base = primary,
-                accent = secondary,
-                seed = seed,
                 spineW = spineW,
                 modifier = Modifier
                     .fillMaxHeight()
@@ -264,6 +263,7 @@ private fun Cartridge(
                 // The volume's side in perspective: you see its thickness, like a book turned to you
                 VolumeSide(
                     base = primary,
+                    art = art,
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .width(sideW + 2.dp)
@@ -274,93 +274,112 @@ private fun Cartridge(
     }
 }
 
-/** Perspective side of the focused volume: a trapezoid in the spine colour, receding to the right. */
+/** The case art for spines and sides: the hero banner, or the blurred cover, or nothing (matte). */
+private fun caseArt(art: EntryArtworkBundle?): androidx.compose.ui.graphics.ImageBitmap? =
+    art?.heroBitmap?.takeIf { art.hasRealHeroArt } ?: art?.ambientBitmap
+
+/**
+ * Perspective side of the focused case: a trapezoid receding to the right, printed with the
+ * game's hero art like the spine (cropped to a vertical strip), shaded as it turns away.
+ */
 @Composable
-private fun VolumeSide(base: Color, modifier: Modifier) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val inset = h * 0.025f
-        val path = Path().apply {
-            moveTo(0f, 6f)
-            lineTo(w, inset + 6f)
-            lineTo(w, h - inset - 6f)
-            lineTo(0f, h - 6f)
-            close()
+private fun VolumeSide(base: Color, art: EntryArtworkBundle?, modifier: Modifier) {
+    val img = caseArt(art)
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val inset = h * 0.025f
+            val path = Path().apply {
+                moveTo(0f, 6f)
+                lineTo(w, inset + 6f)
+                lineTo(w, h - inset - 6f)
+                lineTo(0f, h - 6f)
+                close()
+            }
+            // Vertical strip from the middle of the art, scaled to the side's height
+            val src = img?.let {
+                val stripW = (it.height * (w / h)).toInt().coerceIn(1, it.width)
+                androidx.compose.ui.unit.IntOffset((it.width - stripW) / 2, 0) to
+                    androidx.compose.ui.unit.IntSize(stripW, it.height)
+            }
+            val dst = androidx.compose.ui.unit.IntSize(w.toInt().coerceAtLeast(1), h.toInt().coerceAtLeast(1))
+            val shade = Brush.horizontalGradient(listOf(Color.Black.copy(alpha = 0.35f), Color.Black.copy(alpha = 0.7f)))
+            val matte = lerp(base, Color.Black, 0.55f)
+            onDrawBehind {
+                clipPath(path) {
+                    if (img != null && src != null) {
+                        drawImage(img, srcOffset = src.first, srcSize = src.second, dstSize = dst)
+                    } else {
+                        drawRect(matte)
+                    }
+                    drawRect(shade)
+                }
+                drawLine(Color(0x40FFFFFF), Offset(0.5f, 6f), Offset(0.5f, h - 6f), strokeWidth = 1f)
+            }
         }
-        val dark = lerp(base, Color.Black, 0.55f)
-        drawPath(path, Brush.horizontalGradient(listOf(lerp(base, Color.Black, 0.25f), dark)))
-        // Binding bands carried round the side
-        listOf(0.08f, 0.92f).forEach { f ->
-            drawLine(Color(0x33FFFFFF), Offset(0f, h * f), Offset(w, h * f + (if (f < 0.5f) inset * 0.6f else -inset * 0.6f)), strokeWidth = 1.5f)
-        }
-        drawLine(Color(0x40FFFFFF), Offset(0.5f, 6f), Offset(0.5f, h - 6f), strokeWidth = 1f)
-    }
+    )
 }
 
 /**
- * A spine that reads as a physical volume: rounded cylindrical shading, binding bands top and
- * bottom, a pale label sticker with the icon, a light worn-sleeve grain, and the title or logo.
+ * The spine of a game case: the game's hero art (character art on a dark background) cropped
+ * to fill it, with the icon at the top and the logo running along its length, readable sideways.
+ * Without hero art it uses the blurred cover, or a dark matte. Only already-decoded bitmaps.
  */
 @Composable
 private fun VolumeSpine(
     entry: HubEntry,
     art: EntryArtworkBundle?,
     base: Color,
-    accent: Color,
-    seed: Int,
     spineW: Dp,
     modifier: Modifier
 ) {
-    // Muddy or too-dark icon colours make dull spines: lift them a little
-    val body = if (base.luminance() < 0.08f) lerp(base, Color.White, 0.12f) else base
-    val ink = readableOn(body, accent)
+    val img = caseArt(art)
     Box(
         modifier = modifier
             .shadow(8.dp, SpineShape, spotColor = Color.Black)
             .clip(SpineShape)
-            .drawBehind {
-                // Cylindrical shading: dark edge, highlight at a third, dark edge
-                drawRect(
-                    Brush.horizontalGradient(
-                        0.0f to lerp(body, Color.Black, 0.5f),
-                        0.12f to lerp(body, Color.Black, 0.12f),
-                        0.32f to lerp(body, Color.White, 0.22f),
-                        0.55f to body,
-                        0.88f to lerp(body, Color.Black, 0.25f),
-                        1.0f to lerp(body, Color.Black, 0.6f)
-                    )
-                )
-                // Worn sleeve grain (deterministic per game)
-                val rnd = java.util.Random(seed.toLong())
-                repeat(70) {
-                    val x = rnd.nextFloat() * size.width
-                    val y = rnd.nextFloat() * size.height
-                    val light = rnd.nextBoolean()
-                    drawRect(
-                        if (light) Color(0x14FFFFFF) else Color(0x1A000000),
-                        topLeft = Offset(x, y),
-                        size = androidx.compose.ui.geometry.Size(1.5f + rnd.nextFloat() * 3f, 1f + rnd.nextFloat() * 1.5f)
-                    )
-                }
-                // Binding bands
-                val bandY = listOf(size.height * 0.06f, size.height * 0.94f)
-                bandY.forEach { y ->
-                    drawLine(lerp(body, Color.Black, 0.45f), Offset(0f, y - 2f), Offset(size.width, y - 2f), strokeWidth = 1.5f)
-                    drawLine(Color(0x33FFFFFF), Offset(0f, y + 1f), Offset(size.width, y + 1f), strokeWidth = 1f)
-                }
-            }
+            .background(lerp(base, Color.Black, 0.6f))
     ) {
+        if (img != null) {
+            Image(
+                bitmap = img,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        // Plastic case: rounded-edge shading, and darker ends so the icon and logo read
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(SpineEdgeShade)
+        )
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(SpineEndShade)
+        )
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = 14.dp, bottom = 12.dp),
+                .padding(top = 10.dp, bottom = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            entry.consolePlatform?.let {
-                ConsolePlatformBadge(platform = it, size = (spineW - 14.dp).coerceAtMost(24.dp))
-                Spacer(Modifier.height(6.dp))
+            val iconSize = (spineW - 14.dp).coerceIn(16.dp, 30.dp)
+            val icon = art?.iconBitmap
+            when {
+                icon != null -> Image(
+                    bitmap = icon,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(iconSize)
+                        .clip(RoundedCornerShape(iconSize * 0.24f))
+                )
+                entry.consolePlatform != null -> ConsolePlatformBadge(platform = entry.consolePlatform, size = iconSize.coerceAtMost(24.dp))
             }
+            Spacer(Modifier.height(8.dp))
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -381,7 +400,7 @@ private fun VolumeSpine(
                 } else {
                     Text(
                         text = entry.title,
-                        color = ink,
+                        color = PrismColors.PureWhite,
                         fontFamily = PrismFonts.Outfit,
                         fontWeight = FontWeight.Bold,
                         fontSize = with(LocalDensity.current) { (spineW * 0.4f).toSp() },
@@ -391,30 +410,23 @@ private fun VolumeSpine(
                     )
                 }
             }
-            Spacer(Modifier.height(6.dp))
-            // Pale label sticker with the app icon (the publisher logo on a real spine)
-            val icon = art?.iconBitmap
-            Box(
-                modifier = Modifier
-                    .width(spineW - 8.dp)
-                    .aspectRatio(0.82f)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(Color(0xFFEDEAE3))
-                    .padding(3.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                if (icon != null) {
-                    Image(
-                        bitmap = icon,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(2.dp))
-                    )
-                }
-            }
         }
     }
 }
+
+private val SpineEdgeShade = Brush.horizontalGradient(
+    0.0f to Color(0x99000000),
+    0.16f to Color(0x26000000),
+    0.38f to Color(0x14FFFFFF),
+    0.72f to Color(0x33000000),
+    1.0f to Color(0xA6000000)
+)
+private val SpineEndShade = Brush.verticalGradient(
+    0.0f to Color(0x8C000000),
+    0.22f to Color(0x1A000000),
+    0.7f to Color(0x1A000000),
+    1.0f to Color(0x99000000)
+)
 
 @Composable
 private fun CartridgeFront(entry: HubEntry, art: EntryArtworkBundle?, shell: Color, modifier: Modifier = Modifier) {

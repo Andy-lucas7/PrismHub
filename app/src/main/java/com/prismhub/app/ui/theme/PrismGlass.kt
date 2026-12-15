@@ -2,6 +2,7 @@ package com.prismhub.app.ui.theme
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -15,7 +16,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -46,6 +51,10 @@ object PrismGlass {
     val SelectedFocused = Color(0xFFFFFFFF)
 
     val FocusGlow: Dp = 14.dp
+
+    /** Focus / press colour change of options: ~180 ms, emphasized. */
+    fun <T> invertTween(): androidx.compose.animation.core.TweenSpec<T> =
+        androidx.compose.animation.core.tween(180, easing = PrismMotion.Easing.Emphasized)
 
     fun contentColor(selected: Boolean): Color = if (selected) PrismColors.PureBlack else PrismColors.PureWhite
 }
@@ -81,30 +90,30 @@ fun Modifier.prismButton(
     onLongClick: (() -> Unit)? = null,
     focusRequester: FocusRequester? = null,
     interactionSource: MutableInteractionSource? = null,
-    focusedScale: Float = 1.06f
+    focusedScale: Float = 1.06f,
+    invertOnFocus: Boolean = false,
+    idleTint: Color = PrismGlass.Idle
 ): Modifier {
     val source = interactionSource ?: remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
     val pressed by source.collectIsPressedAsState()
+    // Menu / list options: focus (or a press) turns the option solid white with black content
+    val inverted = invertOnFocus && !selected && (focused || pressed)
     val targetTint = when {
         selected && focused -> PrismGlass.SelectedFocused
         selected -> PrismGlass.Selected
+        inverted -> PrismGlass.SelectedFocused
         pressed -> PrismGlass.Pressed
         focused -> PrismGlass.Focused
-        else -> PrismGlass.Idle
+        else -> idleTint
     }
-    val tint by animateColorAsState(targetTint, PrismMotion.fastTween(), label = "PrismGlassTint")
-    val glow by animateDpAsState(if (focused) PrismGlass.FocusGlow else 0.dp, PrismMotion.fastTween(), label = "PrismGlassGlow")
+    val tint by animateColorAsState(targetTint, PrismGlass.invertTween(), label = "PrismGlassTint")
+    val invert by animateFloatAsState(if (inverted) 1f else 0f, PrismGlass.invertTween(), label = "PrismGlassInvert")
+    // No elevation glow: a white elevation shadow rendered as a dark line under the option
     return this
         .pressAndFocusScale(source, focused = focused, enabled = enabled, focusedScale = focusedScale)
-        .then(
-            if (glow > 0.5.dp) {
-                Modifier.shadow(glow, shape, clip = false, ambientColor = Color.White, spotColor = Color.White)
-            } else {
-                Modifier
-            }
-        )
         .prismGlass(shape, tint)
+        .then(if (invertOnFocus) Modifier.prismInvertContent { invert } else Modifier)
         .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
         .combinedClickable(
             interactionSource = source,
@@ -137,16 +146,23 @@ fun Modifier.prismFocusHighlight(
     )
     return this
         .pressAndFocusScale(interactionSource, focused = focused)
-        .then(
-            if (focused) {
-                Modifier.shadow(PrismGlass.FocusGlow, shape, clip = false, ambientColor = Color.White, spotColor = Color.White)
-            } else {
-                Modifier
-            }
-        )
         .clip(shape)
         .background(tint)
 }
+
+/**
+ * Turns the content drawn after it (text, vector icons) black by [progress], keeping its
+ * anti-aliasing: the inverted look of a focused option. Offscreen only while it is non-zero.
+ */
+fun Modifier.prismInvertContent(progress: () -> Float): Modifier = this
+    .graphicsLayer {
+        compositingStrategy = if (progress() > 0.001f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+    }
+    .drawWithContent {
+        drawContent()
+        val p = progress()
+        if (p > 0.001f) drawRect(Color.Black.copy(alpha = p), blendMode = BlendMode.SrcAtop)
+    }
 
 /**
  * Clickable that is also reachable by D-pad / joystick and shows the glass focus highlight

@@ -2,6 +2,8 @@ package com.prismhub.app.input
 
 import android.content.Context
 import android.hardware.input.InputManager
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -97,12 +99,27 @@ class ControllerNavigator(context: Context) {
     private val _actions = MutableSharedFlow<ControllerAction>(extraBufferCapacity = 24)
     val actions: SharedFlow<ControllerAction> = _actions.asSharedFlow()
 
-    // One move repeater shared by the d-pad keys, the hat and the stick, like a console:
-    // the first step is immediate, holding waits ~0.4 s and then repeats steadily.
+    // One timer-driven move repeater shared by the d-pad keys, the hat and the stick, like a console:
+    // the first step is immediate; holding waits REPEAT_DELAY_MS, then repeats fast and accelerating.
+    // It runs on a timer, so a stick held still (which sends no new events) keeps repeating too.
+    private val handler = Handler(Looper.getMainLooper())
     private var heldMove: ControllerAction? = null
-    private var heldSinceMs = 0L
+    private var heldKeyCode: Int = -1
     private var lastMoveMs = 0L
+    private var repeatCount = 0
     private var axisMove: ControllerAction? = null
+    /** 0..1 deflection of the stick past the engage point; 1 for keys and the hat. */
+    private var heldStrength = 1f
+    private val repeatTick = object : Runnable {
+        override fun run() {
+            val dir = heldMove ?: return
+            if (focusRoutingEnabled) { stopRepeat(); return }
+            lastMoveMs = SystemClock.uptimeMillis()
+            _actions.tryEmit(dir)
+            repeatCount++
+            handler.postDelayed(this, repeatInterval())
+        }
+    }
     private var leftTriggerDown = false
     private var rightTriggerDown = false
 
@@ -118,7 +135,20 @@ class ControllerNavigator(context: Context) {
     }
 
     fun dispose() {
+        stopRepeat()
         runCatching { inputManager.unregisterInputDeviceListener(deviceListener) }
+    }
+
+    /** Stops any held-move repeat (key released, window lost focus, routing switched). */
+    fun stopRepeat() {
+        handler.removeCallbacks(repeatTick)
+        heldMove = null
+        heldKeyCode = -1
+    }
+
+    /** A released d-pad / arrow key ends its repeat. */
+    fun onKeyUp(keyCode: Int) {
+        if (keyCode == heldKeyCode) stopRepeat()
     }
 
     fun notifyTouchInteraction() {
@@ -171,10 +201,10 @@ class ControllerNavigator(context: Context) {
         // While typing in the search field the keyboard belongs to it (Esc still closes it)
         if (!fromGamepad && textInputFocused && action != ControllerAction.BACK_OR_DISMISS) return false
 
-        if (event.repeatCount > 0 && action !in MOVES) return true
+        if (event.repeatCount > 0) return true // holding is handled by our own timer
         if (action in MOVES) {
             _inputMode.value = if (fromGamepad) InputMode.GAMEPAD else InputMode.KEYBOARD
-            stepMove(action, fresh = event.repeatCount == 0)
+            startMove(action, keyCode, strength = 1f)
             return true
         }
 
@@ -247,7 +277,7 @@ class ControllerNavigator(context: Context) {
         if (focusRoutingEnabled) {
             // Stick and hat are left to the framework, which turns them into D-pad keys for Compose focus
             _inputMode.value = InputMode.GAMEPAD
-            if (axisMove != null && heldMove == axisMove) heldMove = null
+            if (axisMove != null && heldMove == axisMove) stopRepeat()
             axisMove = null
             return false
         }
@@ -273,35 +303,51 @@ class ControllerNavigator(context: Context) {
         }
 
         if (dir == null) {
-            if (axisMove != null && heldMove == axisMove) heldMove = null
+            if (axisMove != null && heldMove == axisMove) stopRepeat()
             axisMove = null
-            return lt > 0f || rt > 0f
+            // Consumed: otherwise the framework turns a half-pushed stick into stray D-pad keys
+            return true
         }
         _inputMode.value = InputMode.GAMEPAD
-        stepMove(dir, fresh = dir != axisMove)
+        val mag = when (dir) {
+            ControllerAction.MOVE_LEFT -> -x
+            ControllerAction.MOVE_RIGHT -> x
+            ControllerAction.MOVE_UP -> -y
+            else -> y
+        }
+        heldStrength = ((mag - 0.3f) / 0.65f).coerceIn(0f, 1f)
+        if (dir != axisMove) startMove(dir, keyCode = -1, strength = heldStrength)
         axisMove = dir
         return true
     }
 
     /**
-     * A fresh press steps once (unless the same direction just stepped from the other
-     * channel: many pads send the d-pad both as keys and as the hat). Holding repeats
-     * after [REPEAT_DELAY_MS], then every [REPEAT_EVERY_MS].
+     * A fresh press steps once, right away (unless the same direction just stepped from the other
+     * channel: many pads send the d-pad both as keys and as the hat). Holding repeats after
+     * [REPEAT_DELAY_MS], every [REPEAT_FAST_MS]..[REPEAT_FASTEST_MS], accelerating; the stick
+     * repeats slower when only half pushed.
      */
-    private fun stepMove(dir: ControllerAction, fresh: Boolean) {
+    private fun startMove(dir: ControllerAction, keyCode: Int, strength: Float) {
         val now = SystemClock.uptimeMillis()
-        if (fresh) {
-            if (dir == heldMove && now - lastMoveMs < DUPLICATE_WINDOW_MS) return
-            heldMove = dir
-            heldSinceMs = now
-            lastMoveMs = now
-            _actions.tryEmit(dir)
+        if (dir == heldMove && now - lastMoveMs < DUPLICATE_WINDOW_MS) {
+            if (keyCode != -1) heldKeyCode = keyCode
             return
         }
-        if (dir != heldMove) return
-        if (now - heldSinceMs < REPEAT_DELAY_MS || now - lastMoveMs < REPEAT_EVERY_MS) return
+        handler.removeCallbacks(repeatTick)
+        heldMove = dir
+        heldKeyCode = keyCode
+        heldStrength = strength
+        repeatCount = 0
         lastMoveMs = now
         _actions.tryEmit(dir)
+        handler.postDelayed(repeatTick, REPEAT_DELAY_MS)
+    }
+
+    private fun repeatInterval(): Long {
+        val accel = (REPEAT_FAST_MS - repeatCount * 3L).coerceAtLeast(REPEAT_FASTEST_MS)
+        // Half-pushed stick: up to 2.5x slower; fully pushed (or a key): full speed
+        val slow = 1f + (1f - heldStrength) * 1.5f
+        return (accel * slow).toLong()
     }
 
     private fun emit(action: ControllerAction) {
@@ -326,8 +372,9 @@ class ControllerNavigator(context: Context) {
             ControllerAction.MOVE_UP, ControllerAction.MOVE_DOWN
         )
 
-        const val REPEAT_DELAY_MS = 400L
-        const val REPEAT_EVERY_MS = 130L
+        const val REPEAT_DELAY_MS = 250L
+        const val REPEAT_FAST_MS = 90L
+        const val REPEAT_FASTEST_MS = 70L
         const val DUPLICATE_WINDOW_MS = 90L
 
         fun Int.has(source: Int): Boolean = (this and source) == source

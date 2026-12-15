@@ -16,6 +16,10 @@ import com.prismhub.app.model.HubLayoutMode
 import com.prismhub.app.model.HubSection
 import com.prismhub.app.model.SourceOrigin
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.update
@@ -46,6 +50,10 @@ data class HubToast(val id: Long, val text: String)
 class HubViewModel(application: Application) : AndroidViewModel(application) {
     private val appCtx = application.applicationContext
     private val entryUpdateMutex = Mutex()
+
+    /** Fires once a game really opened: the activity then finishes itself to free memory. */
+    private val _gameLaunched = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val gameLaunched: SharedFlow<Unit> = _gameLaunched.asSharedFlow()
 
     private val _entries = MutableStateFlow<List<HubEntry>>(emptyList())
     val entries: StateFlow<List<HubEntry>> = _entries.asStateFlow()
@@ -339,11 +347,21 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    override fun onCleared() {
+        // Hub closed (e.g. after opening a game): drop decoded art and, after the launch sound
+        // had time to play, the sound pool. Opening PrismHub again rebuilds both.
+        PrismArtworkCache.clear()
+        android.os.Handler(android.os.Looper.getMainLooper())
+            .postDelayed({ com.prismhub.app.audio.PrismSounds.release() }, 1500L)
+        super.onCleared()
+    }
+
     fun launchEntry(entry: HubEntry) {
         val outcome = GameLauncher.launch(appCtx, entry)
         when (outcome) {
             is LaunchOutcome.Launched -> {
-                viewModelScope.launch {
+                // NonCancellable: the play count is saved even though the hub closes right after
+                viewModelScope.launch(NonCancellable) {
                     entryUpdateMutex.withLock {
                         val cur = _entries.value.toMutableList()
                         val idx = cur.indexOfFirst { it.id == entry.id }
@@ -358,6 +376,7 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
+                _gameLaunched.tryEmit(Unit)
             }
             is LaunchOutcome.InstallRequested -> {
                 toast("Abrindo instalador de ${outcome.label}…")

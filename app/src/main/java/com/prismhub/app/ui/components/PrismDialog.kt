@@ -14,6 +14,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.remember
+import com.prismhub.app.ui.theme.LocalPrismPopupBlur
+import com.prismhub.app.ui.theme.PrismPopupBlurWhile
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.KeyEvent
@@ -52,18 +55,28 @@ fun PrismDialog(
         val density = LocalDensity.current
         val window = (view.parent as? DialogWindowProvider)?.window
 
+        // The app behind blurs itself (animated RenderEffect on the hub root, light scrim).
+        // A dialog opened over another dialog has no hub behind it to blur: that one keeps the
+        // window blur-behind with the same light darkening.
+        val popupBlur = LocalPrismPopupBlur.current
+        val nested = remember { popupBlur == null || popupBlur.openCount > 0 }
+        PrismPopupBlurWhile(true)
         DisposableEffect(window) {
             if (window != null) {
-                val wm = window.windowManager
-                val blurEnabled = wm.isCrossWindowBlurEnabled
-                window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                if (blurEnabled) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                    window.attributes = window.attributes.apply {
-                        blurBehindRadius = with(density) { 28.dp.roundToPx() }
+                if (nested) {
+                    val wm = window.windowManager
+                    window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                    if (wm.isCrossWindowBlurEnabled) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                        window.attributes = window.attributes.apply {
+                            blurBehindRadius = with(density) { 32.dp.roundToPx() }
+                        }
                     }
+                    window.setDimAmount(0.18f)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                    window.setDimAmount(0f)
                 }
-                window.setDimAmount(if (blurEnabled) 0.42f else 0.72f)
             }
             onDispose { }
         }

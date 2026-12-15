@@ -105,8 +105,18 @@ fun CarouselViewport(
     val currentSelected by rememberUpdatedState(safeSelected)
     val currentOnSelect by rememberUpdatedState(onSelectIndex)
 
+    // Only a finger swipe may push the pager's page back into the selection: a controller step
+    // that interrupts a running scroll would otherwise settle on an in-between page and undo it.
+    var userSwipe by remember { mutableStateOf(false) }
+    LaunchedEffect(pagerState) {
+        pagerState.interactionSource.interactions.collect {
+            if (it is androidx.compose.foundation.interaction.DragInteraction.Start) userSwipe = true
+        }
+    }
+
     // External selection (controller / search reset) -> pager
     LaunchedEffect(safeSelected) {
+        userSwipe = false
         if (pagerState.currentPage != safeSelected) {
             if (reducedMotion) pagerState.scrollToPage(safeSelected)
             else pagerState.animateScrollToPage(safeSelected, animationSpec = PrismMotion.CarouselFloatSpring)
@@ -116,7 +126,7 @@ fun CarouselViewport(
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.settledPage }
             .distinctUntilChanged()
-            .collect { page -> if (page != currentSelected) currentOnSelect(page) }
+            .collect { page -> if (userSwipe && page != currentSelected) currentOnSelect(page) }
     }
 
     // Portrait cards (reference: modern 3D coverflow); neighbours turn away in perspective

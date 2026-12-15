@@ -625,7 +625,8 @@ private fun ModalTabSelector(
                         shape = CircleShape,
                         selected = selected,
                         focusRequester = if (selected) activeFocus else null,
-                        focusedScale = 1.03f
+                        focusedScale = 1.03f,
+                        invertOnFocus = true
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -1255,7 +1256,7 @@ private fun GlassActionButton(
     Row(
         modifier = modifier
             .height(44.dp)
-            .prismButton(onClick = onClick, shape = RoundedCornerShape(12.dp), selected = selected, focusedScale = 1.04f)
+            .prismButton(onClick = onClick, shape = RoundedCornerShape(12.dp), selected = selected, focusedScale = 1.04f, invertOnFocus = true)
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)

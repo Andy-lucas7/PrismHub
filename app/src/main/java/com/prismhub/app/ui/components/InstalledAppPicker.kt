@@ -161,7 +161,8 @@ fun InstalledAppPickerDialog(
                                 onClick = { filter = f },
                                 shape = CircleShape,
                                 selected = active,
-                                focusRequester = if (f == PickerFilter.GAMES) firstFocus else null
+                                focusRequester = if (f == PickerFilter.GAMES) firstFocus else null,
+                                invertOnFocus = true
                             )
                             .padding(horizontal = 14.dp),
                         contentAlignment = Alignment.Center

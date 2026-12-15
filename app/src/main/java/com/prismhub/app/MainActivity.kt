@@ -13,6 +13,8 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import com.prismhub.app.input.ControllerNavigator
 import com.prismhub.app.ui.HubViewModel
 import com.prismhub.app.ui.screens.PrismHubAppRoot
@@ -44,6 +46,17 @@ class MainActivity : ComponentActivity() {
         }
         registerReceiver(packageReceiver, pkgFilter, Context.RECEIVER_NOT_EXPORTED)
 
+        requestHighestRefreshRate()
+
+        // A game opened: close the hub so it holds no memory, GPU or sound while you play.
+        // Launching PrismHub again rebuilds it normally.
+        lifecycleScope.launch {
+            viewModel.gameLaunched.collect {
+                controllerNavigator.stopRepeat()
+                finish()
+            }
+        }
+
         setContent {
             PrismHubTheme {
                 PrismHubAppRoot(
@@ -52,6 +65,27 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    /**
+     * Asks for the display's fastest mode at the current resolution (120 Hz on LTPO panels).
+     * It is a preference: when nothing animates the system still lowers the rate on its own.
+     */
+    private fun requestHighestRefreshRate() {
+        val d = display ?: return
+        val cur = d.mode
+        val best = d.supportedModes
+            .filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+            .maxByOrNull { it.refreshRate } ?: return
+        window.attributes = window.attributes.apply {
+            preferredDisplayModeId = best.modeId
+            preferredRefreshRate = best.refreshRate
+        }
+    }
+
+    override fun onPause() {
+        if (::controllerNavigator.isInitialized) controllerNavigator.stopRepeat()
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -64,6 +98,7 @@ class MainActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (::controllerNavigator.isInitialized) {
+            if (event.action == KeyEvent.ACTION_UP) controllerNavigator.onKeyUp(event.keyCode)
             // A focused Compose zone (top bar, action rows) navigates with native Compose focus.
             if (controllerNavigator.shouldRouteToFocusSystem(event)) {
                 return super.dispatchKeyEvent(controllerNavigator.toFocusSystemEvent(event))
