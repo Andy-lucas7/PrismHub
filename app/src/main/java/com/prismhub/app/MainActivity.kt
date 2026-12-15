@@ -63,8 +63,12 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN && ::controllerNavigator.isInitialized) {
-            if (controllerNavigator.onKeyDown(event.keyCode, event)) {
+        if (::controllerNavigator.isInitialized) {
+            // A focused Compose zone (top bar, action rows) navigates with native Compose focus.
+            if (controllerNavigator.shouldRouteToFocusSystem(event)) {
+                return super.dispatchKeyEvent(controllerNavigator.toFocusSystemEvent(event))
+            }
+            if (event.action == KeyEvent.ACTION_DOWN && controllerNavigator.onKeyDown(event.keyCode, event)) {
                 return true
             }
         }

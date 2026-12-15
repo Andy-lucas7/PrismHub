@@ -1,5 +1,11 @@
 package com.prismhub.app.ui.screens
 
+import com.prismhub.app.ui.components.PrismDialog
+import com.prismhub.app.ui.theme.prismClickable
+import com.prismhub.app.ui.theme.prismFocusHighlight
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.runtime.collectAsState
@@ -121,6 +127,7 @@ fun AddEditGameModal(
     defaultConsole: ConsolePlatform?,
     installedEmulators: List<HubEntry>,
     isLandscape: Boolean,
+    controllerActive: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (HubEntry) -> Unit,
     onDelete: ((HubEntry) -> Unit)? = null,
@@ -427,26 +434,20 @@ fun AddEditGameModal(
         previewArtwork = PrismArtworkCache.loadOrGenerate(ctx, previewEntry)
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-    ) {
+    val closeFocus = remember { FocusRequester() }
+    PrismDialog(onDismiss = onDismiss, controllerActive = controllerActive, initialFocus = closeFocus) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xB8000000))
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = if (isLandscape) 24.dp else 12.dp, vertical = 12.dp),
+                .padding(horizontal = if (isLandscape) 16.dp else 12.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth(if (isLandscape) 0.94f else 1f)
-                    .fillMaxHeight(0.95f)
-                    .frostedChrome(shape = PrismShapes.Card, dense = true, elevation = 24.dp, borderColor = PrismColors.GlassBorderStrong)
-                    .padding(18.dp),
+                    .fillMaxWidth(if (isLandscape) 0.97f else 1f)
+                    .fillMaxHeight(if (isLandscape) 0.98f else 0.95f)
+                    .frostedChrome(shape = PrismShapes.Card, dense = true, elevation = 24.dp, borderColor = Color.Transparent)
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // Header
@@ -474,9 +475,8 @@ fun AddEditGameModal(
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
-                                .clip(CircleShape)
-                                .background(Color(0x22FFFFFF))
-                                .clickable { isFavorite = !isFavorite },
+                                .prismClickable(shape = CircleShape) { isFavorite = !isFavorite }
+                                .background(Color(0x22FFFFFF)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -489,9 +489,9 @@ fun AddEditGameModal(
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
-                                .clip(CircleShape)
-                                .background(Color(0x22FFFFFF))
-                                .clickable(onClick = onDismiss),
+                                .focusRequester(closeFocus)
+                                .prismClickable(shape = CircleShape, onClick = onDismiss)
+                                .background(Color(0x22FFFFFF)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(MIcons.Rounded.Close, "Fechar", tint = PrismColors.PureWhite, modifier = Modifier.size(18.dp))
@@ -509,7 +509,7 @@ fun AddEditGameModal(
                     ) {
                         Column(
                             modifier = Modifier
-                                .weight(0.45f)
+                                .weight(0.42f)
                                 .fillMaxHeight(),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -528,7 +528,7 @@ fun AddEditGameModal(
                         }
                         Column(
                             modifier = Modifier
-                                .weight(0.55f)
+                                .weight(0.58f)
                                 .fillMaxHeight()
                                 .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -566,7 +566,12 @@ fun AddEditGameModal(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (initialEntry != null && onDelete != null) {
-                        TextButton(onClick = { onDelete(initialEntry) }) {
+                        val delInter = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                        TextButton(
+                            onClick = { onDelete(initialEntry) },
+                            interactionSource = delInter,
+                            modifier = Modifier.prismFocusHighlight(delInter, CircleShape)
+                        ) {
                             Icon(MIcons.Rounded.DeleteOutline, null, tint = PrismColors.DangerRed, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Remover", color = PrismColors.DangerRed, fontSize = 12.sp)
@@ -575,11 +580,19 @@ fun AddEditGameModal(
                         Spacer(Modifier.width(1.dp))
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = onDismiss) {
+                        val cancelInter = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                        TextButton(
+                            onClick = onDismiss,
+                            interactionSource = cancelInter,
+                            modifier = Modifier.prismFocusHighlight(cancelInter, CircleShape)
+                        ) {
                             Text("Cancelar", color = PrismColors.MutedZinc, fontSize = 13.sp)
                         }
+                        val saveInter = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
                         Button(
                             onClick = { onSave(previewEntry) },
+                            interactionSource = saveInter,
+                            modifier = Modifier.prismFocusHighlight(saveInter, CircleShape),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = PrismColors.PureWhite,
                                 contentColor = PrismColors.PureBlack
@@ -635,7 +648,6 @@ private fun SteamLivePreviewPanel(
                 modifier = Modifier
                     .clip(CircleShape)
                     .background(Color(0x26FFFFFF))
-                    .border(1.dp, PrismColors.GlassBorder, CircleShape)
                     .clickable(onClick = onTogglePreviewMode)
                     .padding(horizontal = 10.dp, vertical = 4.dp)
             ) {
@@ -674,7 +686,6 @@ private fun SteamLivePreviewPanel(
                         .size(32.dp)
                         .clip(CircleShape)
                         .background(Color(0x33FFFFFF))
-                        .border(1.dp, PrismColors.GlassBorder, CircleShape)
                         .clickable(onClick = onTogglePreviewMode),
                     contentAlignment = Alignment.Center
                 ) {
@@ -842,7 +853,6 @@ private fun ModalFormFields(
                     .fillMaxWidth()
                     .clip(PrismShapes.Tile)
                     .background(PrismColors.GlassFill)
-                    .border(1.dp, PrismColors.GlassBorder, PrismShapes.Tile)
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -1012,7 +1022,6 @@ private fun GameLookupField(
             .fillMaxWidth()
             .clip(PrismShapes.Tile)
             .background(Color(0x0FFFFFFF))
-            .border(1.dp, PrismColors.GlassBorder, PrismShapes.Tile)
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -1030,7 +1039,6 @@ private fun GameLookupField(
                     .weight(1f)
                     .clip(PrismShapes.Pill)
                     .background(PrismColors.GlassFill)
-                    .border(1.dp, PrismColors.GlassBorderStrong, PrismShapes.Pill)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1143,10 +1151,8 @@ private fun SourceTile(
 ) {
     Column(
         modifier = modifier
-            .clip(PrismShapes.Tile)
+            .prismClickable(shape = PrismShapes.Tile, onClick = onClick)
             .background(PrismColors.GlassFill)
-            .border(1.dp, PrismColors.GlassBorder, PrismShapes.Tile)
-            .clickable(onClick = onClick)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -1173,10 +1179,8 @@ private fun RoundGlassButton(
     Box(
         modifier = Modifier
             .size(36.dp)
-            .clip(CircleShape)
-            .background(PrismColors.GlassFill)
-            .border(1.dp, PrismColors.GlassBorder, CircleShape)
-            .clickable(onClick = onClick),
+            .prismClickable(shape = CircleShape, onClick = onClick)
+            .background(PrismColors.GlassFill),
         contentAlignment = Alignment.Center
     ) {
         Icon(icon, contentDescription, tint = PrismColors.PureWhite, modifier = Modifier.size(17.dp))
@@ -1191,10 +1195,8 @@ private fun SmallGlassActionPill(
 ) {
     Row(
         modifier = Modifier
-            .clip(CircleShape)
+            .prismClickable(shape = CircleShape, onClick = onClick)
             .background(PrismColors.GlassFill)
-            .border(1.dp, PrismColors.GlassBorderStrong, CircleShape)
-            .clickable(onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1219,10 +1221,8 @@ private fun ArtworkSlotButton(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(76.dp)
-                .clip(PrismShapes.Control)
-                .background(if (fit) Color(0xFF1A1A1F) else PrismColors.GlassFill)
-                .border(1.dp, if (hasValue) PrismColors.GlassBorderStrong else PrismColors.GlassBorder, PrismShapes.Control)
-                .clickable(onClick = onPick),
+                .prismClickable(shape = PrismShapes.Control, onClick = onPick)
+                .background(if (fit) Color(0xFF1A1A1F) else PrismColors.GlassFill),
             contentAlignment = Alignment.Center
         ) {
             if (thumbnail != null) {
@@ -1247,7 +1247,7 @@ private fun ArtworkSlotButton(
                 color = PrismColors.MutedZinc,
                 fontFamily = PrismFonts.Inter,
                 fontSize = 10.sp,
-                modifier = Modifier.clickable(onClick = if (hasValue) onClear else onPick)
+                modifier = Modifier.prismClickable(shape = CircleShape, onClick = if (hasValue) onClear else onPick).padding(horizontal = 6.dp, vertical = 2.dp)
             )
         }
     }
@@ -1279,10 +1279,8 @@ private fun SelectableChipPill(
     }
     Row(
         modifier = Modifier
-            .clip(CircleShape)
+            .prismClickable(shape = CircleShape, onClick = onClick)
             .background(bg)
-            .border(1.dp, borderColor, CircleShape)
-            .clickable(onClick = onClick)
             .padding(start = if (leading != null) 6.dp else 12.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)

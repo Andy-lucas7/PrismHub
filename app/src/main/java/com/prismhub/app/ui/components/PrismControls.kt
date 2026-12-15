@@ -32,6 +32,8 @@ import com.prismhub.app.ui.theme.PrismColors
 import com.prismhub.app.ui.theme.PrismFonts
 import com.prismhub.app.ui.theme.PrismShapes
 import com.prismhub.app.ui.theme.pressScale
+import com.prismhub.app.ui.theme.prismButton
+import androidx.compose.ui.focus.FocusRequester
 
 /** Current input device, provided at the root of the hub. */
 val LocalInputMode = compositionLocalOf { InputMode.TOUCH }
@@ -89,11 +91,6 @@ fun KeyHint(
             .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
             .clip(if (round) PrismShapes.Pill else androidx.compose.foundation.shape.RoundedCornerShape(5.dp))
             .background(if (onLight) PrismColors.PureBlack else Color(0x33FFFFFF))
-            .border(
-                1.dp,
-                if (onLight) PrismColors.PureBlack else Color(0x40FFFFFF),
-                if (round) PrismShapes.Pill else androidx.compose.foundation.shape.RoundedCornerShape(5.dp)
-            )
             .padding(horizontal = if (round) 0.dp else 5.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -108,22 +105,19 @@ fun KeyHint(
     }
 }
 
-/** Main CTA: white pill, icon + label + key hint ("▶ Jogar  Ⓐ"). */
+/** Main CTA: white glass pill, icon + label + key hint ("▶ Jogar  Ⓐ"). Focusable by D-pad / joystick. */
 @Composable
 fun PrimaryPillButton(
     label: String,
     icon: ImageVector,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    hint: ControllerAction? = null
+    hint: ControllerAction? = null,
+    focusRequester: FocusRequester? = null
 ) {
-    val inter = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
-            .pressScale(inter)
-            .clip(PrismShapes.Pill)
-            .background(PrismColors.PureWhite)
-            .clickable(interactionSource = inter, indication = null, onClick = onClick)
+            .prismButton(onClick = onClick, shape = PrismShapes.Pill, selected = true, focusRequester = focusRequester)
             .padding(start = 16.dp, end = if (hint != null) 10.dp else 20.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp)
@@ -141,7 +135,7 @@ fun PrimaryPillButton(
     }
 }
 
-/** Secondary action: glass pill, icon + label + key hint. */
+/** Secondary action: frosted glass pill (blur + whitish fill, no outline), icon + label + key hint. */
 @Composable
 fun GlassPillButton(
     label: String,
@@ -149,34 +143,31 @@ fun GlassPillButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     hint: ControllerAction? = null,
-    active: Boolean = false
+    active: Boolean = false,
+    focusRequester: FocusRequester? = null
 ) {
-    val inter = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
-            .pressScale(inter)
-            .clip(PrismShapes.Pill)
-            .background(if (active) Color(0x33FFFFFF) else Color(0x1FFFFFFF))
-            .border(1.dp, if (active) PrismColors.GlassBorderStrong else PrismColors.GlassBorder, PrismShapes.Pill)
-            .clickable(interactionSource = inter, indication = null, onClick = onClick)
+            .prismButton(onClick = onClick, shape = PrismShapes.Pill, selected = active, focusRequester = focusRequester)
             .padding(start = 13.dp, end = if (hint != null) 9.dp else 15.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Icon(icon, contentDescription = null, tint = PrismColors.PureWhite, modifier = Modifier.size(17.dp))
+        val fg = if (active) PrismColors.PureBlack else PrismColors.PureWhite
+        Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(17.dp))
         Text(
             text = label,
-            color = PrismColors.PureWhite,
+            color = fg,
             fontFamily = PrismFonts.Inter,
             fontWeight = FontWeight.Medium,
             fontSize = 13.sp,
             maxLines = 1
         )
-        if (hint != null) KeyHint(hint)
+        if (hint != null) KeyHint(hint, onLight = active)
     }
 }
 
-/** Round glass icon button; the key hint sits on its lower-right corner. */
+/** Round frosted glass icon button (no outline); the key hint sits on its lower-right corner. */
 @Composable
 fun GlassIconButton(
     icon: ImageVector,
@@ -186,21 +177,21 @@ fun GlassIconButton(
     size: Dp = 42.dp,
     hint: ControllerAction? = null,
     active: Boolean = false,
-    onLongClick: (() -> Unit)? = null
+    onLongClick: (() -> Unit)? = null,
+    focusRequester: FocusRequester? = null
 ) {
-    val inter = remember { MutableInteractionSource() }
     Box(modifier = modifier.size(size + 6.dp)) {
         Box(
             modifier = Modifier
                 .align(Alignment.Center)
                 .size(size)
-                .pressScale(inter)
-                .clip(PrismShapes.Pill)
-                .background(if (active) PrismColors.PureWhite else Color(0x1FFFFFFF))
-                .border(1.dp, if (active) PrismColors.PureWhite else PrismColors.GlassBorder, PrismShapes.Pill)
-                .combinedClickable(
-                    interactionSource = inter, indication = null,
-                    onClick = onClick, onLongClick = onLongClick
+                .prismButton(
+                    onClick = onClick,
+                    shape = PrismShapes.Pill,
+                    selected = active,
+                    onLongClick = onLongClick,
+                    focusRequester = focusRequester,
+                    focusedScale = 1.1f
                 ),
             contentAlignment = Alignment.Center
         ) {

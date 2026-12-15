@@ -86,6 +86,14 @@ import com.prismhub.app.ui.theme.PrismColors
 import com.prismhub.app.ui.theme.PrismFonts
 import com.prismhub.app.ui.theme.PrismMotion
 import com.prismhub.app.ui.theme.PrismShapes
+import com.prismhub.app.ui.theme.prismClickable
+import com.prismhub.app.ui.theme.prismGlass
+import com.prismhub.app.ui.theme.prismFocusHighlight
+import com.prismhub.app.R
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import kotlinx.coroutines.delay
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -130,10 +138,12 @@ class HubToolActions(
  */
 @Composable
 fun HubOptionsMenu(tools: HubToolActions, size: androidx.compose.ui.unit.Dp) {
+    // Only filters live here; settings open from the cat logo
+    if (tools.gamesFilter == null) return
     Box {
         GlassIconButton(
-            MIcons.Rounded.Tune, "Opções", { tools.onMenuOpenChange(!tools.menuOpen) },
-            size = size, hint = ControllerAction.OPEN_SETTINGS,
+            MIcons.Rounded.Tune, "Filtros", { tools.onMenuOpenChange(!tools.menuOpen) },
+            size = size,
             active = tools.menuOpen || (tools.gamesFilter != null && tools.gamesFilter != GamesSubFilter.ALL)
         )
         DropdownMenu(
@@ -141,7 +151,7 @@ fun HubOptionsMenu(tools: HubToolActions, size: androidx.compose.ui.unit.Dp) {
             onDismissRequest = { tools.onMenuOpenChange(false) },
             shape = PrismShapes.Tile,
             containerColor = Color(0xF2141418),
-            border = androidx.compose.foundation.BorderStroke(1.dp, PrismColors.GlassBorderStrong),
+            border = null,
             modifier = Modifier.widthIn(min = 220.dp)
         ) {
             if (tools.gamesFilter != null) {
@@ -160,15 +170,7 @@ fun HubOptionsMenu(tools: HubToolActions, size: androidx.compose.ui.unit.Dp) {
                         onClick = { tools.onFilter(f); tools.onMenuOpenChange(false) }
                     )
                 }
-                HorizontalDivider(color = PrismColors.GlassBorder, modifier = Modifier.padding(vertical = 4.dp))
             }
-            MenuRow(
-                icon = MIcons.Rounded.Settings,
-                label = "Configurações",
-                trailing = null,
-                selected = false,
-                onClick = { tools.onMenuOpenChange(false); tools.onMenu() }
-            )
         }
     }
 }
@@ -191,7 +193,7 @@ fun HubLayoutMenu(tools: HubToolActions, size: androidx.compose.ui.unit.Dp) {
             onDismissRequest = { open = false },
             shape = PrismShapes.Tile,
             containerColor = Color(0xF2141418),
-            border = androidx.compose.foundation.BorderStroke(1.dp, PrismColors.GlassBorderStrong),
+            border = null,
             modifier = Modifier.widthIn(min = 200.dp)
         ) {
             MenuHeader("ESTILO DO HUB")
@@ -243,29 +245,38 @@ private fun MenuRow(icon: ImageVector, label: String, trailing: String?, selecte
     )
 }
 
+/** PrismHub cat mark: white silhouette with the eyes cut out (hollow logo), no container. */
 @Composable
 fun PrismBrandMark(modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 22.dp) {
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val hex = Path().apply {
-            moveTo(w * 0.5f, h * 0.06f)
-            lineTo(w * 0.92f, h * 0.30f)
-            lineTo(w * 0.92f, h * 0.70f)
-            lineTo(w * 0.5f, h * 0.94f)
-            lineTo(w * 0.08f, h * 0.70f)
-            lineTo(w * 0.08f, h * 0.30f)
-            close()
-        }
-        drawPath(hex, color = Color.White, style = Stroke(width = w * 0.1f))
-        val inner = Path().apply {
-            moveTo(w * 0.5f, h * 0.30f)
-            lineTo(w * 0.70f, h * 0.50f)
-            lineTo(w * 0.5f, h * 0.70f)
-            lineTo(w * 0.30f, h * 0.50f)
-            close()
-        }
-        drawPath(inner, color = Color.White)
+    Image(
+        painter = painterResource(R.drawable.ic_prism_cat_logo),
+        contentDescription = "PrismHub",
+        colorFilter = ColorFilter.tint(Color.White),
+        modifier = modifier.size(size)
+    )
+}
+
+/**
+ * The cat logo is the settings entry: a bare white hollow logo (no button around it) that still
+ * lights up under controller focus and opens Configurações when pressed.
+ */
+@Composable
+fun PrismLogoSettingsButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: androidx.compose.ui.unit.Dp = 30.dp,
+    focusRequester: FocusRequester? = null
+) {
+    val inter = remember { MutableInteractionSource() }
+    Box(
+        modifier = modifier
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .prismFocusHighlight(inter, PrismShapes.Pill)
+            .clickable(interactionSource = inter, indication = null, role = Role.Button, onClickLabel = "Configurações", onClick = onClick)
+            .padding(6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        PrismBrandMark(size = size)
     }
 }
 
@@ -278,7 +289,8 @@ fun HubNavRail(
     section: HubSection,
     onSelectSection: (HubSection) -> Unit,
     tools: HubToolActions,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    sectionFocusRequester: FocusRequester? = null
 ) {
     val mode = LocalInputMode.current
     Column(
@@ -288,14 +300,7 @@ fun HubNavRail(
             .padding(vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(PrismShapes.Pill)
-                .background(Color(0x1FFFFFFF))
-                .border(1.dp, PrismColors.GlassBorder, PrismShapes.Pill),
-            contentAlignment = Alignment.Center
-        ) { PrismBrandMark(size = 18.dp) }
+        PrismLogoSettingsButton(onClick = tools.onMenu, size = 30.dp)
 
         Spacer(Modifier.weight(1f))
 
@@ -304,14 +309,17 @@ fun HubNavRail(
             if (mode != InputMode.TOUCH) KeyHint(ControllerAction.PREV_SECTION)
             Column(
                 modifier = Modifier
-                    .clip(PrismShapes.Pill)
-                    .background(Color(0x99101013))
-                    .border(1.dp, PrismColors.GlassBorder, PrismShapes.Pill)
+                    .prismGlass(PrismShapes.Pill)
                     .padding(4.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 HubSection.entries.forEach { sec ->
-                    RailSectionButton(section = sec, active = sec == section, onClick = { onSelectSection(sec) })
+                    RailSectionButton(
+                        section = sec,
+                        active = sec == section,
+                        onClick = { onSelectSection(sec) },
+                        focusRequester = if (sec == section) sectionFocusRequester else null
+                    )
                 }
             }
             if (mode != InputMode.TOUCH) KeyHint(ControllerAction.NEXT_SECTION)
@@ -320,20 +328,19 @@ fun HubNavRail(
         Spacer(Modifier.weight(1f))
 
         GlassIconButton(MIcons.Rounded.Add, "Adicionar jogo", tools.onAdd, size = 40.dp, hint = ControllerAction.ADD_GAME_APK)
-        GlassIconButton(MIcons.Rounded.Settings, "Configurações", tools.onMenu, size = 40.dp)
     }
 }
 
 @Composable
-private fun RailSectionButton(section: HubSection, active: Boolean, onClick: () -> Unit) {
+private fun RailSectionButton(section: HubSection, active: Boolean, onClick: () -> Unit, focusRequester: FocusRequester? = null) {
     val bg by animateColorAsState(if (active) PrismColors.PureWhite else Color.Transparent, tween(PrismMotion.Duration.FAST), label = "RailBg")
     val fg by animateColorAsState(if (active) PrismColors.PureBlack else PrismColors.SubtleLight, tween(PrismMotion.Duration.FAST), label = "RailFg")
     Box(
         modifier = Modifier
             .size(42.dp)
-            .clip(PrismShapes.Pill)
-            .background(bg)
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick),
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .prismClickable(shape = PrismShapes.Pill, onClick = onClick)
+            .background(bg),
         contentAlignment = Alignment.Center
     ) {
         Icon(section.icon, contentDescription = section.label, tint = fg, modifier = Modifier.size(20.dp))
@@ -352,9 +359,7 @@ fun HubNavDock(
     val mode = LocalInputMode.current
     Row(
         modifier = modifier
-            .clip(PrismShapes.Pill)
-            .background(Color(0xE6101013))
-            .border(1.dp, PrismColors.GlassBorder, PrismShapes.Pill)
+            .prismGlass(PrismShapes.Pill)
             .padding(horizontal = 6.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -366,9 +371,8 @@ fun HubNavDock(
             val fg by animateColorAsState(if (active) PrismColors.PureBlack else PrismColors.SubtleLight, tween(PrismMotion.Duration.FAST), label = "DockFg")
             Row(
                 modifier = Modifier
-                    .clip(PrismShapes.Pill)
+                    .prismClickable(shape = PrismShapes.Pill) { onSelectSection(sec) }
                     .background(bg)
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSelectSection(sec) }
                     .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -403,7 +407,8 @@ fun HubTopBar(
     onSearchChange: (String) -> Unit,
     onCloseSearch: () -> Unit,
     onSearchFocusChanged: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    firstButtonFocusRequester: FocusRequester? = null
 ) {
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
@@ -411,7 +416,7 @@ fun HubTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (!isLandscape) PrismBrandMark(size = 22.dp)
+            if (!isLandscape) PrismLogoSettingsButton(onClick = tools.onMenu, size = 24.dp)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
@@ -437,14 +442,14 @@ fun HubTopBar(
             }
             if (isLandscape) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    GlassIconButton(MIcons.Rounded.Search, "Buscar", tools.onSearch, size = 38.dp, hint = ControllerAction.OPEN_SEARCH, active = tools.searchActive)
+                    GlassIconButton(MIcons.Rounded.Search, "Buscar", tools.onSearch, size = 38.dp, hint = ControllerAction.OPEN_SEARCH, active = tools.searchActive, focusRequester = firstButtonFocusRequester)
                     HubLayoutMenu(tools, size = 38.dp)
                     HubOptionsMenu(tools, size = 38.dp)
                 }
                 StatusCluster(connectedController)
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(0.dp), verticalAlignment = Alignment.CenterVertically) {
-                    GlassIconButton(MIcons.Rounded.Search, "Buscar", tools.onSearch, size = 36.dp, hint = ControllerAction.OPEN_SEARCH, active = tools.searchActive)
+                    GlassIconButton(MIcons.Rounded.Search, "Buscar", tools.onSearch, size = 36.dp, hint = ControllerAction.OPEN_SEARCH, active = tools.searchActive, focusRequester = firstButtonFocusRequester)
                     HubLayoutMenu(tools, size = 36.dp)
                     GlassIconButton(MIcons.Rounded.Add, "Adicionar jogo", tools.onAdd, size = 36.dp, hint = ControllerAction.ADD_GAME_APK)
                     HubOptionsMenu(tools, size = 36.dp)
@@ -475,9 +480,7 @@ private fun StatusCluster(connectedController: String?) {
         if (connectedController != null) {
             Row(
                 modifier = Modifier
-                    .clip(PrismShapes.Pill)
-                    .background(Color(0x1FFFFFFF))
-                    .border(1.dp, PrismColors.GlassBorder, PrismShapes.Pill)
+                    .prismGlass(PrismShapes.Pill)
                     .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -513,9 +516,7 @@ fun HubSearchField(
     LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
     Row(
         modifier = modifier
-            .clip(PrismShapes.Pill)
-            .background(Color(0xD9141418))
-            .border(1.dp, PrismColors.GlassBorderStrong, PrismShapes.Pill)
+            .prismGlass(PrismShapes.Pill, tint = Color(0x33FFFFFF))
             .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -544,8 +545,7 @@ fun HubSearchField(
         Box(
             modifier = Modifier
                 .size(26.dp)
-                .clip(PrismShapes.Pill)
-                .clickable(onClick = onClose),
+                .prismClickable(shape = PrismShapes.Pill, onClick = onClose),
             contentAlignment = Alignment.Center
         ) {
             Icon(MIcons.Rounded.Close, "Fechar busca", tint = PrismColors.MutedZinc, modifier = Modifier.size(16.dp))

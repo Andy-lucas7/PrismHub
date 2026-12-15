@@ -113,6 +113,16 @@ import com.prismhub.app.ui.theme.PrismFonts
 import com.prismhub.app.ui.theme.PrismMotion
 import com.prismhub.app.ui.theme.PrismShapes
 import com.prismhub.app.ui.theme.frostedChrome
+import com.prismhub.app.ui.theme.LocalPrismBackdrop
+import com.prismhub.app.ui.theme.prismBackdropSource
+import com.prismhub.app.ui.theme.prismClickable
+import com.prismhub.app.ui.theme.prismFocusZone
+import com.prismhub.app.ui.theme.rememberPrismBackdrop
+import com.prismhub.app.ui.components.PrismDialog
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalInputModeManager
 import kotlinx.coroutines.delay
 
 @Composable
@@ -153,6 +163,24 @@ fun PrismHubAppRoot(
     var addConsolePreset by remember { mutableStateOf<ConsolePlatform?>(null) }
     var showSettings by remember { mutableStateOf(false) }
     var optionsOpen by remember { mutableStateOf(false) }
+
+    // Controller focus zones: the nav rail and the top bar buttons are reached with the D-pad / stick
+    val railFocus = remember { FocusRequester() }
+    val topBarFocus = remember { FocusRequester() }
+    var railFocused by remember { mutableStateOf(false) }
+    var topBarFocused by remember { mutableStateOf(false) }
+    val inputModeManager = LocalInputModeManager.current
+    fun updateRouting() { controllerNavigator.focusRoutingEnabled = railFocused || topBarFocused }
+    fun enterChrome(target: FocusRequester) {
+        inputModeManager.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
+        runCatching { target.requestFocus() }
+    }
+    fun chromeExit(dir: FocusDirection, exitDir: FocusDirection): Boolean {
+        if (controllerNavigator.textInputFocused) return false
+        if (dir == exitDir) focusManager.clearFocus() else focusManager.moveFocus(dir)
+        return true
+    }
+    val backdrop = rememberPrismBackdrop()
 
     val cardBounds = remember { mutableStateMapOf<String, Rect>() }
     val portalController = remember(scope) { LaunchPortalController(scope) }
@@ -260,10 +288,11 @@ fun PrismHubAppRoot(
                 ControllerAction.CYCLE_LAYOUT -> cycleLayout()
                 ControllerAction.CYCLE_LAYOUT_BACK -> cycleLayout(forward = false)
                 ControllerAction.ADD_GAME_APK -> openAddModal(selectedConsole)
-                ControllerAction.OPEN_SETTINGS -> optionsOpen = !optionsOpen
+                ControllerAction.OPEN_SETTINGS -> showSettings = true
                 ControllerAction.OPEN_SEARCH -> searchVisible = true
                 ControllerAction.BACK_OR_DISMISS -> when {
                     searchVisible -> { PrismSounds.play(Sfx.BACK); closeSearch() }
+                    railFocused || topBarFocused -> focusManager.clearFocus()
                     section == HubSection.CONSOLES && selectedConsole != null -> viewModel.selectConsole(null)
                 }
                 ControllerAction.TOGGLE_FAVORITE -> if (!consoleOverview) focusedItem?.let { viewModel.toggleFavorite(it) }
@@ -276,6 +305,16 @@ fun PrismHubAppRoot(
                 ControllerAction.MOVE_LEFT, ControllerAction.MOVE_RIGHT,
                 ControllerAction.MOVE_UP, ControllerAction.MOVE_DOWN -> {
                     val cols = if (isLandscape) 4 else 2
+                    val gridLike = consoleOverview || layoutMode == HubLayoutMode.GRID
+                    // Leaving the cards: up from the first row → top bar, left from the first column → rail
+                    if (action == ControllerAction.MOVE_UP && (!gridLike || selectedIndex < cols)) {
+                        enterChrome(topBarFocus); return@run
+                    }
+                    if (action == ControllerAction.MOVE_LEFT && isLandscape &&
+                        (if (gridLike) selectedIndex % cols == 0 else selectedIndex == 0)
+                    ) {
+                        enterChrome(railFocus); return@run
+                    }
                     val next = when {
                         consoleOverview ->
                             ControllerNavigationMath.stepGridIndex(selectedIndex, action, ConsolePlatform.entries.size, cols)
@@ -355,17 +394,22 @@ fun PrismHubAppRoot(
                             val ev = awaitPointerEvent(PointerEventPass.Initial)
                             if (ev.type == androidx.compose.ui.input.pointer.PointerEventType.Press) {
                                 controllerNavigator.notifyTouchInteraction()
+                                if (controllerNavigator.focusRoutingEnabled && !controllerNavigator.textInputFocused) focusManager.clearFocus()
                             }
                         }
                     }
                 }
         ) {
             // Background: full-bleed key art in "Destaque", pre-blurred ambient elsewhere
-            if (fullBleedStage) {
-                FeaturedBackdrop(entry = focusedItem, artworks = artworks)
-            } else {
-                AmbientArtBackdrop(entry = focusedItem, artworks = artworks)
+            // The backdrop art is the source the frosted glass buttons blur
+            Box(modifier = Modifier.fillMaxSize().prismBackdropSource(backdrop)) {
+                if (fullBleedStage) {
+                    FeaturedBackdrop(entry = focusedItem, artworks = artworks)
+                } else {
+                    AmbientArtBackdrop(entry = focusedItem, artworks = artworks)
+                }
             }
+            CompositionLocalProvider(LocalPrismBackdrop provides backdrop) {
 
             val mainContent: @Composable () -> Unit = {
                 AnimatedContent(
@@ -474,7 +518,12 @@ fun PrismHubAppRoot(
                     HubNavRail(
                         section = section,
                         onSelectSection = { viewModel.selectSection(it) },
-                        tools = tools
+                        tools = tools,
+                        sectionFocusRequester = railFocus,
+                        modifier = Modifier.prismFocusZone(
+                            onZoneFocusChanged = { railFocused = it; updateRouting() },
+                            onExit = { chromeExit(it, FocusDirection.Right) }
+                        )
                     )
                     Column(modifier = Modifier.weight(1f).fillMaxSize()) {
                         HubTopBar(
@@ -488,7 +537,13 @@ fun PrismHubAppRoot(
                             onSearchChange = { viewModel.setSearchQuery(it) },
                             onCloseSearch = ::closeSearch,
                             onSearchFocusChanged = { controllerNavigator.textInputFocused = it },
-                            modifier = Modifier.padding(start = 8.dp, end = 20.dp, top = 8.dp, bottom = 4.dp)
+                            firstButtonFocusRequester = topBarFocus,
+                            modifier = Modifier
+                                .padding(start = 8.dp, end = 20.dp, top = 8.dp, bottom = 4.dp)
+                                .prismFocusZone(
+                                    onZoneFocusChanged = { topBarFocused = it; updateRouting() },
+                                    onExit = { chromeExit(it, FocusDirection.Down) }
+                                )
                         )
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) { mainContent() }
                     }
@@ -510,7 +565,13 @@ fun PrismHubAppRoot(
                         onSearchChange = { viewModel.setSearchQuery(it) },
                         onCloseSearch = ::closeSearch,
                         onSearchFocusChanged = { controllerNavigator.textInputFocused = it },
-                        modifier = Modifier.padding(start = 20.dp, end = 12.dp, top = 6.dp, bottom = 4.dp)
+                        firstButtonFocusRequester = topBarFocus,
+                        modifier = Modifier
+                            .padding(start = 20.dp, end = 12.dp, top = 6.dp, bottom = 4.dp)
+                            .prismFocusZone(
+                                onZoneFocusChanged = { topBarFocused = it; updateRouting() },
+                                onExit = { chromeExit(it, FocusDirection.Down) }
+                            )
                     )
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) { mainContent() }
                     HubNavDock(
@@ -521,6 +582,8 @@ fun PrismHubAppRoot(
                             .padding(top = 4.dp, bottom = 10.dp)
                     )
                 }
+            }
+
             }
 
             // Toast
@@ -561,6 +624,7 @@ fun PrismHubAppRoot(
                     defaultConsole = addConsolePreset,
                     installedEmulators = installedEmulators,
                     isLandscape = isLandscape,
+                    controllerActive = keyNav,
                     onDismiss = { showAddModal = false },
                     onSave = { saved ->
                         viewModel.saveEntry(saved)
@@ -576,6 +640,7 @@ fun PrismHubAppRoot(
 
             if (showSettings) {
                 PrismSettingsDialog(
+                    controllerActive = keyNav,
                     showDemo = showDemo,
                     onToggleDemo = { viewModel.setShowDemo(it) },
                     soundTheme = soundTheme,
@@ -655,6 +720,7 @@ private fun EmptyHubState(
 
 @Composable
 private fun PrismSettingsDialog(
+    controllerActive: Boolean,
     showDemo: Boolean,
     onToggleDemo: (Boolean) -> Unit,
     soundTheme: SoundTheme,
@@ -666,13 +732,14 @@ private fun PrismSettingsDialog(
     steamGridDbKey: String = "",
     onSaveSteamGridDbKey: (String, (Boolean) -> Unit) -> Unit = { _, _ -> }
 ) {
-    Dialog(onDismissRequest = onDismiss, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+    val closeFocus = remember { FocusRequester() }
+    PrismDialog(onDismiss = onDismiss, controllerActive = controllerActive, initialFocus = closeFocus) {
         Column(
             modifier = Modifier
                 .padding(16.dp)
-                .widthIn(max = 640.dp)
+                .widthIn(max = 720.dp)
                 .fillMaxWidth()
-                .frostedChrome(shape = PrismShapes.Card, dense = true, elevation = 24.dp, borderColor = PrismColors.GlassBorderStrong)
+                .frostedChrome(shape = PrismShapes.Card, dense = true, elevation = 24.dp, borderColor = Color.Transparent)
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -686,9 +753,9 @@ private fun PrismSettingsDialog(
                 Box(
                     modifier = Modifier
                         .size(34.dp)
-                        .clip(PrismShapes.Pill)
-                        .background(PrismColors.GlassFill)
-                        .clickable(onClick = onDismiss),
+                        .focusRequester(closeFocus)
+                        .prismClickable(shape = PrismShapes.Pill, onClick = onDismiss)
+                        .background(PrismColors.GlassFill),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(MIcons.Rounded.Close, contentDescription = "Fechar", tint = PrismColors.PureWhite, modifier = Modifier.size(18.dp))
@@ -724,10 +791,8 @@ private fun SoundThemePicker(current: SoundTheme, onPick: (SoundTheme) -> Unit) 
                 val selected = t == current
                 Row(
                     modifier = Modifier
-                        .clip(CircleShape)
+                        .prismClickable(shape = CircleShape) { onPick(t) }
                         .background(if (selected) PrismColors.PureWhite else Color(0x1AFFFFFF))
-                        .border(1.dp, if (selected) PrismColors.PureWhite else PrismColors.GlassBorder, CircleShape)
-                        .clickable { onPick(t) }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -751,7 +816,10 @@ private fun SoundThemePicker(current: SoundTheme, onPick: (SoundTheme) -> Unit) 
 @Composable
 private fun SettingsSwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .prismClickable(shape = PrismShapes.Control) { onChange(!checked) }
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -761,7 +829,7 @@ private fun SettingsSwitchRow(title: String, subtitle: String, checked: Boolean,
         }
         Switch(
             checked = checked,
-            onCheckedChange = onChange,
+            onCheckedChange = null,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = PrismColors.PureBlack,
                 checkedTrackColor = PrismColors.PureWhite,
@@ -799,7 +867,6 @@ private fun SteamGridDbKeyField(current: String, onSave: (String, (Boolean) -> U
             .fillMaxWidth()
             .clip(PrismShapes.Tile)
             .background(Brush.linearGradient(listOf(Color(0x2E3B82F6), Color(0x14A855F7))))
-            .border(1.dp, PrismColors.GlassBorderStrong, PrismShapes.Tile)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -858,8 +925,7 @@ private fun SteamGridDbKeyField(current: String, onSave: (String, (Boolean) -> U
                 modifier = Modifier
                     .weight(1f)
                     .clip(PrismShapes.Control)
-                    .background(Color(0x66000000))
-                    .border(1.dp, if (error != null) Color(0xFFFF6B6B) else PrismColors.GlassBorder, PrismShapes.Control)
+                    .background(if (error != null) Color(0x55FF6B6B) else Color(0x66000000))
                     .padding(start = 12.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -883,7 +949,7 @@ private fun SteamGridDbKeyField(current: String, onSave: (String, (Boolean) -> U
                     )
                 }
                 Box(
-                    modifier = Modifier.size(36.dp).clip(CircleShape).clickable { reveal = !reveal },
+                    modifier = Modifier.size(36.dp).prismClickable(shape = CircleShape) { reveal = !reveal },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -919,10 +985,8 @@ private fun SteamGridDbKeyField(current: String, onSave: (String, (Boolean) -> U
 private fun SmallSettingsPill(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector? = null, onClick: () -> Unit) {
     Row(
         modifier = Modifier
-            .clip(CircleShape)
+            .prismClickable(shape = CircleShape, onClick = onClick)
             .background(Color(0x26FFFFFF))
-            .border(1.dp, PrismColors.GlassBorder, CircleShape)
-            .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -946,7 +1010,7 @@ private fun ControlsReference() {
         ControllerAction.OPEN_SEARCH to "Buscar",
         ControllerAction.CYCLE_LAYOUT_BACK to "Estilo anterior",
         ControllerAction.CYCLE_LAYOUT to "Próximo estilo",
-        ControllerAction.OPEN_SETTINGS to "Menu",
+        ControllerAction.OPEN_SETTINGS to "Configurações",
         ControllerAction.BACK_OR_DISMISS to "Voltar / fechar"
     )
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -984,10 +1048,8 @@ private fun SettingsActionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(PrismShapes.Control)
+            .prismClickable(shape = PrismShapes.Control, onClick = onClick)
             .background(PrismColors.GlassFill)
-            .border(1.dp, PrismColors.GlassBorder, PrismShapes.Control)
-            .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)

@@ -87,6 +87,13 @@ class ControllerNavigator(context: Context) {
     @Volatile
     var textInputFocused: Boolean = false
 
+    /**
+     * When true, a Compose focus zone (nav rail, top bar) owns navigation: D-pad / A / stick go to the
+     * Compose focus system (so the focused button lights up and A presses it) instead of the card selection.
+     */
+    @Volatile
+    var focusRoutingEnabled: Boolean = false
+
     private val _actions = MutableSharedFlow<ControllerAction>(extraBufferCapacity = 24)
     val actions: SharedFlow<ControllerAction> = _actions.asSharedFlow()
 
@@ -129,6 +136,24 @@ class ControllerNavigator(context: Context) {
             }
         }
         _connectedControllerName.value = found
+    }
+
+    /** True if this key must go to the Compose focus system (see [focusRoutingEnabled]). */
+    fun shouldRouteToFocusSystem(event: KeyEvent): Boolean =
+        focusRoutingEnabled && event.keyCode in FOCUS_SYSTEM_KEYS
+
+    /** Maps the gamepad confirm button to DPAD_CENTER, which Compose clickables understand. */
+    fun toFocusSystemEvent(event: KeyEvent): KeyEvent {
+        val src = event.source
+        val alphabetic = event.device?.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC
+        val fromGamepad = src.has(InputDevice.SOURCE_GAMEPAD) || src.has(InputDevice.SOURCE_JOYSTICK) ||
+            (src.has(InputDevice.SOURCE_DPAD) && !alphabetic)
+        _inputMode.value = if (fromGamepad) InputMode.GAMEPAD else InputMode.KEYBOARD
+        if (event.keyCode != KeyEvent.KEYCODE_BUTTON_A) return event
+        return KeyEvent(
+            event.downTime, event.eventTime, event.action, KeyEvent.KEYCODE_DPAD_CENTER,
+            event.repeatCount, event.metaState, event.deviceId, event.scanCode, event.flags, event.source
+        )
     }
 
     fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -219,6 +244,13 @@ class ControllerNavigator(context: Context) {
         val stickX = event.getAxisValue(MotionEvent.AXIS_X)
         val stickY = event.getAxisValue(MotionEvent.AXIS_Y)
         _stick.value = (if (abs(stickX) > 0.12f) stickX else 0f) to (if (abs(stickY) > 0.12f) stickY else 0f)
+        if (focusRoutingEnabled) {
+            // Stick and hat are left to the framework, which turns them into D-pad keys for Compose focus
+            _inputMode.value = InputMode.GAMEPAD
+            if (axisMove != null && heldMove == axisMove) heldMove = null
+            axisMove = null
+            return false
+        }
         val x = if (abs(hatX) > 0.5f) hatX else stickX
         val y = if (abs(hatY) > 0.5f) hatY else stickY
 
@@ -278,6 +310,17 @@ class ControllerNavigator(context: Context) {
     }
 
     private companion object {
+        val FOCUS_SYSTEM_KEYS = setOf(
+            KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_DPAD_UP,
+            KeyEvent.KEYCODE_DPAD_DOWN,
+            KeyEvent.KEYCODE_DPAD_CENTER,
+            KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_NUMPAD_ENTER,
+            KeyEvent.KEYCODE_BUTTON_A
+        )
+
         val MOVES = setOf(
             ControllerAction.MOVE_LEFT, ControllerAction.MOVE_RIGHT,
             ControllerAction.MOVE_UP, ControllerAction.MOVE_DOWN
