@@ -450,6 +450,9 @@ fun PrismHubAppRoot(
             }
             CompositionLocalProvider(LocalPrismBackdrop provides backdrop) {
 
+            // Grade runs under the top bar (progressive blur behind the buttons)
+            val gridUnderBar = layoutMode == HubLayoutMode.GRID && section != HubSection.CONSOLES && visibleItems.isNotEmpty()
+            var gridTopInset by remember { mutableStateOf(0.dp) }
             val mainContent: @Composable () -> Unit = {
                 AnimatedContent(
                     targetState = section to layoutMode,
@@ -543,7 +546,8 @@ fun PrismHubAppRoot(
                             cardBounds = cardBounds,
                             onSelectIndex = { viewModel.setSelectedIndex(it) },
                             onLaunch = ::triggerLaunch,
-                            onEditArtwork = ::openEditModal
+                            onEditArtwork = ::openEditModal,
+                            topInset = if (activeLayout == HubLayoutMode.GRID && activeSection != HubSection.CONSOLES) gridTopInset else 0.dp
                         )
                     }
                 }
@@ -566,7 +570,11 @@ fun PrismHubAppRoot(
                             onExit = { railExit(it) }
                         )
                     )
-                    Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                    BarOverContent(
+                        underBar = gridUnderBar,
+                        modifier = Modifier.weight(1f).fillMaxSize(),
+                        contentModifier = Modifier.focusRequester(cardsFocus).focusTarget(),
+                        bar = {
                         HubTopBar(
                             isLandscape = true,
                             title = sectionTitle,
@@ -586,8 +594,8 @@ fun PrismHubAppRoot(
                                     onExit = { topBarExit(it) }
                                 )
                         )
-                        Box(modifier = Modifier.weight(1f).fillMaxWidth().focusRequester(cardsFocus).focusTarget()) { mainContent() }
-                    }
+                        }
+                    ) { inset -> gridTopInset = inset; mainContent() }
                 }
             } else {
                 Column(
@@ -595,6 +603,11 @@ fun PrismHubAppRoot(
                         .fillMaxSize()
                         .systemBarsPadding()
                 ) {
+                    BarOverContent(
+                        underBar = gridUnderBar,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentModifier = Modifier.focusRequester(cardsFocus).focusTarget(),
+                        bar = {
                     HubTopBar(
                         isLandscape = false,
                         title = sectionTitle,
@@ -614,7 +627,8 @@ fun PrismHubAppRoot(
                                 onExit = { topBarExit(it) }
                             )
                     )
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth().focusRequester(cardsFocus).focusTarget()) { mainContent() }
+                        }
+                    ) { inset -> gridTopInset = inset; mainContent() }
                     HubNavDock(
                         section = section,
                         onSelectSection = { viewModel.selectSection(it) },

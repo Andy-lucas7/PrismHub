@@ -39,7 +39,9 @@ fun GridViewport(
     cardBounds: MutableMap<String, Rect>,
     onSelectIndex: (Int) -> Unit,
     onLaunch: (HubEntry) -> Unit,
-    onEditArtwork: (HubEntry) -> Unit
+    onEditArtwork: (HubEntry) -> Unit,
+    /** Room under the top bar: the grid scrolls beneath it instead of being cut at its edge. */
+    topInset: androidx.compose.ui.unit.Dp = 0.dp
 ) {
     val gridState = rememberLazyGridState()
     val safeIndex = selectedIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
@@ -56,7 +58,7 @@ fun GridViewport(
         contentPadding = PaddingValues(
             start = if (isLandscape) 24.dp else 20.dp,
             end = if (isLandscape) 24.dp else 20.dp,
-            top = 6.dp,
+            top = topInset + 6.dp,
             bottom = 28.dp
         ),
         horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 12.dp else 10.dp),

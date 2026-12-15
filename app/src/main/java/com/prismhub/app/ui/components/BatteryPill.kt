@@ -137,16 +137,30 @@ fun BatteryPill(modifier: Modifier = Modifier) {
             .drawBehind {
                 if (glow.alpha <= 0.01f) return@drawBehind
                 // Gentle pulse tied to the wave clock (no extra frames)
-                val pulse = 0.75f + 0.25f * sin(phase.floatValue * 0.9f)
-                val r = size.width * 0.95f
+                val pulse = 0.78f + 0.22f * sin(phase.floatValue * 0.9f)
+                // Two layers: a wide soft halo and a tight bright rim, added on top of what is
+                // behind (Plus), so the glass and blur of the bar never wash it out
+                val wide = size.width * 1.15f
                 drawCircle(
                     brush = Brush.radialGradient(
-                        listOf(glow.copy(alpha = glow.alpha * 0.42f * pulse), Color.Transparent),
+                        listOf(glow.copy(alpha = glow.alpha * 0.55f * pulse), Color.Transparent),
                         center = center,
-                        radius = r
+                        radius = wide
                     ),
-                    radius = r,
-                    center = center
+                    radius = wide,
+                    center = center,
+                    blendMode = androidx.compose.ui.graphics.BlendMode.Plus
+                )
+                val tight = size.width * 0.72f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        listOf(glow.copy(alpha = glow.alpha * 0.7f * pulse), Color.Transparent),
+                        center = center,
+                        radius = tight
+                    ),
+                    radius = tight,
+                    center = center,
+                    blendMode = androidx.compose.ui.graphics.BlendMode.Plus
                 )
             }
             .clip(PrismShapes.Pill)

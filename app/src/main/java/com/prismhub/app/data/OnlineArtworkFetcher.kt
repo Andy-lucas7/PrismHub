@@ -51,8 +51,8 @@ object OnlineArtworkFetcher {
     )
 
     /** Bump to re-fetch auto artwork once (v5: Steam logo-free hero first, Play feature graphic first). */
-    private const val ART_VERSION = "v5"
-    private val OLD_ART_VERSIONS = listOf("v3", "v4")
+    private const val ART_VERSION = "v6"
+    private val OLD_ART_VERSIONS = listOf("v3", "v4", "v5")
 
     private fun artworkDir(context: Context): File =
         File(context.filesDir, "prism_artwork").apply { mkdirs() }
@@ -68,10 +68,12 @@ object OnlineArtworkFetcher {
     ): FetchedArtworkResult = withContext(Dispatchers.IO) {
         val needBg = forceRefresh || entry.customBackgroundPath.isNullOrBlank() || !File(entry.customBackgroundPath).exists() ||
             needsArtworkUpgrade(context, entry)
-        val needLogo = forceRefresh || (entry.section == HubSection.GAMES &&
+        val needLogoBase = forceRefresh || (entry.section == HubSection.GAMES &&
             (entry.customLogoPath.isNullOrBlank() || !File(entry.customLogoPath).exists()))
 
-        if (!needBg && !needLogo) {
+        val staleAuto = OLD_ART_VERSIONS.any { File(artworkDir(context), "auto_${it}_${sanitizeId(entry.id)}.stamp").exists() } &&
+            !File(artworkDir(context), "auto_${ART_VERSION}_${sanitizeId(entry.id)}.stamp").exists()
+        if (!needBg && !needLogoBase && !staleAuto) {
             return@withContext FetchedArtworkResult(entry.customBackgroundPath, entry.customLogoPath)
         }
 
@@ -81,14 +83,22 @@ object OnlineArtworkFetcher {
         val autoBgFile = File(dir, "auto_bg_$sid.webp")
         // v4 prefers logo-free art: art fetched by older versions (often with the logo baked in) is re-fetched once
         val oldStamps = OLD_ART_VERSIONS.map { File(dir, "auto_${it}_$sid.stamp") }.filter { it.exists() }
+        val autoLogoOld = File(dir, "auto_logo_$sid.png")
+        var refetchLogo = false
         if (!stampFile.exists() && oldStamps.isNotEmpty()) {
             autoBgFile.delete()
+            // v6 matches sequels by number (Dungeons II never takes Dungeons' art): automatic
+            // logos from before are fetched again; art the user picked is never touched
+            if (entry.customLogoPath == autoLogoOld.absolutePath || entry.customLogoPath.isNullOrBlank()) {
+                refetchLogo = autoLogoOld.delete()
+            }
             oldStamps.forEach { it.delete() }
         }
         val userBg = entry.customBackgroundPath?.takeUnless { it == autoBgFile.absolutePath }
         val existingBg = autoBgFile.takeIf { it.exists() && !forceRefresh }?.absolutePath
         val autoLogoFile = File(dir, "auto_logo_$sid.png")
         val existingLogo = autoLogoFile.takeIf { it.exists() && !forceRefresh }?.absolutePath
+        val needLogo = needLogoBase || refetchLogo
         val userLogo = entry.customLogoPath?.takeUnless { it == autoLogoFile.absolutePath }
 
         if (!forceRefresh && stampFile.exists()) {
@@ -341,11 +351,40 @@ object OnlineArtworkFetcher {
             .replace(Regex("\\s+"), " ")
             .trim()
         if (clean.isBlank()) return emptyList()
-        val strippedRoman = clean
-            .replace(Regex("\\s+(II|III|IV|V|HD|Remastered|Optimized|Recompiled)$", RegexOption.IGNORE_CASE), "")
+        // Edition words go, the sequel number stays (it tells Dungeons II from Dungeons)
+        val stripped = clean
+            .replace(Regex("\\s+(HD|Remastered|Optimized|Recompiled)$", RegexOption.IGNORE_CASE), "")
             .trim()
-        return listOf(clean, strippedRoman).filter { it.length >= 2 }.distinct()
+        val n = sequelNumber(clean)
+        // Same title with the number written the other way (II <-> 2)
+        val swapped = if (n != null) stripped.replace(Regex("\\s+(${ROMAN_REGEX}|\\d{1,2})$", RegexOption.IGNORE_CASE), " $n").trim() else stripped
+        return listOf(clean, stripped, swapped).filter { it.length >= 2 }.distinct()
     }
+
+    /** Sequel number in a title: a trailing II..X or 2..20, as an Int; null for a first game. */
+    fun sequelNumber(title: String): Int? {
+        val words = title.replace(Regex("[:\\-–—()\\[\\]]+"), " ").trim().split(Regex("\\s+"))
+        // The number is the last word, or the one before a subtitle-like ending word
+        for (w in words.reversed().take(3)) {
+            val up = w.uppercase()
+            ROMAN[up]?.let { return it }
+            w.toIntOrNull()?.let { if (it in 2..20) return it }
+        }
+        return null
+    }
+
+    /** A result whose name is the same game: same sequel number and the same words (II == 2). */
+    private fun sameGame(wanted: String, candidate: String): Boolean {
+        if (sequelNumber(wanted) != sequelNumber(candidate)) return false
+        return normalizeTitle(wanted) == normalizeTitle(candidate)
+    }
+
+    private fun normalizeTitle(t: String): String =
+        t.split(Regex("\\s+")).joinToString(" ") { w -> ROMAN[w.uppercase().trim(':', ',', '.')]?.toString() ?: w }
+            .let(::normalizeAlphaNum)
+
+    private val ROMAN = mapOf("II" to 2, "III" to 3, "IV" to 4, "V" to 5, "VI" to 6, "VII" to 7, "VIII" to 8, "IX" to 9, "X" to 10)
+    private const val ROMAN_REGEX = "II|III|IV|V|VI|VII|VIII|IX|X"
 
     private fun normalizeAlphaNum(text: String): String =
         text.lowercase().replace(Regex("[^a-z0-9]"), "")
@@ -371,8 +410,14 @@ object OnlineArtworkFetcher {
                 val norm = normalizeAlphaNum(name)
                 val id = obj.optInt("id", 0)
                 if (id <= 0) continue
-                if (norm == targetNorm) return@runCatching id
-                if (fallbackId == null && (norm.startsWith(targetNorm) || targetNorm.startsWith(norm))) {
+                if (sequelNumber(name) != sequelNumber(query)) continue
+                if (norm == targetNorm || normalizeTitle(name) == normalizeTitle(query)) return@runCatching id
+                val nt = normalizeTitle(name)
+                val qt = normalizeTitle(query)
+                // Close names only (an edition suffix), never a much shorter or longer title
+                if (fallbackId == null && (nt.startsWith(qt) || qt.startsWith(nt)) &&
+                    kotlin.math.min(nt.length, qt.length) * 10 >= kotlin.math.max(nt.length, qt.length) * 7
+                ) {
                     fallbackId = id
                 }
             }
@@ -396,7 +441,9 @@ object OnlineArtworkFetcher {
                 ?.optJSONArray("search")
                 ?.optJSONObject(0)
                 ?.optString("title", "")
-        }.getOrNull()?.takeIf { it.isNotBlank() && !it.equals(clean, ignoreCase = true) } ?: return null
+        }.getOrNull()?.takeIf {
+            it.isNotBlank() && !it.equals(clean, ignoreCase = true) && sequelNumber(it.substringBefore(" (")) == sequelNumber(clean)
+        } ?: return null
 
         return fetchWikiImagesForTitle(matchedArticle, clean)
     }
@@ -444,6 +491,9 @@ object OnlineArtworkFetcher {
                 if (candidateUrl.isBlank()) continue
 
                 var score = 0
+                val fileName = fileTitle.removePrefix("File:").substringBeforeLast('.')
+                    .replace(Regex("(?i)\\b(logo|wordmark|svg|png)\\b"), " ").trim()
+                if (sequelNumber(fileName) != sequelNumber(gameTitle)) continue
                 val normFile = normalizeAlphaNum(fileTitle.removePrefix("File:"))
                 if (normGame.isNotEmpty() && (normFile.startsWith("${normGame}logo") || normFile.startsWith("${normGame}wordmark"))) {
                     score += 50
@@ -502,7 +552,9 @@ object OnlineArtworkFetcher {
         val dir = artworkDir(context)
         val sid = sanitizeId(entry.id)
         val autoBg = File(dir, "auto_bg_$sid.webp").absolutePath
-        return entry.customBackgroundPath == autoBg && !File(dir, "auto_${ART_VERSION}_$sid.stamp").exists()
+        val autoLogo = File(dir, "auto_logo_$sid.png").absolutePath
+        return (entry.customBackgroundPath == autoBg || entry.customLogoPath == autoLogo) &&
+            !File(dir, "auto_${ART_VERSION}_$sid.stamp").exists()
     }
 
     private fun normalizePlayLhUrl(raw: String, width: Int): String =
@@ -607,11 +659,12 @@ object OnlineArtworkFetcher {
         val data = JSONObject(body).optJSONArray("data") ?: return null
         if (data.length() == 0) return null
         val wanted = normalizeAlphaNum(query)
-        // Exact name match first, else the top hit
-        (0 until data.length()).map { data.getJSONObject(it) }
-            .firstOrNull { normalizeAlphaNum(it.optString("name")) == wanted }
+        val hits = (0 until data.length()).map { data.getJSONObject(it) }
+            .filter { sequelNumber(it.optString("name")) == sequelNumber(query) }
+        // Exact name match first, else the top hit with the same sequel number
+        hits.firstOrNull { normalizeAlphaNum(it.optString("name")) == wanted || sameGame(query, it.optString("name")) }
             ?.optInt("id")
-            ?: data.getJSONObject(0).optInt("id").takeIf { it > 0 }
+            ?: hits.firstOrNull()?.optInt("id")?.takeIf { it > 0 }
     }.getOrNull()
 
     /** Best-scored static assets of a kind ("heroes" | "logos") for a SteamGridDB game id. */

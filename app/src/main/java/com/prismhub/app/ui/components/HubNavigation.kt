@@ -62,6 +62,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -496,7 +497,8 @@ private fun StatusCluster(connectedController: String?) {
     }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         // Battery of the controller (or of the phone when the controller reports none)
-        BatteryPill()
+        // Drawn above its neighbours so the charging glow sits over the bar's glass
+        BatteryPill(modifier = Modifier.zIndex(2f))
         Text(time, color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.Medium, fontSize = 17.sp)
     }
 }
