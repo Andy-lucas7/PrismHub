@@ -5,7 +5,8 @@
     "base": 280,
     "slow": 420,
     "hero": 650,
-    "intro": 5200
+    "intro": 6400,
+    "catEaster": 7600
   },
   "easing": {
     "emphasized": [0.2, 0.0, 0.0, 1.0],

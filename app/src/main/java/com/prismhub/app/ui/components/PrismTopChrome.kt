@@ -1,7 +1,7 @@
 package com.prismhub.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -24,7 +24,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GridView
-import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.ViewCarousel
@@ -37,13 +36,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.prismhub.app.R
 import com.prismhub.app.input.ControllerNavigationMath
 import com.prismhub.app.model.HubLayoutMode
 import com.prismhub.app.model.HubSection
@@ -93,7 +93,7 @@ fun PrismTopChrome(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(22.dp)
                 ) {
-                    EditorialBrandMark(connectedController = connectedController)
+                    EditorialBrandMark(connectedController = connectedController, onOpenSettings = onOpenSettings)
                     UnderlineSectionTabs(selected = section, onSelect = onSelectSection)
                 }
                 EditorialActionIcons(
@@ -105,8 +105,7 @@ fun PrismTopChrome(
                     onCycleLayout = {
                         onSelectLayout(ControllerNavigationMath.cycleEnum(layoutMode, HubLayoutMode.entries, forward = true))
                     },
-                    onAddClick = onAddClick,
-                    onOpenSettings = onOpenSettings
+                    onAddClick = onAddClick
                 )
             }
         } else {
@@ -116,7 +115,7 @@ fun PrismTopChrome(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                EditorialBrandMark(connectedController = connectedController)
+                EditorialBrandMark(connectedController = connectedController, onOpenSettings = onOpenSettings)
                 EditorialActionIcons(
                     layoutMode = layoutMode,
                     favoritesOnly = favoritesOnly,
@@ -126,8 +125,7 @@ fun PrismTopChrome(
                     onCycleLayout = {
                         onSelectLayout(ControllerNavigationMath.cycleEnum(layoutMode, HubLayoutMode.entries, forward = true))
                     },
-                    onAddClick = onAddClick,
-                    onOpenSettings = onOpenSettings
+                    onAddClick = onAddClick
                 )
             }
             UnderlineSectionTabs(selected = section, onSelect = onSelectSection)
@@ -180,34 +178,30 @@ fun PrismTopChrome(
     }
 }
 
+/**
+ * Brand mark: the hollow white cat logo is itself the entry to Options (no button chrome around
+ * it). Press feedback comes from the shared tactile scale.
+ */
 @Composable
-private fun EditorialBrandMark(connectedController: String?) {
+private fun EditorialBrandMark(connectedController: String?, onOpenSettings: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Canvas(modifier = Modifier.size(20.dp)) {
-            val w = size.width
-            val h = size.height
-            val hex = Path().apply {
-                moveTo(w * 0.5f, h * 0.06f)
-                lineTo(w * 0.92f, h * 0.30f)
-                lineTo(w * 0.92f, h * 0.70f)
-                lineTo(w * 0.5f, h * 0.94f)
-                lineTo(w * 0.08f, h * 0.70f)
-                lineTo(w * 0.08f, h * 0.30f)
-                close()
-            }
-            drawPath(hex, color = Color.White, style = Stroke(width = 2.6f))
-            val inner = Path().apply {
-                moveTo(w * 0.5f, h * 0.30f)
-                lineTo(w * 0.70f, h * 0.50f)
-                lineTo(w * 0.5f, h * 0.70f)
-                lineTo(w * 0.30f, h * 0.50f)
-                close()
-            }
-            drawPath(inner, color = Color.White)
-        }
+        Image(
+            painter = painterResource(R.drawable.ic_prism_cat_logo),
+            contentDescription = "Opções do PrismHub",
+            modifier = Modifier
+                .size(26.dp)
+                .pressScale(interaction)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onOpenSettings
+                )
+        )
         Text(
             text = "PrismHub",
             color = PrismColors.OffWhite,
@@ -276,8 +270,7 @@ private fun EditorialActionIcons(
     onToggleSearch: () -> Unit,
     onToggleFavorites: () -> Unit,
     onCycleLayout: () -> Unit,
-    onAddClick: () -> Unit,
-    onOpenSettings: () -> Unit
+    onAddClick: () -> Unit
 ) {
     val layoutIcon = when (layoutMode) {
         HubLayoutMode.CAROUSEL -> MIcons.Rounded.ViewCarousel
@@ -311,12 +304,6 @@ private fun EditorialActionIcons(
             contentDescription = "Adicionar Jogo / APK",
             active = true,
             onClick = onAddClick
-        )
-        CleanToolbarIcon(
-            icon = MIcons.Rounded.MoreHoriz,
-            contentDescription = "Opções",
-            active = false,
-            onClick = onOpenSettings
         )
     }
 }

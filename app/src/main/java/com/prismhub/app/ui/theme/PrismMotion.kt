@@ -22,7 +22,8 @@ object PrismMotion {
         const val BASE = 280
         const val SLOW = 420
         const val HERO = 650
-        const val INTRO = 5200
+        const val INTRO = 6400
+        const val CAT_EASTER = 7600
     }
 
     object Easing {
