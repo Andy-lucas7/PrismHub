@@ -21,3 +21,7 @@ build/
 *.aab
 *.ap_
 *.dex
+
+# Signing keys: never commit
+*.jks
+*.keystore
