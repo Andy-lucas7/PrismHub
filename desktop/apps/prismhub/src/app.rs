@@ -8,11 +8,12 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use prism_engine::compositor::{
     BlendKind, Canvas, Compositor2D, GradientKind, QuadInstance, QuadKind, TextureId,
 };
+use prism_engine::glass::{GlassLayer, GlassRenderer};
 use prism_engine::gpu::{FrameStatus, GpuContext, NativeHandles, WindowSurface};
 use prism_engine::images::ImageCache;
 use prism_engine::platform::windows::resolve_font_files;
@@ -26,6 +27,9 @@ use prism_ui::motion::Spring;
 use prism_ui::Direction;
 
 use crate::launch;
+use crate::screens::handheld::paint::Painter;
+use crate::screens::handheld::{Command, Handheld};
+use crate::system::StatusMonitor;
 
 /// Fundo da janela (RGBA linear, alpha pré-multiplicado).
 const CLEAR: [f32; 4] = [0.02, 0.02, 0.03, 1.0];
@@ -44,10 +48,13 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 pub struct App {
     // Ordem de queda: recursos da GPU antes do contexto.
     canvas: Canvas,
+    glass_layer: GlassLayer,
+    glass: GlassRenderer,
     compositor: Compositor2D,
     text: TextSystem,
     text_tex: HashMap<&'static str, (TextureId, u64)>,
     card_slots: Vec<&'static str>,
+    hh_text_tex: HashMap<String, (TextureId, u64)>,
     images: ImageCache,
     surface: WindowSurface,
     gpu: GpuContext,
@@ -68,6 +75,11 @@ pub struct App {
     scroll: Spring,
     focus_pop: Spring,
     last_frame: Instant,
+    frame_token: u64,
+    waker: Waker,
+
+    /// Modo portátil (canvas) e as configurações, que abrem por cima de qualquer modo.
+    handheld: Handheld,
 }
 
 impl App {
@@ -76,6 +88,11 @@ impl App {
         eprintln!("[prismhub] adapter: {}", gpu.adapter_name());
         let compositor = Compositor2D::new(gpu.device(), gpu.queue(), surface.format());
         let canvas = compositor.create_canvas(gpu.device());
+        let glass = GlassRenderer::new(gpu.device(), surface.format());
+        let glass_layer = glass.create_layer(gpu.device());
+        let status_waker = Arc::clone(&waker);
+        let monitor = StatusMonitor::start(Duration::from_secs(3), Arc::new(move || status_waker()));
+        let mut handheld = Handheld::new(monitor, gpu.adapter_name());
         let mut text = TextSystem::new(gpu.device(), gpu.queue());
         text.set_font_resolver(Box::new(|family: &str| resolve_font_files(family)));
 
@@ -85,25 +102,21 @@ impl App {
         // Primeiro quadro vem do snapshot (na hora); a varredura roda numa thread.
         let dir = Library::default_dir();
         let games = Library::open(&dir).games().to_vec();
-        let (tx, rx) = mpsc::channel();
-        let scan_waker = Arc::clone(&waker);
-        let _ = std::thread::Builder::new().name("prismhub-library".into()).spawn(move || {
-            let mut lib = Library::open(&dir);
-            let report = lib.refresh();
-            eprintln!("[prismhub] biblioteca: {report:?}");
-            let _ = tx.send(lib.games().to_vec());
-            scan_waker();
-        });
+        handheld.sync_games(&games);
+        let rx = spawn_scan(Arc::clone(&waker));
 
         let mut focus = FocusGraph::new();
         focus.configure_group(ROW_GROUP, GroupConfig { wrap: false, remember: true });
 
         Ok(Self {
             canvas,
+            glass_layer,
+            glass,
             compositor,
             text,
             text_tex: HashMap::new(),
             card_slots: Vec::new(),
+            hh_text_tex: HashMap::new(),
             images: ImageCache::new(),
             surface,
             gpu,
@@ -124,6 +137,9 @@ impl App {
             scroll: Spring::carousel(0.0).with_rest(0.5, 1.0),
             focus_pop: Spring::tactile(1.0),
             last_frame: Instant::now(),
+            frame_token: 0,
+            waker,
+            handheld,
         })
     }
 
@@ -142,6 +158,12 @@ impl App {
 
     /// Tecla pressionada (código virtual do Windows); `repeat` = auto-repetição do SO.
     pub fn key_down(&mut self, vk: u32, repeat: bool) {
+        if !repeat && (self.handheld.is_active() || self.handheld.settings_open()) && self.handheld.raw_key(vk) {
+            return;
+        }
+        if !repeat && vk == 0x43 && self.handheld.raw_key(vk) {
+            return; // C abre as configurações também no modo tela
+        }
         if let Some(k) = Key::from_vk(vk) {
             self.input.key_down(k, repeat);
         }
@@ -179,14 +201,30 @@ impl App {
         self.poll_library();
         self.update_layout();
         self.handle_input(dt);
-        let moving = self.scroll.step(dt) | self.focus_pop.step(dt);
+        let moving = self.scroll.step(dt) | self.focus_pop.step(dt) | self.handheld.step(dt);
 
         self.build_frame();
+        self.frame_token = self.frame_token.wrapping_add(1);
         let compositor = &self.compositor;
         let canvas = &self.canvas;
-        let status = self
-            .surface
-            .render_with(&self.gpu, |encoder, view| compositor.render(encoder, view, CLEAR, canvas));
+        let glass = &mut self.glass;
+        let layer = &mut self.glass_layer;
+        let device = self.gpu.device();
+        let queue = self.gpu.queue();
+        let token = self.frame_token;
+        let status = self.surface.render_with(&self.gpu, |encoder, view| {
+            glass.prepare(
+                device,
+                queue,
+                encoder,
+                layer,
+                token,
+                |id| compositor.texture_view(id).map(|v| (v, compositor.texture_version(id))),
+                |_| None,
+            );
+            let (glass, layer) = (&*glass, &*layer);
+            compositor.render_with(encoder, view, CLEAR, canvas, |pass, marker| glass.draw(layer, pass, marker));
+        });
         let retry = match status {
             FrameStatus::Presented => false,
             FrameStatus::Retry => true,
@@ -203,6 +241,7 @@ impl App {
         if let Ok(games) = rx.try_recv() {
             let keep = self.focused_game().map(|g| g.id.clone());
             self.games = games;
+            self.handheld.sync_games(&self.games);
             self.scanning = false;
             self.library_rx = None;
             self.layout_dirty = true;
@@ -243,7 +282,14 @@ impl App {
         let mut actions = std::mem::take(&mut self.actions);
         self.input.poll(dt, &mut actions);
         for a in actions.iter().copied() {
+            if self.handheld.is_active() || self.handheld.settings.is_some() {
+                if let Some(cmd) = self.handheld.action(a, &self.games) {
+                    self.run_command(cmd);
+                }
+                continue;
+            }
             match a {
+                NavAction::Start => self.handheld.open_settings(),
                 NavAction::Move(dir) => {
                     if let Move::Moved { .. } = self.focus.navigate(dir) {
                         self.focus_pop.snap(0.94);
@@ -276,6 +322,27 @@ impl App {
         self.actions = actions;
     }
 
+    fn run_command(&mut self, cmd: Command) {
+        match self.handheld.resolve(cmd, &self.games) {
+            Some(Command::Launch(i)) => {
+                if let Some(g) = self.games.get(i) {
+                    let r = launch::launch(g);
+                    if r.is_ok() {
+                        self.input.reset();
+                    }
+                    self.handheld.launch_result(r.map_err(|e| e.to_string()));
+                }
+            }
+            Some(Command::Rescan) => {
+                if self.library_rx.is_none() {
+                    self.scanning = true;
+                    self.library_rx = Some(spawn_scan(Arc::clone(&self.waker)));
+                }
+            }
+            None => {}
+        }
+    }
+
     /// Mantém o card em foco a ~1/4 da largura, sem passar do começo da fileira.
     fn retarget_scroll(&mut self, snap: bool) {
         let Some(r) = self.focus.focused_rect() else { return };
@@ -306,6 +373,12 @@ impl App {
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
         let s = self.scale;
         self.canvas.begin(self.size.0, self.size.1);
+        self.glass.begin_build();
+        self.glass_layer.begin(self.size.0, self.size.1);
+        if self.handheld.is_active() {
+            self.draw_handheld();
+            return;
+        }
 
         // Fundo: gradiente diagonal escuro.
         let bg = QuadInstance::new([w * 0.5, h * 0.5], [w * 0.5, h * 0.5], IDENTITY, 1.0)
@@ -412,7 +485,29 @@ impl App {
         let legend = self.status.clone().unwrap_or_else(|| "Enter / A  Jogar     ← →  Navegar     PgUp / PgDn  Pular".into());
         self.draw_text("prismhub.legend", &legend, 15.0 * s, 500, [MARGIN_X * s, h - 56.0 * s], [0.63, 0.63, 0.67, 1.0], 30);
 
-        self.canvas.flush(&self.compositor, self.gpu.device(), self.gpu.queue());
+        self.draw_handheld();
+    }
+
+    /// Modo portátil (ou só as configurações por cima do modo tela) e o envio do quadro.
+    fn draw_handheld(&mut self) {
+        let device = self.gpu.device();
+        let queue = self.gpu.queue();
+        let mut p = Painter {
+            canvas: &mut self.canvas,
+            compositor: &mut self.compositor,
+            text: &mut self.text,
+            text_tex: &mut self.hh_text_tex,
+            images: &mut self.images,
+            glass: &mut self.glass_layer,
+            device,
+            queue,
+            viewport: self.size,
+            backdrop: None,
+        };
+        self.handheld.draw(&mut p, &self.games, self.scanning, self.scale);
+        self.text.flush(device, queue);
+        self.canvas.flush(&self.compositor, device, queue);
+        self.glass.flush(&mut self.glass_layer, device, queue);
     }
 
     /// Texto alinhado à esquerda com o canto superior esquerdo em `pos`.
@@ -473,4 +568,18 @@ fn card_slot(slots: &mut Vec<&'static str>, i: usize) -> &'static str {
         slots.push(Box::leak(format!("prismhub.card.{}", slots.len()).into_boxed_str()));
     }
     slots[i]
+}
+
+/// Varre a biblioteca numa thread e acorda a janela quando termina.
+fn spawn_scan(waker: Waker) -> mpsc::Receiver<Vec<Game>> {
+    let (tx, rx) = mpsc::channel();
+    let dir = Library::default_dir();
+    let _ = std::thread::Builder::new().name("prismhub-library".into()).spawn(move || {
+        let mut lib = Library::open(&dir);
+        let report = lib.refresh();
+        eprintln!("[prismhub] biblioteca: {report:?}");
+        let _ = tx.send(lib.games().to_vec());
+        waker();
+    });
+    rx
 }
