@@ -15,8 +15,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
@@ -24,6 +22,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.input.pointer.pointerInput
 import com.prismhub.app.ui.theme.PrismColors
 import com.prismhub.app.ui.theme.PrismMotion
 import kotlinx.coroutines.CoroutineScope
@@ -83,51 +84,53 @@ fun LaunchPortalOverlay(
     if (!controller.active) return
     val snap = controller.snapshot ?: return
     val rect = controller.originRect ?: return
-    val p = controller.progress.value.coerceIn(0f, 1f)
-    val fade = controller.exitFade.value.coerceIn(0f, 1f)
-    val finalAlpha = (1f - fade).coerceIn(0f, 1f)
-    if (finalAlpha <= 0.002f) return
 
+    // Animation values are read only inside graphicsLayer blocks: each frame re-runs the layer, not composition.
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .graphicsLayer { alpha = finalAlpha }
+            // Swallow touches while the portal plays so a second tap cannot start another launch.
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) awaitPointerEvent().changes.forEach { it.consume() }
+                }
+            }
+            .graphicsLayer { alpha = 1f - controller.exitFade.value.coerceIn(0f, 1f) }
     ) {
         val fullW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val fullH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
         val startScaleX = (rect.width / fullW).coerceIn(0.05f, 1f)
         val startScaleY = (rect.height / fullH).coerceIn(0.05f, 1f)
-        val curScaleX = lerp(startScaleX, 1f, p)
-        val curScaleY = lerp(startScaleY, 1f, p)
-        val curTx = lerp(rect.left, 0f, p)
-        val curTy = lerp(rect.top, 0f, p)
-        val curCorner = lerp(controller.originCornerDp, 0f, p).coerceAtLeast(0f).dp
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer { alpha = p }
+                .graphicsLayer { alpha = controller.progress.value.coerceIn(0f, 1f) }
                 .background(PrismColors.PureBlack)
         )
-
-        val blurMod = if (!reducedMotion && fade > 0.02f) {
-            Modifier.blur((fade * PrismMotion.Blur.ENTER).dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
-        } else Modifier
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
+                    val p = controller.progress.value.coerceIn(0f, 1f)
+                    val fade = controller.exitFade.value.coerceIn(0f, 1f)
+                    val corner = lerp(controller.originCornerDp, 0f, p).coerceAtLeast(0f).dp
                     transformOrigin = TransformOrigin(0f, 0f)
-                    translationX = curTx
-                    translationY = curTy
-                    scaleX = curScaleX
-                    scaleY = curScaleY
-                    shape = RoundedCornerShape(curCorner)
-                    clip = curCorner > 0.5.dp
+                    translationX = lerp(rect.left, 0f, p)
+                    translationY = lerp(rect.top, 0f, p)
+                    scaleX = lerp(startScaleX, 1f, p)
+                    scaleY = lerp(startScaleY, 1f, p)
+                    shape = RoundedCornerShape(corner)
+                    clip = corner > 0.5.dp
                     shadowElevation = lerp(18.dp.toPx(), 0f, p)
+                    renderEffect = if (!reducedMotion && fade > 0.02f) {
+                        val r = (fade * PrismMotion.Blur.ENTER).dp.toPx()
+                        BlurEffect(r, r, TileMode.Decal)
+                    } else {
+                        null
+                    }
                 }
-                .then(blurMod)
                 .background(PrismColors.PureBlack)
         ) {
             Image(

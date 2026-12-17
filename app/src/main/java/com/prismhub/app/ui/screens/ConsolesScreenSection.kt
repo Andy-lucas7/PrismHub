@@ -68,6 +68,8 @@ import com.prismhub.app.ui.theme.PrismMotion
 import com.prismhub.app.ui.theme.pressAndFocusScale
 import com.prismhub.app.ui.theme.pressScale
 import com.prismhub.app.ui.theme.prismFocusBorder
+import com.prismhub.app.ui.components.RequestArtwork
+import com.prismhub.app.ui.theme.rememberStaggerEntranceActive
 import com.prismhub.app.ui.theme.staggeredEnter
 
 fun orderedConsolePlatforms(allEntries: List<HubEntry>): List<ConsolePlatform> {
@@ -105,9 +107,10 @@ fun ConsolesScreenSection(
         if (activeConsole == null) {
             val platforms = remember(allEntries) { orderedConsolePlatforms(allEntries) }
             val safeIdx = selectedIndex.coerceIn(0, platforms.lastIndex)
+            val staggerEntrance = rememberStaggerEntranceActive()
 
             LazyVerticalGrid(
-                columns = if (isLandscape) GridCells.Fixed(4) else GridCells.Fixed(2),
+                columns = GridCells.Fixed(hubGridColumns(isLandscape)),
                 contentPadding = PaddingValues(
                     start = if (isLandscape) 24.dp else 20.dp,
                     end = if (isLandscape) 24.dp else 20.dp,
@@ -132,7 +135,7 @@ fun ConsolesScreenSection(
 
                     Box(
                         modifier = Modifier
-                            .staggeredEnter(idx)
+                            .staggeredEnter(idx, staggerEntrance)
                             .pressAndFocusScale(interaction, focused)
                             .fillMaxWidth()
                             .aspectRatio(if (isLandscape) 1.08f else 0.94f)
@@ -206,6 +209,7 @@ fun ConsolesScreenSection(
                                 ) {
                                     emulators.take(3).forEach { emu ->
                                         val emuIcon = artworks[emu.id]?.iconBitmap
+                                        RequestArtwork(emu, loaded = artworks[emu.id] != null)
                                         Row(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(6.dp))
@@ -347,6 +351,7 @@ fun ConsolesScreenSection(
                         ) {
                             items(consoleEmulators, key = { it.id }) { emu ->
                                 val emuArt = artworks[emu.id]
+                                RequestArtwork(emu, loaded = emuArt != null)
                                 val emuInter = remember(emu.id) { MutableInteractionSource() }
                                 Row(
                                     modifier = Modifier

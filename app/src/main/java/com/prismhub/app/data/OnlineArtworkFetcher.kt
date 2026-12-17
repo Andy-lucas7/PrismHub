@@ -2,8 +2,7 @@ package com.prismhub.app.data
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.os.Build
+import android.graphics.ImageDecoder
 import com.prismhub.app.model.HubEntry
 import com.prismhub.app.model.HubSection
 import kotlinx.coroutines.Dispatchers
@@ -14,6 +13,7 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.nio.ByteBuffer
 
 data class FetchedArtworkResult(
     val backgroundPath: String?,
@@ -22,16 +22,31 @@ data class FetchedArtworkResult(
 
 /**
  * Resolves real game cover artwork and transparent game logos automatically using:
- * 1. Steam public StoreSearch + Steam CDN (hero + transparent PNG logo)
+ * 1. Steam: app id from the public store search, then the official asset paths from IStoreBrowseService/GetItems
+ *    (newer assets live under hashed folders, so URLs are never guessed when the API answers)
  * 2. English Wikipedia article images (official game wordmarks/logos)
  * 3. Wikimedia Commons transparent PNG/SVG search (with dark-monochrome auto-inversion)
- * 4. Google Play Store official 1024x500 feature graphic (by packageName or title search for games)
+ * 4. English Wikipedia article lead image (cover / key art) for titles that are not on Steam
+ * 5. Google Play Store official 1024x500 feature graphic (by packageName or title search for games)
+ *
+ * Downloaded files get a unique name per fetch, so a re-fetch always changes the entry's path (UI caches refresh)
+ * and the previous file can be deleted safely by whoever replaces it.
  */
 object OnlineArtworkFetcher {
 
     private const val DESKTOP_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
     private const val API_UA = "PrismHub/1.0 (https://github.com/Andy-lucas7/PrismHub)"
+    private const val STEAM_ASSET_BASE = "https://shared.akamai.steamstatic.com/store_item_assets/"
+    private const val STEAM_LEGACY_BASE = "https://cdn.cloudflare.steamstatic.com/steam/apps/"
+
+    /** After a search that reached the network but found nothing, automatic retries wait this long. */
+    private const val MISS_RETRY_MS = 24L * 60 * 60 * 1000
+    private const val HERO_MAX_EDGE = 1920
+    private const val LOGO_MAX_EDGE = 1024
+    private const val MAX_DOWNLOAD_BYTES = 12 * 1024 * 1024
+
+    private val NON_GAME_STEAM_WORDS = Regex("\\b(soundtrack|ost|demo|dlc|artbook|season pass)\\b", RegexOption.IGNORE_CASE)
 
     private val WIKI_UI_EXCLUSIONS = listOf(
         "commons-logo", "wikidata", "wikibooks", "wikiquote", "wikisource", "wiktionary",
@@ -40,11 +55,21 @@ object OnlineArtworkFetcher {
         "nuvola", "edit-clear", "wikimedia", "portal"
     )
 
-    private fun artworkDir(context: Context): File =
-        File(context.filesDir, "prism_artwork").apply { mkdirs() }
+    /** Soundtrack / demo / DLC listings, matched as whole words ("Ghost of Tsushima" and "Demon's Souls" are games). */
+    internal fun isNonGameSteamListing(name: String): Boolean = NON_GAME_STEAM_WORDS.containsMatchIn(name)
 
     private fun sanitizeId(raw: String): String =
         raw.replace(Regex("[^A-Za-z0-9_-]"), "_").take(44)
+
+    private fun latestAutoFile(dir: File, prefix: String): String? =
+        dir.listFiles { f -> f.isFile && f.name.startsWith(prefix) }
+            ?.maxByOrNull { it.lastModified() }
+            ?.absolutePath
+
+    private class Probe {
+        /** Some HTTP request got an answer (we are online), even if nothing usable was found. */
+        var reachedNetwork = false
+    }
 
     suspend fun fetchForEntry(
         context: Context,
@@ -59,134 +84,135 @@ object OnlineArtworkFetcher {
             return@withContext FetchedArtworkResult(entry.customBackgroundPath, entry.customLogoPath)
         }
 
-        val dir = artworkDir(context)
+        val dir = ArtworkStorage.artworkDir(context)
         val sid = sanitizeId(entry.id)
-        val stampFile = File(dir, "auto_v3_$sid.stamp")
-        val existingBg = File(dir, "auto_bg_$sid.webp").takeIf { it.exists() }?.absolutePath
-        val existingLogo = File(dir, "auto_logo_$sid.png").takeIf { it.exists() }?.absolutePath
+        val bgPrefix = "auto_bg_${sid}_"
+        val logoPrefix = "auto_logo_${sid}_"
+        val stampFile = File(dir, "auto_v4_$sid.stamp")
 
         if (!forceRefresh && stampFile.exists()) {
-            return@withContext FetchedArtworkResult(
-                backgroundPath = entry.customBackgroundPath ?: existingBg,
-                logoPath = entry.customLogoPath ?: existingLogo
-            )
+            val stamp = runCatching { stampFile.readText() }.getOrDefault("")
+            val missAt = stamp.removePrefix("miss:").toLongOrNull()
+            val retryDue = missAt != null && System.currentTimeMillis() - missAt > MISS_RETRY_MS
+            if (!retryDue) {
+                return@withContext FetchedArtworkResult(
+                    backgroundPath = entry.customBackgroundPath?.takeIf { File(it).exists() } ?: latestAutoFile(dir, bgPrefix),
+                    logoPath = entry.customLogoPath?.takeIf { File(it).exists() } ?: latestAutoFile(dir, logoPrefix)
+                )
+            }
         }
 
-        // Purge stale v1/v2 search hits for emulators/hubs
-        listOf("auto_checked_$sid.stamp", "auto_v2_$sid.stamp").forEach { old ->
-            val f = File(dir, old)
-            if (f.exists()) f.delete()
-        }
+        // Purge stamps of older fetcher versions (they could mark a failed search as done forever)
+        listOf("auto_checked_$sid.stamp", "auto_v2_$sid.stamp", "auto_v3_$sid.stamp").forEach { File(dir, it).delete() }
 
-        var resolvedBg: String? = entry.customBackgroundPath ?: existingBg
-        var resolvedLogo: String? = entry.customLogoPath ?: existingLogo
-        var anyNetworkSuccess = false
-
+        val probe = Probe()
+        val stampTime = System.currentTimeMillis()
+        var downloadedBg: String? = null
+        var downloadedLogo: String? = null
         val queryCandidates = buildTitleQueries(entry.title)
 
-        // 1. Steam CDN (hero + transparent PNG logo)
+        fun saveHero(bmp: Bitmap): Boolean {
+            val out = File(dir, "$bgPrefix$stampTime.webp")
+            val ok = saveImage(bmp, out, Bitmap.CompressFormat.WEBP_LOSSY, 88)
+            if (ok) downloadedBg = out.absolutePath
+            return ok
+        }
+
+        fun saveLogo(bmp: Bitmap): Boolean {
+            val out = File(dir, "$logoPrefix$stampTime.png")
+            val ok = saveImage(bmp, out, Bitmap.CompressFormat.PNG, 100)
+            if (ok) downloadedLogo = out.absolutePath
+            return ok
+        }
+
+        // 1. Steam (hero + transparent PNG logo) from official asset paths
         if (entry.section == HubSection.GAMES || entry.section == HubSection.CONSOLES) {
             for (q in queryCandidates) {
-                val appId = findSteamAppId(q)
-                if (appId != null) {
-                    anyNetworkSuccess = true
-                    if (needLogo && resolvedLogo.isNullOrBlank()) {
-                        val logoUrl = "https://cdn.cloudflare.steamstatic.com/steam/apps/$appId/logo.png"
-                        downloadBitmap(logoUrl)?.let { bmp ->
-                            if (isValidTransparentLogo(bmp)) {
-                                val out = File(dir, "auto_logo_$sid.png")
-                                if (savePng(bmp, out)) resolvedLogo = out.absolutePath
-                            }
-                            if (!bmp.isRecycled) bmp.recycle()
-                        }
+                val appId = findSteamAppId(q, probe) ?: continue
+                val assets = steamAssetUrls(appId, probe)
+                if (needLogo && downloadedLogo == null) {
+                    for (url in assets.logoUrls) {
+                        val bmp = downloadBitmap(url, LOGO_MAX_EDGE, probe = probe) ?: continue
+                        val saved = isValidTransparentLogo(bmp) && saveLogo(bmp)
+                        bmp.recycle()
+                        if (saved) break
                     }
-                    if (needBg && resolvedBg.isNullOrBlank()) {
-                        val heroUrls = listOf(
-                            "https://cdn.cloudflare.steamstatic.com/steam/apps/$appId/library_600x900_2x.jpg",
-                            "https://cdn.cloudflare.steamstatic.com/steam/apps/$appId/library_hero.jpg",
-                            "https://cdn.cloudflare.steamstatic.com/steam/apps/$appId/header.jpg"
-                        )
-                        for (hu in heroUrls) {
-                            val bmp = downloadBitmap(hu)
-                            if (bmp != null && bmp.width >= 300) {
-                                val out = File(dir, "auto_bg_$sid.webp")
-                                if (saveWebp(bmp, out)) resolvedBg = out.absolutePath
-                                if (!bmp.isRecycled) bmp.recycle()
-                                break
-                            }
-                            bmp?.recycle()
-                        }
-                    }
-                    if (!resolvedBg.isNullOrBlank() && !resolvedLogo.isNullOrBlank()) break
                 }
+                if (needBg && downloadedBg == null) {
+                    for (url in assets.heroUrls) {
+                        val bmp = downloadBitmap(url, HERO_MAX_EDGE, probe = probe) ?: continue
+                        val saved = bmp.width >= 300 && saveHero(bmp)
+                        bmp.recycle()
+                        if (saved) break
+                    }
+                }
+                if ((!needBg || downloadedBg != null) && (!needLogo || downloadedLogo != null)) break
             }
         }
 
         // 2. English Wikipedia Article Infobox Logos (handles Fortnite, Genshin Impact, Minecraft, etc.)
-        if (needLogo && resolvedLogo.isNullOrBlank() && entry.section == HubSection.GAMES) {
+        if (needLogo && downloadedLogo == null && entry.section == HubSection.GAMES) {
             for (q in queryCandidates) {
-                val wikiArticleLogo = findWikipediaArticleLogoUrl(q)
-                if (wikiArticleLogo != null) {
-                    anyNetworkSuccess = true
-                    downloadBitmap(wikiArticleLogo, userAgent = API_UA)?.let { bmp ->
-                        if (isValidTransparentLogo(bmp)) {
-                            val fixed = invertIfDarkMonochrome(bmp)
-                            val out = File(dir, "auto_logo_$sid.png")
-                            if (savePng(fixed, out)) resolvedLogo = out.absolutePath
-                            if (fixed !== bmp && !fixed.isRecycled) fixed.recycle()
-                        }
-                        if (!bmp.isRecycled) bmp.recycle()
-                    }
-                    if (!resolvedLogo.isNullOrBlank()) break
-                }
+                val url = findWikipediaArticleLogoUrl(q, probe) ?: continue
+                if (downloadAndSaveWikiLogo(url, probe, ::saveLogo)) break
             }
         }
 
         // 3. Wikimedia Commons Search fallback (without restrictive filetype filter)
-        if (needLogo && resolvedLogo.isNullOrBlank() && entry.section == HubSection.GAMES) {
+        if (needLogo && downloadedLogo == null && entry.section == HubSection.GAMES) {
             for (q in queryCandidates) {
-                val commonsUrl = findWikimediaCommonsLogoUrl(q)
-                if (commonsUrl != null) {
-                    anyNetworkSuccess = true
-                    downloadBitmap(commonsUrl, userAgent = API_UA)?.let { bmp ->
-                        if (isValidTransparentLogo(bmp)) {
-                            val fixed = invertIfDarkMonochrome(bmp)
-                            val out = File(dir, "auto_logo_$sid.png")
-                            if (savePng(fixed, out)) resolvedLogo = out.absolutePath
-                            if (fixed !== bmp && !fixed.isRecycled) fixed.recycle()
-                        }
-                        if (!bmp.isRecycled) bmp.recycle()
-                    }
-                    if (!resolvedLogo.isNullOrBlank()) break
-                }
+                val url = findWikimediaCommonsLogoUrl(q, probe) ?: continue
+                if (downloadAndSaveWikiLogo(url, probe, ::saveLogo)) break
             }
         }
 
-        // 4. Google Play Store 1024x500 Feature Graphic
+        // 4. Wikipedia article lead image (official cover / key art). Covers are non-free files, hence pilicense=any.
+        //    Fills the hero for Android/console titles that are not on Steam.
+        if (needBg && downloadedBg == null && (entry.section == HubSection.GAMES || entry.section == HubSection.CONSOLES)) {
+            for (q in queryCandidates) {
+                val url = findWikipediaCoverUrl(q, probe) ?: continue
+                val bmp = downloadBitmap(url, HERO_MAX_EDGE, userAgent = API_UA, probe = probe) ?: continue
+                val saved = bmp.width >= 200 && saveHero(bmp)
+                bmp.recycle()
+                if (saved) break
+            }
+        }
+
+        // 5. Google Play Store 1024x500 Feature Graphic
         //    Title search fallback is ONLY used for GAMES/CONSOLES (never for emulators/hubs).
-        if (needBg && resolvedBg.isNullOrBlank()) {
+        if (needBg && downloadedBg == null) {
             val allowTitleSearch = (entry.section == HubSection.GAMES || entry.section == HubSection.CONSOLES)
-            val playUrl = findPlayStoreHeroUrl(entry.packageName, entry.title, allowTitleSearch)
-            if (playUrl != null) {
-                anyNetworkSuccess = true
-                downloadBitmap(playUrl)?.let { bmp ->
-                    if (bmp.width >= 360) {
-                        val out = File(dir, "auto_bg_$sid.webp")
-                        if (saveWebp(bmp, out)) resolvedBg = out.absolutePath
-                    }
-                    if (!bmp.isRecycled) bmp.recycle()
+            findPlayStoreHeroUrl(entry.packageName, entry.title, allowTitleSearch, probe)?.let { playUrl ->
+                downloadBitmap(playUrl, HERO_MAX_EDGE, probe = probe)?.let { bmp ->
+                    if (bmp.width >= 360) saveHero(bmp)
+                    bmp.recycle()
                 }
             }
         }
 
-        if (anyNetworkSuccess || !resolvedBg.isNullOrBlank() || !resolvedLogo.isNullOrBlank()) {
-            runCatching { stampFile.writeText("v3") }
+        // Stamp only real outcomes: "ok" when something was saved, a timed "miss" when we were online but found
+        // nothing (retried later). Offline runs leave no stamp, so the next launch tries again.
+        when {
+            downloadedBg != null || downloadedLogo != null -> runCatching { stampFile.writeText("ok") }
+            probe.reachedNetwork -> runCatching { stampFile.writeText("miss:${System.currentTimeMillis()}") }
         }
 
         FetchedArtworkResult(
-            backgroundPath = resolvedBg,
-            logoPath = resolvedLogo
+            backgroundPath = downloadedBg ?: entry.customBackgroundPath,
+            logoPath = downloadedLogo ?: entry.customLogoPath
         )
+    }
+
+    private fun downloadAndSaveWikiLogo(url: String, probe: Probe, save: (Bitmap) -> Boolean): Boolean {
+        val bmp = downloadBitmap(url, LOGO_MAX_EDGE, userAgent = API_UA, probe = probe) ?: return false
+        var saved = false
+        if (isValidTransparentLogo(bmp)) {
+            val fixed = invertIfDarkMonochrome(bmp)
+            saved = save(fixed)
+            if (fixed !== bmp) fixed.recycle()
+        }
+        bmp.recycle()
+        return saved
     }
 
     private fun buildTitleQueries(rawTitle: String): List<String> {
@@ -204,11 +230,12 @@ object OnlineArtworkFetcher {
     private fun normalizeAlphaNum(text: String): String =
         text.lowercase().replace(Regex("[^a-z0-9]"), "")
 
-    private fun findSteamAppId(query: String): Int? {
+    private fun findSteamAppId(query: String, probe: Probe): Int? {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val body = httpGetString(
             "https://store.steampowered.com/api/storesearch/?term=$encoded&l=english&cc=US",
-            API_UA
+            API_UA,
+            probe
         ) ?: return null
         return runCatching {
             val root = JSONObject(body)
@@ -220,8 +247,8 @@ object OnlineArtworkFetcher {
             for (i in 0 until items.length()) {
                 val obj = items.optJSONObject(i) ?: continue
                 val name = obj.optString("name", "")
-                val nameLow = name.lowercase()
-                if ("soundtrack" in nameLow || "ost" in nameLow || "demo" in nameLow || "dlc" in nameLow) continue
+                // Whole words only: "Ghost of Tsushima" / "Demon's Souls" are games, not OST/demo listings
+                if (isNonGameSteamListing(name)) continue
                 val norm = normalizeAlphaNum(name)
                 val id = obj.optInt("id", 0)
                 if (id <= 0) continue
@@ -234,16 +261,52 @@ object OnlineArtworkFetcher {
         }.getOrNull()
     }
 
-    private fun findWikipediaArticleLogoUrl(title: String): String? {
+    private class SteamAssetUrls(val heroUrls: List<String>, val logoUrls: List<String>)
+
+    /**
+     * Official asset URLs for [appId]. GetItems returns `asset_url_format` (with the hashed folder of newer uploads)
+     * plus the file name of each asset; legacy unhashed CDN paths are kept only as a fallback for older apps.
+     * Hero order favours wide art for the 21:9 hub (library hero, then header), portrait capsule last.
+     */
+    private fun steamAssetUrls(appId: Int, probe: Probe): SteamAssetUrls {
+        val heroes = ArrayList<String>()
+        val logos = ArrayList<String>()
+        val input = """{"ids":[{"appid":$appId}],"context":{"language":"english","country_code":"US"},"data_request":{"include_assets":true}}"""
+        val body = httpGetString(
+            "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json=${URLEncoder.encode(input, "UTF-8")}",
+            API_UA,
+            probe
+        )
+        runCatching {
+            val assets = JSONObject(body ?: return@runCatching)
+                .optJSONObject("response")
+                ?.optJSONArray("store_items")
+                ?.optJSONObject(0)
+                ?.optJSONObject("assets")
+                ?: return@runCatching
+            val format = assets.optString("asset_url_format").takeIf { it.contains("\${FILENAME}") } ?: return@runCatching
+            fun url(key: String): String? =
+                assets.optString(key).takeIf { it.isNotBlank() }?.let { STEAM_ASSET_BASE + format.replace("\${FILENAME}", it) }
+            listOf("library_hero", "header", "library_capsule_2x", "library_capsule").mapNotNullTo(heroes, ::url)
+            // The library logo shares the app's asset folder but is not listed by GetItems.
+            logos += STEAM_ASSET_BASE + format.replace("\${FILENAME}", "logo.png")
+        }
+        heroes += listOf("library_hero.jpg", "header.jpg", "library_600x900_2x.jpg").map { "$STEAM_LEGACY_BASE$appId/$it" }
+        logos += "$STEAM_LEGACY_BASE$appId/logo.png"
+        return SteamAssetUrls(heroes.distinct(), logos.distinct())
+    }
+
+    private fun findWikipediaArticleLogoUrl(title: String, probe: Probe): String? {
         val clean = title.trim()
         if (clean.length < 2) return null
 
         // Direct article lookup, then search "<Title> video game" if needed
-        fetchWikiImagesForTitle(clean, clean)?.let { return it }
+        fetchWikiImagesForTitle(clean, clean, probe)?.let { return it }
 
         val searchJson = httpGetString(
             "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${URLEncoder.encode("$clean video game", "UTF-8")}&srlimit=1&format=json",
-            API_UA
+            API_UA,
+            probe
         ) ?: return null
         val matchedArticle = runCatching {
             JSONObject(searchJson).optJSONObject("query")
@@ -252,21 +315,53 @@ object OnlineArtworkFetcher {
                 ?.optString("title", "")
         }.getOrNull()?.takeIf { it.isNotBlank() && !it.equals(clean, ignoreCase = true) } ?: return null
 
-        return fetchWikiImagesForTitle(matchedArticle, clean)
+        return fetchWikiImagesForTitle(matchedArticle, clean, probe)
     }
 
-    private fun fetchWikiImagesForTitle(articleTitle: String, gameTitle: String): String? {
+    private fun fetchWikiImagesForTitle(articleTitle: String, gameTitle: String, probe: Probe): String? {
         val apiUrl = "https://en.wikipedia.org/w/api.php?action=query&titles=${URLEncoder.encode(articleTitle, "UTF-8")}&redirects=1&generator=images&gimlimit=35&prop=imageinfo&iiprop=url|mime&iiurlwidth=960&format=json"
-        val body = httpGetString(apiUrl, API_UA) ?: return null
+        val body = httpGetString(apiUrl, API_UA, probe) ?: return null
         return pickBestLogoFromMediaWikiPages(body, gameTitle, requireWordInTitle = false)
     }
 
-    private fun findWikimediaCommonsLogoUrl(gameTitle: String): String? {
+    /** Lead image of the game's English Wikipedia article, only when the article title matches the game title. */
+    private fun findWikipediaCoverUrl(gameTitle: String, probe: Probe): String? {
+        val clean = gameTitle.trim()
+        val normGame = normalizeAlphaNum(clean)
+        if (normGame.length < 3) return null
+        val searchJson = httpGetString(
+            "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${URLEncoder.encode("$clean video game", "UTF-8")}&srlimit=3&format=json",
+            API_UA,
+            probe
+        ) ?: return null
+        val article = runCatching {
+            val hits = JSONObject(searchJson).optJSONObject("query")?.optJSONArray("search") ?: return@runCatching null
+            (0 until hits.length())
+                .mapNotNull { hits.optJSONObject(it)?.optString("title") }
+                .firstOrNull { normalizeAlphaNum(it.substringBefore(" (")).let { t -> t == normGame || t.startsWith(normGame) } }
+        }.getOrNull() ?: return null
+        val body = httpGetString(
+            "https://en.wikipedia.org/w/api.php?action=query&titles=${URLEncoder.encode(article, "UTF-8")}&redirects=1&prop=pageimages&piprop=thumbnail&pithumbsize=1280&pilicense=any&format=json",
+            API_UA,
+            probe
+        ) ?: return null
+        return runCatching {
+            val pages = JSONObject(body).optJSONObject("query")?.optJSONObject("pages") ?: return@runCatching null
+            val keys = pages.keys()
+            while (keys.hasNext()) {
+                val src = pages.optJSONObject(keys.next())?.optJSONObject("thumbnail")?.optString("source")
+                if (!src.isNullOrBlank() && !src.endsWith(".svg.png")) return@runCatching src
+            }
+            null
+        }.getOrNull()
+    }
+
+    private fun findWikimediaCommonsLogoUrl(gameTitle: String, probe: Probe): String? {
         val clean = gameTitle.trim()
         if (clean.length < 2) return null
         val q = URLEncoder.encode("$clean logo", "UTF-8")
         val url = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=$q&gsrnamespace=6&gsrlimit=10&prop=imageinfo&iiprop=url|mime&iiurlwidth=960&format=json"
-        val body = httpGetString(url, API_UA) ?: return null
+        val body = httpGetString(url, API_UA, probe) ?: return null
         return pickBestLogoFromMediaWikiPages(body, clean, requireWordInTitle = true)
     }
 
@@ -322,14 +417,15 @@ object OnlineArtworkFetcher {
         }.getOrNull()
     }
 
-    private fun findPlayStoreHeroUrl(packageName: String?, title: String, allowTitleSearch: Boolean): String? {
+    private fun findPlayStoreHeroUrl(packageName: String?, title: String, allowTitleSearch: Boolean, probe: Probe): String? {
         val fgPattern = Regex("""500\s*,\s*1024\][^\]]*?,\s*"(https://play-lh\.googleusercontent\.com/[^"]+)"""")
         val ssPattern = Regex("""data-screenshot-index="0"[^>]*><img[^>]+src="(https://play-lh\.googleusercontent\.com/[^"=]+)""")
 
         if (!packageName.isNullOrBlank()) {
             val html = httpGetString(
                 "https://play.google.com/store/apps/details?id=${URLEncoder.encode(packageName, "UTF-8")}&hl=en&gl=US",
-                DESKTOP_UA
+                DESKTOP_UA,
+                probe
             )
             if (html != null) {
                 val fg = fgPattern.find(html)?.groupValues?.getOrNull(1)
@@ -341,7 +437,7 @@ object OnlineArtworkFetcher {
 
         if (allowTitleSearch && title.isNotBlank()) {
             val searchUrl = "https://play.google.com/store/search?q=${URLEncoder.encode(title, "UTF-8")}&c=apps&hl=en&gl=US"
-            val sHtml = httpGetString(searchUrl, DESKTOP_UA)
+            val sHtml = httpGetString(searchUrl, DESKTOP_UA, probe)
             if (sHtml != null) {
                 val fg = fgPattern.find(sHtml)?.groupValues?.getOrNull(1)
                 if (!fg.isNullOrBlank()) return normalizePlayLhUrl(fg, 1280)
@@ -353,42 +449,63 @@ object OnlineArtworkFetcher {
     private fun normalizePlayLhUrl(raw: String, width: Int): String =
         "${raw.substringBefore("=")}=w$width"
 
-    private fun httpGetString(urlStr: String, userAgent: String): String? {
+    private fun openConnection(urlStr: String, userAgent: String): HttpURLConnection =
+        (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 6000
+            readTimeout = 8000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", userAgent)
+            setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+        }
+
+    private fun httpGetString(urlStr: String, userAgent: String, probe: Probe): String? {
         var conn: HttpURLConnection? = null
         return try {
-            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 5500
-                readTimeout = 6500
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", userAgent)
-                setRequestProperty("Accept-Language", "en-US,en;q=0.9")
-            }
-            if (conn.responseCode !in 200..299) return null
+            conn = openConnection(urlStr, userAgent)
+            val code = conn.responseCode
+            probe.reachedNetwork = true
+            if (code !in 200..299) return null
             conn.inputStream.bufferedReader().use { it.readText() }
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             null
         } finally {
             conn?.disconnect()
         }
     }
 
-    private fun downloadBitmap(urlStr: String, userAgent: String = DESKTOP_UA): Bitmap? {
+    /** Downloads (size-capped) and decodes straight to at most [maxEdge] px, in software so pixels can be read. */
+    private fun downloadBitmap(urlStr: String, maxEdge: Int, userAgent: String = DESKTOP_UA, probe: Probe): Bitmap? {
         var conn: HttpURLConnection? = null
         return try {
-            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 6000
-                readTimeout = 8000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", userAgent)
+            conn = openConnection(urlStr, userAgent)
+            val code = conn.responseCode
+            probe.reachedNetwork = true
+            if (code !in 200..299) return null
+            if (conn.contentLengthLong > MAX_DOWNLOAD_BYTES) return null
+            val bytes = conn.inputStream.use { input ->
+                val buf = java.io.ByteArrayOutputStream()
+                val chunk = ByteArray(16 * 1024)
+                while (true) {
+                    val n = input.read(chunk)
+                    if (n < 0) break
+                    buf.write(chunk, 0, n)
+                    if (buf.size() > MAX_DOWNLOAD_BYTES) return null
+                }
+                buf.toByteArray()
             }
-            if (conn.responseCode !in 200..299) return null
-            val bytes = conn.inputStream.use { it.readBytes() }
             if (bytes.size < 512) return null
-            val opts = BitmapFactory.Options().apply {
-                inPreferredConfig = Bitmap.Config.ARGB_8888
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val largest = maxOf(info.size.width, info.size.height)
+                if (largest > maxEdge) {
+                    val scale = maxEdge.toFloat() / largest
+                    decoder.setTargetSize(
+                        (info.size.width * scale).toInt().coerceAtLeast(1),
+                        (info.size.height * scale).toInt().coerceAtLeast(1)
+                    )
+                }
             }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             null
         } finally {
             conn?.disconnect()
@@ -460,19 +577,11 @@ object OnlineArtworkFetcher {
         return out
     }
 
-    private fun savePng(bmp: Bitmap, out: File): Boolean = runCatching {
-        FileOutputStream(out).use { fos -> bmp.compress(Bitmap.CompressFormat.PNG, 100, fos) }
+    private fun saveImage(bmp: Bitmap, out: File, format: Bitmap.CompressFormat, quality: Int): Boolean = runCatching {
+        FileOutputStream(out).use { fos -> bmp.compress(format, quality, fos) }
         true
-    }.getOrDefault(false)
-
-    private fun saveWebp(bmp: Bitmap, out: File): Boolean = runCatching {
-        val fmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Bitmap.CompressFormat.WEBP_LOSSY
-        } else {
-            @Suppress("DEPRECATION")
-            Bitmap.CompressFormat.WEBP
-        }
-        FileOutputStream(out).use { fos -> bmp.compress(fmt, 88, fos) }
-        true
-    }.getOrDefault(false)
+    }.getOrElse {
+        out.delete()
+        false
+    }
 }
