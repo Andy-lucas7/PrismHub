@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW, LoadCursorW,
     PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW,
     CS_VREDRAW, CW_USEDEFAULT, HMENU, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW,
-    WINDOW_EX_STYLE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_PAINT, WM_SIZE,
+    WINDOW_EX_STYLE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_PAINT, WM_SIZE, WM_TIMER, SetTimer,
     WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
 
@@ -65,6 +65,8 @@ fn with_app(f: impl FnOnce(&mut App)) {
         }
     });
 }
+
+const INPUT_TIMER: usize = 1;
 
 /// Cria a janela, sobe a GPU e roda o laço até a janela fechar.
 pub fn run() -> Result<(), WindowError> {
@@ -130,7 +132,14 @@ pub fn run() -> Result<(), WindowError> {
 
         let (width, height) = client_size(hwnd);
         let handles = native_handles(hwnd, hinstance)?;
-        let app = App::new(handles, width, height, scale).map_err(WindowError::Gpu)?;
+        // HWND não é Send: guarda o valor cru; InvalidateRect pode vir de qualquer thread.
+        let raw = hwnd.0 as isize;
+        let waker: crate::app::Waker = std::sync::Arc::new(move || {
+            let _ = InvalidateRect(HWND(raw as _), None, false);
+        });
+        let app = App::new(handles, width, height, scale, waker).map_err(WindowError::Gpu)?;
+        // Controles (SDL3) não acordam o laço Win32: consulta a cada ~16 ms, barato sem eventos.
+        let _ = SetTimer(hwnd, INPUT_TIMER, 16, None);
         APP.with(|cell| *cell.borrow_mut() = Some(app));
 
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -211,7 +220,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_KEYDOWN => {
-            with_app(|app| app.key_down(wparam.0 as u32));
+            // Bit 30 de lparam = tecla já estava pressionada (auto-repetição do SO).
+            let repeat = (lparam.0 >> 30) & 1 == 1;
+            with_app(|app| app.key_down(wparam.0 as u32, repeat));
+            let _ = InvalidateRect(hwnd, None, false);
+            LRESULT(0)
+        }
+        WM_KEYUP => {
+            with_app(|app| app.key_up(wparam.0 as u32));
+            LRESULT(0)
+        }
+        WM_KILLFOCUS => {
+            with_app(|app| app.focus_lost());
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == INPUT_TIMER => {
+            let mut again = false;
+            with_app(|app| again = app.poll_gamepads());
+            if again {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
             LRESULT(0)
         }
         WM_DESTROY => {

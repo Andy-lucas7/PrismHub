@@ -1,97 +1,310 @@
-//! Estado de render do hub: GPU, superfície da janela, compositor 2D e texto.
+//! Estado do hub: GPU + compositor (prism-engine), biblioteca (prism-library) e
+//! layout/foco/molas (prism-ui).
 //!
-//! Por enquanto desenha um quadro de prova (fundo em gradiente, card com sombra e o nome do hub)
-//! para validar a cadeia janela → DX12 → quads SDF → texto. A UI de verdade (crate de UI, passo 2)
-//! entra em `build_frame`, empurrando quads no `Canvas` do mesmo jeito.
+//! Tela atual: fileira de capas com foco por teclado/controle, nome e plataforma do jogo
+//! em foco, Enter/A abre o jogo. É a primeira tela real; Destaque, modo portátil e o gato
+//! entram sobre esta mesma ligação.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{mpsc, Arc};
+use std::time::Instant;
 
 use prism_engine::compositor::{
     BlendKind, Canvas, Compositor2D, GradientKind, QuadInstance, QuadKind, TextureId,
 };
 use prism_engine::gpu::{FrameStatus, GpuContext, NativeHandles, WindowSurface};
+use prism_engine::images::ImageCache;
 use prism_engine::platform::windows::resolve_font_files;
 use prism_engine::text::{TextAlignment, TextSpec, TextSystem};
+use prism_library::{Game, Library};
+use prism_ui::focus::{FocusGraph, GroupConfig, Move};
+use prism_ui::input::{InputRouter, Key, NavAction};
+use prism_ui::layout::helpers::{column, pad_xy, row, size};
+use prism_ui::layout::{Node, Style, UiTree};
+use prism_ui::motion::Spring;
+use prism_ui::Direction;
+
+use crate::launch;
 
 /// Fundo da janela (RGBA linear, alpha pré-multiplicado).
 const CLEAR: [f32; 4] = [0.02, 0.02, 0.03, 1.0];
 const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
-const TITLE_SLOT: &str = "prismhub.title";
+const ROW_GROUP: u32 = 1;
+const ROOT_ID: u64 = u64::MAX;
+const ROW_ID: u64 = u64::MAX - 1;
+const CARD_W: f32 = 200.0;
+const CARD_H: f32 = 300.0;
+const GAP: f32 = 28.0;
+const MARGIN_X: f32 = 72.0;
+
+/// Acorda o laço da janela (InvalidateRect) a partir de qualquer thread.
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 pub struct App {
     // Ordem de queda: recursos da GPU antes do contexto.
     canvas: Canvas,
     compositor: Compositor2D,
     text: TextSystem,
-    title_tex: Option<(TextureId, u64)>,
+    text_tex: HashMap<&'static str, (TextureId, u64)>,
+    card_slots: Vec<&'static str>,
+    images: ImageCache,
     surface: WindowSurface,
     gpu: GpuContext,
     size: (u32, u32),
     scale: f32,
+
+    games: Vec<Game>,
+    scanning: bool,
+    library_rx: Option<mpsc::Receiver<Vec<Game>>>,
+    status: Option<String>,
+
+    tree: UiTree,
+    layout_dirty: bool,
+    focus: FocusGraph,
+    input: InputRouter,
+    pads: Option<prism_ui::sdl::SdlGamepads>,
+    actions: Vec<NavAction>,
+    scroll: Spring,
+    focus_pop: Spring,
+    last_frame: Instant,
 }
 
 impl App {
-    pub fn new(handles: NativeHandles, width: u32, height: u32, scale: f32) -> Result<Self, String> {
+    pub fn new(handles: NativeHandles, width: u32, height: u32, scale: f32, waker: Waker) -> Result<Self, String> {
         let (gpu, surface) = GpuContext::new(handles, width.max(1), height.max(1)).map_err(|e| e.to_string())?;
         eprintln!("[prismhub] adapter: {}", gpu.adapter_name());
         let compositor = Compositor2D::new(gpu.device(), gpu.queue(), surface.format());
         let canvas = compositor.create_canvas(gpu.device());
         let mut text = TextSystem::new(gpu.device(), gpu.queue());
         text.set_font_resolver(Box::new(|family: &str| resolve_font_files(family)));
+
+        let image_waker = Arc::clone(&waker);
+        prism_engine::images::set_image_waker(Arc::new(move || image_waker()));
+
+        // Primeiro quadro vem do snapshot (na hora); a varredura roda numa thread.
+        let dir = Library::default_dir();
+        let games = Library::open(&dir).games().to_vec();
+        let (tx, rx) = mpsc::channel();
+        let scan_waker = Arc::clone(&waker);
+        let _ = std::thread::Builder::new().name("prismhub-library".into()).spawn(move || {
+            let mut lib = Library::open(&dir);
+            let report = lib.refresh();
+            eprintln!("[prismhub] biblioteca: {report:?}");
+            let _ = tx.send(lib.games().to_vec());
+            scan_waker();
+        });
+
+        let mut focus = FocusGraph::new();
+        focus.configure_group(ROW_GROUP, GroupConfig { wrap: false, remember: true });
+
         Ok(Self {
             canvas,
             compositor,
             text,
-            title_tex: None,
+            text_tex: HashMap::new(),
+            card_slots: Vec::new(),
+            images: ImageCache::new(),
             surface,
             gpu,
             size: (width, height),
             scale,
+            games,
+            scanning: true,
+            library_rx: Some(rx),
+            status: None,
+            tree: UiTree::new(),
+            layout_dirty: true,
+            focus,
+            input: InputRouter::new(),
+            pads: prism_ui::sdl::SdlGamepads::new()
+                .map_err(|e| eprintln!("[prismhub] controles indisponíveis: {e}"))
+                .ok(),
+            actions: Vec::with_capacity(16),
+            scroll: Spring::carousel(0.0).with_rest(0.5, 1.0),
+            focus_pop: Spring::tactile(1.0),
+            last_frame: Instant::now(),
         })
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
         self.size = (width, height);
         self.surface.resize(width, height);
+        self.layout_dirty = true;
     }
 
     pub fn set_scale(&mut self, scale: f32) {
         if scale.is_finite() && scale > 0.0 {
             self.scale = scale;
+            self.layout_dirty = true;
         }
     }
 
-    /// Tecla pressionada (código virtual do Windows). Sem uso no quadro de prova; a navegação
-    /// por teclado/controle vem com a crate de UI.
-    pub fn key_down(&mut self, _vk: u32) {}
+    /// Tecla pressionada (código virtual do Windows); `repeat` = auto-repetição do SO.
+    pub fn key_down(&mut self, vk: u32, repeat: bool) {
+        if let Some(k) = Key::from_vk(vk) {
+            self.input.key_down(k, repeat);
+        }
+    }
 
-    /// Desenha e apresenta um quadro. `true` = pedir outro quadro logo (swapchain refeita).
+    pub fn key_up(&mut self, vk: u32) {
+        if let Some(k) = Key::from_vk(vk) {
+            self.input.key_up(k);
+        }
+    }
+
+    /// Lê os controles (SDL3). `true` = algo chegou e a tela deve redesenhar.
+    pub fn poll_gamepads(&mut self) -> bool {
+        if let Some(p) = &mut self.pads {
+            p.pump(&mut self.input);
+        }
+        self.input.wants_tick()
+    }
+
+    /// Janela perdeu o foco: solta teclas presas.
+    pub fn focus_lost(&mut self) {
+        self.input.reset();
+    }
+
+    /// Desenha e apresenta um quadro. `true` = pedir outro quadro logo (animação ou swapchain).
     pub fn render(&mut self) -> bool {
         let (w, h) = self.size;
         if w == 0 || h == 0 {
             return false; // minimizada
         }
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
+        self.last_frame = now;
+
+        self.poll_library();
+        self.update_layout();
+        self.handle_input(dt);
+        let moving = self.scroll.step(dt) | self.focus_pop.step(dt);
+
         self.build_frame();
         let compositor = &self.compositor;
         let canvas = &self.canvas;
         let status = self
             .surface
             .render_with(&self.gpu, |encoder, view| compositor.render(encoder, view, CLEAR, canvas));
-        match status {
+        let retry = match status {
             FrameStatus::Presented => false,
             FrameStatus::Retry => true,
             FrameStatus::Unavailable | FrameStatus::DeviceLost => {
-                // Recriar janela/GPU fica para quando houver estado a preservar; por ora só avisa.
                 eprintln!("[prismhub] superfície indisponível: {status:?}");
                 false
             }
+        };
+        retry || moving || self.input.wants_tick() || self.images.take_completed()
+    }
+
+    fn poll_library(&mut self) {
+        let Some(rx) = &self.library_rx else { return };
+        if let Ok(games) = rx.try_recv() {
+            let keep = self.focused_game().map(|g| g.id.clone());
+            self.games = games;
+            self.scanning = false;
+            self.library_rx = None;
+            self.layout_dirty = true;
+            self.update_layout();
+            if let Some(id) = keep {
+                if let Some(i) = self.games.iter().position(|g| g.id == id) {
+                    self.focus.focus(i as u64);
+                }
+            }
         }
+    }
+
+    fn update_layout(&mut self) {
+        if !self.layout_dirty {
+            return;
+        }
+        self.layout_dirty = false;
+        let s = self.scale;
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        // Card 2:3 que cabe na janela com espaço para o nome embaixo.
+        let card_h = (CARD_H * s).min(h * 0.46);
+        let card_w = card_h * CARD_W / CARD_H;
+        let cards = (0..self.games.len() as u64).map(|i| {
+            Node::new(i, Style { size: size(card_w, card_h), flex_shrink: 0.0, ..Default::default() })
+                .focusable(ROW_GROUP)
+        });
+        let root = Node::new(ROOT_ID, Style { size: size(w, h), padding: pad_xy(MARGIN_X * s, 0.0), ..column(0.0) })
+            .child(Node::new(ROW_ID, Style { margin: row_margin(h * 0.17), ..row(GAP * s) }).children(cards));
+        if self.tree.build(root).and_then(|_| self.tree.compute(w, h)).is_err() {
+            eprintln!("[prismhub] layout falhou");
+            return;
+        }
+        self.focus.sync_rects(self.tree.focusables());
+        self.retarget_scroll(true);
+    }
+
+    fn handle_input(&mut self, dt: f32) {
+        let mut actions = std::mem::take(&mut self.actions);
+        self.input.poll(dt, &mut actions);
+        for a in actions.iter().copied() {
+            match a {
+                NavAction::Move(dir) => {
+                    if let Move::Moved { .. } = self.focus.navigate(dir) {
+                        self.focus_pop.snap(0.94);
+                        self.focus_pop.set_target(1.0);
+                        self.retarget_scroll(false);
+                    }
+                }
+                NavAction::PageNext | NavAction::PagePrev => {
+                    let dir = if a == NavAction::PageNext { Direction::Right } else { Direction::Left };
+                    for _ in 0..5 {
+                        self.focus.navigate(dir);
+                    }
+                    self.retarget_scroll(false);
+                }
+                NavAction::Confirm => {
+                    let result = self.focused_game().map(|g| (g.title.clone(), launch::launch(g)));
+                    if let Some((title, r)) = result {
+                        self.status = Some(match r {
+                            Ok(()) => {
+                                self.input.reset();
+                                format!("Abrindo {title}…")
+                            }
+                            Err(e) => format!("Não abriu: {e}"),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.actions = actions;
+    }
+
+    /// Mantém o card em foco a ~1/4 da largura, sem passar do começo da fileira.
+    fn retarget_scroll(&mut self, snap: bool) {
+        let Some(r) = self.focus.focused_rect() else { return };
+        let anchor = self.size.0 as f32 * 0.22;
+        let target = (r.x - anchor).max(0.0);
+        if snap {
+            self.scroll.snap(target);
+        } else {
+            self.scroll.set_target(target);
+        }
+    }
+
+    fn focused_game(&self) -> Option<&Game> {
+        self.focus.focused().and_then(|i| self.games.get(i as usize))
+    }
+
+    fn cover_path(game: &Game) -> Option<PathBuf> {
+        let a = &game.art;
+        let is_image = |p: &&PathBuf| {
+            p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp")
+            })
+        };
+        [&a.cover, &a.wide, &a.hero, &a.icon].into_iter().flatten().find(is_image).cloned()
     }
 
     fn build_frame(&mut self) {
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
         let s = self.scale;
-        let device = self.gpu.device();
-        let queue = self.gpu.queue();
-
         self.canvas.begin(self.size.0, self.size.1);
 
         // Fundo: gradiente diagonal escuro.
@@ -100,59 +313,164 @@ impl App {
             .gradient(GradientKind::Linear, [0.01, 0.01, 0.02, 1.0], [0.6, 0.8]);
         self.canvas.push(0, BlendKind::Normal, TextureId::WHITE, bg);
 
-        // Card central com sombra e borda fina (a "cara" dos cards do hub).
-        let card_half = [220.0 * s, 130.0 * s];
-        let center = [w * 0.5, h * 0.5];
-        let shadow = QuadInstance::new([center[0], center[1] + 12.0 * s], card_half, IDENTITY, 1.0)
-            .radius(28.0 * s)
-            .color([0.0, 0.0, 0.0, 0.55])
-            .shadow(36.0 * s);
-        self.canvas.push(1, BlendKind::Normal, TextureId::WHITE, shadow);
-        let card = QuadInstance::new(center, card_half, IDENTITY, 1.0)
-            .kind(QuadKind::Solid)
-            .radius(28.0 * s)
-            .color([0.14, 0.15, 0.20, 1.0])
-            .gradient(GradientKind::Linear, [0.09, 0.10, 0.14, 1.0], [0.0, 1.0])
-            .border(1.0 * s, [1.0, 1.0, 1.0, 0.12]);
-        self.canvas.push(2, BlendKind::Normal, TextureId::WHITE, card);
+        self.draw_text("prismhub.header", "PrismHub", 30.0 * s, 700, [MARGIN_X * s, 48.0 * s], [1.0; 4], 10);
+        let count = if self.scanning && self.games.is_empty() {
+            "Procurando jogos…".to_string()
+        } else if self.scanning {
+            format!("{} jogos · atualizando…", self.games.len())
+        } else {
+            format!("{} jogos", self.games.len())
+        };
+        self.draw_text("prismhub.count", &count, 16.0 * s, 500, [MARGIN_X * s, 92.0 * s], [0.63, 0.63, 0.67, 1.0], 10);
 
-        // Título: textura do slot de texto como máscara do preenchimento branco.
+        let focused = self.focus.focused();
+        let scroll = self.scroll.value;
+        let vw = (self.size.0, self.size.1);
+        let mut focused_rect = None;
+        for i in 0..self.games.len() {
+            let Some(r) = self.tree.rect(i as u64) else { continue };
+            let x = r.x - scroll;
+            if x + r.w < -r.w || x > w + r.w {
+                continue; // fora da tela
+            }
+            let is_focus = focused == Some(i as u64);
+            let k = if is_focus { 1.08 * self.focus_pop.value } else { 1.0 };
+            let center = [x + r.w * 0.5, r.y + r.h * 0.5];
+            let half = [r.w * 0.5 * k, r.h * 0.5 * k];
+            let radius = 16.0 * s;
+            if is_focus {
+                focused_rect = Some((center, half));
+            }
+            let shadow = QuadInstance::new([center[0], center[1] + 10.0 * s], half, IDENTITY, 1.0)
+                .radius(radius)
+                .color([0.0, 0.0, 0.0, if is_focus { 0.6 } else { 0.4 }])
+                .shadow(28.0 * s);
+            self.canvas.push(20, BlendKind::Normal, TextureId::WHITE, shadow);
+
+            let image = Self::cover_path(&self.games[i]).and_then(|p| {
+                self.images.get(&p, vw, &mut self.compositor, self.gpu.device(), self.gpu.queue())
+            });
+            let dim = if is_focus { 1.0 } else { 0.72 };
+            let card = match image {
+                Some(img) => {
+                    // Corta ao centro para cobrir o card 2:3.
+                    let (iw, ih) = (img.w as f32, img.h as f32);
+                    let card_aspect = r.w / r.h;
+                    let img_aspect = iw / ih.max(1.0);
+                    let uv = if img_aspect > card_aspect {
+                        let u = card_aspect / img_aspect;
+                        [(1.0 - u) * 0.5, 0.0, (1.0 + u) * 0.5, 1.0]
+                    } else {
+                        let v = img_aspect / card_aspect;
+                        [0.0, (1.0 - v) * 0.5, 1.0, (1.0 + v) * 0.5]
+                    };
+                    (img.id, QuadInstance::new(center, half, IDENTITY, 1.0).kind(QuadKind::Texture).uv(uv).color([dim, dim, dim, 1.0]))
+                }
+                None => (
+                    TextureId::WHITE,
+                    QuadInstance::new(center, half, IDENTITY, 1.0)
+                        .color([0.16 * dim, 0.17 * dim, 0.23 * dim, 1.0])
+                        .gradient(GradientKind::Linear, [0.08, 0.09, 0.13, 1.0], [0.0, 1.0]),
+                ),
+            };
+            let no_art = image.is_none();
+            let (tex, inst) = card;
+            let inst = inst.radius(radius).border(1.0 * s, [1.0, 1.0, 1.0, if is_focus { 0.0 } else { 0.10 }]);
+            self.canvas.push(21, BlendKind::Normal, tex, inst);
+            if no_art {
+                let slot = card_slot(&mut self.card_slots, i);
+                let name = self.games[i].title.clone();
+                let max_w = half[0] * 2.0 - 28.0 * s;
+                self.draw_text_wrapped(slot, &name, 18.0 * s, 600, [center[0] - half[0] + 14.0 * s, center[1] + half[1] - 70.0 * s], max_w, [dim, dim, dim, 1.0], 23);
+            }
+        }
+
+        // Anel de foco branco, por cima do card em foco.
+        if let Some((center, half)) = focused_rect {
+            let ring = QuadInstance::new(center, [half[0] + 5.0 * s, half[1] + 5.0 * s], IDENTITY, 1.0)
+                .radius(21.0 * s)
+                .color([0.0, 0.0, 0.0, 0.0])
+                .border(3.0 * s, [1.0, 1.0, 1.0, 1.0]);
+            self.canvas.push(22, BlendKind::Normal, TextureId::WHITE, ring);
+        }
+
+        // Nome e plataforma do jogo em foco, abaixo da fileira.
+        let row_bottom = self.tree.rect(ROW_ID).map(|r| r.bottom()).unwrap_or(h * 0.7);
+        let info_y = row_bottom + 36.0 * s;
+        match self.focused_game() {
+            Some(g) => {
+                let title = g.title.clone();
+                let meta = format!("{} · {}", g.platform.label(), g.source.label());
+                self.draw_text("prismhub.title", &title, 40.0 * s, 700, [MARGIN_X * s, info_y], [1.0; 4], 30);
+                self.draw_text("prismhub.meta", &meta, 18.0 * s, 500, [MARGIN_X * s, info_y + 58.0 * s], [0.63, 0.63, 0.67, 1.0], 30);
+            }
+            None if !self.scanning => {
+                self.draw_text("prismhub.title", "Nenhum jogo encontrado", 32.0 * s, 600, [MARGIN_X * s, h * 0.45], [1.0; 4], 30);
+            }
+            None => {}
+        }
+        let legend = self.status.clone().unwrap_or_else(|| "Enter / A  Jogar     ← →  Navegar     PgUp / PgDn  Pular".into());
+        self.draw_text("prismhub.legend", &legend, 15.0 * s, 500, [MARGIN_X * s, h - 56.0 * s], [0.63, 0.63, 0.67, 1.0], 30);
+
+        self.canvas.flush(&self.compositor, self.gpu.device(), self.gpu.queue());
+    }
+
+    /// Texto alinhado à esquerda com o canto superior esquerdo em `pos`.
+    fn draw_text(&mut self, slot: &'static str, text: &str, size_px: f32, weight: u16, pos: [f32; 2], color: [f32; 4], z: u32) {
+        self.draw_text_wrapped(slot, text, size_px, weight, pos, 0.0, color, z);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_text_wrapped(&mut self, slot: &'static str, text: &str, size_px: f32, weight: u16, pos: [f32; 2], max_width_px: f32, color: [f32; 4], z: u32) {
+        let device = self.gpu.device();
+        let queue = self.gpu.queue();
         let layout = self.text.update(
             device,
-            TITLE_SLOT,
+            slot,
             &TextSpec {
-                text: "PrismHub",
+                text,
                 font_id: "Segoe UI",
-                size_px: 44.0 * s,
-                weight: 600,
+                size_px,
+                weight,
                 line_spacing: 0.0,
                 letter_spacing_em: 0.0,
-                align: TextAlignment::Center,
-                max_width_px: 0.0,
+                align: TextAlignment::Start,
+                max_width_px,
                 stretch: 1.0,
                 stem_compensation: 0.0,
             },
         );
         self.text.flush(device, queue);
-        if !layout.empty {
-            if let Some(view) = self.text.texture_view(TITLE_SLOT) {
-                let id = match self.title_tex {
-                    Some((id, gen)) if gen == layout.tex_gen => id,
-                    existing => {
-                        let id = self.compositor.bind_view(device, existing.map(|(id, _)| id), view);
-                        self.title_tex = Some((id, layout.tex_gen));
-                        id
-                    }
-                };
-                let half = [layout.quad_width * 0.5, layout.quad_height * 0.5];
-                let title = QuadInstance::new(center, half, IDENTITY, 1.0)
-                    .kind(QuadKind::Mask)
-                    .color([1.0, 1.0, 1.0, 1.0])
-                    .uv([0.0, 0.0, layout.uv_max[0], layout.uv_max[1]]);
-                self.canvas.push(3, BlendKind::Normal, id, title);
-            }
+        if layout.empty {
+            return;
         }
-
-        self.canvas.flush(&self.compositor, device, queue);
+        let Some(view) = self.text.texture_view(slot) else { return };
+        let id = match self.text_tex.get(slot).copied() {
+            Some((id, gen)) if gen == layout.tex_gen => id,
+            existing => {
+                let id = self.compositor.bind_view(device, existing.map(|(id, _)| id), view);
+                self.text_tex.insert(slot, (id, layout.tex_gen));
+                id
+            }
+        };
+        let half = [layout.quad_width * 0.5, layout.quad_height * 0.5];
+        let q = QuadInstance::new([pos[0] + half[0], pos[1] + half[1]], half, IDENTITY, 1.0)
+            .kind(QuadKind::Mask)
+            .color(color)
+            .uv([0.0, 0.0, layout.uv_max[0], layout.uv_max[1]]);
+        self.canvas.push(z, BlendKind::Normal, id, q);
     }
+}
+
+fn row_margin(top: f32) -> prism_ui::layout::style::Rect<prism_ui::layout::style::LengthPercentageAuto> {
+    use prism_ui::layout::style::{length, zero, Rect};
+    Rect { left: zero(), right: zero(), top: length(top), bottom: zero() }
+}
+
+/// Nome de slot de texto por card (fixo por índice; cresce só até o total de jogos).
+fn card_slot(slots: &mut Vec<&'static str>, i: usize) -> &'static str {
+    while slots.len() <= i {
+        slots.push(Box::leak(format!("prismhub.card.{}", slots.len()).into_boxed_str()));
+    }
+    slots[i]
 }

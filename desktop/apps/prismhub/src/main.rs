@@ -6,6 +6,8 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod launch;
+#[cfg(windows)]
 mod window;
 
 #[cfg(windows)]
