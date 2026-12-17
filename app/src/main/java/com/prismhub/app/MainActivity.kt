@@ -1,5 +1,6 @@
 package com.prismhub.app
 
+import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -24,7 +25,11 @@ class MainActivity : ComponentActivity() {
 
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            viewModel.refreshLibrary()
+            // An app update fires REMOVED(replacing) + ADDED + REPLACED; only the final REPLACED matters.
+            if (intent?.getBooleanExtra(Intent.EXTRA_REPLACING, false) == true &&
+                intent.action != Intent.ACTION_PACKAGE_REPLACED
+            ) return
+            viewModel.onPackagesChanged()
         }
     }
 
@@ -62,6 +67,9 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    // Lint flags super.dispatchKeyEvent on androidx ComponentActivity as restricted, but calling the super
+    // implementation from an override of the public framework Activity method is the supported pattern.
+    @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (::controllerNavigator.isInitialized) {
             // A focused Compose zone (top bar, action rows) navigates with native Compose focus.

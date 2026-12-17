@@ -2,7 +2,8 @@ package com.prismhub.app.input
 
 import android.content.Context
 import android.hardware.input.InputManager
-import android.os.SystemClock
+import android.os.Handler
+import android.os.Looper
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -80,8 +81,27 @@ class ControllerNavigator(context: Context) {
     @Volatile
     var focusRoutingEnabled: Boolean = false
 
-    private var lastAxisStepMs = 0L
     private var lastAxisDirection: ControllerAction? = null
+
+    /**
+     * Holding the stick repeats the step (like a held D-pad key). Motion events only arrive when the axis value
+     * changes, so a steady hold needs its own timer: first repeat after [AXIS_REPEAT_DELAY_MS], then every
+     * [AXIS_REPEAT_INTERVAL_MS], until the stick returns to the deadzone or changes direction.
+     */
+    private val repeatHandler = Handler(Looper.getMainLooper())
+    private val axisRepeat = object : Runnable {
+        override fun run() {
+            val dir = lastAxisDirection ?: return
+            if (focusRoutingEnabled) return
+            _actions.tryEmit(dir)
+            repeatHandler.postDelayed(this, AXIS_REPEAT_INTERVAL_MS)
+        }
+    }
+
+    private fun stopAxisRepeat() {
+        lastAxisDirection = null
+        repeatHandler.removeCallbacks(axisRepeat)
+    }
 
     private val deviceListener = object : InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) = refreshConnectedControllers()
@@ -95,6 +115,7 @@ class ControllerNavigator(context: Context) {
     }
 
     fun dispose() {
+        stopAxisRepeat()
         runCatching { inputManager.unregisterInputDeviceListener(deviceListener) }
     }
 
@@ -115,9 +136,6 @@ class ControllerNavigator(context: Context) {
             }
         }
         _connectedControllerName.value = found
-        if (found != null && !_lastInputWasController.value) {
-            // Keep pointer state non-intrusive; becomes true as soon as gamepad input arrives
-        }
     }
 
     /** True if this key must go to the Compose focus system (see [focusRoutingEnabled]). */
@@ -179,8 +197,8 @@ class ControllerNavigator(context: Context) {
                 KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_BUTTON_R2, KeyEvent.KEYCODE_BUTTON_START
             )
         ) {
+            // The connected-controller name is kept current by the InputDeviceListener; no per-key device scan.
             _lastInputWasController.value = true
-            refreshConnectedControllers()
         }
 
         _actions.tryEmit(action)
@@ -194,7 +212,7 @@ class ControllerNavigator(context: Context) {
         if (focusRoutingEnabled) {
             // Unhandled joystick motion is turned into D-pad keys by the framework, which then reach Compose focus.
             _lastInputWasController.value = true
-            lastAxisDirection = null
+            stopAxisRepeat()
             return false
         }
 
@@ -216,23 +234,23 @@ class ControllerNavigator(context: Context) {
         }
 
         if (dir == null) {
-            lastAxisDirection = null
+            stopAxisRepeat()
             return false
         }
+        // Same direction still held: the repeat timer drives further steps.
+        if (dir == lastAxisDirection) return true
 
-        val now = SystemClock.uptimeMillis()
-        val cooldownMs = 175L
-        if (dir == lastAxisDirection && (now - lastAxisStepMs) < cooldownMs) {
-            return true
-        }
-
+        repeatHandler.removeCallbacks(axisRepeat)
         lastAxisDirection = dir
-        lastAxisStepMs = now
         _lastInputWasController.value = true
         _actions.tryEmit(dir)
+        repeatHandler.postDelayed(axisRepeat, AXIS_REPEAT_DELAY_MS)
         return true
     }
 }
+
+private const val AXIS_REPEAT_DELAY_MS = 360L
+private const val AXIS_REPEAT_INTERVAL_MS = 130L
 
 private val FOCUS_SYSTEM_KEYS = setOf(
     KeyEvent.KEYCODE_DPAD_LEFT,

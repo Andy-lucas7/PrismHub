@@ -1,6 +1,17 @@
 package com.prismhub.app.ui.components
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.draw.drawBehind
+import com.prismhub.app.ui.theme.PrismMotion
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -65,6 +76,11 @@ fun PrismGameCard(
     val logoBmp: ImageBitmap? = artwork?.logoBitmap
     val iconBmp: ImageBitmap? = artwork?.iconBitmap
     val hasRealHero = artwork?.hasRealHeroArt == true
+    val hooks = LocalArtworkHooks.current
+    val fetchingArt = !hasRealHero && hooks != null && entry.id in hooks.fetchingIds
+
+    // Decode on demand: when the entry (paths) changes, and again if the bounded cache evicted it.
+    RequestArtwork(entry, loaded = artwork != null)
 
     Box(
         modifier = modifier
@@ -78,12 +94,17 @@ fun PrismGameCard(
         if (heroBmp != null) {
             Image(
                 bitmap = heroBmp,
-                contentDescription = entry.title,
+                contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
         } else if (entry.consolePlatform != null) {
             ProceduralConsoleBackdrop(platform = entry.consolePlatform)
+        }
+
+        // Online cover search running: an explicit loading state (not a bare title that looks stuck)
+        if (fetchingArt) {
+            ArtworkLoadingVeil(compact = compactTile || showIcon)
         }
 
         // In Carousel/PS5, if there's no hero art yet, show a subtle centered icon on the matte card until art arrives
@@ -201,5 +222,42 @@ fun PrismGameCard(
         }
 
         overlayContent()
+    }
+}
+
+@Composable
+private fun BoxScope.ArtworkLoadingVeil(compact: Boolean) {
+    val pulse = rememberInfiniteTransition(label = "ArtworkLoadingPulse")
+    val alpha by pulse.animateFloat(
+        initialValue = 0.04f,
+        targetValue = 0.14f,
+        animationSpec = infiniteRepeatable(tween(PrismMotion.Duration.HERO), RepeatMode.Reverse),
+        label = "ArtworkLoadingAlpha"
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawBehind { drawRect(Color.White.copy(alpha = alpha)) }
+    )
+    Row(
+        modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(if (compact) 8.dp else 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(if (compact) 12.dp else 14.dp),
+            color = PrismColors.PureWhite,
+            strokeWidth = 1.5.dp
+        )
+        if (!compact) {
+            Text(
+                text = "Buscando capa",
+                color = PrismColors.PureWhite,
+                fontFamily = PrismFonts.Inter,
+                fontSize = 10.sp
+            )
+        }
     }
 }

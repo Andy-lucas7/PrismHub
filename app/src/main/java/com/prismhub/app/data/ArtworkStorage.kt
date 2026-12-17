@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
-import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -13,7 +12,7 @@ import java.io.FileOutputStream
 
 object ArtworkStorage {
 
-    private fun artworkDir(context: Context): File {
+    fun artworkDir(context: Context): File {
         return File(context.filesDir, "prism_artwork").apply { mkdirs() }
     }
 
@@ -24,12 +23,7 @@ object ArtworkStorage {
                 uri = uri,
                 outFile = File(artworkDir(context), "bg_${sanitizeId(entryId)}_${System.currentTimeMillis()}.webp"),
                 maxEdge = 1920,
-                format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    Bitmap.CompressFormat.WEBP_LOSSY
-                } else {
-                    @Suppress("DEPRECATION")
-                    Bitmap.CompressFormat.WEBP
-                },
+                format = Bitmap.CompressFormat.WEBP_LOSSY,
                 quality = 88
             )
         }
@@ -69,11 +63,15 @@ object ArtworkStorage {
             }.getOrNull()
         }
 
-    fun deleteFileIfInternal(context: Context, path: String?) {
+    /** Deletes a file only when it lives inside PrismHub's own artwork folder (never user files). */
+    suspend fun deleteFileIfInternal(context: Context, path: String?) {
         if (path.isNullOrBlank()) return
-        val dir = artworkDir(context).absolutePath
-        if (path.startsWith(dir)) {
-            runCatching { File(path).delete() }
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val dir = artworkDir(context).canonicalFile
+                val target = File(path).canonicalFile
+                if (target.parentFile == dir) target.delete()
+            }
         }
     }
 

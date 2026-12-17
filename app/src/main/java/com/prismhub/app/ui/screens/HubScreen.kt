@@ -38,7 +38,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,7 +70,9 @@ import com.prismhub.app.model.HubLayoutMode
 import com.prismhub.app.model.HubSection
 import com.prismhub.app.ui.GamesSubFilter
 import com.prismhub.app.ui.HubViewModel
+import com.prismhub.app.ui.components.ArtworkHooks
 import com.prismhub.app.ui.components.ControllerLegendBar
+import com.prismhub.app.ui.components.LocalArtworkHooks
 import com.prismhub.app.ui.components.LaunchPortalController
 import com.prismhub.app.ui.components.LaunchPortalOverlay
 import com.prismhub.app.ui.components.PrismHeroIntro
@@ -127,7 +130,8 @@ fun PrismHubAppRoot(
     val showDemo by viewModel.showDemoEntries.collectAsStateWithLifecycle()
     val visibleItems by viewModel.visibleSectionItems.collectAsStateWithLifecycle()
     val artworks by viewModel.artworks.collectAsStateWithLifecycle()
-    val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val toast by viewModel.toast.collectAsStateWithLifecycle()
+    val artworkFetching by viewModel.artworkFetching.collectAsStateWithLifecycle()
 
     val connectedController by controllerNavigator.connectedControllerName.collectAsStateWithLifecycle()
     val controllerActive by controllerNavigator.lastInputWasController.collectAsStateWithLifecycle()
@@ -138,7 +142,8 @@ fun PrismHubAppRoot(
     var addConsolePreset by remember { mutableStateOf<ConsolePlatform?>(null) }
     var showSettings by remember { mutableStateOf(false) }
 
-    val cardBounds = remember { mutableStateMapOf<String, Rect>() }
+    // Read only when a launch starts (never during composition), so a plain map avoids per-frame snapshot writes.
+    val cardBounds = remember { HashMap<String, Rect>() }
 
     // Compose-focus zones (top bar + PS5 action row) navigated natively by D-pad / joystick.
     val focusManager = LocalFocusManager.current
@@ -175,8 +180,8 @@ fun PrismHubAppRoot(
     }
     val portalController = remember(scope) { LaunchPortalController(scope) }
 
-    LaunchedEffect(toastMessage) {
-        if (toastMessage != null) {
+    LaunchedEffect(toast) {
+        if (toast != null) {
             delay(2400L)
             viewModel.clearToast()
         }
@@ -195,6 +200,11 @@ fun PrismHubAppRoot(
     }
 
     fun triggerLaunch(entry: HubEntry) {
+        // The portal animation is only for something that will actually open; installers/errors go straight through.
+        if (!viewModel.canLaunchDirectly(entry)) {
+            viewModel.launchEntry(entry)
+            return
+        }
         val snap = artworks[entry.id]?.heroBitmap
         portalController.launch(
             snap = snap,
@@ -217,17 +227,33 @@ fun PrismHubAppRoot(
         showAddModal = true
     }
 
-    // Unified Controller Action Handler
-    LaunchedEffect(
-        showIntro, showAddModal, showSettings, section, selectedConsole,
-        layoutMode, selectedIndex, activeListForNavigation, isLandscape
-    ) {
-        controllerNavigator.actions.collect { action ->
+    fun handleBack(): Boolean {
+        when {
+            controllerNavigator.focusRoutingEnabled -> exitFocusZones()
+            section == HubSection.CONSOLES && selectedConsole != null -> viewModel.selectConsole(null)
+            searchVisible -> {
+                searchVisible = false
+                viewModel.setSearchQuery("")
+            }
+            else -> return false
+        }
+        return true
+    }
+
+    // System back (gesture / nav bar) mirrors the B button instead of leaving the app from a sub-state.
+    BackHandler(enabled = focusZoneActive || searchVisible || (section == HubSection.CONSOLES && selectedConsole != null)) {
+        handleBack()
+    }
+    BackHandler(enabled = showIntro) { showIntro = false }
+
+    // Unified Controller Action Handler. One collector for the whole screen lifetime: restarting it on every
+    // selection change dropped inputs emitted while no collector was subscribed (fast stick scrolling).
+    val onControllerAction: (ControllerAction) -> Unit = handler@{ action ->
             if (showIntro) {
                 if (action == ControllerAction.PRIMARY_LAUNCH || action == ControllerAction.OPEN_SETTINGS) {
                     introEnterSignal++
                 }
-                return@collect
+                return@handler
             }
 
             if (showAddModal || showSettings) {
@@ -235,7 +261,7 @@ fun PrismHubAppRoot(
                     showAddModal = false
                     showSettings = false
                 }
-                return@collect
+                return@handler
             }
 
             when (action) {
@@ -253,18 +279,9 @@ fun PrismHubAppRoot(
                 }
                 ControllerAction.ADD_GAME_APK -> openAddModal(selectedConsole)
                 ControllerAction.OPEN_SETTINGS -> showSettings = true
-                ControllerAction.BACK_OR_DISMISS -> {
-                    if (controllerNavigator.focusRoutingEnabled) {
-                        exitFocusZones()
-                    } else if (section == HubSection.CONSOLES && selectedConsole != null) {
-                        viewModel.selectConsole(null)
-                    } else if (searchVisible) {
-                        searchVisible = false
-                        viewModel.setSearchQuery("")
-                    }
-                }
+                ControllerAction.BACK_OR_DISMISS -> handleBack()
                 ControllerAction.EDIT_STEAM_ARTWORK -> {
-                    if (section == HubSection.CONSOLES && selectedConsole == null) return@collect
+                    if (section == HubSection.CONSOLES && selectedConsole == null) return@handler
                     activeListForNavigation.getOrNull(selectedIndex)?.let { openEditModal(it) }
                 }
                 ControllerAction.PRIMARY_LAUNCH -> {
@@ -279,33 +296,31 @@ fun PrismHubAppRoot(
                 ControllerAction.MOVE_RIGHT,
                 ControllerAction.MOVE_UP,
                 ControllerAction.MOVE_DOWN -> {
-                    val gridCols = if (isLandscape) 4 else 2
+                    val gridCols = hubGridColumns(isLandscape)
                     val isGridLike = (section == HubSection.CONSOLES && selectedConsole == null) ||
                         layoutMode == HubLayoutMode.GRID
                     if (action == ControllerAction.MOVE_UP && (!isGridLike || selectedIndex < gridCols)) {
                         enterFocusZone(chromeFocusRequester)
-                        return@collect
+                        return@handler
                     }
                     if (action == ControllerAction.MOVE_DOWN && section != HubSection.CONSOLES &&
                         layoutMode == HubLayoutMode.PS5 && activeListForNavigation.isNotEmpty()
                     ) {
                         enterFocusZone(ps5ActionsFocusRequester)
-                        return@collect
+                        return@handler
                     }
                     if (section == HubSection.CONSOLES && selectedConsole == null) {
-                        val cols = if (isLandscape) 4 else 2
                         val next = ControllerNavigationMath.stepGridIndex(
                             current = selectedIndex,
                             action = action,
                             count = ConsolePlatform.entries.size,
-                            columns = cols
+                            columns = gridCols
                         )
                         viewModel.setSelectedIndex(next)
                     } else {
                         val count = activeListForNavigation.size
                         val next = if (layoutMode == HubLayoutMode.GRID) {
-                            val cols = if (isLandscape) 4 else 2
-                            ControllerNavigationMath.stepGridIndex(selectedIndex, action, count, cols)
+                            ControllerNavigationMath.stepGridIndex(selectedIndex, action, count, gridCols)
                         } else {
                             ControllerNavigationMath.stepLinearIndex(selectedIndex, action, count)
                         }
@@ -313,9 +328,14 @@ fun PrismHubAppRoot(
                     }
                 }
             }
-        }
+    }
+    val latestControllerAction by rememberUpdatedState(onControllerAction)
+    LaunchedEffect(controllerNavigator) {
+        controllerNavigator.actions.collect { latestControllerAction(it) }
     }
 
+    val artworkHooks = remember(artworkFetching) { ArtworkHooks(viewModel::ensureArtwork, artworkFetching) }
+    CompositionLocalProvider(LocalArtworkHooks provides artworkHooks) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -407,9 +427,7 @@ fun PrismHubAppRoot(
                                 val next = ControllerNavigationMath.cycleEnum(layoutMode, HubLayoutMode.entries, forward = true)
                                 viewModel.setLayoutMode(next)
                             },
-                            onBack = {
-                                if (focusZoneActive) exitFocusZones() else viewModel.selectConsole(null)
-                            },
+                            onBack = { handleBack() },
                             modifier = Modifier.navigationBarsPadding()
                         )
                     }
@@ -546,7 +564,7 @@ fun PrismHubAppRoot(
 
         // Toast Pill
         AnimatedVisibility(
-            visible = toastMessage != null,
+            visible = toast != null,
             enter = fadeIn(PrismMotion.fastTween()),
             exit = fadeOut(PrismMotion.fastTween()),
             modifier = Modifier
@@ -561,7 +579,7 @@ fun PrismHubAppRoot(
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
                 Text(
-                    text = toastMessage.orEmpty(),
+                    text = toast?.message.orEmpty(),
                     color = PrismColors.PureWhite,
                     fontFamily = PrismFonts.Inter,
                     fontSize = 12.sp,
@@ -590,7 +608,8 @@ fun PrismHubAppRoot(
                 onDelete = { toDelete ->
                     viewModel.removeEntry(toDelete)
                     showAddModal = false
-                }
+                },
+                onDiscardFiles = { viewModel.discardArtworkFiles(it) }
             )
         }
 
@@ -630,6 +649,7 @@ fun PrismHubAppRoot(
                 onEnterComplete = { showIntro = false }
             )
         }
+    }
     }
 }
 

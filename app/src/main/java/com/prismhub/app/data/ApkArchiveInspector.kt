@@ -8,9 +8,7 @@ import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
-import android.os.Build
 import java.io.File
-import java.io.FileOutputStream
 
 data class ApkInspectionResult(
     val packageName: String,
@@ -22,89 +20,82 @@ data class ApkInspectionResult(
 
 object ApkArchiveInspector {
 
+    /**
+     * Reads package metadata from an APK. A SAF / content URI is read in place through its file descriptor
+     * (`/proc/self/fd/N`), so multi-GB ports are never copied to the cache just to read the manifest.
+     */
     fun inspect(context: Context, pathOrUri: String): ApkInspectionResult? {
         val trimmed = pathOrUri.trim()
         if (trimmed.isEmpty()) return null
-
-        val pm = context.packageManager
-        val isContentUri = trimmed.startsWith("content://") || trimmed.startsWith("file://")
-        var tempFile: File? = null
+        val isUri = trimmed.startsWith("content://") || trimmed.startsWith("file://")
 
         return try {
-            val archiveFile: File = if (isContentUri) {
-                val uri = Uri.parse(trimmed)
-                val cacheTarget = File(context.cacheDir, "inspect_${System.currentTimeMillis()}.apk")
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(cacheTarget).use { output ->
-                        input.copyTo(output)
-                    }
-                } ?: return null
-                tempFile = cacheTarget
-                cacheTarget
-            } else {
-                File(trimmed)
-            }
-
-            if (!archiveFile.exists() || !archiveFile.isFile) return null
-
-            val pkgInfo: PackageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageArchiveInfo(archiveFile.absolutePath, PackageManager.PackageInfoFlags.of(0L))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getPackageArchiveInfo(archiveFile.absolutePath, 0)
-            } ?: return null
-
-            val appInfo = pkgInfo.applicationInfo ?: return null
-            appInfo.sourceDir = archiveFile.absolutePath
-            appInfo.publicSourceDir = archiveFile.absolutePath
-
-            val label = runCatching { pm.getApplicationLabel(appInfo).toString() }
-                .getOrNull()
-                ?.takeIf { it.isNotBlank() }
-                ?: archiveFile.nameWithoutExtension
-
-            val drawable = runCatching { pm.getApplicationIcon(appInfo) }.getOrNull()
-            val iconBmp = drawable?.let { drawableToBitmap(it, 256) }
-
-            val installed = runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    pm.getPackageInfo(pkgInfo.packageName, PackageManager.PackageInfoFlags.of(0L))
-                } else {
-                    @Suppress("DEPRECATION")
-                    pm.getPackageInfo(pkgInfo.packageName, 0)
+            if (isUri) {
+                context.contentResolver.openFileDescriptor(Uri.parse(trimmed), "r")?.use { pfd ->
+                    inspectArchivePath(context, "/proc/self/fd/${pfd.fd}", fallbackLabel = null, resolvedFilePath = null)
                 }
-                true
-            }.getOrDefault(false)
-
-            ApkInspectionResult(
-                packageName = pkgInfo.packageName,
-                label = label,
-                iconBitmap = iconBmp,
-                isInstalledOnDevice = installed,
-                resolvedFilePath = if (isContentUri) null else archiveFile.absolutePath
-            )
-        } catch (_: Throwable) {
+            } else {
+                val file = File(trimmed)
+                if (!file.isFile) return null
+                inspectArchivePath(context, file.absolutePath, file.nameWithoutExtension, file.absolutePath)
+            }
+        } catch (_: Exception) {
             null
-        } finally {
-            tempFile?.delete()
         }
     }
 
-    fun drawableToBitmap(drawable: Drawable, targetSize: Int = 256): Bitmap {
-        if (drawable is BitmapDrawable && drawable.bitmap != null) {
-            val bmp = drawable.bitmap
-            if (bmp.width == targetSize && bmp.height == targetSize) return bmp
-            return Bitmap.createScaledBitmap(bmp, targetSize, targetSize, true)
-        }
-        val w = drawable.intrinsicWidth.takeIf { it > 0 } ?: targetSize
-        val h = drawable.intrinsicHeight.takeIf { it > 0 } ?: targetSize
-        val scale = targetSize.toFloat() / maxOf(w, h).coerceAtLeast(1)
-        val outW = (w * scale).toInt().coerceIn(32, targetSize)
-        val outH = (h * scale).toInt().coerceIn(32, targetSize)
+    private fun inspectArchivePath(
+        context: Context,
+        archivePath: String,
+        fallbackLabel: String?,
+        resolvedFilePath: String?
+    ): ApkInspectionResult? {
+        val pm = context.packageManager
+        val pkgInfo: PackageInfo = pm.getPackageArchiveInfo(archivePath, PackageManager.PackageInfoFlags.of(0L))
+            ?: return null
+        val appInfo = pkgInfo.applicationInfo ?: return null
+        appInfo.sourceDir = archivePath
+        appInfo.publicSourceDir = archivePath
+
+        val label = runCatching { pm.getApplicationLabel(appInfo).toString() }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: fallbackLabel
+            ?: pkgInfo.packageName
+
+        val iconBmp = runCatching { pm.getApplicationIcon(appInfo) }.getOrNull()?.let { drawableToBitmap(it, 256) }
+
+        val installed = runCatching {
+            pm.getPackageInfo(pkgInfo.packageName, PackageManager.PackageInfoFlags.of(0L))
+            true
+        }.getOrDefault(false)
+
+        return ApkInspectionResult(
+            packageName = pkgInfo.packageName,
+            label = label,
+            iconBitmap = iconBmp,
+            isInstalledOnDevice = installed,
+            resolvedFilePath = resolvedFilePath
+        )
+    }
+
+    /**
+     * Renders [drawable] into a NEW bitmap whose longest side is [maxEdge], keeping the aspect ratio
+     * (TV banners stay 16:9). The result is always owned by the caller, never the Drawable's own bitmap,
+     * so callers may recycle it without corrupting PackageManager's icon cache.
+     */
+    fun drawableToBitmap(drawable: Drawable, maxEdge: Int = 256): Bitmap {
+        val srcW = ((drawable as? BitmapDrawable)?.bitmap?.width ?: drawable.intrinsicWidth).takeIf { it > 0 } ?: maxEdge
+        val srcH = ((drawable as? BitmapDrawable)?.bitmap?.height ?: drawable.intrinsicHeight).takeIf { it > 0 } ?: maxEdge
+        val scale = maxEdge.toFloat() / maxOf(srcW, srcH)
+        val outW = (srcW * scale).toInt().coerceAtLeast(1)
+        val outH = (srcH * scale).toInt().coerceAtLeast(1)
         val bitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
+        val oldBounds = drawable.copyBounds()
         drawable.setBounds(0, 0, outW, outH)
         drawable.draw(canvas)
+        drawable.bounds = oldBounds
         return bitmap
     }
 }
