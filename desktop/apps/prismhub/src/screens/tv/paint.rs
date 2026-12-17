@@ -1,8 +1,8 @@
 //! Pincel do modo tela: desenha em coordenadas do design (1920×1080) e converte para pixels.
 //!
-//! Cores em RGBA "reto" (o shader pré-multiplica). Vidro = backdrop desfocado (versão minúscula
-//! da arte de fundo, ampliada pela GPU) + tinta escura + borda clara, como o `.glass` do canvas
-//! (`blur(28px) saturate(1.5)`, `rgba(28,28,34,.42)`, borda `rgba(255,255,255,.14)`).
+//! Cores em RGBA "reto" (o shader pré-multiplica). Vidro = GlassRenderer do motor sobre a arte de
+//! fundo, como o `.glass` do canvas (`blur(28px) saturate(1.5)`, `rgba(28,28,34,.42)`, borda
+//! `rgba(255,255,255,.14)`).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -10,15 +10,15 @@ use std::path::Path;
 use prism_engine::compositor::{
     BlendKind, Canvas, Compositor2D, GradientKind, QuadInstance, QuadKind, TextureId,
 };
+use prism_engine::glass::{hash_str, GlassBackdrop, GlassDraw, GlassLayer, GlassMode, GlassParams};
 use prism_engine::images::ImageCache;
 use prism_engine::text::{TextAlignment, TextSpec, TextSystem};
 
 const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
-/// Lado (px) da versão minúscula usada como vidro fosco: ampliada, vira um blur largo.
-const FROST_SIZE: (u32, u32) = (40, 23);
 
-pub const HEAD_FONT: &str = "Segoe UI Variable";
-pub const BODY_FONT: &str = "Segoe UI";
+/// Fontes do canvas, embutidas no executável (ver `app::register_fonts`).
+pub const HEAD_FONT: &str = "Outfit";
+pub const BODY_FONT: &str = "Inter";
 /// Símbolos (▶ ▾ ★ ⋯ ✕ ○ △ □ ⌂) que a Segoe UI não tem.
 pub const SYMBOL_FONT: &str = "Segoe UI Symbol";
 
@@ -60,7 +60,7 @@ pub struct Painter<'a> {
     pub text: &'a mut TextSystem,
     pub bindings: &'a mut TextBindings,
     pub images: &'a mut ImageCache,
-    pub frost: &'a mut ImageCache,
+    pub glass: &'a mut GlassLayer,
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,
     /// Pixels por unidade de design.
@@ -156,31 +156,69 @@ impl<'a> Painter<'a> {
         Some(r)
     }
 
-    /// Vidro: o fundo `backdrop` (que cobre a tela inteira) desfocado dentro de `r`, + tinta + borda.
+    /// Vidro óptico (GlassRenderer: Dual Kawase + refração + especular) sobre o fundo
+    /// `backdrop`, que cobre a tela inteira, + véu de tinta e borda clara como o `.glass` do canvas.
+    /// Sem fundo carregado, cai numa placa de tinta sólida.
     #[allow(clippy::too_many_arguments)]
     pub fn glass(&mut self, z: u32, r: R, radius: f32, backdrop: Option<&Path>, tint: [f32; 4], opacity: f32, focused: bool) {
         if opacity <= 0.001 {
             return;
         }
+        let k = self.k;
+        let mut drew = false;
         if let Some(path) = backdrop {
-            if let Some(img) = self.frost.get(path, FROST_SIZE, self.compositor, self.device, self.queue) {
-                // UV da tela inteira (cover, foco ao centro) recortada ao retângulo do vidro.
-                let full = Self::uv_cover((img.w as f32, img.h as f32), (self.w, self.h), (0.5, 0.5));
-                let fx = |x: f32| full[0] + (full[2] - full[0]) * (x / self.w);
-                let fy = |y: f32| full[1] + (full[3] - full[1]) * (y / self.h);
-                let uv = [fx(r.x), fy(r.y), fx(r.x + r.w), fy(r.y + r.h)];
-                // saturate(1.5) aproximado: um pouco mais de brilho no fundo do vidro.
-                let q = self.quad(r).kind(QuadKind::Texture).uv(uv).radius(radius * self.k).color([1.12, 1.12, 1.12, opacity]);
-                self.push(z, img.id, q);
+            if let Some(img) = self.images.get(path, self.viewport, self.compositor, self.device, self.queue) {
+                let (iw, ih) = (img.w as f32, img.h as f32);
+                let uv = Self::uv_cover((iw, ih), (self.w, self.h), (0.5, 0.5));
+                // texels da fonte por px de tela
+                let src_per_px = ((uv[2] - uv[0]) * iw) / self.viewport.0.max(1) as f32;
+                let (center, half) = self.px(r);
+                let draw = GlassDraw {
+                    mode: GlassMode::Plate,
+                    backdrop: GlassBackdrop {
+                        texture: img.id,
+                        size: (img.w, img.h),
+                        uv_rect: uv,
+                        src_per_screen_px: src_per_px,
+                        content_hash: hash_str(&path.to_string_lossy()),
+                        live: false,
+                        opaque: true,
+                    },
+                    params: GlassParams {
+                        blur_px: 28.0 * k,
+                        refraction_px: 10.0 * k,
+                        bevel_px: (radius * 0.9).clamp(6.0, 24.0) * k,
+                        radius_px: radius * k,
+                        chroma_px: 1.2 * k,
+                        // O fundo da tela está escurecido pelos gradientes; o vidro, que refrata a
+                        // arte crua, escurece junto para não "acender" sobre ela.
+                        frost: (tint[3] * 1.25).min(0.9),
+                        brightness: 0.62,
+                        tint: [tint[0], tint[1], tint[2]],
+                        noise: 0.035,
+                        specular: 0.35,
+                        border: 0.0,
+                        saturation: 1.5,
+                        opacity,
+                        ..GlassParams::default()
+                    },
+                    center,
+                    half,
+                    basis: IDENTITY,
+                    glyph: None,
+                };
+                let id = self.glass.push(draw);
+                self.canvas.push_marker(z, id);
+                drew = true;
             }
+        }
+        if !drew {
+            let q = self.quad(r).radius(radius * k).color([tint[0], tint[1], tint[2], (tint[3] + 0.25).min(0.92) * opacity]);
+            self.push(z, TextureId::WHITE, q);
         }
         let border = if focused { [1.0, 1.0, 1.0, 0.9 * opacity] } else { [1.0, 1.0, 1.0, 0.14 * opacity] };
         let bw = if focused { 2.0 } else { 1.0 };
-        let q = self
-            .quad(r)
-            .radius(radius * self.k)
-            .color([tint[0], tint[1], tint[2], tint[3] * opacity])
-            .border(bw * self.k, border);
+        let q = self.quad(r).radius(radius * k).color([0.0; 4]).border(bw * k, border);
         self.push(z, TextureId::WHITE, q);
     }
 

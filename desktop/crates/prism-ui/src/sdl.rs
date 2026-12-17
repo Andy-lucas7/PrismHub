@@ -10,6 +10,9 @@ use sdl3::event::Event;
 use sdl3::gamepad::{Axis, Button, Gamepad, GamepadType};
 use sdl3::{EventPump, GamepadSubsystem, Sdl};
 
+/// O próprio SDL3, para quem precisa de outros subsistemas (ex.: áudio) do mesmo contexto.
+pub use sdl3;
+
 const TRIGGER_PRESS: i16 = 20_000;
 const TRIGGER_RELEASE: i16 = 8_000;
 
@@ -69,6 +72,11 @@ impl SdlGamepads {
     }
 
     /// Family of the most recently connected pad, for button glyphs.
+    /// Subsistema de áudio do mesmo contexto SDL (o SDL só pode ser iniciado uma vez).
+    pub fn audio(&self) -> Result<sdl3::AudioSubsystem, String> {
+        self._sdl.audio().map_err(|e| e.to_string())
+    }
+
     pub fn kind(&self) -> PadKind {
         self.pads.last().map_or(PadKind::Xbox, |p| kind_of(p.r#type()))
     }

@@ -46,6 +46,8 @@ enum Hit {
 
 const SECTIONS: [&str; 5] = ["Visão geral", "Conquistas", "Saves", "Controle", "Opções de início"];
 const HOME_ITEMS: [&str; 6] = ["Voltar ao jogo", "Biblioteca", "Configurações", "Capturas", "Área de trabalho", "Energia"];
+/// Alcance do puxão das luzes (fração da grade).
+const LIGHT_RANGE: f32 = 0.48;
 const SPLASH_SECS: f32 = 2.6;
 /// Mola da luz que segue o dedo/analógico (a mesma do easter egg do Android: k = 90, ζ = 0,72).
 const LIGHT_SPRING: SpringSpec = SpringSpec { stiffness: 90.0, damping: 13.66, mass: 1.0 };
@@ -84,6 +86,9 @@ pub struct TvScreen {
     splash_op: Spring,
 
     light: (Spring, Spring),
+    /// Velocidade suavizada do puxão (alcances por segundo) e último alvo, para o zumbido.
+    light_speed: f32,
+    light_last: (f32, f32),
     time: f32,
     fav: HashSet<GameId>,
     status: Option<(String, f32)>,
@@ -117,6 +122,8 @@ impl TvScreen {
             splash: None,
             splash_op: Spring::tactile(0.0).with_rest(0.002, 0.01),
             light: (Spring::new(LIGHT_SPRING, 0.0), Spring::new(LIGHT_SPRING, 0.0)),
+        light_speed: 0.0,
+        light_last: (0.0, 0.0),
             time: 0.0,
             fav: HashSet::new(),
             status: None,
@@ -248,6 +255,17 @@ impl TvScreen {
         }
     }
 
+    /// Zumbido do sabre `(ganho, vogal, tom)`: só com a splash na tela, puxada pelo dedo ou analógico.
+    pub fn saber(&self) -> (f32, f32, f32) {
+        if !self.splash_up() {
+            return (0.0, 0.0, 0.0);
+        }
+        let (x, y) = self.light_last;
+        let reach = x.hypot(y) / LIGHT_RANGE;
+        let gain = (self.light_speed * 0.3 + reach * 0.22).clamp(0.0, 1.0);
+        (gain, x / LIGHT_RANGE, -y / LIGHT_RANGE)
+    }
+
     /// Aplica as ações do quadro e avança animações. `true` = ainda há movimento.
     pub fn update(&mut self, dt: f32, actions: &[NavAction], input: &InputRouter) -> bool {
         self.time += dt;
@@ -261,8 +279,14 @@ impl TvScreen {
             Some(p) => ((p.x - 0.5) * 1.8, (p.y - 0.5) * 1.8),
             None => (sx * 0.42, sy * 0.42),
         };
-        self.light.0.set_target(tx.clamp(-0.48, 0.48));
-        self.light.1.set_target(ty.clamp(-0.48, 0.48));
+        let (tx, ty) = (tx.clamp(-LIGHT_RANGE, LIGHT_RANGE), ty.clamp(-LIGHT_RANGE, LIGHT_RANGE));
+        self.light.0.set_target(tx);
+        self.light.1.set_target(ty);
+        if dt > 0.0 {
+            let inst = ((tx - self.light_last.0).hypot(ty - self.light_last.1) / LIGHT_RANGE) / dt;
+            self.light_speed += (inst - self.light_speed) * 0.25;
+        }
+        self.light_last = (tx, ty);
 
         let mut moving = false;
         for (n, f) in self.tile_f.iter_mut().enumerate() {

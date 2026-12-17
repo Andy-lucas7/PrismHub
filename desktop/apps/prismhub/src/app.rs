@@ -5,6 +5,7 @@ use std::sync::{mpsc, Arc};
 use std::time::Instant;
 
 use prism_engine::compositor::{Canvas, Compositor2D};
+use prism_engine::glass::{GlassLayer, GlassRenderer};
 use prism_engine::gpu::{FrameStatus, GpuContext, NativeHandles, WindowSurface};
 use prism_engine::images::ImageCache;
 use prism_engine::platform::windows::resolve_font_files;
@@ -13,6 +14,7 @@ use prism_library::{Game, Library};
 use prism_ui::input::{InputRouter, Key, NavAction};
 
 use crate::launch;
+use crate::saber::SaberHum;
 use crate::screens::tv::paint::{Painter, TextBindings};
 use crate::screens::tv::{TvRequest, TvScreen};
 
@@ -20,6 +22,20 @@ use crate::screens::tv::{TvRequest, TvScreen};
 const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 /// Tamanho do design do modo tela.
 const DESIGN: (f32, f32) = (1920.0, 1080.0);
+
+/// Outfit (títulos) e Inter (corpo) por peso, como no canvas.
+const FONTS: [&[u8]; 10] = [
+    include_bytes!("../assets/fonts/outfit-300.ttf"),
+    include_bytes!("../assets/fonts/outfit-400.ttf"),
+    include_bytes!("../assets/fonts/outfit-500.ttf"),
+    include_bytes!("../assets/fonts/outfit-600.ttf"),
+    include_bytes!("../assets/fonts/outfit-700.ttf"),
+    include_bytes!("../assets/fonts/outfit-800.ttf"),
+    include_bytes!("../assets/fonts/inter-400.ttf"),
+    include_bytes!("../assets/fonts/inter-500.ttf"),
+    include_bytes!("../assets/fonts/inter-600.ttf"),
+    include_bytes!("../assets/fonts/inter-700.ttf"),
+];
 
 /// Acorda o laço da janela (InvalidateRect) a partir de qualquer thread.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -31,7 +47,9 @@ pub struct App {
     text: TextSystem,
     bindings: TextBindings,
     images: ImageCache,
-    frost: ImageCache,
+    glass: GlassRenderer,
+    glass_layer: GlassLayer,
+    frame_token: u64,
     surface: WindowSurface,
     gpu: GpuContext,
     size: (u32, u32),
@@ -44,6 +62,7 @@ pub struct App {
 
     input: InputRouter,
     pads: Option<prism_ui::sdl::SdlGamepads>,
+    saber: Option<SaberHum>,
     actions: Vec<NavAction>,
     last_frame: Instant,
 }
@@ -56,6 +75,13 @@ impl App {
         let canvas = compositor.create_canvas(gpu.device());
         let mut text = TextSystem::new(gpu.device(), gpu.queue());
         text.set_font_resolver(Box::new(|family: &str| resolve_font_files(family)));
+        // Fontes do canvas (Outfit nos títulos, Inter no corpo), embutidas no executável.
+        // Instâncias estáticas por peso (o motor de texto não aplica o eixo `wght` de fontes variáveis).
+        for data in FONTS {
+            text.register_font_data(data.to_vec());
+        }
+        let glass = GlassRenderer::new(gpu.device(), surface.format());
+        let glass_layer = glass.create_layer(gpu.device());
 
         let image_waker = Arc::clone(&waker);
         prism_engine::images::set_image_waker(Arc::new(move || image_waker()));
@@ -80,6 +106,9 @@ impl App {
         if let Some(p) = &pads {
             input.set_pad_kind(p.kind());
         }
+        let saber = pads
+            .as_ref()
+            .and_then(|p| p.audio().and_then(|a| SaberHum::new(&a)).map_err(|e| eprintln!("[prismhub] sem áudio: {e}")).ok());
 
         Ok(Self {
             canvas,
@@ -87,7 +116,9 @@ impl App {
             text,
             bindings: TextBindings::default(),
             images: ImageCache::new(),
-            frost: ImageCache::new(),
+            glass,
+            glass_layer,
+            frame_token: 0,
             surface,
             gpu,
             size: (width, height),
@@ -98,6 +129,7 @@ impl App {
             quit: false,
             input,
             pads,
+            saber,
             actions: Vec::with_capacity(16),
             last_frame: Instant::now(),
         })
@@ -185,6 +217,10 @@ impl App {
         let mut actions = std::mem::take(&mut self.actions);
         self.input.poll(dt, &mut actions);
         let moving = self.tv.update(dt, &actions, &self.input);
+        if let Some(s) = &self.saber {
+            let (gain, vowel, pitch) = self.tv.saber();
+            s.update(gain, vowel, pitch);
+        }
         self.actions = actions;
         for req in self.tv.take_requests() {
             match req {
@@ -199,11 +235,28 @@ impl App {
         }
 
         self.build_frame();
+        self.frame_token = self.frame_token.wrapping_add(1);
+        let token = self.frame_token;
         let compositor = &self.compositor;
         let canvas = &self.canvas;
-        let status = self
-            .surface
-            .render_with(&self.gpu, |encoder, view| compositor.render(encoder, view, CLEAR, canvas));
+        let glass = &mut self.glass;
+        let layer = &mut self.glass_layer;
+        let gpu = &self.gpu;
+        let status = self.surface.render_with(gpu, |encoder, view| {
+            if !layer.is_empty() {
+                glass.prepare(
+                    gpu.device(),
+                    gpu.queue(),
+                    encoder,
+                    layer,
+                    token,
+                    |id| compositor.texture_view(id).map(|v| (v, compositor.texture_version(id))),
+                    |_| None,
+                );
+            }
+            let (glass, layer) = (&*glass, &*layer);
+            compositor.render_with(encoder, view, CLEAR, canvas, |pass, marker| glass.draw(layer, pass, marker));
+        });
         let retry = match status {
             FrameStatus::Presented => false,
             FrameStatus::Retry => true,
@@ -212,7 +265,7 @@ impl App {
                 false
             }
         };
-        let images = self.images.take_completed() | self.frost.take_completed();
+        let images = self.images.take_completed();
         retry || moving || self.input.wants_tick() || images
     }
 
@@ -229,6 +282,8 @@ impl App {
         let k = self.design_k();
         let (w, h) = (self.size.0 as f32 / k, self.size.1 as f32 / k);
         self.canvas.begin(self.size.0, self.size.1);
+        self.glass.begin_build();
+        self.glass_layer.begin(self.size.0, self.size.1);
         {
             let mut p = Painter {
                 canvas: &mut self.canvas,
@@ -236,7 +291,7 @@ impl App {
                 text: &mut self.text,
                 bindings: &mut self.bindings,
                 images: &mut self.images,
-                frost: &mut self.frost,
+                glass: &mut self.glass_layer,
                 device: self.gpu.device(),
                 queue: self.gpu.queue(),
                 k,
@@ -247,5 +302,6 @@ impl App {
             self.tv.draw(&mut p, &self.input, self.scanning);
         }
         self.canvas.flush(&self.compositor, self.gpu.device(), self.gpu.queue());
+        self.glass.flush(&mut self.glass_layer, self.gpu.device(), self.gpu.queue());
     }
 }

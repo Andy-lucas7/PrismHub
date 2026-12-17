@@ -7,6 +7,7 @@
 mod app;
 #[cfg(windows)]
 mod launch;
+mod saber;
 #[cfg(windows)]
 mod screens;
 #[cfg(windows)]
