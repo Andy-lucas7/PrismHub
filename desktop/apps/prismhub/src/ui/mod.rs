@@ -1,0 +1,95 @@
+//! Telas novas do hub, em módulos próprios: menu de adicionar, busca, editar jogo (com a busca
+//! de capa), primeira abertura / configurações e a base de desenho.
+//! A sobreposição durante o jogo fica em `crate::overlay`.
+
+pub mod add_menu;
+pub mod dialogs;
+pub mod edit;
+pub mod paint;
+pub mod search;
+pub mod service;
+pub mod setup;
+
+use std::time::{Duration, Instant};
+
+/// Campo de texto de uma linha (busca, endereço, nota).
+#[derive(Debug, Clone, Default)]
+pub struct TextField {
+    pub text: String,
+    pub max: usize,
+}
+
+impl TextField {
+    pub fn new(max: usize) -> Self {
+        Self { text: String::new(), max }
+    }
+    /// Caractere digitado (WM_CHAR). Controles são ignorados. `true` = mudou.
+    pub fn push(&mut self, c: char) -> bool {
+        if c.is_control() || self.text.chars().count() >= self.max {
+            return false;
+        }
+        self.text.push(c);
+        true
+    }
+    pub fn backspace(&mut self) -> bool {
+        self.text.pop().is_some()
+    }
+    /// Apagar a palavra inteira (Ctrl+Backspace).
+    pub fn delete_word(&mut self) -> bool {
+        let t = self.text.trim_end();
+        let cut = t.rfind(' ').map_or(0, |i| i + 1);
+        let changed = cut != self.text.len();
+        self.text.truncate(cut);
+        changed
+    }
+    pub fn paste(&mut self, s: &str) -> bool {
+        let mut changed = false;
+        for c in s.chars() {
+            changed |= self.push(c);
+        }
+        changed
+    }
+    pub fn clear(&mut self) {
+        self.text.clear();
+    }
+    pub fn is_empty(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+}
+
+/// Aviso curto no rodapé ("3 jogos adicionados"), some sozinho.
+#[derive(Debug, Default)]
+pub struct Toast {
+    text: String,
+    until: Option<Instant>,
+}
+
+impl Toast {
+    pub fn show(&mut self, text: impl Into<String>) {
+        self.text = text.into();
+        self.until = Some(Instant::now() + Duration::from_millis(2600));
+    }
+    /// Texto e opacidade (0..1) para desenhar agora.
+    pub fn current(&self) -> Option<(&str, f32)> {
+        let until = self.until?;
+        let left = until.saturating_duration_since(Instant::now()).as_secs_f32();
+        if left <= 0.0 {
+            return None;
+        }
+        Some((&self.text, (left / 0.35).min(1.0)))
+    }
+    pub fn active(&self) -> bool {
+        self.current().is_some()
+    }
+
+    pub fn draw(&self, p: &mut paint::Painter, z: u32, cx: f32, bottom: f32) {
+        use paint::*;
+        let Some((text, a)) = self.current() else { return };
+        let s = p.s;
+        let st = Txt::new(15.0 * s, 600, white(a));
+        let (tw, _) = p.measure("toast", text, st);
+        let r = Rect::new(cx - tw * 0.5 - 22.0 * s, bottom - 52.0 * s, tw + 44.0 * s, 44.0 * s);
+        p.rect_border(z, r, 22.0 * s, rgba(28.0 / 255.0, 28.0 / 255.0, 34.0 / 255.0, 0.92 * a), 1.0 * s, white(0.14 * a));
+        p.text(z + 1, "toast", text, st, r.x + 22.0 * s, r.y + 12.0 * s);
+    }
+}
