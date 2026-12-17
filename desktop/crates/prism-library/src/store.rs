@@ -6,7 +6,7 @@ use crate::model::{Game, GameId};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 const MAGIC: &[u8; 4] = b"PHLB";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -30,6 +30,8 @@ pub struct Snapshot {
     pub accepted: Vec<GameId>,
     /// Onde os emuladores foram achados (evita refazer a busca a cada abertura).
     pub emu_discovery: Option<crate::emu::Discovery>,
+    /// Arte extra por jogo (ícone do exe, capa online, escolha do usuário).
+    pub art: Vec<crate::art::ArtEntry>,
 }
 
 pub fn load(path: &Path) -> Option<Snapshot> {

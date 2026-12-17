@@ -248,6 +248,28 @@ pub struct Art {
     pub icon: Option<PathBuf>,
 }
 
+
+/// A melhor imagem para o card de um jogo, nesta ordem: capa 2:3, arte larga (fundo, hero) e,
+/// por último, o ícone (o exe sempre tem um), que a UI compõe centrado num fundo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picture<'a> {
+    Cover(&'a std::path::Path),
+    Wide(&'a std::path::Path),
+    Icon(&'a std::path::Path),
+}
+
+impl Art {
+    pub fn picture(&self) -> Option<Picture<'_>> {
+        fn ok(p: &Option<PathBuf>) -> Option<&std::path::Path> {
+            p.as_deref().filter(|p| crate::art::is_image(p))
+        }
+        ok(&self.cover)
+            .map(Picture::Cover)
+            .or_else(|| ok(&self.hero).or_else(|| ok(&self.wide)).map(Picture::Wide))
+            .or_else(|| ok(&self.icon).map(Picture::Icon))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Game {
     pub id: GameId,

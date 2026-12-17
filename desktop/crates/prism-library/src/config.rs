@@ -29,6 +29,10 @@ pub struct Config {
     /// Abaixo dela, mas acima de `suggest_min`, vira sugestão no menu de adicionar.
     pub auto_min: u8,
     pub suggest_min: u8,
+    /// Chave da API do SteamGridDB (opcional): capas limpas, fundos e logos para jogos fora da Steam.
+    pub steamgriddb_key: Option<String>,
+    /// Buscar capa, fundo e logo na internet para jogos sem arte.
+    pub online_art: bool,
 }
 
 impl Default for Config {
@@ -41,6 +45,8 @@ impl Default for Config {
             excluded: Vec::new(),
             auto_min: 60,
             suggest_min: 30,
+            steamgriddb_key: None,
+            online_art: true,
         }
     }
 }
