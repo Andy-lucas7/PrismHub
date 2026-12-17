@@ -16,4 +16,5 @@ jobs:
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
       - name: Unit tests and debug build
-        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+        # gradle.properties pins a local Windows JDK; point Gradle at the runner JDK instead.
+        run: ./gradlew --no-daemon "-Dorg.gradle.java.home=$JAVA_HOME" testDebugUnitTest lintDebug assembleDebug
