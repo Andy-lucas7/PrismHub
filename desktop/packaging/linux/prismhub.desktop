@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=PrismHub
+Comment=Console-style game hub for PC
+Exec=prismhub
+Icon=prismhub
+Categories=Game;

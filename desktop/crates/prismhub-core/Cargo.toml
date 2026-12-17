@@ -1,0 +1,16 @@
+[package]
+name = "prismhub-core"
+description = "Platform-neutral PrismHub core: shared library model and design tokens. Never imports OS-specific code."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+serde_json.workspace = true

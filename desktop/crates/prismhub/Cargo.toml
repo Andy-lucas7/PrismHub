@@ -1,0 +1,32 @@
+[package]
+name = "prismhub"
+description = "PrismHub: console-style game hub for PC"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+prismhub-core = { path = "../prismhub-core" }
+
+# Installers: cargo-packager builds .deb, AppImage, NSIS .exe and .dmg; cargo-generate-rpm builds .rpm.
+[package.metadata.packager]
+product-name = "PrismHub"
+identifier = "com.prismhub.desktop"
+category = "Game"
+description = "Console-style game hub for PC"
+publisher = "PrismHub"
+before-packaging-command = "cargo build --release -p prismhub"
+out-dir = "../../target/packages"
+binaries = [{ path = "prismhub", main = true }]
+icons = ["../../../shared/brand/icon-32.png", "../../../shared/brand/icon-128.png", "../../../shared/brand/icon-256.png"]
+
+[package.metadata.generate-rpm]
+assets = [
+    { source = "../../target/release/prismhub", dest = "/usr/bin/prismhub", mode = "755" },
+    { source = "../../packaging/linux/prismhub.desktop", dest = "/usr/share/applications/prismhub.desktop", mode = "644" },
+    { source = "../../../shared/brand/icon-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/prismhub.png", mode = "644" },
+    { source = "../../../shared/brand/icon-128.png", dest = "/usr/share/icons/hicolor/128x128/apps/prismhub.png", mode = "644" },
+]

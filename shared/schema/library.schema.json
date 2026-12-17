@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Andy-lucas7/PrismHub/shared/schema/library.schema.json",
+  "title": "PrismHub library",
+  "description": "Persisted game library (prism_library.json). Shared contract between Android (HubEntry, kotlinx.serialization) and desktop (prismhub-core, serde). Readers must ignore unknown keys; writers emit every known key.",
+  "type": "array",
+  "items": { "$ref": "#/$defs/HubEntry" },
+  "$defs": {
+    "HubSection": {
+      "enum": ["GAMES", "EMULATORS", "HUBS", "CONSOLES"]
+    },
+    "SourceOrigin": {
+      "enum": ["OFFICIAL_STORE", "RECOMP_PORT_APK", "CONSOLE_GAME", "SYSTEM_DETECTED"]
+    },
+    "ConsolePlatform": {
+      "enum": ["SWITCH_1", "SWITCH_2", "PC", "PS3", "PS4", "PS2", "RETRO"]
+    },
+    "HubEntry": {
+      "type": "object",
+      "required": ["id", "title"],
+      "additionalProperties": true,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string" },
+        "packageName": { "type": ["string", "null"], "description": "Android package or desktop launch identifier." },
+        "apkPathOrUri": { "type": ["string", "null"] },
+        "romOrLaunchUri": { "type": ["string", "null"] },
+        "targetEmulatorPackage": { "type": ["string", "null"] },
+        "section": { "$ref": "#/$defs/HubSection", "default": "GAMES" },
+        "sourceOrigin": { "$ref": "#/$defs/SourceOrigin", "default": "RECOMP_PORT_APK" },
+        "consolePlatform": { "anyOf": [{ "$ref": "#/$defs/ConsolePlatform" }, { "type": "null" }] },
+        "customBackgroundPath": { "type": ["string", "null"] },
+        "customLogoPath": { "type": ["string", "null"] },
+        "customIconPath": { "type": ["string", "null"] },
+        "logoScale": { "type": "number", "default": 1.0 },
+        "primaryColorArgb": { "type": "integer", "description": "Signed 32-bit ARGB.", "minimum": -2147483648, "maximum": 2147483647, "default": -15198177 },
+        "secondaryColorArgb": { "type": "integer", "description": "Signed 32-bit ARGB.", "minimum": -2147483648, "maximum": 2147483647, "default": -14211278 },
+        "isInstalled": { "type": "boolean", "default": true },
+        "isFavorite": { "type": "boolean", "default": false },
+        "isHidden": { "type": "boolean", "default": false },
+        "isDemoSeed": { "type": "boolean", "default": false },
+        "isUserCustomized": { "type": "boolean", "default": false },
+        "lastPlayedEpochMs": { "type": "integer", "minimum": 0, "default": 0 },
+        "launchCount": { "type": "integer", "minimum": 0, "default": 0 }
+      }
+    }
+  }
+}
