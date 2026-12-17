@@ -1,0 +1,25 @@
+[
+  {
+    "id": "ex-port-1",
+    "title": "Example Recomp Port",
+    "packageName": "com.example.recomp",
+    "section": "GAMES",
+    "sourceOrigin": "RECOMP_PORT_APK",
+    "logoScale": 1.2,
+    "primaryColorArgb": -15198177,
+    "secondaryColorArgb": -14211278,
+    "isFavorite": true,
+    "lastPlayedEpochMs": 1765900000000,
+    "launchCount": 3
+  },
+  {
+    "id": "ex-rom-1",
+    "title": "Example PS2 ROM",
+    "romOrLaunchUri": "file:///roms/ps2/example.iso",
+    "targetEmulatorPackage": "xyz.aethersx2.android",
+    "section": "CONSOLES",
+    "sourceOrigin": "CONSOLE_GAME",
+    "consolePlatform": "PS2",
+    "isUserCustomized": true
+  }
+]

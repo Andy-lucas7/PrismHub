@@ -14,8 +14,9 @@ android {
         applicationId = "com.prismhub.app"
         minSdk = 33
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        // CI release injects these from the git tag (see .github/workflows/release.yml).
+        versionCode = (findProperty("prismhub.versionCode") as String?)?.toInt() ?: 1
+        versionName = (findProperty("prismhub.versionName") as String?) ?: "0.1.0-alpha"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -64,10 +65,21 @@ android {
     }
 }
 
+// Canonical design tokens live in the monorepo's shared/ folder, used by Android and desktop.
+val motionTokensFile = rootProject.file("../shared/design/motion.tokens.json")
+val sharedSchemaDir = rootProject.file("../shared/schema")
+
+tasks.withType<Test>().configureEach {
+    systemProperty("prismhub.motionTokens", motionTokensFile.absolutePath)
+    systemProperty("prismhub.sharedSchema", sharedSchemaDir.absolutePath)
+    inputs.file(motionTokensFile)
+    inputs.dir(sharedSchemaDir)
+}
+
 tasks.register("generateMotionTokens") {
     group = "prismhub"
-    description = "Validates canonical motion tokens from docs/motion.tokens.json against PrismMotion.kt"
-    val tokensFile = rootProject.file("docs/motion.tokens.json")
+    description = "Validates canonical motion tokens from shared/design/motion.tokens.json against PrismMotion.kt"
+    val tokensFile = motionTokensFile
     val kotlinFile = file("src/main/java/com/prismhub/app/ui/theme/PrismMotion.kt")
     val stampFile = layout.buildDirectory.file("generated/motionTokens/verified.txt")
     inputs.file(tokensFile)

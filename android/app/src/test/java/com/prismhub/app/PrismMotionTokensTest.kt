@@ -15,12 +15,9 @@ class PrismMotionTokensTest {
 
     @Test
     fun motionTokensMatchCanonicalJson() {
-        val candidates = listOf(
-            File("docs/motion.tokens.json"),
-            File("../docs/motion.tokens.json")
-        )
-        val tokenFile = candidates.firstOrNull { it.isFile }
-        assertTrue("docs/motion.tokens.json must exist", tokenFile != null)
+        // Path injected by Gradle (android/app/build.gradle.kts) so the test does not depend on the working directory.
+        val tokenFile = System.getProperty("prismhub.motionTokens")?.let(::File)?.takeIf { it.isFile }
+        assertTrue("shared/design/motion.tokens.json must exist", tokenFile != null)
 
         val root = Json.parseToJsonElement(tokenFile!!.readText()).jsonObject
 

@@ -13,7 +13,7 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
- * Single source of truth for motion tokens mirrored from docs/motion.tokens.json.
+ * Single source of truth for motion tokens mirrored from shared/design/motion.tokens.json.
  */
 object PrismMotion {
     object Duration {
