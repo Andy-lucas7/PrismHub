@@ -1,0 +1,18 @@
+[package]
+name = "prism-ui"
+description = "PrismHub UI foundation: layout (taffy), controller/keyboard focus navigation and spring motion from motion.tokens.json. No window or GPU code."
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+
+[features]
+default = []
+# Gamepad input through SDL3 (decided in the architecture doc). Optional so the
+# crate builds and tests without the SDL3 C library.
+sdl3 = ["dep:sdl3", "sdl3/build-from-source-static"]
+
+[dependencies]
+taffy = { version = "0.17", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sdl3 = { version = "0.23", optional = true }
