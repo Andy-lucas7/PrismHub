@@ -1,0 +1,228 @@
+//! Janela Win32 do hub: classe, laço de mensagens e ligação com o `App` (render DX12).
+//!
+//! O laço é sob demanda: dorme em `GetMessageW` e só desenha em `WM_PAINT`, então o hub parado
+//! não gasta GPU. Animações futuras pedem quadros com `InvalidateRect` (ou o governor do motor).
+
+use std::cell::RefCell;
+use std::fmt;
+use std::num::NonZeroIsize;
+
+use raw_window_handle::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::Graphics::Gdi::{GetStockObject, InvalidateRect, ValidateRect, BLACK_BRUSH, HBRUSH};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{
+    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW, LoadCursorW,
+    PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW,
+    CS_VREDRAW, CW_USEDEFAULT, HMENU, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW,
+    WINDOW_EX_STYLE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_PAINT, WM_SIZE,
+    WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+};
+
+use crate::app::App;
+use prism_engine::gpu::NativeHandles;
+
+const CLASS_NAME: PCWSTR = w!("PrismHubWindow");
+/// Tamanho inicial em px lógicos (96 DPI).
+const INITIAL_SIZE: (i32, i32) = (1280, 720);
+
+#[derive(Debug)]
+pub enum WindowError {
+    Os(String),
+    Gpu(String),
+}
+
+impl fmt::Display for WindowError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Os(msg) => write!(f, "janela: {msg}"),
+            Self::Gpu(msg) => write!(f, "gpu: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for WindowError {}
+
+thread_local! {
+    /// O `App` vive na thread da janela; o `wndproc` o acessa por aqui (sem ponteiro em
+    /// GWLP_USERDATA). `None` antes da criação da GPU e depois do `WM_DESTROY`.
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+fn with_app(f: impl FnOnce(&mut App)) {
+    APP.with(|cell| {
+        // `try_borrow_mut`: mensagens reentrantes (ex.: `SetWindowPos` dentro do handler) não
+        // podem dar pânico; elas só são ignoradas e o quadro seguinte corrige.
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            if let Some(app) = slot.as_mut() {
+                f(app);
+            }
+        }
+    });
+}
+
+/// Cria a janela, sobe a GPU e roda o laço até a janela fechar.
+pub fn run() -> Result<(), WindowError> {
+    unsafe {
+        // Falha só se o manifesto já definiu a consciência de DPI: seguir assim mesmo.
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+        let module = GetModuleHandleW(None).map_err(|e| WindowError::Os(e.to_string()))?;
+        let hinstance = HINSTANCE(module.0);
+
+        let class = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinstance,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
+            lpszClassName: CLASS_NAME,
+            ..Default::default()
+        };
+        if RegisterClassExW(&class) == 0 {
+            return Err(WindowError::Os("RegisterClassExW falhou".into()));
+        }
+
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            CLASS_NAME,
+            w!("PrismHub"),
+            WS_OVERLAPPEDWINDOW,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            INITIAL_SIZE.0,
+            INITIAL_SIZE.1,
+            HWND::default(),
+            HMENU::default(),
+            hinstance,
+            None,
+        )
+        .map_err(|e| WindowError::Os(e.to_string()))?;
+
+        // Barra de título escura, como o resto do hub. Falha em Windows antigos: ignorar.
+        let dark: i32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+
+        // Ajusta ao DPI do monitor onde a janela nasceu.
+        let scale = dpi_scale(hwnd);
+        if (scale - 1.0).abs() > f32::EPSILON {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND::default(),
+                0,
+                0,
+                (INITIAL_SIZE.0 as f32 * scale) as i32,
+                (INITIAL_SIZE.1 as f32 * scale) as i32,
+                SWP_NOZORDER | SWP_NOACTIVATE | windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE,
+            );
+        }
+
+        let (width, height) = client_size(hwnd);
+        let handles = native_handles(hwnd, hinstance)?;
+        let app = App::new(handles, width, height, scale).map_err(WindowError::Gpu)?;
+        APP.with(|cell| *cell.borrow_mut() = Some(app));
+
+        let _ = ShowWindow(hwnd, SW_SHOW);
+
+        let mut msg = MSG::default();
+        // 0 = WM_QUIT, -1 = erro: os dois encerram.
+        while GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        // A superfície precisa cair antes da janela sumir de vez (já destruída aqui, mas o
+        // `WM_DESTROY` também solta o `App`; isto cobre a saída por erro do `GetMessageW`).
+        APP.with(|cell| cell.borrow_mut().take());
+    }
+    Ok(())
+}
+
+fn native_handles(hwnd: HWND, hinstance: HINSTANCE) -> Result<NativeHandles, WindowError> {
+    let raw = NonZeroIsize::new(hwnd.0 as isize).ok_or_else(|| WindowError::Os("HWND nulo".into()))?;
+    let mut window = Win32WindowHandle::new(raw);
+    window.hinstance = NonZeroIsize::new(hinstance.0 as isize);
+    Ok(NativeHandles {
+        window: RawWindowHandle::Win32(window),
+        display: RawDisplayHandle::Windows(WindowsDisplayHandle::new()),
+    })
+}
+
+fn client_size(hwnd: HWND) -> (u32, u32) {
+    let mut rect = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut rect);
+    }
+    ((rect.right - rect.left).max(0) as u32, (rect.bottom - rect.top).max(0) as u32)
+}
+
+fn dpi_scale(hwnd: HWND) -> f32 {
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    if dpi == 0 {
+        1.0
+    } else {
+        dpi as f32 / 96.0
+    }
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_SIZE => {
+            let width = (lparam.0 & 0xFFFF) as u32;
+            let height = ((lparam.0 >> 16) & 0xFFFF) as u32;
+            with_app(|app| app.resize(width, height));
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            // HIWORD/LOWORD de wparam = DPI novo (iguais); lparam = retângulo sugerido.
+            let dpi = (wparam.0 & 0xFFFF) as f32;
+            let rect = &*(lparam.0 as *const RECT);
+            with_app(|app| app.set_scale(dpi / 96.0));
+            let _ = SetWindowPos(
+                hwnd,
+                HWND::default(),
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            LRESULT(0)
+        }
+        // O fundo é todo desenhado pela GPU: apagar com GDI só causaria piscada.
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let mut again = false;
+            with_app(|app| again = app.render());
+            let _ = ValidateRect(hwnd, None);
+            if again {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            with_app(|app| app.key_down(wparam.0 as u32));
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            APP.with(|cell| {
+                if let Ok(mut slot) = cell.try_borrow_mut() {
+                    slot.take();
+                }
+            });
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}

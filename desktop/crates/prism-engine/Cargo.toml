@@ -1,0 +1,15 @@
+[package]
+name = "prism-engine"
+description = "Motor de UI do PrismHub: GPU (wgpu/DX12), quads SDF, texto, vidro Kawase, governor e imagens. Copiado do prismview-engine."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+wgpu.workspace = true
+raw-window-handle.workspace = true
+bytemuck.workspace = true
+glyphon.workspace = true
+cosmic-text.workspace = true
+image.workspace = true
+pollster.workspace = true
