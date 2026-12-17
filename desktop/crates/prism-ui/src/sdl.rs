@@ -4,9 +4,10 @@
 //! Create [`SdlGamepads`] on the UI thread and call [`SdlGamepads::pump`]
 //! once per frame (or when woken) before [`InputRouter::poll`].
 
-use crate::input::{InputRouter, PadButton};
+use crate::input::{InputRouter, PadButton, PadKind, TouchPoint};
+use std::path::Path;
 use sdl3::event::Event;
-use sdl3::gamepad::{Axis, Button, Gamepad};
+use sdl3::gamepad::{Axis, Button, Gamepad, GamepadType};
 use sdl3::{EventPump, GamepadSubsystem, Sdl};
 
 const TRIGGER_PRESS: i16 = 20_000;
@@ -25,18 +26,51 @@ impl SdlGamepads {
     pub fn new() -> Result<Self, String> {
         // The hub must hear the controller even when a launcher window has focus.
         sdl3::hint::set("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
+        // HIDAPI drivers give touchpad, gyro, LED and rumble on PlayStation/Switch pads.
+        sdl3::hint::set("SDL_JOYSTICK_HIDAPI_PS5_PLAYER_LED", "1");
+        sdl3::hint::set("SDL_JOYSTICK_ENHANCED_REPORTS", "1");
         let sdl = sdl3::init().map_err(|e| e.to_string())?;
         let subsystem = sdl.gamepad().map_err(|e| e.to_string())?;
         let pump = sdl.event_pump().map_err(|e| e.to_string())?;
         let mut s = Self { _sdl: sdl, subsystem, pump, pads: Vec::new(), left: (0.0, 0.0), triggers: [false; 2] };
+        // SDL3 already ships the community mapping database; an extra `gamecontrollerdb.txt`
+        // next to the exe or in %LOCALAPPDATA%\PrismHub adds controllers it does not know.
+        let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+        if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+            dirs.push(d);
+        }
+        if let Some(d) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(Path::new(&d).join("PrismHub"));
+        }
+        for d in dirs {
+            let f = d.join("gamecontrollerdb.txt");
+            if f.is_file() {
+                match s.subsystem.load_mappings(&f) {
+                    Ok(n) => eprintln!("[input] {n} mapeamentos extras de {}", f.display()),
+                    Err(e) => eprintln!("[input] mapeamentos de {} falharam: {e}", f.display()),
+                }
+            }
+        }
         if let Ok(ids) = s.subsystem.gamepads() {
             for id in ids {
                 if let Ok(p) = s.subsystem.open(id) {
-                    s.pads.push(p);
+                    s.attach(p);
                 }
             }
         }
         Ok(s)
+    }
+
+    fn attach(&mut self, mut p: Gamepad) {
+        // Light bar / player LED in the hub's white, like the Android app's identity.
+        let _ = p.set_led(255, 255, 255);
+        eprintln!("[input] controle: {} ({:?})", p.name().unwrap_or_default(), p.r#type());
+        self.pads.push(p);
+    }
+
+    /// Family of the most recently connected pad, for button glyphs.
+    pub fn kind(&self) -> PadKind {
+        self.pads.last().map_or(PadKind::Xbox, |p| kind_of(p.r#type()))
     }
 
     pub fn connected(&self) -> usize {
@@ -62,15 +96,29 @@ impl SdlGamepads {
                 Event::GamepadAdded { which, .. } => {
                     if !self.pads.iter().any(|p| p.id().ok() == Some(which)) {
                         if let Ok(p) = self.subsystem.open(which) {
-                            self.pads.push(p);
+                            self.attach(p);
                         }
                     }
+                    router.set_pad_kind(self.kind());
                 }
                 Event::GamepadRemoved { which, .. } => {
                     self.pads.retain(|p| p.id().ok() != Some(which));
                     router.reset();
+                    router.set_pad_kind(self.kind());
                 }
-                Event::GamepadButtonDown { button, .. } => {
+                Event::GamepadTouchpadDown { finger: 0, x, y, .. } => {
+                    router.touch_down(TouchPoint { x, y });
+                }
+                Event::GamepadTouchpadMotion { finger: 0, x, y, .. } => {
+                    router.touch_move(TouchPoint { x, y });
+                }
+                Event::GamepadTouchpadUp { finger: 0, .. } => {
+                    router.touch_up();
+                }
+                Event::GamepadButtonDown { which, button, .. } => {
+                    if let Some(p) = self.pads.iter().find(|p| p.id().ok() == Some(which)) {
+                        router.set_pad_kind(kind_of(p.r#type()));
+                    }
                     if let Some(b) = map_button(button) {
                         router.pad_down(b);
                     }
@@ -109,6 +157,18 @@ impl SdlGamepads {
     }
 }
 
+fn kind_of(t: GamepadType) -> PadKind {
+    match t {
+        GamepadType::Xbox360 | GamepadType::XboxOne => PadKind::Xbox,
+        GamepadType::PS3 | GamepadType::PS4 | GamepadType::PS5 => PadKind::PlayStation,
+        GamepadType::NintendoSwitchPro
+        | GamepadType::NintendoSwitchJoyconLeft
+        | GamepadType::NintendoSwitchJoyconRight
+        | GamepadType::NintendoSwitchJoyconPair => PadKind::Nintendo,
+        _ => PadKind::Generic,
+    }
+}
+
 fn map_button(b: Button) -> Option<PadButton> {
     Some(match b {
         Button::South => PadButton::South,
@@ -124,6 +184,8 @@ fn map_button(b: Button) -> Option<PadButton> {
         Button::Guide => PadButton::Guide,
         Button::Start => PadButton::Start,
         Button::Back => PadButton::Back,
+        // Touchpad click (DualSense/DS4): the quick Home panel, like the PS button's menu.
+        Button::Touchpad => PadButton::Guide,
         _ => return None,
     })
 }

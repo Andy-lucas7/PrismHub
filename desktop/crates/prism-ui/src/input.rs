@@ -49,6 +49,7 @@ pub enum Key {
     Home,
     F1,
     Menu,
+    H,
     W,
     A,
     S,
@@ -80,6 +81,7 @@ impl Key {
             0x24 => Key::Home,
             0x70 => Key::F1,
             0x5D => Key::Menu,
+            0x48 => Key::H,
             _ => return None,
         })
     }
@@ -99,7 +101,7 @@ impl Key {
             Key::E | Key::Tab => TabNext,
             Key::PageUp => PagePrev,
             Key::PageDown => PageNext,
-            Key::Home => Home,
+            Key::Home | Key::H => Home,
             Key::F1 => Help,
         }
     }
@@ -177,6 +179,100 @@ impl Default for StickConfig {
     }
 }
 
+/// Controller family, for button glyphs (SDL3 detects it: Xbox, PlayStation, Nintendo...).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PadKind {
+    #[default]
+    Xbox,
+    PlayStation,
+    Nintendo,
+    Generic,
+}
+
+impl PadKind {
+    /// Label for the button that triggers `a` on this controller (legend chips).
+    pub fn glyph(self, a: NavAction) -> &'static str {
+        use NavAction::*;
+        match (self, a) {
+            (PadKind::PlayStation, Confirm) => "✕",
+            (PadKind::PlayStation, Back) => "○",
+            (PadKind::PlayStation, Favorite) => "△",
+            (PadKind::PlayStation, Options) => "□",
+            (PadKind::PlayStation, TabPrev) => "L1",
+            (PadKind::PlayStation, TabNext) => "R1",
+            (PadKind::PlayStation, PagePrev) => "L2",
+            (PadKind::PlayStation, PageNext) => "R2",
+            (PadKind::PlayStation, Home) => "PS",
+            (PadKind::PlayStation, Start) => "≡",
+            (PadKind::PlayStation, Help) => "⧉",
+            // SDL3 maps Nintendo pads by position: South is the button labelled B.
+            (PadKind::Nintendo, Confirm) => "B",
+            (PadKind::Nintendo, Back) => "A",
+            (PadKind::Nintendo, Favorite) => "X",
+            (PadKind::Nintendo, Options) => "Y",
+            (PadKind::Nintendo, TabPrev) => "L",
+            (PadKind::Nintendo, TabNext) => "R",
+            (PadKind::Nintendo, PagePrev) => "ZL",
+            (PadKind::Nintendo, PageNext) => "ZR",
+            (PadKind::Nintendo, Home) => "⌂",
+            (PadKind::Nintendo, Start) => "+",
+            (PadKind::Nintendo, Help) => "−",
+            (_, Confirm) => "A",
+            (_, Back) => "B",
+            (_, Favorite) => "Y",
+            (_, Options) => "X",
+            (_, TabPrev) => "LB",
+            (_, TabNext) => "RB",
+            (_, PagePrev) => "LT",
+            (_, PageNext) => "RT",
+            (_, Home) => "⌂",
+            (_, Start) => "≡",
+            (_, Help) => "⧉",
+            (_, Move(_)) => "✛",
+        }
+    }
+}
+
+impl InputSource {
+    /// Keyboard label for `a` (legend chips when the last input was the keyboard).
+    pub fn key_glyph(a: NavAction) -> &'static str {
+        use NavAction::*;
+        match a {
+            Confirm => "Enter",
+            Back => "Esc",
+            Favorite => "F",
+            Options => "Menu",
+            TabPrev => "Q",
+            TabNext => "E",
+            PagePrev => "PgUp",
+            PageNext => "PgDn",
+            Home => "H",
+            Start => "",
+            Help => "F1",
+            Move(_) => "Setas",
+        }
+    }
+}
+
+/// A finger on a controller touchpad (DualSense/DualShock 4, Steam Controller), 0..1 each axis.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TouchPoint {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TouchTrack {
+    start: TouchPoint,
+    last: TouchPoint,
+    /// Distance already turned into steps on each axis.
+    consumed: (f32, f32),
+    age: f32,
+}
+
+/// Touchpad distance (fraction of the pad) per navigation step while swiping.
+const SWIPE_STEP: f32 = 0.16;
+
 /// Where an input came from; the UI shows matching button glyphs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum InputSource {
@@ -205,6 +301,11 @@ pub struct InputRouter {
     held: Option<Held>,
     stick_dir: Option<Direction>,
     last_source: InputSource,
+    pad_kind: PadKind,
+    wheel_acc: f32,
+    touch: Option<TouchTrack>,
+    /// Raw left stick (x right, y down), for effects that follow it (light easter egg).
+    stick_raw: (f32, f32),
 }
 
 impl Default for InputRouter {
@@ -222,6 +323,10 @@ impl InputRouter {
             held: None,
             stick_dir: None,
             last_source: InputSource::Keyboard,
+            pad_kind: PadKind::Xbox,
+            wheel_acc: 0.0,
+            touch: None,
+            stick_raw: (0.0, 0.0),
         }
     }
 
@@ -230,7 +335,87 @@ impl InputRouter {
     }
 
     pub fn wants_tick(&self) -> bool {
-        self.held.is_some() || !self.queue.is_empty()
+        self.held.is_some() || !self.queue.is_empty() || self.touch.is_some()
+    }
+
+    pub fn pad_kind(&self) -> PadKind {
+        self.pad_kind
+    }
+
+    pub fn set_pad_kind(&mut self, k: PadKind) {
+        self.pad_kind = k;
+    }
+
+    /// Glyph for `a` matching the last device used (controller family or keyboard).
+    pub fn glyph(&self, a: NavAction) -> &'static str {
+        match self.last_source {
+            InputSource::Gamepad => self.pad_kind.glyph(a),
+            _ => InputSource::key_glyph(a),
+        }
+    }
+
+    /// Mouse wheel in notches (Windows: `delta / 120`), positive = away from the user.
+    /// Each notch moves focus one step: wheel down = next (right), up = previous.
+    pub fn wheel(&mut self, notches: f32) {
+        self.last_source = InputSource::Pointer;
+        self.wheel_acc += notches;
+        while self.wheel_acc >= 1.0 {
+            self.wheel_acc -= 1.0;
+            self.queue.push(NavAction::Move(Direction::Left));
+        }
+        while self.wheel_acc <= -1.0 {
+            self.wheel_acc += 1.0;
+            self.queue.push(NavAction::Move(Direction::Right));
+        }
+    }
+
+    /// Horizontal wheel / tilt (positive = right).
+    pub fn hwheel(&mut self, notches: f32) {
+        self.wheel(-notches);
+    }
+
+    /// Finger down on a controller touchpad (coordinates 0..1).
+    pub fn touch_down(&mut self, p: TouchPoint) {
+        self.last_source = InputSource::Gamepad;
+        self.touch = Some(TouchTrack { start: p, last: p, consumed: (0.0, 0.0), age: 0.0 });
+    }
+
+    /// Finger moved: a horizontal swipe steps focus left/right, a vertical one up/down,
+    /// one step per [`SWIPE_STEP`] of travel (like a trackpad on a console).
+    pub fn touch_move(&mut self, p: TouchPoint) {
+        let Some(t) = &mut self.touch else { return };
+        t.last = p;
+        let dx = p.x - t.start.x - t.consumed.0;
+        let dy = p.y - t.start.y - t.consumed.1;
+        if dx.abs() >= SWIPE_STEP && dx.abs() > dy.abs() {
+            let n = (dx / SWIPE_STEP).trunc();
+            t.consumed.0 += n * SWIPE_STEP;
+            let dir = if n > 0.0 { Direction::Right } else { Direction::Left };
+            for _ in 0..n.abs() as u32 {
+                self.queue.push(NavAction::Move(dir));
+            }
+        } else if dy.abs() >= SWIPE_STEP * 1.6 && dy.abs() > dx.abs() {
+            let n = (dy / (SWIPE_STEP * 1.6)).trunc();
+            t.consumed.1 += n * SWIPE_STEP * 1.6;
+            let dir = if n > 0.0 { Direction::Down } else { Direction::Up };
+            for _ in 0..n.abs() as u32 {
+                self.queue.push(NavAction::Move(dir));
+            }
+        }
+    }
+
+    pub fn touch_up(&mut self) {
+        self.touch = None;
+    }
+
+    /// Current finger on the touchpad, if any.
+    pub fn touch_point(&self) -> Option<TouchPoint> {
+        self.touch.map(|t| t.last)
+    }
+
+    /// Raw left stick (x right, y down), -1..1.
+    pub fn stick_raw(&self) -> (f32, f32) {
+        self.stick_raw
     }
 
     fn press_action(&mut self, a: NavAction) {
@@ -272,6 +457,8 @@ impl InputRouter {
 
     /// Left stick, axes in -1..=1 (y down positive).
     pub fn stick(&mut self, x: f32, y: f32) {
+        let dz = |v: f32| if v.abs() < 0.12 { 0.0 } else { v };
+        self.stick_raw = (dz(x), dz(y));
         let mag = x.abs().max(y.abs());
         let dir = if x.abs() >= y.abs() {
             if x > 0.0 { Direction::Right } else { Direction::Left }
@@ -308,6 +495,9 @@ impl InputRouter {
     pub fn poll(&mut self, dt: f32, out: &mut Vec<NavAction>) {
         out.clear();
         out.append(&mut self.queue);
+        if let Some(t) = &mut self.touch {
+            t.age += dt.max(0.0);
+        }
         if let Some(h) = &mut self.held {
             h.held_for += dt.max(0.0);
             let mut fired = 0;
@@ -329,6 +519,9 @@ impl InputRouter {
         self.queue.clear();
         self.held = None;
         self.stick_dir = None;
+        self.touch = None;
+        self.wheel_acc = 0.0;
+        self.stick_raw = (0.0, 0.0);
     }
 }
 
@@ -368,6 +561,31 @@ mod tests {
         r.poll(5.0, &mut out);
         assert!(out.is_empty());
         assert_eq!(r.last_source(), InputSource::Gamepad);
+    }
+
+    #[test]
+    fn wheel_and_swipe_step_focus() {
+        let mut r = InputRouter::new();
+        let mut out = vec![];
+        r.wheel(-2.0);
+        r.poll(0.0, &mut out);
+        assert_eq!(out, vec![NavAction::Move(Direction::Right); 2]);
+        r.touch_down(TouchPoint { x: 0.2, y: 0.5 });
+        r.touch_move(TouchPoint { x: 0.55, y: 0.52 });
+        r.poll(0.0, &mut out);
+        assert_eq!(out, vec![NavAction::Move(Direction::Right); 2]);
+        r.touch_up();
+        assert!(!r.wants_tick());
+    }
+
+    #[test]
+    fn glyphs_follow_device() {
+        let mut r = InputRouter::new();
+        r.set_pad_kind(PadKind::PlayStation);
+        r.pad_down(PadButton::South);
+        assert_eq!(r.glyph(NavAction::Confirm), "✕");
+        r.key_down(Key::Enter, false);
+        assert_eq!(r.glyph(NavAction::Confirm), "Enter");
     }
 
     #[test]
