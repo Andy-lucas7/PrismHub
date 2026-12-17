@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.focus.FocusRequester
+import com.prismhub.app.ui.components.RequestArtwork
 import com.prismhub.app.ui.theme.LocalPrismBackdrop
 import com.prismhub.app.ui.theme.prismBackdropSource
 import com.prismhub.app.ui.theme.prismButton
@@ -184,6 +185,7 @@ fun Ps5Viewport(
                 itemsIndexed(items, key = { _, it -> it.id }) { idx, item ->
                     val focused = idx == safeIndex
                     val art = artworks[item.id]
+                    RequestArtwork(item, loaded = art != null)
                     val tileSize by animateDpAsState(
                         targetValue = if (focused) (if (isLandscape) 56.dp else 54.dp) else 44.dp,
                         animationSpec = PrismMotion.TactileDpSpring,

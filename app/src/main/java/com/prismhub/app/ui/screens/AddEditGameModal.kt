@@ -16,6 +16,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import com.prismhub.app.input.ControllerNavigationMath
+import androidx.compose.runtime.CompositionLocalProvider
+import com.prismhub.app.ui.components.ArtworkHooks
+import com.prismhub.app.ui.components.LocalArtworkHooks
 import com.prismhub.app.ui.components.PrismDialog
 import com.prismhub.app.ui.theme.PrismGlass
 import com.prismhub.app.ui.theme.prismButton
@@ -87,7 +90,10 @@ import com.prismhub.app.ui.components.PrismGameCard
 import com.prismhub.app.ui.theme.PrismColors
 import com.prismhub.app.ui.theme.PrismFonts
 import com.prismhub.app.ui.theme.frostedChrome
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -102,7 +108,9 @@ fun AddEditGameModal(
     controllerActive: Boolean,
     onDismiss: () -> Unit,
     onSave: (HubEntry) -> Unit,
-    onDelete: ((HubEntry) -> Unit)? = null
+    onDelete: ((HubEntry) -> Unit)? = null,
+    /** Artwork files created by this editor session that end up unused (cancel / replaced before saving). */
+    onDiscardFiles: (List<String>) -> Unit = {}
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -136,6 +144,10 @@ fun AddEditGameModal(
     // Editing usually starts from "Arte Steam" (X); adding starts from picking the APK / installed app.
     var activeTab by remember(initialEntry) { mutableStateOf(if (isEditing) ModalTab.ART else ModalTab.SOURCE) }
     var statusNote by remember { mutableStateOf<String?>(null) }
+    var fetchingArt by remember { mutableStateOf(false) }
+    // Files written by this editor session (picked or downloaded); unused ones are discarded on close.
+    val createdFiles = remember { mutableListOf<String>() }
+    fun track(path: String?): String? = path?.also { if (it !in createdFiles) createdFiles += it }
 
     var showInstalledPicker by remember { mutableStateOf(false) }
     var installedCandidates by remember { mutableStateOf<List<LaunchableAppCandidate>>(emptyList()) }
@@ -161,7 +173,7 @@ fun AddEditGameModal(
             isInstalled = res.isInstalledOnDevice
             sourceOrigin = SourceOrigin.RECOMP_PORT_APK
             if (res.iconBitmap != null && customIconPath.isNullOrBlank()) {
-                val savedIcon = ArtworkStorage.saveExtractedIconBitmap(ctx, draftId, res.iconBitmap)
+                val savedIcon = track(ArtworkStorage.saveExtractedIconBitmap(ctx, draftId, res.iconBitmap))
                 if (savedIcon != null) customIconPath = savedIcon
             }
             statusNote = if (res.isInstalledOnDevice) {
@@ -178,8 +190,10 @@ fun AddEditGameModal(
             statusNote = "Digite o nome do jogo antes de buscar capa & logo online."
             return
         }
+        if (fetchingArt) return
         scope.launch {
-            statusNote = "Buscando capa e logo PNG na Steam / Play Store..."
+            fetchingArt = true
+            statusNote = "Buscando capa e logo PNG na Steam / Wikipedia / Play Store..."
             val draftForFetch = HubEntry(
                 id = draftId,
                 title = cleanTitle,
@@ -188,9 +202,17 @@ fun AddEditGameModal(
                 sourceOrigin = sourceOrigin,
                 consolePlatform = consolePlatform
             )
-            val fetched = OnlineArtworkFetcher.fetchForEntry(ctx, draftForFetch, forceRefresh = true)
-            if (!fetched.backgroundPath.isNullOrBlank()) customBgPath = fetched.backgroundPath
-            if (!fetched.logoPath.isNullOrBlank()) customLogoPath = fetched.logoPath
+            val fetched = try {
+                OnlineArtworkFetcher.fetchForEntry(ctx, draftForFetch, forceRefresh = true)
+            } finally {
+                fetchingArt = false
+            }
+            if (!fetched.backgroundPath.isNullOrBlank() && fetched.backgroundPath != customBgPath) {
+                customBgPath = track(fetched.backgroundPath)
+            }
+            if (!fetched.logoPath.isNullOrBlank() && fetched.logoPath != customLogoPath) {
+                customLogoPath = track(fetched.logoPath)
+            }
             statusNote = when {
                 !fetched.backgroundPath.isNullOrBlank() && !fetched.logoPath.isNullOrBlank() ->
                     "Capa Hero e Logo transparente baixados!"
@@ -199,7 +221,7 @@ fun AddEditGameModal(
                 !fetched.logoPath.isNullOrBlank() ->
                     "Logo transparente baixada!"
                 else ->
-                    "Nenhuma capa encontrada automaticamente para \"$cleanTitle\"."
+                    "Nenhuma capa encontrada para \"$cleanTitle\". Confira o nome e a conexão, ou adicione a arte manualmente."
             }
         }
     }
@@ -217,7 +239,7 @@ fun AddEditGameModal(
     val bgPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                val saved = ArtworkStorage.saveBackgroundFromUri(ctx, draftId, uri)
+                val saved = track(ArtworkStorage.saveBackgroundFromUri(ctx, draftId, uri))
                 if (saved != null) customBgPath = saved
             }
         }
@@ -226,7 +248,7 @@ fun AddEditGameModal(
     val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                val saved = ArtworkStorage.saveLogoFromUri(ctx, draftId, uri)
+                val saved = track(ArtworkStorage.saveLogoFromUri(ctx, draftId, uri))
                 if (saved != null) customLogoPath = saved
             }
         }
@@ -235,17 +257,19 @@ fun AddEditGameModal(
     val iconPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                val saved = ArtworkStorage.saveIconFromUri(ctx, draftId, uri)
+                val saved = track(ArtworkStorage.saveIconFromUri(ctx, draftId, uri))
                 if (saved != null) customIconPath = saved
             }
         }
     }
 
+    // Every edited field is a key: a missing key silently dropped that edit on save (ROM / emulator did).
     val previewEntry = remember(
-        draftId, title, packageName, apkPathOrUri, section, sourceOrigin,
+        draftId, title, packageName, apkPathOrUri, romOrLaunchUri, targetEmulatorPkg, section, sourceOrigin,
         consolePlatform, customBgPath, customLogoPath, customIconPath, logoScale, isFavorite, isInstalled
     ) {
-        HubEntry(
+        // Start from the existing entry so fields the editor does not show (hidden state, colors, stats) survive.
+        (initialEntry ?: HubEntry(id = draftId, title = "")).copy(
             id = draftId,
             title = title.ifBlank { "Novo Jogo" },
             packageName = packageName.ifBlank { null },
@@ -261,10 +285,30 @@ fun AddEditGameModal(
             logoScale = logoScale,
             isInstalled = isInstalled,
             isFavorite = isFavorite,
-            isDemoSeed = false,
-            lastPlayedEpochMs = initialEntry?.lastPlayedEpochMs ?: 0L,
-            launchCount = initialEntry?.launchCount ?: 0
+            isDemoSeed = false
         )
+    }
+
+    fun discardUnusedFiles(kept: HubEntry?) {
+        val keep = setOfNotNull(kept?.customBackgroundPath, kept?.customLogoPath, kept?.customIconPath)
+        val unused = createdFiles.filter { it !in keep }
+        createdFiles.clear()
+        if (unused.isNotEmpty()) onDiscardFiles(unused)
+    }
+
+    val dismiss: () -> Unit = {
+        discardUnusedFiles(initialEntry)
+        onDismiss()
+    }
+
+    val romPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            // Persist the grant so the emulator can still be handed the ROM after a reboot.
+            runCatching {
+                ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            romOrLaunchUri = uri.toString()
+        }
     }
 
     var previewArtwork by remember { mutableStateOf<EntryArtworkBundle?>(null) }
@@ -279,7 +323,7 @@ fun AddEditGameModal(
     val pickIcon = { iconPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
 
     PrismDialog(
-        onDismiss = onDismiss,
+        onDismiss = dismiss,
         controllerActive = controllerActive,
         initialFocus = tabFocus,
         onControllerKey = { ev ->
@@ -308,7 +352,7 @@ fun AddEditGameModal(
                 isEditing = isEditing,
                 isFavorite = isFavorite,
                 onToggleFavorite = { isFavorite = !isFavorite },
-                onDismiss = onDismiss
+                onDismiss = dismiss
             )
 
             val previewRail: @Composable (Modifier) -> Unit = { mod ->
@@ -322,6 +366,7 @@ fun AddEditGameModal(
                     logoScale = logoScale,
                     onLogoScaleChange = { logoScale = it },
                     hasLogo = !customLogoPath.isNullOrBlank(),
+                    fetchingArt = fetchingArt,
                     modifier = mod
                 )
             }
@@ -363,7 +408,8 @@ fun AddEditGameModal(
                                 targetEmulatorPkg = targetEmulatorPkg,
                                 onEmulatorChange = { targetEmulatorPkg = it },
                                 romOrLaunchUri = romOrLaunchUri,
-                                onRomUriChange = { romOrLaunchUri = it }
+                                onRomUriChange = { romOrLaunchUri = it },
+                                onPickRom = { romPicker.launch(arrayOf("*/*")) }
                             )
                             ModalTab.ART -> ArtTab(
                                 title = title,
@@ -409,9 +455,17 @@ fun AddEditGameModal(
 
             ModalFooter(
                 canDelete = initialEntry != null && onDelete != null,
-                onDelete = { if (initialEntry != null) onDelete?.invoke(initialEntry) },
-                onCancel = onDismiss,
-                onSave = { onSave(previewEntry) }
+                onDelete = {
+                    if (initialEntry != null) {
+                        discardUnusedFiles(null)
+                        onDelete?.invoke(initialEntry)
+                    }
+                },
+                onCancel = dismiss,
+                onSave = {
+                    discardUnusedFiles(previewEntry)
+                    onSave(previewEntry)
+                }
             )
         }
     }
@@ -540,8 +594,13 @@ private fun PreviewRail(
     logoScale: Float,
     onLogoScaleChange: (Float) -> Unit,
     hasLogo: Boolean,
+    fetchingArt: Boolean,
     modifier: Modifier = Modifier
 ) {
+    // The preview decodes its own draft art; it must not push draft bitmaps into the hub's shared cache.
+    val previewHooks = remember(entry.id, fetchingArt) {
+        ArtworkHooks(request = {}, fetchingIds = if (fetchingArt) setOf(entry.id) else emptySet())
+    }
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -577,14 +636,16 @@ private fun PreviewRail(
                 .fillMaxWidth(),
             contentAlignment = Alignment.Center
         ) {
-            PrismGameCard(
-                entry = entry,
-                artwork = artwork,
-                layoutMode = previewMode,
-                isFocused = true,
-                cornerDp = 8.dp,
-                modifier = Modifier.aspectRatio(1f, matchHeightConstraintsFirst = true)
-            )
+            CompositionLocalProvider(LocalArtworkHooks provides previewHooks) {
+                PrismGameCard(
+                    entry = entry,
+                    artwork = artwork,
+                    layoutMode = previewMode,
+                    isFocused = true,
+                    cornerDp = 8.dp,
+                    modifier = Modifier.aspectRatio(1f, matchHeightConstraintsFirst = true)
+                )
+            }
         }
 
         if (hasLogo) {
@@ -751,7 +812,8 @@ private fun GameTab(
     targetEmulatorPkg: String,
     onEmulatorChange: (String) -> Unit,
     romOrLaunchUri: String,
-    onRomUriChange: (String) -> Unit
+    onRomUriChange: (String) -> Unit,
+    onPickRom: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -805,12 +867,20 @@ private fun GameTab(
                     }
                 }
             }
-            PrismTextField(
-                value = romOrLaunchUri,
-                onValueChange = onRomUriChange,
-                label = "ROM / atalho URI (opcional)",
-                placeholder = "content://... ou caminho da ROM"
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Bottom
+            ) {
+                PrismTextField(
+                    value = romOrLaunchUri,
+                    onValueChange = onRomUriChange,
+                    label = "ROM / atalho URI (opcional)",
+                    placeholder = "Selecione a ROM (recomendado) ou cole um URI",
+                    modifier = Modifier.weight(1f)
+                )
+                GlassActionButton(icon = MIcons.Rounded.FolderOpen, label = "Selecionar ROM", onClick = onPickRom)
+            }
         }
     }
 }
@@ -859,11 +929,16 @@ private fun ArtTab(
         if (!statusNote.isNullOrBlank()) {
             Text(
                 text = statusNote,
-                color = PrismColors.SubtleLight,
-                fontFamily = PrismFonts.JetBrainsMono,
-                fontSize = 10.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                color = PrismColors.PureWhite,
+                fontFamily = PrismFonts.Inter,
+                fontSize = 12.sp,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0x1FFFFFFF))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
             )
         }
 
@@ -892,16 +967,30 @@ private fun ModalFooter(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (canDelete) {
+            // Two-step remove (works the same with touch and controller): first press arms, second confirms.
+            var armed by remember { mutableStateOf(false) }
+            LaunchedEffect(armed) {
+                if (armed) {
+                    delay(3500L)
+                    armed = false
+                }
+            }
             Row(
                 modifier = Modifier
                     .height(40.dp)
-                    .prismButton(onClick = onDelete, shape = CircleShape)
+                    .prismButton(onClick = { if (armed) onDelete() else armed = true }, shape = CircleShape)
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(MIcons.Rounded.DeleteOutline, null, tint = PrismColors.DangerRed, modifier = Modifier.size(16.dp))
-                Text("Remover", color = PrismColors.DangerRed, fontFamily = PrismFonts.Inter, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                Text(
+                    if (armed) "Confirmar remoção" else "Remover",
+                    color = PrismColors.DangerRed,
+                    fontFamily = PrismFonts.Inter,
+                    fontWeight = if (armed) FontWeight.Bold else FontWeight.Medium,
+                    fontSize = 12.sp
+                )
             }
         }
         Spacer(Modifier.weight(1f))

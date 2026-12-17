@@ -53,19 +53,18 @@ fun PrismDialog(
         val window = (view.parent as? DialogWindowProvider)?.window
 
         DisposableEffect(window) {
-            if (window != null) {
-                val wm = window.windowManager
-                val blurEnabled = wm.isCrossWindowBlurEnabled
-                window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                if (blurEnabled) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                    window.attributes = window.attributes.apply {
-                        blurBehindRadius = with(density) { 28.dp.roundToPx() }
-                    }
-                }
-                window.setDimAmount(if (blurEnabled) 0.42f else 0.72f)
+            if (window == null) return@DisposableEffect onDispose { }
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND or WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            window.attributes = window.attributes.apply {
+                blurBehindRadius = with(density) { 28.dp.roundToPx() }
             }
-            onDispose { }
+            // Cross-window blur can be switched off at runtime (battery saver, tunnelled video): follow it live,
+            // falling back to a stronger dim while blur is unavailable.
+            val blurListener = java.util.function.Consumer<Boolean> { enabled ->
+                window.setDimAmount(if (enabled) 0.42f else 0.72f)
+            }
+            window.windowManager.addCrossWindowBlurEnabledListener(blurListener)
+            onDispose { window.windowManager.removeCrossWindowBlurEnabledListener(blurListener) }
         }
 
         val inputModeManager = LocalInputModeManager.current

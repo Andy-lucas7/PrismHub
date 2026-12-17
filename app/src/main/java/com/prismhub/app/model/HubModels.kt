@@ -99,13 +99,14 @@ data class HubEntry(
     val customLogoPath: String? = null,
     val customIconPath: String? = null,
     val logoScale: Float = 1.0f,
-    val logoVerticalBias: Float = 0.78f,
     val primaryColorArgb: Int = 0xFF18181F.toInt(),
     val secondaryColorArgb: Int = 0xFF272732.toInt(),
     val isInstalled: Boolean = true,
     val isFavorite: Boolean = false,
     val isHidden: Boolean = false,
     val isDemoSeed: Boolean = false,
+    /** Set when the user saved this entry in the editor: rescans keep its title/section instead of the app label. */
+    val isUserCustomized: Boolean = false,
     val lastPlayedEpochMs: Long = 0L,
     val launchCount: Int = 0
 )

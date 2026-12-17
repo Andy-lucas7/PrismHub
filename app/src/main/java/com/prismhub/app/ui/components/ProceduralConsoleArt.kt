@@ -1,6 +1,7 @@
 package com.prismhub.app.ui.components
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,11 +34,28 @@ fun ConsoleVectorIcon(
     modifier: Modifier = Modifier,
     tint: Color = PrismColors.PureWhite
 ) {
-    Canvas(modifier = modifier) {
+    // Geometry (paths, stroke) is rebuilt only when the size changes, not on every draw.
+    Spacer(modifier = modifier.drawWithCache {
         val w = size.width
         val h = size.height
         val stroke = Stroke(width = (minOf(w, h) * 0.085f).coerceAtLeast(1.8f), cap = StrokeCap.Round)
+        val padPath = when (platform) {
+            ConsolePlatform.PS3, ConsolePlatform.PS4, ConsolePlatform.PS2 -> Path().apply {
+                moveTo(w * 0.22f, h * 0.34f)
+                lineTo(w * 0.78f, h * 0.34f)
+                quadraticTo(w * 0.90f, h * 0.34f, w * 0.88f, h * 0.66f)
+                quadraticTo(w * 0.84f, h * 0.80f, w * 0.72f, h * 0.68f)
+                lineTo(w * 0.64f, h * 0.58f)
+                lineTo(w * 0.36f, h * 0.58f)
+                lineTo(w * 0.28f, h * 0.68f)
+                quadraticTo(w * 0.16f, h * 0.80f, w * 0.12f, h * 0.66f)
+                quadraticTo(w * 0.10f, h * 0.34f, w * 0.22f, h * 0.34f)
+                close()
+            }
+            else -> null
+        }
 
+        onDrawBehind {
         when (platform) {
             ConsolePlatform.SWITCH_1, ConsolePlatform.SWITCH_2 -> {
                 // Split Joy-Con silhouette
@@ -80,19 +98,7 @@ fun ConsoleVectorIcon(
             }
             ConsolePlatform.PS3, ConsolePlatform.PS4, ConsolePlatform.PS2 -> {
                 // PlayStation gamepad silhouette
-                val p = Path().apply {
-                    moveTo(w * 0.22f, h * 0.34f)
-                    lineTo(w * 0.78f, h * 0.34f)
-                    quadraticTo(w * 0.90f, h * 0.34f, w * 0.88f, h * 0.66f)
-                    quadraticTo(w * 0.84f, h * 0.80f, w * 0.72f, h * 0.68f)
-                    lineTo(w * 0.64f, h * 0.58f)
-                    lineTo(w * 0.36f, h * 0.58f)
-                    lineTo(w * 0.28f, h * 0.68f)
-                    quadraticTo(w * 0.16f, h * 0.80f, w * 0.12f, h * 0.66f)
-                    quadraticTo(w * 0.10f, h * 0.34f, w * 0.22f, h * 0.34f)
-                    close()
-                }
-                drawPath(p, color = tint, style = stroke)
+                padPath?.let { drawPath(it, color = tint, style = stroke) }
                 drawCircle(tint, radius = w * 0.055f, center = Offset(w * 0.38f, h * 0.48f))
                 drawCircle(tint, radius = w * 0.055f, center = Offset(w * 0.62f, h * 0.48f))
             }
@@ -118,7 +124,8 @@ fun ConsoleVectorIcon(
                 drawCircle(tint, radius = w * 0.045f, center = Offset(w * 0.59f, h * 0.71f))
             }
         }
-    }
+        }
+    })
 }
 
 @Composable
@@ -133,24 +140,19 @@ fun ProceduralConsoleBackdrop(
             .fillMaxSize()
             .background(PrismColors.CarbonBlack)
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        Spacer(modifier = Modifier.fillMaxSize().drawWithCache {
             val w = size.width
             val h = size.height
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(c1.copy(alpha = 0.34f), Color.Transparent),
-                    center = Offset(w * 0.78f, h * 0.25f),
-                    radius = maxOf(w, h) * 0.8f
-                )
+            val pool1 = Brush.radialGradient(
+                colors = listOf(c1.copy(alpha = 0.34f), Color.Transparent),
+                center = Offset(w * 0.78f, h * 0.25f),
+                radius = maxOf(w, h) * 0.8f
             )
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(c2.copy(alpha = 0.22f), Color.Transparent),
-                    center = Offset(w * 0.20f, h * 0.78f),
-                    radius = maxOf(w, h) * 0.7f
-                )
+            val pool2 = Brush.radialGradient(
+                colors = listOf(c2.copy(alpha = 0.22f), Color.Transparent),
+                center = Offset(w * 0.20f, h * 0.78f),
+                radius = maxOf(w, h) * 0.7f
             )
-
             val facet = Path().apply {
                 moveTo(w * 0.56f, 0f)
                 lineTo(w, 0f)
@@ -158,16 +160,20 @@ fun ProceduralConsoleBackdrop(
                 lineTo(w * 0.72f, h)
                 close()
             }
-            drawPath(facet, color = Color.White.copy(alpha = 0.03f))
-            drawPath(facet, color = Color.White.copy(alpha = 0.07f), style = Stroke(width = 1.5f))
-
-            drawCircle(
-                color = Color.White.copy(alpha = 0.06f),
-                radius = minOf(w, h) * 0.42f,
-                center = Offset(w * 0.76f, h * 0.38f),
-                style = Stroke(width = 1.5f)
-            )
-        }
+            val hairline = Stroke(width = 1.5f)
+            onDrawBehind {
+                drawRect(brush = pool1)
+                drawRect(brush = pool2)
+                drawPath(facet, color = Color.White.copy(alpha = 0.03f))
+                drawPath(facet, color = Color.White.copy(alpha = 0.07f), style = hairline)
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.06f),
+                    radius = minOf(w, h) * 0.42f,
+                    center = Offset(w * 0.76f, h * 0.38f),
+                    style = hairline
+                )
+            }
+        })
 
         Text(
             text = platform.shortCode,

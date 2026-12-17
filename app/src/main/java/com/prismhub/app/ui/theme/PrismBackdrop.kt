@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -73,15 +74,21 @@ fun Modifier.prismBackdropBlur(
     if (state == null) return this
     val blurLayer = rememberGraphicsLayer()
     val position = remember { mutableStateOf(Offset.Zero) }
+    val density = LocalDensity.current
+    // One RenderEffect per radius, set once (not re-allocated and re-applied on every frame of the backdrop).
+    val effect = remember(radius, density) {
+        val px = with(density) { radius.toPx() }
+        BlurEffect(px, px, TileMode.Clamp)
+    }
     return this
         .onGloballyPositioned { position.value = it.positionInRoot() }
         .drawBehind {
             val source = state.layer ?: return@drawBehind
+            if (size.width <= 0f || size.height <= 0f) return@drawBehind
             @Suppress("UNUSED_VARIABLE")
             val version = state.contentVersion
             val offset = position.value - state.positionInRoot
-            val px = radius.toPx()
-            blurLayer.renderEffect = BlurEffect(px, px, TileMode.Clamp)
+            if (blurLayer.renderEffect !== effect) blurLayer.renderEffect = effect
             blurLayer.record {
                 translate(-offset.x, -offset.y) { drawLayer(source) }
             }
