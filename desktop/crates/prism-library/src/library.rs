@@ -1,0 +1,491 @@
+//! API principal para a UI: abrir do snapshot na hora, atualizar em segundo plano, unir
+//! duplicatas, buscar, montar o menu de adicionar e escolher jogos de dentro das fontes.
+
+use crate::config::{Config, RomDir};
+use crate::hubs::Hub;
+use crate::menu::{self, AddMenu, BrowseTarget, Candidate};
+use crate::model::{Game, Launch, Platform, SourceKind};
+use crate::search;
+use crate::sources::{self, loose, Source};
+use crate::store::{self, Snapshot, SourceSnap};
+use crate::util::fsx;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+/// Resultado de uma atualização.
+#[derive(Debug, Clone, Default)]
+pub struct ScanReport {
+    /// Fontes relidas (a impressão digital mudou).
+    pub rescanned: Vec<String>,
+    /// Fontes que não mudaram (reaproveitadas do snapshot).
+    pub unchanged: Vec<String>,
+    /// Fontes que sumiram (cliente desinstalado).
+    pub removed: Vec<String>,
+    /// Fontes que falharam (pânico isolado).
+    pub failed: Vec<String>,
+    pub fingerprint_ms: f64,
+    pub scan_ms: f64,
+    pub total_ms: f64,
+    pub games: usize,
+}
+
+pub struct Library {
+    path: PathBuf,
+    snap: Snapshot,
+    view: Vec<Game>,
+    idx: Vec<search::Entry>,
+}
+
+impl Library {
+    /// Abre a biblioteca a partir do snapshot em `dir` (cria vazia se não houver).
+    /// Não varre nada: chame `refresh` depois, de preferência numa thread.
+    pub fn open(dir: &Path) -> Library {
+        let path = dir.join("library.bin");
+        let snap = store::load(&path).unwrap_or_default();
+        if let Some(d) = snap.emu_discovery.clone() {
+            crate::emu::seed_discovery(d);
+        }
+        let mut l = Library { path, snap, view: Vec::new(), idx: Vec::new() };
+        l.rebuild();
+        l
+    }
+
+    /// Pasta padrão de dados (`%LOCALAPPDATA%\PrismHub`).
+    pub fn default_dir() -> PathBuf {
+        fsx::env_dir("LOCALAPPDATA").or_else(|| fsx::env_dir("HOME").map(|h| h.join(".local/share"))).unwrap_or_default().join("PrismHub")
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.snap.config
+    }
+
+    /// Troca a configuração. O próximo `refresh` relê só as fontes afetadas.
+    pub fn set_config(&mut self, cfg: Config) {
+        self.snap.config = cfg;
+        self.rebuild();
+    }
+
+    /// Jogos da biblioteca, já unidos e ordenados por título.
+    pub fn games(&self) -> &[Game] {
+        &self.view
+    }
+
+    pub fn game(&self, id: &str) -> Option<&Game> {
+        self.view.iter().find(|g| g.id == id || g.also_in.iter().any(|a| a == id))
+    }
+
+    /// Plataformas presentes (para a barra de abas), na ordem: PC primeiro, depois por quantidade.
+    pub fn platforms(&self) -> Vec<(Platform, usize)> {
+        let mut m: HashMap<Platform, usize> = HashMap::new();
+        for g in &self.view {
+            *m.entry(g.platform.clone()).or_default() += 1;
+        }
+        let mut v: Vec<(Platform, usize)> = m.into_iter().collect();
+        v.sort_by(|a, b| (b.0 == Platform::Pc).cmp(&(a.0 == Platform::Pc)).then(b.1.cmp(&a.1)).then(a.0.label().cmp(b.0.label())));
+        v
+    }
+
+    /// Busca refinada (ver `search`). Devolve os jogos com a nota, melhor primeiro.
+    pub fn search(&self, q: &str) -> Vec<(&Game, u32)> {
+        let have: Vec<Platform> = self.platforms().into_iter().map(|(p, _)| p).collect();
+        let query = search::parse(q, &have);
+        search::run(&query, &self.view, &self.idx).into_iter().map(|h| (&self.view[h.index], h.score)).collect()
+    }
+
+    /// Atualiza: impressão digital de todas as fontes em paralelo, rescan só das que mudaram
+    /// (também em paralelo), grava o snapshot. Seguro para rodar numa thread de fundo.
+    pub fn refresh(&mut self) -> ScanReport {
+        self.refresh_with(false)
+    }
+
+    /// Como `refresh`, mas relê tudo.
+    pub fn rescan_all(&mut self) -> ScanReport {
+        self.refresh_with(true)
+    }
+
+    fn refresh_with(&mut self, force: bool) -> ScanReport {
+        let t0 = Instant::now();
+        let cfg = self.snap.config.clone();
+        let srcs = sources::all(&cfg);
+        let mut rep = ScanReport::default();
+
+        let trace = std::env::var_os("PRISM_TRACE").is_some();
+        let fps = crate::par::map(srcs.iter().map(|s| s.as_ref()).collect::<Vec<&dyn Source>>(), |s| {
+            let t = Instant::now();
+            let r = (s.key(), s.fingerprint(&cfg));
+            if trace {
+                eprintln!("  fp {:<20} {:>8.1} ms", r.0, t.elapsed().as_secs_f64() * 1000.0);
+            }
+            r
+        });
+        rep.fingerprint_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let old: HashMap<String, SourceSnap> = std::mem::take(&mut self.snap.sources).into_iter().map(|s| (s.key.clone(), s)).collect();
+        let mut todo: Vec<(&dyn Source, u64)> = Vec::new();
+        let mut keep: Vec<SourceSnap> = Vec::new();
+        for (s, fp) in srcs.iter().zip(fps) {
+            let Some((key, fp)) = fp else {
+                rep.failed.push(s.key());
+                continue;
+            };
+            match old.get(&key) {
+                Some(o) if o.fingerprint == fp && !force => {
+                    rep.unchanged.push(key);
+                    keep.push(o.clone());
+                }
+                _ => todo.push((s.as_ref(), fp)),
+            }
+        }
+        let t1 = Instant::now();
+        let scanned = crate::par::map(todo.clone(), |(s, fp)| {
+            let t = Instant::now();
+            let games = s.scan(&cfg);
+            SourceSnap { key: s.key(), fingerprint: fp, games, scan_us: t.elapsed().as_micros() as u64 }
+        });
+        rep.scan_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        for ((s, _), r) in todo.iter().zip(scanned) {
+            match r {
+                Some(snap) => {
+                    rep.rescanned.push(snap.key.clone());
+                    keep.push(snap);
+                }
+                None => {
+                    // falhou: mantém o que havia antes, se havia
+                    rep.failed.push(s.key());
+                    if let Some(o) = old.get(&s.key()) {
+                        keep.push(o.clone());
+                    }
+                }
+            }
+        }
+        let live: HashSet<String> = keep.iter().map(|s| s.key.clone()).collect();
+        rep.removed = old.keys().filter(|k| !live.contains(*k)).cloned().collect();
+        keep.sort_by(|a, b| a.key.cmp(&b.key));
+        self.snap.sources = keep;
+        self.snap.emu_discovery = crate::emu::current_discovery();
+        self.rebuild();
+        let _ = self.save();
+        rep.games = self.view.len();
+        rep.total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        rep
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        store::save(&self.path, &self.snap)
+    }
+
+    /// Detalhes por fonte do último scan (chave, jogos, tempo em ms).
+    pub fn source_stats(&self) -> Vec<(String, usize, f64)> {
+        self.snap.sources.iter().map(|s| (s.key.clone(), s.games.len(), s.scan_us as f64 / 1000.0)).collect()
+    }
+
+    // ---------- visão unida ----------
+
+    fn accepted(&self, g: &Game) -> bool {
+        match g.source {
+            SourceKind::Loose => g.confidence >= self.snap.config.auto_min || self.snap.accepted.contains(&g.id),
+            _ => true,
+        }
+    }
+
+    fn rebuild(&mut self) {
+        let hidden: HashSet<&str> = self.snap.hidden.iter().map(String::as_str).collect();
+        let mut all: Vec<Game> = self
+            .snap
+            .sources
+            .iter()
+            .flat_map(|s| s.games.iter())
+            .chain(self.snap.manual.iter())
+            .filter(|g| !hidden.contains(g.id.as_str()) && self.accepted(g))
+            .cloned()
+            .collect();
+        self.view = merge(&mut all);
+        self.view.sort_by(|a, b| crate::text::fold(&a.title).cmp(&crate::text::fold(&b.title)));
+        self.idx = self.view.iter().map(search::index).collect();
+    }
+
+    // ---------- adicionar / esconder ----------
+
+    /// Menu de adicionar, organizado por seções. Barato: usa o que o último scan achou.
+    pub fn add_menu(&self) -> AddMenu {
+        menu::build(self)
+    }
+
+    pub(crate) fn snapshot(&self) -> &Snapshot {
+        &self.snap
+    }
+
+    pub(crate) fn in_library(&self, id: &str) -> bool {
+        self.view.iter().any(|g| g.id == id || g.also_in.iter().any(|a| a == id))
+    }
+
+    /// O jogo já está na biblioteca por outro caminho (mesmo exe, mesma ROM ou mesma pasta)?
+    pub(crate) fn covers(&self, g: &Game) -> bool {
+        let target = |g: &Game| match &g.launch {
+            Launch::Exe { path, .. } => Some(fsx::norm_path(path)),
+            Launch::Emulator { rom, .. } => Some(fsx::norm_path(rom)),
+            _ => None,
+        };
+        let (t, d) = (target(g), g.install_dir.as_ref().map(|d| fsx::norm_path(d)));
+        self.view.iter().any(|o| {
+            if t.is_some() && target(o) == t {
+                return true;
+            }
+            match (&d, o.install_dir.as_ref().map(|x| fsx::norm_path(x))) {
+                (Some(d), Some(od)) if !matches!(g.launch, Launch::Emulator { .. }) && od.matches('/').count() >= 1 => {
+                    *d == od || d.starts_with(&(od.clone() + "/")) || od.starts_with(&(d.clone() + "/"))
+                }
+                _ => false,
+            }
+        })
+    }
+
+    /// Lista o que dá para escolher dentro de uma fonte, hub, emulador ou pasta.
+    pub fn browse(&self, target: &BrowseTarget) -> Vec<Candidate> {
+        menu::browse(self, target)
+    }
+
+    /// Adiciona candidatos escolhidos no `browse` (pelo id do jogo).
+    pub fn add(&mut self, picked: &[Candidate]) {
+        for c in picked {
+            let id = c.game.id.clone();
+            self.snap.hidden.retain(|h| *h != id);
+            let from_scan = self.snap.sources.iter().any(|s| s.games.iter().any(|g| g.id == id));
+            if from_scan {
+                if c.game.source == SourceKind::Loose && !self.snap.accepted.contains(&id) {
+                    self.snap.accepted.push(id);
+                }
+            } else if !self.snap.manual.iter().any(|g| g.id == id) {
+                self.snap.manual.push(c.game.clone());
+            }
+        }
+        self.rebuild();
+        let _ = self.save();
+    }
+
+    /// Adiciona um exe escolhido à mão. A pasta é analisada para achar título, engine e o exe
+    /// certo (se o usuário apontar o `-Shipping.exe`, por exemplo).
+    pub fn add_exe(&mut self, exe: &Path, title: Option<&str>) -> Game {
+        let dir = exe.parent().unwrap_or(exe).to_path_buf();
+        let analysis = loose::analyze_dir(&dir, title).map(|(_, a)| a).unwrap_or_default();
+        let t = title.map(str::to_string).or_else(|| analysis.port.map(|(t, _)| t.to_string())).unwrap_or_else(|| {
+            let generic = matches!(fsx::name_lower(&dir).as_str(), "bin" | "x64" | "win64" | "binaries" | "game");
+            if generic {
+                analysis.product.clone().unwrap_or_else(|| crate::text::clean_title(&fsx::stem(exe)))
+            } else {
+                crate::text::clean_title(&fsx::dir_name(&dir))
+            }
+        });
+        let mut g = Game::new(
+            format!("manual:{}", fsx::norm_path(exe)),
+            t,
+            SourceKind::Manual,
+            Platform::Pc,
+            Launch::Exe { path: exe.to_path_buf(), args: vec![], cwd: Some(dir.clone()) },
+        );
+        g.engine = analysis.engine.map(str::to_string);
+        g.signals = analysis.signals;
+        g.art.icon = Some(exe.to_path_buf());
+        g.install_dir = Some(dir);
+        self.push_manual(g.clone());
+        g
+    }
+
+    /// Adiciona uma ROM avulsa com o emulador escolhido (ou o primeiro instalado que aceita a extensão).
+    pub fn add_rom(&mut self, rom: &Path, emulator: Option<&str>) -> Option<Game> {
+        let ext = fsx::ext_lower(rom);
+        let inst = crate::emu::installed(&self.snap.config);
+        let (p, exe) = inst.into_iter().find(|(p, _)| emulator.map_or_else(|| p.ext.iter().any(|e| *e == ext), |id| p.id == id))?;
+        let platform = p.platforms().first().cloned().unwrap_or(Platform::Other(p.name.clone()));
+        let mut e = crate::emu::RomEntry::new(crate::text::clean_title(&fsx::stem(rom)), rom.to_path_buf(), platform);
+        e.size = std::fs::metadata(rom).ok().map(|m| m.len());
+        let mut g = e.into_game(p, &exe);
+        g.source = SourceKind::Manual;
+        g.id = format!("manual:{}", fsx::norm_path(rom));
+        self.push_manual(g.clone());
+        Some(g)
+    }
+
+    /// Adiciona um atalho de protocolo (ex.: `steam://`, `com.epicgames.launcher://`, `heroic://`).
+    pub fn add_uri(&mut self, title: &str, uri: &str) -> Game {
+        let g = Game::new(format!("manual:{uri}"), title, SourceKind::Manual, Platform::Pc, Launch::Uri(uri.to_string()));
+        self.push_manual(g.clone());
+        g
+    }
+
+    /// Registra uma pasta de ROMs (vale para todos os emuladores que aceitam os arquivos dela,
+    /// ou só para `emulator`). Os jogos entram no próximo `refresh`.
+    pub fn add_rom_folder(&mut self, path: &Path, platform: Option<Platform>, emulator: Option<String>) {
+        let d = RomDir { path: path.to_path_buf(), platform, emulator };
+        if !self.snap.config.rom_dirs.contains(&d) {
+            self.snap.config.rom_dirs.push(d);
+        }
+        let _ = self.save();
+    }
+
+    /// Registra uma pasta de jogos avulsos (cada subpasta vira candidato).
+    pub fn add_game_folder(&mut self, path: &Path) {
+        if !self.snap.config.game_dirs.iter().any(|p| fsx::norm_path(p) == fsx::norm_path(path)) {
+            self.snap.config.game_dirs.push(path.to_path_buf());
+        }
+        let _ = self.save();
+    }
+
+    /// Aponta o exe de um emulador que a descoberta não achou.
+    pub fn set_emulator_exe(&mut self, emulator: &str, exe: &Path) {
+        self.snap.config.emulator_exes.retain(|(id, _)| id != emulator);
+        self.snap.config.emulator_exes.push((emulator.to_string(), exe.to_path_buf()));
+        let _ = self.save();
+    }
+
+    /// Esconde um jogo (some da biblioteca e não volta no próximo scan).
+    pub fn hide(&mut self, id: &str) {
+        let ids: Vec<String> = match self.game(id) {
+            Some(g) => std::iter::once(g.id.clone()).chain(g.also_in.iter().cloned()).collect(),
+            None => vec![id.to_string()],
+        };
+        for i in ids {
+            if !self.snap.hidden.contains(&i) {
+                self.snap.hidden.push(i.clone());
+            }
+            self.snap.manual.retain(|g| g.id != i);
+            self.snap.accepted.retain(|a| *a != i);
+        }
+        self.rebuild();
+        let _ = self.save();
+    }
+
+    /// Renomeia (vale para jogos de qualquer fonte; guardado como sobreposição manual).
+    pub fn rename(&mut self, id: &str, title: &str) {
+        if let Some(g) = self.snap.manual.iter_mut().find(|g| g.id == id) {
+            g.title = title.to_string();
+            g.group = crate::text::group_key(title);
+        } else if let Some(mut g) = self.game(id).cloned() {
+            // cópia manual com o mesmo id substitui a da fonte na união
+            g.title = title.to_string();
+            g.group = crate::text::group_key(title);
+            g.also_in.clear();
+            self.snap.manual.push(g);
+        }
+        self.rebuild();
+        let _ = self.save();
+    }
+
+    fn push_manual(&mut self, g: Game) {
+        self.snap.hidden.retain(|h| *h != g.id);
+        self.snap.manual.retain(|m| m.id != g.id);
+        self.snap.manual.push(g);
+        self.rebuild();
+        let _ = self.save();
+    }
+
+    /// Jogos de um hub, para importar (não entra sozinho).
+    pub fn hub_games(&self, hub: Hub) -> Vec<Candidate> {
+        menu::browse(self, &BrowseTarget::Hub(hub))
+    }
+}
+
+/// Prioridade na união de duplicatas: a loja de verdade ganha do atalho e do exe solto.
+fn rank(s: SourceKind) -> u8 {
+    match s {
+        SourceKind::Manual => 0,
+        SourceKind::Steam | SourceKind::Epic | SourceKind::Gog | SourceKind::Xbox | SourceKind::Ea | SourceKind::Ubisoft
+        | SourceKind::BattleNet | SourceKind::Amazon | SourceKind::Riot | SourceKind::Rockstar | SourceKind::HoYoPlay => 1,
+        SourceKind::Itch => 2,
+        SourceKind::Emulator => 3,
+        SourceKind::HubImport => 4,
+        SourceKind::SteamShortcut => 5,
+        SourceKind::Port => 6,
+        SourceKind::Loose => 7,
+    }
+}
+
+/// Une duplicatas:
+/// 1. ids iguais (cópia manual substitui a da fonte);
+/// 2. exe avulso/atalho/port dentro da pasta de um jogo de loja some (a loja já cobre);
+/// 3. mesmo título normalizado na mesma plataforma vira um card só, com `also_in`.
+fn merge(all: &mut Vec<Game>) -> Vec<Game> {
+    // 1
+    let mut by_id: HashMap<String, Game> = HashMap::new();
+    for g in all.drain(..) {
+        match by_id.get(&g.id) {
+            Some(prev) if rank(prev.source) <= rank(g.source) => {}
+            _ => {
+                by_id.insert(g.id.clone(), g);
+            }
+        }
+    }
+    let mut v: Vec<Game> = by_id.into_values().collect();
+    v.sort_by(|a, b| rank(a.source).cmp(&rank(b.source)).then(b.confidence.cmp(&a.confidence)).then(a.id.cmp(&b.id)));
+
+    // 2: dono = jogo de fonte mais forte cuja pasta contém (ou está dentro de) a do mais fraco
+    let owned: Vec<(String, u8)> = v
+        .iter()
+        .filter(|g| rank(g.source) <= 5)
+        .filter_map(|g| Some((fsx::norm_path(g.install_dir.as_ref()?), rank(g.source))))
+        .filter(|(d, _)| d.matches('/').count() >= 1)
+        .collect();
+    let exe_of = |g: &Game| match &g.launch {
+        Launch::Exe { path, .. } => Some(fsx::norm_path(path)),
+        _ => None,
+    };
+    let mut kept: Vec<Game> = Vec::with_capacity(v.len());
+    let mut alias: Vec<(usize, String)> = Vec::new();
+    for g in v {
+        if rank(g.source) >= 5 {
+            let dir = g.install_dir.as_ref().map(|d| fsx::norm_path(d));
+            let exe = exe_of(&g);
+            let my = rank(g.source);
+            let covered = owned.iter().position(|(o, r)| {
+                *r < my
+                    && (dir.as_ref().map_or(false, |d| d == o || d.starts_with(&(o.clone() + "/")) || o.starts_with(&(d.clone() + "/")))
+                        || exe.as_ref().map_or(false, |e| e.starts_with(&(o.clone() + "/"))))
+            });
+            if let Some(i) = covered {
+                if std::env::var_os("PRISM_TRACE").is_some() {
+                    eprintln!("  une {} -> pasta de {:?}", g.id, owned[i]);
+                }
+                // acha o dono para registrar o alias
+                let od = &owned[i].0;
+                if let Some(k) = kept.iter().position(|k| k.install_dir.as_ref().map(|d| fsx::norm_path(d)) == Some(od.clone())) {
+                    alias.push((k, g.id.clone()));
+                }
+                continue;
+            }
+        }
+        kept.push(g);
+    }
+    for (k, id) in alias {
+        kept[k].also_in.push(id);
+    }
+
+    // 3
+    let mut out: Vec<Game> = Vec::with_capacity(kept.len());
+    let mut seen: HashMap<(String, String), usize> = HashMap::new();
+    for g in kept {
+        if g.group.is_empty() {
+            out.push(g);
+            continue;
+        }
+        let k = (g.group.clone(), g.platform.key().to_string());
+        match seen.get(&k) {
+            Some(&i) => {
+                let extra = std::iter::once(g.id.clone()).chain(g.also_in.iter().cloned());
+                out[i].also_in.extend(extra);
+                // arte que falta no principal vem da duplicata
+                let a = &mut out[i].art;
+                a.cover = a.cover.take().or(g.art.cover);
+                a.hero = a.hero.take().or(g.art.hero);
+                a.logo = a.logo.take().or(g.art.logo);
+                a.wide = a.wide.take().or(g.art.wide);
+                a.icon = a.icon.take().or(g.art.icon);
+            }
+            None => {
+                seen.insert(k, out.len());
+                out.push(g);
+            }
+        }
+    }
+    out
+}
