@@ -25,3 +25,6 @@ build/
 # Signing keys: never commit
 *.jks
 *.keystore
+
+# Rust (desktop/)
+desktop/target/
