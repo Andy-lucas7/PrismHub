@@ -1,0 +1,982 @@
+//! Modo tela (TV/monitor, de longe), fiel ao canvas "Console · Destaque":
+//! arte do jogo em foco no fundo, fileira de ícones no topo (o focado cresce e mostra o nome),
+//! logo + Jogar/★/⋯ embaixo à esquerda, página do jogo que se expande do canto, painel Home
+//! de vidro e splash com a grade de luzes ao abrir um jogo.
+
+pub mod paint;
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use prism_library::{Game, GameId, Launch, SourceKind};
+use prism_ui::input::{InputRouter, NavAction};
+use prism_ui::motion::{CubicBezier, Ease, Spring};
+use prism_ui::tokens::SpringSpec;
+use prism_ui::Direction;
+
+use paint::{rgb, white, Anchor, Painter, BODY_FONT as BODY, HEAD_FONT as HEAD, SYMBOL_FONT as SYM, R};
+
+/// O que a tela pede ao app.
+pub enum TvRequest {
+    Launch(Game),
+    Quit,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Zone {
+    Row,
+    Buttons,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Hit {
+    Tile(usize),
+    Tab(usize),
+    Play,
+    Fav,
+    More,
+    Collapse,
+    Store,
+    Section(usize),
+    HomeLogo,
+    HomeItem(usize),
+    HomeScrim,
+    CancelSplash,
+}
+
+const SECTIONS: [&str; 5] = ["Visão geral", "Conquistas", "Saves", "Controle", "Opções de início"];
+const HOME_ITEMS: [&str; 6] = ["Voltar ao jogo", "Biblioteca", "Configurações", "Capturas", "Área de trabalho", "Energia"];
+const SPLASH_SECS: f32 = 2.6;
+/// Mola da luz que segue o dedo/analógico (a mesma do easter egg do Android: k = 90, ζ = 0,72).
+const LIGHT_SPRING: SpringSpec = SpringSpec { stiffness: 90.0, damping: 13.66, mass: 1.0 };
+
+struct Splash {
+    title: String,
+    subtitle: String,
+    t: f32,
+    /// `true` = abertura do app (procurando jogos): fica até a biblioteca chegar.
+    boot: bool,
+}
+
+pub struct TvScreen {
+    games: Vec<Game>,
+    /// Índices de `games` visíveis na aba atual.
+    view: Vec<usize>,
+    tabs: Vec<(String, Option<String>)>,
+    tab: usize,
+    i: usize,
+    zone: Zone,
+    button: usize,
+
+    tile_f: Vec<Spring>,
+    label_w: Vec<f32>,
+    row_scroll: Spring,
+    bg_prev: Option<PathBuf>,
+    bg_cur: Option<PathBuf>,
+    bg_fade: f32,
+
+    expand: Spring,
+    section: usize,
+    store_pick: usize,
+    home: Spring,
+    home_i: usize,
+    splash: Option<Splash>,
+    splash_op: Spring,
+
+    light: (Spring, Spring),
+    time: f32,
+    fav: HashSet<GameId>,
+    status: Option<(String, f32)>,
+    hits: Vec<(R, Hit)>,
+    tile_slots: Vec<String>,
+    requests: Vec<TvRequest>,
+    last_launched: Option<String>,
+}
+
+impl TvScreen {
+    pub fn new(games: Vec<Game>, scanning: bool) -> Self {
+        let mut s = Self {
+            games: Vec::new(),
+            view: Vec::new(),
+            tabs: Vec::new(),
+            tab: 0,
+            i: 0,
+            zone: Zone::Row,
+            button: 0,
+            tile_f: Vec::new(),
+            label_w: Vec::new(),
+            row_scroll: Spring::carousel(0.0).with_rest(0.3, 1.0),
+            bg_prev: None,
+            bg_cur: None,
+            bg_fade: 1.0,
+            expand: Spring::expand(0.0).with_rest(0.002, 0.01),
+            section: 0,
+            store_pick: 0,
+            home: Spring::tactile(0.0).with_rest(0.002, 0.01),
+            home_i: 1,
+            splash: None,
+            splash_op: Spring::tactile(0.0).with_rest(0.002, 0.01),
+            light: (Spring::new(LIGHT_SPRING, 0.0), Spring::new(LIGHT_SPRING, 0.0)),
+            time: 0.0,
+            fav: HashSet::new(),
+            status: None,
+            hits: Vec::with_capacity(64),
+            tile_slots: Vec::new(),
+            requests: Vec::new(),
+            last_launched: None,
+        };
+        s.set_games(games);
+        if scanning && s.games.is_empty() {
+            s.splash = Some(Splash { title: "Procurando jogos".into(), subtitle: "Steam, Epic, Xbox, emuladores e mais".into(), t: 0.0, boot: true });
+            s.splash_op.snap(1.0);
+        }
+        s
+    }
+
+    /// Troca a biblioteca (varredura terminou) mantendo o jogo em foco.
+    pub fn set_games(&mut self, games: Vec<Game>) {
+        let keep = self.focused().map(|g| g.id.clone());
+        self.games = games;
+        let n = self.games.len();
+        self.tile_f = (0..n).map(|_| Spring::tactile(0.0).with_rest(0.002, 0.01)).collect();
+        self.label_w = vec![0.0; n];
+        self.tile_slots = (0..n).map(|k| format!("tv.tile.{k}")).collect();
+        // Abas: Tudo + cada plataforma presente (na ordem em que aparecem).
+        let mut tabs: Vec<(String, Option<String>)> = vec![("Tudo".into(), None)];
+        for g in &self.games {
+            let key = g.platform.key().to_string();
+            if !tabs.iter().any(|t| t.1.as_deref() == Some(&key)) {
+                let label = if key == "pc" { "PC".to_string() } else { short_platform(g.platform.label()) };
+                tabs.push((label, Some(key)));
+            }
+        }
+        self.tabs = tabs;
+        self.tab = self.tab.min(self.tabs.len().saturating_sub(1));
+        self.rebuild_view();
+        if let Some(id) = keep {
+            if let Some(p) = self.view.iter().position(|&k| self.games[k].id == id) {
+                self.i = p;
+            }
+        }
+        if let Some(f) = self.view.get(self.i).and_then(|&k| self.tile_f.get_mut(k)) {
+            f.snap(1.0);
+        }
+        self.bg_cur = self.focused().and_then(hero_path);
+        self.bg_fade = 1.0;
+        if self.splash.as_ref().is_some_and(|s| s.boot) {
+            self.splash_op.set_target(0.0);
+        }
+    }
+
+    fn rebuild_view(&mut self) {
+        let key = self.tabs.get(self.tab).and_then(|t| t.1.clone());
+        self.view = (0..self.games.len()).filter(|&k| key.as_deref().map_or(true, |p| self.games[k].platform.key() == p)).collect();
+        self.i = self.i.min(self.view.len().saturating_sub(1));
+    }
+
+    fn focused(&self) -> Option<&Game> {
+        self.view.get(self.i).and_then(|&k| self.games.get(k))
+    }
+
+    pub fn take_requests(&mut self) -> Vec<TvRequest> {
+        std::mem::take(&mut self.requests)
+    }
+
+    /// A janela voltou ao primeiro plano (o jogo fechou ou o usuário voltou): some o splash.
+    pub fn resumed(&mut self) {
+        if self.splash.as_ref().is_some_and(|s| !s.boot) {
+            self.splash_op.set_target(0.0);
+        }
+    }
+
+    fn set_focus(&mut self, i: usize) {
+        if i == self.i || i >= self.view.len() {
+            return;
+        }
+        self.i = i;
+        let next = self.focused().and_then(hero_path);
+        if next != self.bg_cur {
+            self.bg_prev = self.bg_cur.take();
+            self.bg_cur = next;
+            self.bg_fade = 0.0;
+        }
+        self.store_pick = 0;
+    }
+
+    fn launch(&mut self) {
+        let Some(g) = self.focused().cloned() else { return };
+        let plat = if g.platform.key() == "pc" { "PC".to_string() } else { g.platform.label().to_string() };
+        self.splash = Some(Splash { title: g.title.clone(), subtitle: format!("{plat} · preparando o jogo"), t: 0.0, boot: false });
+        self.splash_op.set_target(1.0);
+        self.last_launched = Some(g.title.clone());
+        self.requests.push(TvRequest::Launch(g));
+    }
+
+    fn toggle_fav(&mut self) {
+        if let Some(id) = self.focused().map(|g| g.id.clone()) {
+            if !self.fav.remove(&id) {
+                self.fav.insert(id);
+            }
+        }
+    }
+
+    fn say(&mut self, s: impl Into<String>) {
+        self.status = Some((s.into(), 3.0));
+    }
+
+    fn expanded(&self) -> bool {
+        self.expand.target > 0.5
+    }
+
+    fn home_open(&self) -> bool {
+        self.home.target > 0.5
+    }
+
+    fn splash_up(&self) -> bool {
+        self.splash.is_some() && self.splash_op.target > 0.5
+    }
+
+    fn home_activate(&mut self, k: usize) {
+        match k {
+            1 => self.home.set_target(0.0),
+            4 => self.requests.push(TvRequest::Quit),
+            0 if self.last_launched.is_none() => self.say("Nenhum jogo aberto"),
+            0 => self.home.set_target(0.0),
+            2 => self.say("Configurações chegam na próxima versão"),
+            3 => self.say("Capturas: Win + Alt + PrtScn"),
+            _ => self.say("Energia chega na próxima versão"),
+        }
+    }
+
+    /// Aplica as ações do quadro e avança animações. `true` = ainda há movimento.
+    pub fn update(&mut self, dt: f32, actions: &[NavAction], input: &InputRouter) -> bool {
+        self.time += dt;
+        for &a in actions {
+            self.act(a);
+        }
+
+        // Luz do easter egg: segue o dedo no touchpad ou o analógico esquerdo.
+        let (sx, sy) = input.stick_raw();
+        let (tx, ty) = match input.touch_point() {
+            Some(p) => ((p.x - 0.5) * 1.8, (p.y - 0.5) * 1.8),
+            None => (sx * 0.42, sy * 0.42),
+        };
+        self.light.0.set_target(tx.clamp(-0.48, 0.48));
+        self.light.1.set_target(ty.clamp(-0.48, 0.48));
+
+        let mut moving = false;
+        for (n, f) in self.tile_f.iter_mut().enumerate() {
+            let on = self.view.get(self.i) == Some(&n);
+            f.set_target(if on { 1.0 } else { 0.0 });
+            moving |= f.step(dt);
+        }
+        moving |= self.row_scroll.step(dt);
+        moving |= self.expand.step(dt);
+        moving |= self.home.step(dt);
+        moving |= self.splash_op.step(dt);
+        moving |= self.light.0.step(dt) | self.light.1.step(dt);
+        if self.bg_fade < 1.0 {
+            self.bg_fade = (self.bg_fade + dt / 0.65).min(1.0);
+            moving = true;
+        }
+        if let Some(s) = &mut self.splash {
+            s.t += dt;
+            moving = true;
+            if !s.boot && s.t > SPLASH_SECS {
+                self.splash_op.set_target(0.0);
+            }
+            if self.splash_op.target < 0.5 && self.splash_op.value < 0.01 {
+                self.splash = None;
+            }
+        }
+        if let Some((_, t)) = &mut self.status {
+            *t -= dt;
+            moving = true;
+            if *t <= 0.0 {
+                self.status = None;
+            }
+        }
+        moving
+    }
+
+    fn act(&mut self, a: NavAction) {
+        use NavAction::*;
+        if self.splash_up() {
+            if a == Back {
+                self.splash_op.set_target(0.0);
+            }
+            return;
+        }
+        if self.home_open() {
+            match a {
+                Back | Home => self.home.set_target(0.0),
+                Move(d) => {
+                    let (c, r) = (self.home_i % 3, self.home_i / 3);
+                    self.home_i = match d {
+                        Direction::Left => r * 3 + (c + 2) % 3,
+                        Direction::Right => r * 3 + (c + 1) % 3,
+                        Direction::Up | Direction::Down => (1 - r) * 3 + c,
+                    };
+                }
+                Confirm => self.home_activate(self.home_i),
+                _ => {}
+            }
+            return;
+        }
+        if a == Home {
+            self.home_i = 1;
+            self.home.set_target(1.0);
+            return;
+        }
+        if self.expanded() {
+            match a {
+                Back | Favorite => self.expand.set_target(0.0),
+                Confirm => self.launch(),
+                TabPrev => self.section = (self.section + SECTIONS.len() - 1) % SECTIONS.len(),
+                TabNext => self.section = (self.section + 1) % SECTIONS.len(),
+                Move(Direction::Left) => self.section = self.section.saturating_sub(1),
+                Move(Direction::Right) => self.section = (self.section + 1).min(SECTIONS.len() - 1),
+                Options => self.toggle_fav(),
+                _ => {}
+            }
+            return;
+        }
+        match a {
+            Move(Direction::Left) if self.zone == Zone::Row => self.set_focus(self.i.saturating_sub(1)),
+            Move(Direction::Right) if self.zone == Zone::Row => self.set_focus((self.i + 1).min(self.view.len().saturating_sub(1))),
+            Move(Direction::Down) if self.zone == Zone::Row => {
+                self.zone = Zone::Buttons;
+                self.button = 0;
+            }
+            Move(Direction::Up) if self.zone == Zone::Buttons => self.zone = Zone::Row,
+            Move(Direction::Left) => self.button = self.button.saturating_sub(1),
+            Move(Direction::Right) => self.button = (self.button + 1).min(2),
+            PagePrev => self.set_focus(self.i.saturating_sub(6)),
+            PageNext => self.set_focus((self.i + 6).min(self.view.len().saturating_sub(1))),
+            TabPrev | TabNext if self.tabs.len() > 1 => {
+                let n = self.tabs.len();
+                self.tab = if a == TabNext { (self.tab + 1) % n } else { (self.tab + n - 1) % n };
+                self.i = 0;
+                self.rebuild_view();
+                self.bg_prev = self.bg_cur.take();
+                self.bg_cur = self.focused().and_then(hero_path);
+                self.bg_fade = 0.0;
+            }
+            Confirm => match (self.zone, self.button) {
+                (Zone::Buttons, 1) => self.toggle_fav(),
+                (Zone::Buttons, 2) => self.expand.set_target(1.0),
+                _ => self.launch(),
+            },
+            Favorite => self.expand.set_target(1.0),
+            Options => self.toggle_fav(),
+            Back => self.zone = Zone::Row,
+            _ => {}
+        }
+    }
+
+    /// Clique/toque em coordenadas de design.
+    pub fn click(&mut self, x: f32, y: f32) {
+        let hit = self.hits.iter().rev().find(|(r, _)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h).map(|h| h.1);
+        match hit {
+            Some(Hit::Tile(i)) => {
+                if i == self.i {
+                    self.expand.set_target(1.0);
+                } else {
+                    self.zone = Zone::Row;
+                    self.set_focus(i);
+                }
+            }
+            Some(Hit::Tab(t)) => {
+                self.tab = t;
+                self.i = 0;
+                self.rebuild_view();
+                self.bg_cur = self.focused().and_then(hero_path);
+            }
+            Some(Hit::Play) => self.launch(),
+            Some(Hit::Fav) => self.toggle_fav(),
+            Some(Hit::More) => self.expand.set_target(1.0),
+            Some(Hit::Collapse) => self.expand.set_target(0.0),
+            Some(Hit::Store) => self.store_pick += 1,
+            Some(Hit::Section(s)) => self.section = s,
+            Some(Hit::HomeLogo) => {
+                self.home_i = 1;
+                self.home.set_target(1.0);
+            }
+            Some(Hit::HomeItem(k)) => {
+                self.home_i = k;
+                self.home_activate(k);
+            }
+            Some(Hit::HomeScrim) => self.home.set_target(0.0),
+            Some(Hit::CancelSplash) => self.splash_op.set_target(0.0),
+            None => {}
+        }
+    }
+
+    // ───────────────────────── desenho ─────────────────────────
+
+    pub fn draw(&mut self, p: &mut Painter, input: &InputRouter, scanning: bool) {
+        self.hits.clear();
+        let (w, h) = (p.w, p.h);
+        let clock = clock_text();
+        let cur = self.focused().cloned();
+
+        // Fundo: arte do jogo em foco (troca com fade de 650 ms, curva "decelerate").
+        p.rect(0, R::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 1.0]);
+        let fade = Ease::Decelerate.curve().ease(self.bg_fade);
+        if fade < 1.0 {
+            if let Some(prev) = self.bg_prev.clone() {
+                p.image_cover(1, &prev, R::new(0.0, 0.0, w, h), 0.0, 1.0, (0.5, 0.5), None);
+            }
+        }
+        if let Some(bg) = self.bg_cur.clone() {
+            p.image_cover(2, &bg, R::new(0.0, 0.0, w, h), 0.0, fade, (0.5, 0.5), None);
+        }
+        // Luz que segue o dedo/analógico (easter egg do Android, discreto aqui).
+        let (lx, ly) = (self.light.0.value, self.light.1.value);
+        if lx.abs() + ly.abs() > 0.01 {
+            let c = (w * (0.5 + lx), h * (0.5 + ly));
+            p.radial(3, R::new(c.0 - 520.0, c.1 - 520.0, 1040.0, 1040.0), white(0.10), white(0.0));
+        }
+        // Escurecimento do canvas: esquerda, base e topo.
+        let clear = [0.0, 0.0, 0.0, 0.0];
+        p.gradient(4, R::new(0.0, 0.0, w * 0.38, h), 0.0, [0.0, 0.0, 0.0, 0.88], [0.0, 0.0, 0.0, 0.5], [1.0, 0.0]);
+        p.gradient(4, R::new(w * 0.38, 0.0, w * 0.30, h), 0.0, [0.0, 0.0, 0.0, 0.5], clear, [1.0, 0.0]);
+        p.gradient(4, R::new(0.0, h * 0.58, w, h * 0.42), 0.0, [0.0, 0.0, 0.0, 0.35], [0.0, 0.0, 0.0, 0.95], [0.0, 1.0]);
+        p.gradient(4, R::new(0.0, h * 0.40, w, h * 0.18), 0.0, clear, [0.0, 0.0, 0.0, 0.35], [0.0, 1.0]);
+        p.gradient(4, R::new(0.0, 0.0, w, h * 0.22), 0.0, [0.0, 0.0, 0.0, 0.6], clear, [0.0, 1.0]);
+
+        self.draw_header(p, &clock);
+        self.draw_row(p);
+        if let Some(g) = &cur {
+            self.draw_info(p, g, input);
+        } else if !scanning {
+            p.text(30, "tv.empty", "Nenhum jogo encontrado", HEAD, 44.0, 700, 96.0, h - 300.0, Anchor::Start, white(1.0), 0.0);
+            p.text(30, "tv.empty2", "Instale um jogo na Steam, Epic ou Xbox, ou adicione uma pasta de ROMs.", BODY, 21.0, 400, 96.0, h - 236.0, Anchor::Start, rgb(0xd0d0d6, 1.0), 0.0);
+        }
+        self.draw_legend(p, input);
+
+        let e = self.expand.value.clamp(0.0, 1.2);
+        if e > 0.002 {
+            if let Some(g) = &cur {
+                self.draw_page(p, g, e, &clock, input);
+            }
+        }
+        let hm = self.home.value.clamp(0.0, 1.2);
+        if hm > 0.002 {
+            self.draw_home(p, hm, &clock, input);
+        }
+        if let Some((msg, t)) = &self.status {
+            let a = t.clamp(0.0, 0.4) / 0.4;
+            let msg = msg.clone();
+            let tw = 22.0 * msg.chars().count() as f32 * 0.52 + 56.0;
+            let r = R::new((w - tw) * 0.5, h - 150.0, tw, 56.0);
+            p.glass(90, r, 28.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.74], a, false);
+            p.text(91, "tv.status", &msg, BODY, 20.0, 500, w * 0.5, h - 135.0, Anchor::Center, white(a), 0.0);
+        }
+        let so = self.splash_op.value.clamp(0.0, 1.0);
+        if so > 0.002 {
+            self.draw_splash(p, so);
+        }
+    }
+
+    fn draw_header(&mut self, p: &mut Painter, clock: &str) {
+        let w = p.w;
+        // Marca do hub (prisma): toca para abrir o Home.
+        let logo = R::new(96.0, 44.0, 56.0, 56.0);
+        draw_mark(p, 20, R::new(104.0, 52.0, 40.0, 40.0), 1.0);
+        self.hits.push((logo, Hit::HomeLogo));
+
+        let mut x = 96.0 + 56.0 + 44.0;
+        let mid = 72.0;
+        x += chip(p, 20, "tv.l1", "L1", x, mid, rgb(0xc9c9cf, 1.0)) + 36.0;
+        for t in 0..self.tabs.len() {
+            let on = t == self.tab;
+            let label = self.tabs[t].0.clone();
+            let color = if on { white(1.0) } else { rgb(0x9a9aa2, 1.0) };
+            let slot = format!("tv.tab.{t}");
+            let (tw, _) = p.text(20, &slot, &label, HEAD, 24.0, if on { 700 } else { 600 }, x, mid - 17.0, Anchor::Start, color, 0.0);
+            if on {
+                p.rect(20, R::new(x, mid + 19.0, tw, 3.0), 1.5, white(1.0));
+            }
+            self.hits.push((R::new(x, mid - 22.0, tw, 46.0), Hit::Tab(t)));
+            x += tw + 36.0;
+        }
+        chip(p, 20, "tv.r1", "R1", x, mid, rgb(0xc9c9cf, 1.0));
+        p.text(20, "tv.clock", clock, HEAD, 22.0, 600, w - 96.0, mid - 15.0, Anchor::End, rgb(0xe4e4ea, 1.0), 0.0);
+    }
+
+    fn draw_row(&mut self, p: &mut Painter) {
+        let w = p.w;
+        // Posições sem rolagem; a mola desloca a fileira para manter o foco à vista.
+        let mut x = 0.0;
+        let mut focus_x = 0.0;
+        let mut xs = Vec::with_capacity(self.view.len());
+        for (vi, &k) in self.view.iter().enumerate() {
+            let f = self.tile_f[k].value.clamp(0.0, 1.2);
+            let tile = 96.0 + 38.0 * f;
+            xs.push((x, tile, f));
+            if vi == self.i {
+                focus_x = x;
+            }
+            x += tile + 18.0 + (20.0 + self.label_w[k]) * f.clamp(0.0, 1.0);
+        }
+        let room = w - 96.0 * 2.0 - 134.0 - 400.0;
+        self.row_scroll.set_target((focus_x - room * 0.5).max(0.0));
+        let scroll = self.row_scroll.value;
+        let cy = 150.0 + 75.0;
+        for (vi, &k) in self.view.iter().enumerate() {
+            let (x0, tile, f) = xs[vi];
+            let x = 96.0 + x0 - scroll;
+            if x > w + 200.0 || x + tile + 400.0 < 0.0 {
+                continue;
+            }
+            let r = R::new(x, cy - tile * 0.5, tile, tile);
+            let radius = 18.0 + 6.0 * f;
+            let fc = f.clamp(0.0, 1.0);
+            let op = 0.55 + 0.45 * fc;
+            if fc > 0.01 {
+                p.shadow(30, R::new(r.x, r.y + 18.0, r.w, r.h), radius, 44.0, white(0.16 * fc));
+            }
+            let g = &self.games[k];
+            let drew = tile_path(g).map(|t| p.image_cover(31, &t, r, radius, op, (0.5, 0.18), None)).unwrap_or(false);
+            if !drew {
+                p.gradient(31, r, radius, [0.16 * op, 0.17 * op, 0.23 * op, 1.0], [0.07, 0.07, 0.10, 1.0], [0.6, 0.8]);
+                let initials = initials(&g.title);
+                let slot = self.tile_slots[k].clone();
+                p.text(32, &slot, &initials, HEAD, 30.0 + 10.0 * fc, 700, r.x + r.w * 0.5, cy - 20.0 - 6.0 * fc, Anchor::Center, white(0.85 * op), 0.0);
+            }
+            p.stroke(33, r, radius, 2.0, white(fc));
+            self.hits.push((r, Hit::Tile(vi)));
+            if fc > 0.02 {
+                let name = g.title.clone();
+                let (lw, _) = p.text(33, "tv.rowname", &name, HEAD, 24.0, 700, r.x + tile + 20.0, cy - 17.0, Anchor::Start, white(fc), 0.0);
+                self.label_w[k] = lw.min(360.0);
+            }
+        }
+    }
+
+    fn draw_info(&mut self, p: &mut Painter, g: &Game, input: &InputRouter) {
+        let h = p.h;
+        let fav = self.fav.contains(&g.id);
+        let buttons_y = h - 140.0 - 66.0;
+        let meta_y = buttons_y - 34.0 - 26.0;
+        let logo_box = R::new(96.0, meta_y - 26.0 - 170.0, 620.0, 170.0);
+
+        // Logo do jogo; sem logo, o nome em letra grande.
+        let logo_r = g
+            .art
+            .logo
+            .as_deref()
+            .filter(|p| is_image(p))
+            .and_then(|l| p.image_contain_lb(40, l, logo_box, 1.0));
+        let right = match logo_r {
+            Some(r) => r.x + r.w,
+            None => {
+                let size = if g.title.chars().count() > 28 { 56.0 } else { 72.0 };
+                let (tw, th) = p.measure("tv.bigtitle", &g.title, HEAD, size, 800, Anchor::Start, 900.0);
+                p.text(40, "tv.bigtitle", &g.title, HEAD, size, 800, 96.0, logo_box.y + logo_box.h - th, Anchor::Start, white(1.0), 900.0);
+                96.0 + tw
+            }
+        };
+        // Selo de plataforma/loja (contorno, caixa alta).
+        let plat = if g.platform.key() == "pc" { "PC".to_string() } else { short_platform(g.platform.label()) };
+        let tag = format!("{} · {}", plat, store_name(g)).to_uppercase();
+        let tag_x = (right + 28.0).min(96.0 + 1000.0);
+        let (tw, _) = p.text(41, "tv.tag", &tag, BODY, 13.0, 600, tag_x + 12.0, logo_box.y + logo_box.h - 10.0 - 26.0, Anchor::Start, white(1.0), 0.0);
+        p.stroke(41, R::new(tag_x, logo_box.y + logo_box.h - 10.0 - 32.0, tw + 24.0, 32.0), 8.0, 1.5, white(0.55));
+        if fav {
+            let r = R::new(96.0, logo_box.y - 24.0 - 34.0, 136.0, 34.0);
+            p.glass(41, r, 9.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, false);
+            p.text(42, "tv.favchip", "★  FAVORITO", SYM, 13.0, 600, r.x + 12.0, r.y + 8.0, Anchor::Start, white(1.0), 0.0);
+        }
+        // Linha de dados reais do jogo.
+        let meta = meta_line(g);
+        p.text(40, "tv.meta", &meta, BODY, 21.0, 400, 96.0, meta_y, Anchor::Start, rgb(0xd0d0d6, 1.0), 1000.0);
+
+        // Jogar · ★ · ⋯
+        let focus_btn = if self.zone == Zone::Buttons { Some(self.button) } else { None };
+        let play = R::new(96.0, buttons_y, 196.0, 66.0);
+        p.rect(40, play, 33.0, white(1.0));
+        if focus_btn == Some(0) {
+            p.stroke(41, R::new(play.x - 6.0, play.y - 6.0, play.w + 12.0, play.h + 12.0), 39.0, 3.0, white(1.0));
+        }
+        play_icon(p, 41, play.x + 46.0, play.y + 24.0, 18.0, [0.0, 0.0, 0.0, 1.0]);
+        p.text(41, "tv.play", "Jogar", HEAD, 24.0, 700, play.x + 78.0, play.y + 16.0, Anchor::Start, [0.0, 0.0, 0.0, 1.0], 0.0);
+        self.hits.push((play, Hit::Play));
+        let favr = R::new(play.x + play.w + 16.0, buttons_y, 66.0, 66.0);
+        p.glass(40, favr, 33.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, focus_btn == Some(1));
+        let star_c = if fav { rgb(0xffd76a, 1.0) } else { white(1.0) };
+        p.text(41, "tv.star", if fav { "★" } else { "☆" }, SYM, 28.0, 400, favr.x + 33.0, favr.y + 14.0, Anchor::Center, star_c, 0.0);
+        self.hits.push((favr, Hit::Fav));
+        let more = R::new(favr.x + 66.0 + 16.0, buttons_y, 66.0, 66.0);
+        p.glass(40, more, 33.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, focus_btn == Some(2));
+        p.text(41, "tv.more", "⋯", SYM, 28.0, 700, more.x + 33.0, more.y + 13.0, Anchor::Center, white(1.0), 0.0);
+        self.hits.push((more, Hit::More));
+        let _ = input;
+    }
+
+    fn draw_legend(&mut self, p: &mut Painter, input: &InputRouter) {
+        use NavAction::*;
+        let items: [(NavAction, &str); 4] = if self.expanded() {
+            [(Confirm, "Jogar"), (TabNext, "Seções"), (Back, "Recolher"), (Home, "Menu")]
+        } else {
+            [(Confirm, "Jogar"), (Favorite, "Detalhes"), (Options, "Favoritar"), (Home, "Menu")]
+        };
+        // Da direita para a esquerda, como no canvas.
+        let mut x = p.w - 96.0;
+        let y = p.h - 46.0 - 30.0;
+        for (n, (a, label)) in items.iter().enumerate().rev() {
+            let (lw, _) = measure(label, 17.0);
+            x -= lw;
+            p.text(80, &format!("tv.leg.t{n}"), label, BODY, 17.0, 500, x, y + 4.0, Anchor::Start, rgb(0xd0d0d6, 1.0), 0.0);
+            let glyph = input.glyph(*a);
+            let gw = (measure(glyph, 13.0).0 + 16.0).max(30.0);
+            x -= 10.0 + gw;
+            let primary = n == 0;
+            let r = R::new(x, y, gw, 30.0);
+            if primary {
+                p.rect(80, r, 15.0, white(1.0));
+            } else {
+                p.stroke(80, r, 15.0, 1.5, rgb(0xd0d0d6, 1.0));
+            }
+            let fg = if primary { [0.0, 0.0, 0.0, 1.0] } else { rgb(0xd0d0d6, 1.0) };
+            p.text(81, &format!("tv.leg.g{n}"), glyph, if glyph.is_ascii() { BODY } else { SYM }, 13.0, 700, x + gw * 0.5, y + 6.0, Anchor::Center, fg, 0.0);
+            x -= 34.0;
+        }
+    }
+
+    fn draw_page(&mut self, p: &mut Painter, g: &Game, e: f32, clock: &str, _input: &InputRouter) {
+        let (w, h) = (p.w, p.h);
+        let from = R::new(96.0, 640.0, 620.0, 300.0);
+        let to = R::new(24.0, 24.0, w - 48.0, h - 48.0);
+        let r = R::lerp(from, to, e);
+        let rad = 28.0 + 2.0 * e.min(1.0);
+        let op = e.clamp(0.0, 1.0);
+        let inner = ((e - 0.35) / 0.65).clamp(0.0, 1.0);
+        let z = 100;
+        p.shadow(z, R::new(r.x, r.y + 60.0, r.w, r.h), rad, 140.0, [0.0, 0.0, 0.0, 0.7 * op]);
+        p.rect(z + 1, r, rad, [0.0196, 0.0196, 0.0235, op]);
+        let hero_h = 600.0_f32.min(r.h);
+        if let Some(hero) = hero_path(g) {
+            p.image_cover(z + 2, &hero, R::new(r.x, r.y, r.w, hero_h), 0.0, op, (0.5, 0.3), Some((r, rad)));
+        }
+        let base = [0.0196, 0.0196, 0.0235];
+        p.gradient(z + 3, R::new(r.x, r.y, r.w, hero_h + 2.0), 0.0, [base[0], base[1], base[2], 0.5 * op], [base[0], base[1], base[2], op], [0.0, 1.0]);
+        p.gradient(z + 3, R::new(r.x, r.y, r.w * 0.6, hero_h), 0.0, [base[0], base[1], base[2], 0.75 * op], [base[0], base[1], base[2], 0.0], [1.0, 0.0]);
+        p.stroke(z + 4, r, rad, 1.0, white(0.16 * op));
+        self.hits.push((r, Hit::HomeScrim)); // bloqueia cliques atrás da página (sem ação própria)
+        self.hits.pop();
+        if inner <= 0.01 {
+            return;
+        }
+        let a = inner;
+        let (ox, oy) = (r.x, r.y);
+        let z = z + 5;
+        // Recolher (B) e hora.
+        let col = R::new(ox + 72.0, oy + 40.0, 150.0, 48.0);
+        p.glass(z, col, 24.0, hero_path(g).as_deref(), [0.11, 0.11, 0.13, 0.42], a, false);
+        p.stroke(z + 1, R::new(col.x + 10.0, col.y + 9.0, 30.0, 30.0), 15.0, 1.5, white(a));
+        p.text(z + 1, "tv.pg.b", "B", BODY, 14.0, 700, col.x + 25.0, col.y + 15.0, Anchor::Center, white(a), 0.0);
+        p.text(z + 1, "tv.pg.col", "Recolher", BODY, 17.0, 500, col.x + 50.0, col.y + 13.0, Anchor::Start, white(a), 0.0);
+        self.hits.push((col, Hit::Collapse));
+        p.text(z, "tv.pg.clock", clock, HEAD, 22.0, 600, ox + r.w - 72.0, oy + 50.0, Anchor::End, white(a), 0.0);
+
+        // Logo/nome + Jogar + loja.
+        let lb = R::new(ox + 72.0, oy + 250.0 - 150.0 + 60.0, 560.0, 150.0);
+        let drew = g.art.logo.as_deref().filter(|p| is_image(p)).and_then(|l| p.image_contain_lb(z, l, lb, a)).is_some();
+        if !drew {
+            let size = if g.title.chars().count() > 28 { 52.0 } else { 64.0 };
+            let (_, th) = p.measure("tv.pg.title", &g.title, HEAD, size, 800, Anchor::Start, 1100.0);
+            p.text(z, "tv.pg.title", &g.title, HEAD, size, 800, lb.x, lb.y + lb.h - th, Anchor::Start, white(a), 1100.0);
+        }
+        let by = lb.y + lb.h + 30.0;
+        let play = R::new(ox + 72.0, by, 184.0, 62.0);
+        p.rect(z, play, 31.0, white(a));
+        play_icon(p, z + 1, play.x + 42.0, play.y + 23.0, 16.0, [0.0, 0.0, 0.0, a]);
+        p.text(z + 1, "tv.pg.play", "Jogar", HEAD, 22.0, 700, play.x + 72.0, play.y + 15.0, Anchor::Start, [0.0, 0.0, 0.0, a], 0.0);
+        self.hits.push((play, Hit::Play));
+        let stores = store_options(g);
+        let store = stores[self.store_pick % stores.len()].clone();
+        let (sw, _) = measure(&store, 19.0);
+        let sr = R::new(play.x + play.w + 14.0, by, sw + 24.0 * 2.0 + 24.0, 62.0);
+        p.glass(z, sr, 31.0, hero_path(g).as_deref(), [0.11, 0.11, 0.13, 0.42], a, false);
+        let (stw, _) = p.text(z + 1, "tv.pg.store", &store, HEAD, 19.0, 600, sr.x + 24.0, sr.y + 18.0, Anchor::Start, white(a), 0.0);
+        p.text(z + 1, "tv.pg.caret", "▾", SYM, 16.0, 400, sr.x + 24.0 + stw + 12.0, sr.y + 19.0, Anchor::Start, white(a), 0.0);
+        self.hits.push((sr, Hit::Store));
+
+        // Seções.
+        let mut sx = ox + 72.0;
+        let sy = oy + 600.0;
+        for (k, label) in SECTIONS.iter().enumerate() {
+            let on = k == self.section;
+            let c = if on { white(a) } else { [0.557, 0.557, 0.588, a] };
+            let (tw, _) = p.text(z, &format!("tv.pg.sec{k}"), label, HEAD, 23.0, 600, sx, sy, Anchor::Start, c, 0.0);
+            if on {
+                p.rect(z, R::new(sx, sy + 38.0, tw, 3.0), 1.5, white(a));
+            }
+            self.hits.push((R::new(sx, sy - 6.0, tw, 50.0), Hit::Section(k)));
+            sx += tw + 40.0;
+        }
+
+        // Painéis de vidro com dados reais.
+        let top = oy + 676.0;
+        let pw = (r.w - 144.0 - 22.0 * 3.0) / 4.0;
+        let ph = (r.h - 676.0 - 40.0).clamp(120.0, 230.0);
+        let panels = if self.section == 0 { overview_panels(g) } else { soon_panels(self.section) };
+        for (k, (cap, value, note, big)) in panels.iter().enumerate() {
+            let pr = R::new(ox + 72.0 + k as f32 * (pw + 22.0), top, pw, ph);
+            p.glass(z, pr, 22.0, hero_path(g).as_deref(), [0.11, 0.11, 0.13, 0.42], a, false);
+            p.text(z + 1, &format!("tv.pg.k{k}"), &cap.to_uppercase(), BODY, 13.0, 600, pr.x + 28.0, pr.y + 28.0, Anchor::Start, [0.706, 0.706, 0.737, a], 0.0);
+            let vs = if *big { 56.0 } else { 34.0 };
+            p.text(z + 1, &format!("tv.pg.v{k}"), value, HEAD, vs, 700, pr.x + 28.0, pr.y + ph * 0.5 - vs * 0.6, Anchor::Start, white(a), pw - 56.0);
+            p.text(z + 1, &format!("tv.pg.n{k}"), note, BODY, 17.0, 400, pr.x + 28.0, pr.y + ph - 28.0 - 22.0, Anchor::Start, [0.769, 0.769, 0.796, a], pw - 56.0);
+        }
+    }
+
+    fn draw_home(&mut self, p: &mut Painter, hm: f32, clock: &str, input: &InputRouter) {
+        let (w, h) = (p.w, p.h);
+        let op = hm.clamp(0.0, 1.0);
+        let z = 200;
+        p.rect(z, R::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.55 * op]);
+        self.hits.push((R::new(0.0, 0.0, w, h), Hit::HomeScrim));
+        let top = 220.0 - 40.0 * hm;
+        let panel = R::new((w - 800.0) * 0.5, top, 800.0, 40.0 + 44.0 + 28.0 + 118.0 * 2.0 + 14.0 + 40.0);
+        p.shadow(z + 1, R::new(panel.x, panel.y + 30.0, panel.w, panel.h), 36.0, 80.0, [0.0, 0.0, 0.0, 0.5 * op]);
+        p.glass(z + 1, panel, 36.0, self.bg_cur.as_deref(), [0.07, 0.07, 0.086, 0.74], op, false);
+        self.hits.push((panel, Hit::HomeLogo));
+        let z = z + 2;
+        draw_mark(p, z, R::new(panel.x + 40.0, panel.y + 40.0, 44.0, 44.0), op);
+        p.text(z, "tv.hm.name", "PrismHub", HEAD, 30.0, 700, panel.x + 100.0, panel.y + 42.0, Anchor::Start, white(op), 0.0);
+        let pad = match input.pad_kind() {
+            prism_ui::input::PadKind::PlayStation => " · PlayStation",
+            prism_ui::input::PadKind::Nintendo => " · Nintendo",
+            prism_ui::input::PadKind::Generic => " · controle",
+            prism_ui::input::PadKind::Xbox => " · Xbox",
+        };
+        p.text(z, "tv.hm.clock", &format!("{clock}{pad}"), BODY, 19.0, 400, panel.x + panel.w - 40.0, panel.y + 52.0, Anchor::End, [0.769, 0.769, 0.8, op], 0.0);
+        let cw = (800.0 - 80.0 - 14.0 * 2.0) / 3.0;
+        let sources: HashSet<SourceKind> = self.games.iter().map(|g| g.source).collect();
+        for k in 0..6 {
+            let (c, rw) = (k % 3, k / 3);
+            let r = R::new(panel.x + 40.0 + c as f32 * (cw + 14.0), panel.y + 40.0 + 44.0 + 28.0 + rw as f32 * (118.0 + 14.0), cw, 118.0);
+            let on = k == self.home_i;
+            if on {
+                p.rect(z, r, 24.0, white(op));
+            } else {
+                let q = p.quad(r).radius(24.0 * p.k).color(white(0.06 * op)).border(p.k, white(0.16 * op));
+                p.push(z, prism_engine::compositor::TextureId::WHITE, q);
+            }
+            let fg = if on { [0.0, 0.0, 0.0, op] } else { white(op) };
+            let desc = match k {
+                0 => self.last_launched.clone().unwrap_or_else(|| "Nenhum jogo aberto".into()),
+                1 => format!("{} jogos · {} fontes", self.games.len(), sources.len()),
+                2 => "Aparência, controles, fontes".into(),
+                3 => "Win + Alt + PrtScn".into(),
+                4 => "Sai do modo console".into(),
+                _ => "Suspender, reiniciar, desligar".into(),
+            };
+            p.text(z + 1, &format!("tv.hm.t{k}"), HOME_ITEMS[k], HEAD, 22.0, 700, r.x + 22.0, r.y + 20.0, Anchor::Start, fg, cw - 44.0);
+            p.text(z + 1, &format!("tv.hm.d{k}"), &desc, BODY, 16.0, 400, r.x + 22.0, r.y + 118.0 - 20.0 - 22.0, Anchor::Start, [fg[0], fg[1], fg[2], 0.75 * op], cw - 44.0);
+            self.hits.push((r, Hit::HomeItem(k)));
+        }
+    }
+
+    fn draw_splash(&mut self, p: &mut Painter, op: f32) {
+        let (w, h) = (p.w, p.h);
+        let z = 300;
+        p.rect(z, R::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, op]);
+        p.radial(z + 1, R::new(w * 0.1, h * 0.06, w * 0.8, h * 0.8), white(0.08 * op), white(0.0));
+        self.hits.push((R::new(0.0, 0.0, w, h), Hit::CancelSplash));
+        self.hits.pop();
+        let Some(s) = &self.splash else { return };
+        let (title, sub, t) = (s.title.clone(), s.subtitle.clone(), s.t);
+        let cy = h * 0.5;
+        p.text(z + 2, "tv.sp.t", &title, HEAD, 34.0, 700, w * 0.5, cy - 60.0, Anchor::Center, white(op), 1200.0);
+        p.text(z + 2, "tv.sp.s", &sub, BODY, 19.0, 400, w * 0.5, cy - 6.0, Anchor::Center, [0.706, 0.706, 0.737, op], 0.0);
+        // Grade de luzes 3×3 (keyframes do canvas: .1 → 1 em 40% → .1, ciclo de 2,43 s).
+        let delays = [0.0, 1.35, 0.54, 1.89, 1.08, 2.16, 0.27, 1.62, 0.81];
+        let curve = CubicBezier::from_array([0.05, 0.7, 0.1, 1.0]);
+        let size = 56.0;
+        let gx = w * 0.5 - size * 0.5;
+        let gy = cy + 60.0;
+        // Easter egg: dedo/analógico puxam as luzes, cada uma com um atraso diferente.
+        let (lx, ly) = (self.light.0.value, self.light.1.value);
+        for (n, d) in delays.iter().enumerate() {
+            let (c, r) = ((n % 3) as f32, (n / 3) as f32);
+            let ph = ((t + d) % 2.43) / 2.43;
+            let o = if ph < 0.4 { 0.1 + 0.9 * curve.ease(ph / 0.4) } else { 1.0 - 0.9 * curve.ease((ph - 0.4) / 0.6) };
+            let pull = 60.0 * (1.0 + n as f32 * 0.15);
+            let cell = R::new(gx + (11.0 + 30.0 * c) * size / 100.0 + lx * pull, gy + (11.0 + 30.0 * r) * size / 100.0 + ly * pull, 18.0 * size / 100.0, 18.0 * size / 100.0);
+            p.rect(z + 2, cell, 6.0 * size / 100.0, white(o * op));
+        }
+        // B Cancelar.
+        let (lw, _) = measure("Cancelar", 17.0);
+        p.text(z + 2, "tv.sp.c", "Cancelar", BODY, 17.0, 500, w - 96.0 - lw, h - 48.0 - 26.0, Anchor::Start, [0.604, 0.604, 0.635, op], 0.0);
+        let bx = w - 96.0 - lw - 10.0 - 30.0;
+        p.stroke(z + 2, R::new(bx, h - 48.0 - 30.0, 30.0, 30.0), 15.0, 1.5, [0.604, 0.604, 0.635, op]);
+        p.text(z + 3, "tv.sp.b", "B", BODY, 13.0, 700, bx + 15.0, h - 48.0 - 24.0, Anchor::Center, [0.604, 0.604, 0.635, op], 0.0);
+        self.hits.push((R::new(bx, h - 90.0, w - bx, 90.0), Hit::CancelSplash));
+    }
+}
+
+// ───────────────────────── auxiliares ─────────────────────────
+
+fn is_image(p: &Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp"))
+}
+
+/// Arte de fundo: hero, senão a larga, senão a capa.
+fn hero_path(g: &Game) -> Option<PathBuf> {
+    let a = &g.art;
+    [&a.hero, &a.wide, &a.cover].into_iter().flatten().find(|p| is_image(p)).cloned()
+}
+
+/// Ícone quadrado da fileira: capa (recortada no alto), senão ícone, senão a larga.
+fn tile_path(g: &Game) -> Option<PathBuf> {
+    let a = &g.art;
+    [&a.cover, &a.icon, &a.wide, &a.hero].into_iter().flatten().find(|p| is_image(p)).cloned()
+}
+
+fn initials(title: &str) -> String {
+    let words: Vec<&str> = title.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    match words.as_slice() {
+        [] => "?".into(),
+        [one] => one.chars().take(2).collect::<String>().to_uppercase(),
+        [a, b, ..] => format!("{}{}", a.chars().next().unwrap_or('?'), b.chars().next().unwrap_or('?')).to_uppercase(),
+    }
+}
+
+fn short_platform(label: &str) -> String {
+    label
+        .replace("Nintendo ", "")
+        .replace("PlayStation ", "PS")
+        .replace("PlayStation", "PS1")
+}
+
+fn store_name(g: &Game) -> String {
+    match g.source {
+        SourceKind::Emulator => match &g.launch {
+            Launch::Emulator { emulator, .. } => emulator.clone(),
+            _ => "Emulador".into(),
+        },
+        s => s.label().to_string(),
+    }
+}
+
+/// Lojas onde o jogo está (a união de duplicatas guarda as outras em `also_in`).
+fn store_options(g: &Game) -> Vec<String> {
+    let mut v = vec![store_name(g)];
+    for id in &g.also_in {
+        let label = id.split(':').next().unwrap_or(id).to_string();
+        let label = match label.as_str() {
+            "steam" => "Steam".to_string(),
+            "epic" => "Epic Games".to_string(),
+            "gog" => "GOG".to_string(),
+            "xbox" => "Xbox".to_string(),
+            other => other.to_string(),
+        };
+        if !v.contains(&label) {
+            v.push(label);
+        }
+    }
+    v
+}
+
+fn size_text(bytes: u64) -> String {
+    let gb = bytes as f64 / 1_073_741_824.0;
+    if gb >= 1.0 {
+        format!("{:.1} GB", gb).replace('.', ",")
+    } else {
+        format!("{} MB", bytes / 1_048_576)
+    }
+}
+
+fn meta_line(g: &Game) -> String {
+    let mut parts = vec![store_name(g)];
+    if let Some(s) = g.size {
+        parts.push(size_text(s));
+    }
+    if let Some(e) = &g.engine {
+        parts.push(e.clone());
+    }
+    if g.also_in.len() > 0 {
+        parts.push(format!("também em {} loja{}", g.also_in.len(), if g.also_in.len() > 1 { "s" } else { "" }));
+    }
+    parts.join(" · ")
+}
+
+type Panel = (String, String, String, bool);
+
+fn overview_panels(g: &Game) -> Vec<Panel> {
+    let launch = match &g.launch {
+        Launch::Uri(_) => "Abre pela loja".to_string(),
+        Launch::Exe { .. } => "Executável direto".to_string(),
+        Launch::Appx { .. } => "Pacote da Microsoft Store".to_string(),
+        Launch::Emulator { emulator, .. } => format!("Pelo {emulator}, sem a interface dele"),
+    };
+    let plat = if g.platform.key() == "pc" { "PC".to_string() } else { g.platform.label().to_string() };
+    let dir = g.install_dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "Pasta não informada pela loja".into());
+    let detect = g.engine.clone().unwrap_or_else(|| if g.confidence >= 100 { "Loja".into() } else { format!("{}%", g.confidence) });
+    let signals = if g.signals.is_empty() { "Encontrado pela loja".to_string() } else { g.signals.iter().take(3).cloned().collect::<Vec<_>>().join(" · ") };
+    vec![
+        ("Loja".into(), store_name(g), match store_options(g).len().saturating_sub(1) { 0 => "Só nesta loja".to_string(), 1 => "Também em 1 outra loja".to_string(), n => format!("Também em {n} outras lojas") }, false),
+        ("Plataforma".into(), plat, launch, false),
+        ("Instalação".into(), g.size.map(size_text).unwrap_or_else(|| "—".into()), dir, g.size.is_some()),
+        ("Detecção".into(), detect, signals, false),
+    ]
+}
+
+fn soon_panels(section: usize) -> Vec<Panel> {
+    let (cap, note) = match section {
+        1 => ("Conquistas", "Steam, RetroAchievements e outras, quando a conta for ligada"),
+        2 => ("Saves", "Backup automático entra numa próxima versão"),
+        3 => ("Controle", "Layout por jogo entra numa próxima versão"),
+        _ => ("Opções de início", "Argumentos e loja preferida entram numa próxima versão"),
+    };
+    vec![(cap.into(), "Em breve".into(), note.into(), false)]
+}
+
+/// Largura aproximada de um texto (para posicionar antes de desenhar).
+fn measure(s: &str, size: f32) -> (f32, f32) {
+    (s.chars().count() as f32 * size * 0.56, size * 1.3)
+}
+
+/// Chip com contorno (L1/R1) centrado verticalmente em `mid`. Devolve a largura.
+fn chip(p: &mut Painter, z: u32, slot: &str, s: &str, x: f32, mid: f32, color: [f32; 4]) -> f32 {
+    let w = measure(s, 13.0).0 + 18.0;
+    p.stroke(z, R::new(x, mid - 14.0, w, 28.0), 7.0, 1.0, white(0.35));
+    p.text(z, slot, s, BODY, 13.0, 600, x + w * 0.5, mid - 9.0, Anchor::Center, color, 0.0);
+    w
+}
+
+/// Triângulo de "play" feito de três quads finos girados não existe no motor: usa o glifo.
+fn play_icon(p: &mut Painter, z: u32, x: f32, y: f32, size: f32, color: [f32; 4]) {
+    p.text(z, &format!("tv.playicon.{}", size as u32), "▶", SYM, size, 400, x, y - size * 0.25, Anchor::Center, color, 0.0);
+}
+
+/// Marca do PrismHub: prisma (losango de vidro) com brilho.
+fn draw_mark(p: &mut Painter, z: u32, r: R, op: f32) {
+    let k = p.k;
+    let c = [(r.x + r.w * 0.5) * k, (r.y + r.h * 0.5) * k];
+    let half = [r.w * 0.33 * k, r.h * 0.33 * k];
+    let s = std::f32::consts::FRAC_1_SQRT_2;
+    let q = prism_engine::compositor::QuadInstance::new(c, half, [s, s, -s, s], 1.0)
+        .radius(r.w * 0.12 * k)
+        .color(white(0.95 * op))
+        .gradient(prism_engine::compositor::GradientKind::Linear, [0.75, 0.78, 0.86, op], [0.6, 0.8])
+        .border(1.5 * k, white(0.9 * op));
+    p.push(z, prism_engine::compositor::TextureId::WHITE, q);
+}
+
+#[cfg(windows)]
+fn clock_text() -> String {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!("{:02}:{:02}", t.wHour, t.wMinute)
+}
+
+#[cfg(not(windows))]
+fn clock_text() -> String {
+    String::new()
+}

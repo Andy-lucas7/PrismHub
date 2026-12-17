@@ -21,6 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW,
     CS_VREDRAW, CW_USEDEFAULT, HMENU, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW,
     WINDOW_EX_STYLE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_PAINT, WM_SIZE, WM_TIMER, SetTimer,
+    WM_MOUSEWHEEL, WM_MOUSEHWHEEL, WM_LBUTTONDOWN, WM_SETFOCUS, DestroyWindow,
     WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
 
@@ -212,8 +213,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
             let mut again = false;
-            with_app(|app| again = app.render());
+            let mut quit = false;
+            with_app(|app| {
+                again = app.render();
+                quit = app.wants_quit();
+            });
             let _ = ValidateRect(hwnd, None);
+            if quit {
+                let _ = DestroyWindow(hwnd);
+                return LRESULT(0);
+            }
             if again {
                 let _ = InvalidateRect(hwnd, None, false);
             }
@@ -223,6 +232,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             // Bit 30 de lparam = tecla já estava pressionada (auto-repetição do SO).
             let repeat = (lparam.0 >> 30) & 1 == 1;
             with_app(|app| app.key_down(wparam.0 as u32, repeat));
+            let _ = InvalidateRect(hwnd, None, false);
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+            // HIWORD de wparam = delta com sinal (120 por dente).
+            let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as f32 / 120.0;
+            with_app(|app| app.wheel(delta, msg == WM_MOUSEHWHEEL));
+            let _ = InvalidateRect(hwnd, None, false);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lparam.0 & 0xFFFF) as u16 as i16 as f32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as f32;
+            with_app(|app| app.click(x, y));
+            let _ = InvalidateRect(hwnd, None, false);
+            LRESULT(0)
+        }
+        WM_SETFOCUS => {
+            with_app(|app| app.focus_gained());
             let _ = InvalidateRect(hwnd, None, false);
             LRESULT(0)
         }
