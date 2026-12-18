@@ -770,7 +770,7 @@ impl TvScreen {
         let tag_x = 96.0;
         let base_y = meta_y + 38.0;
         let console_logo = if g.platform.key() == "pc" { None } else { crate::ui::consoles::logo(g.platform.key()) };
-        let store_icon = if g.platform.key() == "pc" { crate::ui::consoles::store_icon(g.source.key()) } else { None };
+        let store_icon: Option<std::path::PathBuf> = None; // loja: só o nome na caixa com borda
         if let Some(l) = console_logo {
             // Emulado: só o logo do console, uma vez.
             p.image_contain_lb(41, &l, R::new(tag_x, base_y - 40.0, 150.0, 40.0), 1.0);

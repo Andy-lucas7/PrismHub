@@ -137,7 +137,7 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
     let chip_font = Font::new(BODY, f.s(11.0), 600).caps(0.14);
     let cl = p.measure("hh.chip", &chip_text, chip_font, 0.0);
     let console_logo = if g.platform.key() == "pc" { None } else { crate::ui::consoles::logo(g.platform.key()) };
-    let store_icon = if g.platform.key() == "pc" { crate::ui::consoles::store_icon(g.source.key()) } else { None };
+    let store_icon: Option<std::path::PathBuf> = None; // loja: só o nome na caixa com borda
     let badge_w = if console_logo.is_some() { f.s(64.0) } else if store_icon.is_some() { f.s(30.0) } else { cl.width + f.s(14.0) };
     let max_name = (edit.x - name_x - f.s(24.0) - badge_w - f.s(14.0 + 12.0)).max(f.s(80.0));
     let nf = Font::new(DISPLAY, f.s(24.0), 700);
