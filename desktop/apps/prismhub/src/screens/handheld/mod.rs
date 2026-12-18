@@ -224,14 +224,14 @@ impl Handheld {
         let want = self.prefs.wanted(self.auto_handheld());
         let cur = *self.shown.get_or_insert(want);
         if cur != want {
-            self.style_fade = (self.style_fade + dt / 0.16).min(1.0);
+            self.style_fade = (self.style_fade + dt / 0.22).min(1.0);
             if self.style_fade >= 1.0 {
                 self.shown = Some(want);
             }
             return true;
         }
         if self.style_fade > 0.0 {
-            self.style_fade = (self.style_fade - dt / 0.22).max(0.0);
+            self.style_fade = (self.style_fade - dt / 0.34).max(0.0);
             return true;
         }
         false
