@@ -263,9 +263,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         // Mouse e toque (o Windows entrega o toque como mouse: toque = clique, arrasto = arrasto).
         WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
             let (x, y) = (f32::from(lparam.0 as u16 as i16), f32::from((lparam.0 >> 16) as u16 as i16));
-            if msg == WM_MOUSEMOVE && wparam.0 & 0x0001 == 0 {
-                return LRESULT(0); // só arrasto com o botão apertado
-            }
             let mut redraw = false;
             match msg {
                 WM_LBUTTONDOWN => {

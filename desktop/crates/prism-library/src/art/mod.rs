@@ -109,7 +109,7 @@ impl Need {
         let size = |p: &Option<PathBuf>| p.as_ref().filter(|p| is_image(p)).and_then(|p| image::image_dimensions(p).ok());
         let good_cover = |p: &Option<PathBuf>| has(p) && size(p).map_or(true, |(w, h)| w >= 300 && h * 10 >= w * 11);
         let good_wide = |p: &Option<PathBuf>| has(p) && size(p).map_or(true, |(w, h)| w >= 1000 && w * 10 >= h * 14);
-        Need { cover: !good_cover(&a.cover), hero: !good_wide(&a.hero) && !good_wide(&a.wide), logo: !has(&a.logo) }
+        Need { cover: !good_cover(&a.cover) || a.cover.as_deref().is_some_and(cover_is_legacy), hero: !good_wide(&a.hero) && !good_wide(&a.wide), logo: !has(&a.logo) }
     }
     /// Como `of`, e a tela de abertura do pacote Xbox (logo pequeno no meio do preto) nunca
     /// vale como fundo: jogos Xbox sempre procuram o fundo online.
@@ -228,6 +228,13 @@ pub fn cover_is_clean(cover: &Path) -> bool {
     cover.with_extension("clean").exists()
 }
 
+/// Capa automática de uma versão antiga, sem marcador (não se sabe se o logo está impresso):
+/// a busca automática baixa de novo, agora marcando.
+fn cover_is_legacy(cover: &Path) -> bool {
+    let auto = cover.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.starts_with("cover_"));
+    auto && !cover.with_extension("clean").exists() && !cover.with_extension("printed").exists()
+}
+
 /// Cor base da imagem (média em miniatura, mais viva e escura), em cache: a caixa da Estante
 /// usa para o fundo entre a lombada e a capa. Lê o arquivo na primeira vez.
 pub fn base_color(path: &Path) -> Option<[f32; 3]> {
@@ -296,11 +303,10 @@ pub fn fetch_auto(g: &Game, need: Need, dir: &Path, sgdb_key: Option<&str>) -> (
         let mark = |cover: &Option<PathBuf>, clean: bool| {
             if let Some(c) = cover {
                 let m = c.with_extension("clean");
-                if clean {
-                    let _ = std::fs::write(&m, "1");
-                } else {
-                    let _ = std::fs::remove_file(&m);
-                }
+                let other = c.with_extension("printed");
+                let (keep, drop) = if clean { (m, other) } else { (other, m) };
+                let _ = std::fs::remove_file(drop);
+                let _ = std::fs::write(keep, "1");
             }
         };
         // Como no Android: primeiro a capa limpa do SteamGridDB (o logo vai por cima), depois a

@@ -131,11 +131,20 @@ fn placeholder(p: &mut Painter<'_>, z: u32, slot: &str, title: &str, center: [f3
     p.text_at_center_xf_wrapped(z, slot, title, font, max_w, c, xf, [op, op, op, op]);
 }
 
+/// A logo (ou o nome) vai por cima da imagem do card? Como no Android: só quando a imagem não
+/// traz o logo impresso. Capa limpa (marcada) e fundo sem logo (hero) levam; capa da Steam e
+/// arte larga com logo não.
+pub(crate) fn logo_overlay(g: &Game) -> bool {
+    match g.art.cover.as_deref().filter(|c| super::is_image(c)) {
+        Some(c) => prism_library::art::cover_is_clean(c),
+        None => g.art.hero.as_deref().is_some_and(super::is_image),
+    }
+}
+
 /// Como no Android: escurecido embaixo e, sobre ele, a logo do jogo (ou o nome, sem logo).
 #[allow(clippy::too_many_arguments)]
 fn card_label(p: &mut Painter<'_>, z: u32, slot: &str, g: &Game, center: [f32; 2], half: [f32; 2], xf: [f32; 4], radius: f32, op: f32, u: f32) {
-    // Capa com o logo já impresso (a da Steam): nada por cima. Só a capa limpa leva logo ou nome.
-    if !g.art.cover.as_deref().is_some_and(prism_library::art::cover_is_clean) {
+    if !logo_overlay(g) {
         return;
     }
     p.gradient_xf(z, center, half, xf, radius, GradientKind::Linear, [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.62 * op], [0.0, 1.0]);

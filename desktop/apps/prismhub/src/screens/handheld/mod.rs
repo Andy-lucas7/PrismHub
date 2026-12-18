@@ -23,6 +23,7 @@ use crate::system::radios::{self, RadioWhich, Radios};
 use crate::system::{DeviceStatus, StatusMonitor};
 use paint::Painter;
 pub use prefs::{Family, LibraryStyle, Prefs};
+pub(crate) use library::logo_overlay;
 use settings::Settings;
 
 /// Pedidos que o app resolve (o modo portátil não abre processos de jogo sozinho).
@@ -98,6 +99,8 @@ pub struct Handheld {
 
     // Mouse e toque.
     drag: Option<Drag>,
+    /// Posição do mouse (px da janela), para o destaque de hover.
+    hover: Option<[f32; 2]>,
     pub(crate) drag_step: f32,
     /// Estilo em tela (só troca no meio da transição).
     shown: Option<prefs::LibraryStyle>,
@@ -193,6 +196,7 @@ impl Handheld {
             radios_rx: None,
             radio_set_rx: None,
             drag: None,
+            hover: None,
             drag_step: 230.0,
             shown: None,
             style_fade: 0.0,
@@ -625,6 +629,7 @@ impl Handheld {
     }
 
     pub fn pointer_move(&mut self, x: f32, y: f32, games: &[Game]) -> Option<Command> {
+        self.hover = Some([x, y]);
         let modal = self.settings.is_some() || self.quick || self.sheet;
         let step = self.drag_step.max(1.0);
         let Some(d) = &mut self.drag else { return None };
@@ -927,6 +932,34 @@ impl Handheld {
                 s.draw(p, &self.prefs, &self.dev, games, t, scale);
             }
         }
+        self.draw_hover(p);
+    }
+
+    /// Destaque de hover do mouse: o botão sob o ponteiro ganha um véu claro e um contorno.
+    fn draw_hover(&self, p: &mut Painter<'_>) {
+        let Some([x, y]) = self.hover else { return };
+        if self.drag.as_ref().is_some_and(|d| d.moved) {
+            return;
+        }
+        let mut best: Option<(u32, paint::Rect, Hit)> = None;
+        for (z, r, h) in p.hits.iter() {
+            if x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom() && best.is_none_or(|(bz, _, _)| *z >= bz) {
+                best = Some((*z, *r, *h));
+            }
+        }
+        let Some((hz, r, h)) = best else { return };
+        let button = matches!(
+            h,
+            Hit::Tab(_) | Hit::Fav | Hit::More | Hit::Edit | Hit::StyleCycle | Hit::Menu | Hit::SheetBack | Hit::SheetStore | Hit::Section(_)
+                | Hit::Quick(_) | Hit::SetCat(_) | Hit::SetClose | Hit::SetRow(_) | Hit::SetOption(..) | Hit::SetStyle(..)
+        );
+        if !button {
+            return;
+        }
+        let u = (p.size().1 / 800.0).max(0.5);
+        let radius = if r.w < r.h * 3.5 { r.h.min(r.w) * 0.5 } else { 14.0 * u };
+        p.rect(hz + 2, r, radius, [1.0, 1.0, 1.0, 0.13]);
+        p.stroke(hz + 3, r, radius, 1.5 * u, [1.0, 1.0, 1.0, 0.4]);
     }
 
     /// Arte de fundo do jogo em foco (hero, larga ou capa).
