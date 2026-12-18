@@ -12,3 +12,6 @@ wgpu.workspace = true
 [dev-dependencies]
 image.workspace = true
 pollster.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Media_Audio"] }

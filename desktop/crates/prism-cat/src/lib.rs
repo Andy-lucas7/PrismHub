@@ -9,30 +9,34 @@
 //! ```ignore
 //! // Uma vez, depois de criar o compositor:
 //! let assets = CatAssets::new(&mut compositor, device, queue)?;
-//! let mut cat = Cat::new(CatMode::Intro);
+//! std::thread::spawn(|| { prism_cat::sound::intro_wav(); }); // prepara o som
 //!
-//! // A cada frame:
-//! cat.update(dt);
-//! let place = CatPlacement::intro(viewport);
-//! if let Some(title) = assets.draw(&mut canvas, 40, place, &cat.pose()) {
-//!     // desenhar "PrismHub" (Outfit 700, branco) em title.baseline_center, z 43
-//! }
-//! if cat.intro_finished() { /* ir para a biblioteca */ }
+//! // Entrada (igual à do Android, mais fluida):
+//! let mut hero = HeroIntro::new();
+//! prism_cat::sound::play_intro();
+//! // a cada frame:
+//! hero.update(dt);
+//! let frame = hero.frame(viewport, [title_w, title_h]); // "PrismHub" medido em title_font_px
+//! hero.draw(&mut canvas, &assets, 10, viewport, &frame);
+//! // o app desenha "PrismHub", a frase e o botão com frame.title / tagline / cta (z ≥ 15)
 //! ```
 //!
-//! * Entrada: [`CatMode::Intro`] + [`CatPlacement::intro`].
+//! * Entrada: [`HeroIntro`] + [`sound`].
 //! * Carregamento: [`CatMode::Loading`] + [`CatPlacement::loading`] + [`draw_loading_grid`].
 //! * Tutorial: [`CatMode::Guide`] + [`CatPlacement::guide`] + [`Tutorial`]; [`Cat::poke`] ao
 //!   tocar no gato ([`CatAssets::hit`]).
-//! * "Reduzir movimento": [`Cat::set_reduced_motion`] deixa tudo parado.
+//! * "Reduzir movimento": `set_reduced_motion(true)` deixa tudo parado.
 
+pub mod intro;
 pub mod motion;
 pub mod pose;
 pub mod raster;
 pub mod render;
 pub mod shape;
+pub mod sound;
 pub mod tutorial;
 
-pub use pose::{Cat, CatMode, CatPose, INTRO_SECS};
-pub use render::{draw_loading_grid, CatAssets, CatPlacement, IntroTitle};
+pub use intro::{title_font_px, HeroFrame, HeroIntro, HERO_SECS};
+pub use pose::{Cat, CatMode, CatPose, HeroDrive};
+pub use render::{draw_loading_grid, CatAssets, CatPlacement};
 pub use tutorial::{Tutorial, TutorialTarget};

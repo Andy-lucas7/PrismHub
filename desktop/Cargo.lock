@@ -896,6 +896,7 @@ dependencies = [
  "pollster",
  "prism-engine",
  "wgpu",
+ "windows",
 ]
 
 [[package]]

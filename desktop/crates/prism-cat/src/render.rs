@@ -6,10 +6,7 @@ use prism_engine::compositor::{
 };
 
 use crate::motion::{cycle, sample, Affine, Bez, Key};
-use crate::pose::{
-    CatPose, IntroLayer, HALO_CENTER, HALO_RADIUS, SHADOW_CENTER, SHADOW_HALF, TITLE_ANCHOR,
-    TITLE_SIZE, WAVE_RADIUS,
-};
+use crate::pose::CatPose;
 use crate::raster::{self, Frame, Image};
 use crate::shape::{
     BODY, BODY_BOX, EAR, EAR_BOX, EYE_COLOR, EYE_HALF, EYE_L, EYE_R, WINK, WINK_WIDTH,
@@ -28,19 +25,6 @@ impl CatPlacement {
         let unit = height / 100.0;
         Self {
             origin: [center[0] - 50.0 * unit, center[1] - 50.0 * unit],
-            unit,
-        }
-    }
-
-    /// Cena da entrada como no canvas: 1080 × 840 px numa tela de 1080 px de altura, no centro.
-    pub fn intro(viewport: (u32, u32)) -> Self {
-        let unit = 3.0 * viewport.1 as f32 / 1080.0;
-        // Centro da cena do canvas (viewBox -130 -100 360 280) = (50, 40).
-        Self {
-            origin: [
-                viewport.0 as f32 * 0.5 - 50.0 * unit,
-                viewport.1 as f32 * 0.5 - 40.0 * unit,
-            ],
             unit,
         }
     }
@@ -79,15 +63,6 @@ impl CatPlacement {
     }
 }
 
-/// Nome "PrismHub" da entrada, para o app desenhar com o motor de texto (Outfit 700, branco,
-/// centrado na âncora, que é a linha de base).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct IntroTitle {
-    pub baseline_center: [f32; 2],
-    pub font_px: f32,
-    pub opacity: f32,
-}
-
 /// Texturas do gato (assadas uma vez por `Compositor2D`).
 pub struct CatAssets {
     body: TextureId,
@@ -98,6 +73,7 @@ pub struct CatAssets {
     glow_box: [f32; 4],
     ellipse: TextureId,
     halo: TextureId,
+    blob: TextureId,
 }
 
 /// Resolução das texturas nítidas (px por unidade): ~3× a entrada a 1080p, com mips para baixo.
@@ -138,39 +114,45 @@ impl CatAssets {
             glow_box: glow_frame.covered(),
             ellipse: upload(&raster::bake_ellipse(128), true)?,
             halo: upload(&raster::bake_halo(256), false)?,
+            blob: upload(&raster::bake_gaussian(128), false)?,
         })
     }
 
     /// Libera as texturas (ao destruir o compositor não é preciso).
     pub fn release(&self, compositor: &mut Compositor2D) {
-        for id in [self.body, self.ear, self.glow, self.ellipse, self.halo] {
+        for id in [
+            self.body,
+            self.ear,
+            self.glow,
+            self.ellipse,
+            self.halo,
+            self.blob,
+        ] {
             compositor.release_texture(id);
         }
     }
 
-    /// Desenha a pose em `z..z+3` (fundo da entrada, brilho, corpo, olhos). Devolve o título da
-    /// entrada, quando houver, para o app desenhar o texto em `z + 3`.
-    pub fn draw(
-        &self,
-        canvas: &mut Canvas,
-        z: u32,
-        place: CatPlacement,
-        pose: &CatPose,
-    ) -> Option<IntroTitle> {
+    /// Desenha a pose em `z..=z+3` (halo, brilho, corpo, olhos).
+    pub fn draw(&self, canvas: &mut Canvas, z: u32, place: CatPlacement, pose: &CatPose) {
         let screen = place.affine();
-        let mut title = None;
-        if let Some(layer) = &pose.intro {
-            self.draw_intro_back(canvas, z, place, layer);
-            title = (layer.title_opacity > 0.0).then(|| IntroTitle {
-                baseline_center: place
-                    .to_screen([TITLE_ANCHOR[0], TITLE_ANCHOR[1] + layer.title_dy]),
-                font_px: TITLE_SIZE * place.unit,
-                opacity: layer.title_opacity,
-            });
-        }
         let body = screen.then_local(pose.body);
-        if body.mean_scale() < 1e-3 {
-            return title;
+        let o = pose.opacity.clamp(0.0, 1.0);
+        if body.mean_scale() < 1e-3 || o <= 0.0 {
+            return;
+        }
+        if pose.halo_opacity > 0.0 {
+            // Halo da cabeça: 1,9× o corpo, centrado no rosto.
+            let c = pose.body.apply([50.0, 58.0]);
+            let r = 95.0 * pose.body.mean_scale();
+            let b = [c[0] - r, c[1] - r, c[0] + r, c[1] + r];
+            self.tex(
+                canvas,
+                z,
+                self.halo,
+                screen,
+                b,
+                [1.0, 1.0, 1.0, pose.halo_opacity * o],
+            );
         }
         if pose.glow_opacity > 0.0 {
             self.tex(
@@ -179,11 +161,25 @@ impl CatAssets {
                 self.glow,
                 body,
                 self.glow_box,
-                [1.0, 1.0, 1.0, pose.glow_opacity],
+                [1.0, 1.0, 1.0, pose.glow_opacity * o],
             );
         }
-        self.tex(canvas, z + 2, self.body, body, self.body_box, [1.0; 4]);
-        self.tex(canvas, z + 2, self.ear, body, self.ear_box, [1.0; 4]);
+        self.tex(
+            canvas,
+            z + 2,
+            self.body,
+            body,
+            self.body_box,
+            [1.0, 1.0, 1.0, o],
+        );
+        self.tex(
+            canvas,
+            z + 2,
+            self.ear,
+            body,
+            self.ear_box,
+            [1.0, 1.0, 1.0, o],
+        );
 
         let eye_box = |c: [f32; 2]| {
             [
@@ -194,101 +190,78 @@ impl CatAssets {
             ]
         };
         let left = screen.then_local(pose.eye_left);
-        self.tex(canvas, z + 3, self.ellipse, left, eye_box(EYE_L), EYE_COLOR);
+        self.tex(
+            canvas,
+            z + 3,
+            self.ellipse,
+            left,
+            eye_box(EYE_L),
+            [EYE_COLOR[0], EYE_COLOR[1], EYE_COLOR[2], o],
+        );
         if pose.eye_right_opacity > 0.0 {
             let right = screen.then_local(pose.eye_right);
             let c = [
                 EYE_COLOR[0],
                 EYE_COLOR[1],
                 EYE_COLOR[2],
-                pose.eye_right_opacity,
+                pose.eye_right_opacity * o,
             ];
             self.tex(canvas, z + 3, self.ellipse, right, eye_box(EYE_R), c);
         }
         if pose.wink_opacity > 0.0 {
             let eyes = screen.then_local(pose.eyes);
-            let c = [EYE_COLOR[0], EYE_COLOR[1], EYE_COLOR[2], pose.wink_opacity];
+            let c = [
+                EYE_COLOR[0],
+                EYE_COLOR[1],
+                EYE_COLOR[2],
+                pose.wink_opacity * o,
+            ];
             capsule(canvas, z + 3, eyes, WINK[0], WINK[1], WINK_WIDTH * 0.5, c);
             capsule(canvas, z + 3, eyes, WINK[1], WINK[2], WINK_WIDTH * 0.5, c);
         }
-        title
     }
 
-    fn draw_intro_back(
+    /// Luz macia (gaussiana) somada à cena: centro e desvios em px, girada `angle` rad.
+    pub fn light(
         &self,
         canvas: &mut Canvas,
         z: u32,
-        place: CatPlacement,
-        layer: &IntroLayer,
+        center: [f32; 2],
+        sigma: [f32; 2],
+        angle: f32,
+        rgb: [f32; 3],
+        strength: f32,
     ) {
-        let screen = place.affine();
-        let u = place.unit;
-        if layer.halo_opacity > 0.0 {
-            let r = HALO_RADIUS * layer.halo_scale;
-            let b = [
-                HALO_CENTER[0] - r,
-                HALO_CENTER[1] - r,
-                HALO_CENTER[0] + r,
-                HALO_CENTER[1] + r,
-            ];
-            self.tex(
-                canvas,
-                z,
-                self.halo,
-                screen,
-                b,
-                [1.0, 1.0, 1.0, layer.halo_opacity],
-            );
+        if strength <= 0.0 || sigma[0] <= 0.0 || sigma[1] <= 0.0 {
+            return;
         }
-        // Ondas: traço que não escala (2 e 1,2 px a 1080p).
-        for (i, (op, s)) in layer.waves.iter().enumerate() {
-            if *op <= 0.0 {
-                continue;
-            }
-            let r = WAVE_RADIUS * s * u;
-            let stroke = if i == 0 { 2.0 } else { 1.2 } * u / 3.0;
-            let c = place.to_screen(HALO_CENTER);
-            let q = QuadInstance::new(c, [r + stroke * 0.5; 2], [1.0, 0.0, 0.0, 1.0], 1.0)
-                .radius(r + stroke * 0.5)
-                .color([1.0, 1.0, 1.0, 0.0])
-                .border(stroke, [1.0, 1.0, 1.0, *op]);
-            canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
+        let (c, s) = (angle.cos(), angle.sin());
+        // A textura cobre ±3σ.
+        let half = [3.0 * sigma[0], 3.0 * sigma[1]];
+        let q = QuadInstance::new(center, half, [c, s, -s, c], 1.0)
+            .kind(QuadKind::Texture)
+            .color([rgb[0], rgb[1], rgb[2], strength.min(1.0)]);
+        canvas.push(z, BlendKind::Plus, self.blob, q);
+    }
+
+    /// Anel de luz (onda) centrado em `center`, raio e traço em px.
+    pub fn ring(
+        canvas: &mut Canvas,
+        z: u32,
+        center: [f32; 2],
+        radius: f32,
+        stroke: f32,
+        opacity: f32,
+    ) {
+        if opacity <= 0.0 || radius <= 0.0 {
+            return;
         }
-        // Fragmentos de luz: halo macio + núcleo (o "goo" do canvas).
-        for f in layer.fragments.iter().chain(layer.sparks.iter()) {
-            if f.opacity <= 0.0 || f.radius <= 0.0 {
-                continue;
-            }
-            let c = place.to_screen(f.center);
-            let r = f.radius * u;
-            let soft = (r * 0.9).max(1.0);
-            let halo = QuadInstance::new(c, [r; 2], [1.0, 0.0, 0.0, 1.0], 1.0)
-                .radius(r)
-                .color([1.0, 1.0, 1.0, 0.45 * f.opacity])
-                .shadow(soft);
-            canvas.push(z, BlendKind::Normal, TextureId::WHITE, halo);
-            let core = QuadInstance::new(c, [r; 2], [1.0, 0.0, 0.0, 1.0], 1.0)
-                .radius(r)
-                .color([1.0, 1.0, 1.0, f.opacity]);
-            canvas.push(z, BlendKind::Normal, TextureId::WHITE, core);
-        }
-        if layer.shadow_opacity > 0.0 {
-            let (hx, hy) = (SHADOW_HALF[0] * layer.shadow_scale_x, SHADOW_HALF[1]);
-            let b = [
-                SHADOW_CENTER[0] - hx,
-                SHADOW_CENTER[1] - hy,
-                SHADOW_CENTER[0] + hx,
-                SHADOW_CENTER[1] + hy,
-            ];
-            self.tex(
-                canvas,
-                z,
-                self.ellipse,
-                screen,
-                b,
-                [1.0, 1.0, 1.0, layer.shadow_opacity],
-            );
-        }
+        let r = radius + stroke * 0.5;
+        let q = QuadInstance::new(center, [r; 2], [1.0, 0.0, 0.0, 1.0], 1.0)
+            .radius(r)
+            .color([1.0, 1.0, 1.0, 0.0])
+            .border(stroke, [1.0, 1.0, 1.0, opacity]);
+        canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
     }
 
     /// Textura pré-multiplicada cobrindo `box_units` (unidades do desenho) sob a afim `m`.

@@ -280,6 +280,25 @@ pub fn bake_halo(size: u32) -> Image {
     img
 }
 
+/// Gaussiana branca (σ = 1/6 da textura, cortada em ±3σ): luzes da entrada.
+pub fn bake_gaussian(size: u32) -> Image {
+    let mut img = Image::new(size, size);
+    let r = size as f32 * 0.5;
+    let sigma = r / 3.0;
+    for y in 0..size {
+        for x in 0..size {
+            let dx = x as f32 + 0.5 - r;
+            let dy = y as f32 + 0.5 - r;
+            let g = (-(dx * dx + dy * dy) / (2.0 * sigma * sigma)).exp();
+            // Some suave na borda para não marcar o quadrado.
+            let edge = ((r - (dx * dx + dy * dy).sqrt()) / (0.15 * r)).clamp(0.0, 1.0);
+            let a = g * edge;
+            img.px[(y * size + x) as usize] = [a, a, a, a];
+        }
+    }
+    img
+}
+
 /// Passes de Kawase cuja variância somada chega mais perto de `sigma_px²`. Cada passe `k` amostra
 /// 4 pontos bilineares em (±(k+½), ±(k+½)): variância por eixo = (k² + (k+1)²) / 2.
 pub fn kawase_passes(sigma_px: f32) -> Vec<u32> {
