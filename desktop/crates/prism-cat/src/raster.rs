@@ -221,8 +221,10 @@ pub fn bake_ear(poly: &[[f32; 2]], ear_box: [f32; 4], frame: Frame, stroke: f32)
             } else {
                 0.3 + (0.2 - 0.3) * (t - 0.55) / 0.45
             };
-            let fa = fill_a * fill_cov;
-            let sa = 0.6 * stroke_cov;
+            // Como no app Android (PrismCat.kt: drawPath(ear, Color.White)): orelha branca sólida.
+            let _ = fill_a;
+            let fa = fill_cov;
+            let sa = stroke_cov;
             // Contorno por cima do preenchimento (src-over, tudo branco).
             let a = sa + fa * (1.0 - sa);
             img.px[i] = [a, a, a, a];
