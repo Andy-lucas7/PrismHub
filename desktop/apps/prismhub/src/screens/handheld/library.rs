@@ -88,7 +88,9 @@ pub(super) fn draw(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], scann
     match hh.style() {
         LibraryStyle::Shelf => shelf(hh, p, games, &f),
         LibraryStyle::Orbit => orbit(hh, p, games, &f),
-        _ => carousel(hh, p, games, &f),
+        LibraryStyle::Spotlight => spotlight(hh, p, games, &f),
+        LibraryStyle::Grid => grid(hh, p, games, &f),
+        LibraryStyle::Carousel => carousel(hh, p, games, &f),
     }
 }
 
@@ -163,6 +165,92 @@ fn card_label(p: &mut Painter<'_>, z: u32, slot: &str, g: &Game, center: [f32; 2
         let ll = p.measure(slot, &g.title, font, max_w);
         let local = [-half[0] + 20.0 * u + ll.quad_width * 0.5, half[1] - 24.0 * u - ll.height + ll.quad_height * 0.5];
         p.text_at_center_xf_wrapped(z + 1, slot, &g.title, font, max_w, at(local), xf, [op, op, op, op]);
+    }
+}
+
+// ───────────────────────── Destaque ─────────────────────────
+
+/// Fileira de capas planas: a em foco cresce e sobe, as outras ficam menores ao lado.
+fn spotlight(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
+    for k in visible(hh, 6.5) {
+        let g = &games[hh.list[k]];
+        let d = k as f32 - hh.pos.value;
+        let a = d.abs();
+        let focus = (1.0 - a).clamp(0.0, 1.0);
+        let w = lerp(150.0, 214.0, focus);
+        let h = w * 1.5;
+        let press = if a < 0.5 { hh.press.value } else { 1.0 };
+        let cx = 150.0 + d * 176.0 + d.clamp(-1.0, 1.0) * 46.0;
+        let cy = lerp(500.0, 440.0, focus) - (1.0 - focus) * 0.0;
+        let op = (1.0 - (a - 5.0).max(0.0) * 0.5).clamp(0.0, 1.0);
+        if op <= 0.01 || cx < -120.0 || cx > 1400.0 {
+            continue;
+        }
+        let center = [f.x(cx), f.y(cy)];
+        let half = [f.s(w * 0.5) * press, f.s(h * 0.5) * press];
+        let xf = [1.0, 0.0, 0.0, 1.0];
+        let z = z_for(a);
+        let r = f.s(16.0);
+        let dim = lerp(0.62, 1.0, focus) * op;
+        p.shadow_xf(z, [center[0], center[1] + f.s(lerp(10.0, 30.0, focus))], half, xf, r, f.s(lerp(14.0, 40.0, focus)), [0.0, 0.0, 0.0, 0.55 * dim]);
+        let drawn = cover_art(g).is_some_and(|path| p.image_cover_xf(z, &path, center, half, xf, r, [dim, dim, dim, op]));
+        if !drawn {
+            placeholder(p, z, &format!("hh.c.{k}"), &g.title, center, half, xf, r, dim, f.u * 0.7);
+        } else {
+            card_label(p, z, &format!("hh.l.{k}"), g, center, half, xf, r, dim, f.u * 0.7);
+        }
+        if focus > 0.01 {
+            p.stroke_xf(z, center, half, xf, r + f.s(6.0), f.s(3.0), f.s(6.0), [1.0, 1.0, 1.0, focus]);
+        }
+        p.hit(z, card_box(center, half, xf), Hit::Card(k));
+    }
+}
+
+// ───────────────────────── Grade ─────────────────────────
+
+pub(super) const GRID_COLS: usize = 6;
+
+/// Grade de capas; rola por linha, com o foco sempre à vista.
+fn grid(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
+    let (cw, ch, gap) = (160.0, 240.0, 22.0);
+    let row_h = ch + gap;
+    let target = (hh.index / GRID_COLS) as f32;
+    // Mola simples: o deslocamento persegue a linha do foco.
+    let k = 1.0 - (-0.016_f32 * 14.0).exp();
+    hh.grid_row += (target - hh.grid_row) * k;
+    let x0 = (1280.0 - (GRID_COLS as f32 * cw + (GRID_COLS as f32 - 1.0) * gap)) * 0.5;
+    let n = hh.list.len();
+    let first = ((hh.grid_row - 1.2).floor().max(0.0) as usize) * GRID_COLS;
+    let last = (((hh.grid_row + 3.2).ceil() as usize) * GRID_COLS).min(n);
+    for i in first..last {
+        let g = &games[hh.list[i]];
+        let (r, c) = ((i / GRID_COLS) as f32, (i % GRID_COLS) as f32);
+        let focus = if i == hh.index { 1.0 } else { 0.0 };
+        let cx = x0 + c * (cw + gap) + cw * 0.5;
+        let cy = 96.0 + ch * 0.5 + (r - hh.grid_row) * row_h + 18.0;
+        if cy < -ch || cy > 900.0 {
+            continue;
+        }
+        let edge = ((cy - 60.0) / 60.0).clamp(0.0, 1.0).min(((690.0 - cy) / 100.0).clamp(0.0, 1.0));
+        let press = if focus > 0.0 { hh.press.value } else { 1.0 };
+        let sc = (1.0 + 0.06 * focus) * press;
+        let center = [f.x(cx), f.y(cy)];
+        let half = [f.s(cw * 0.5) * sc, f.s(ch * 0.5) * sc];
+        let xf = [1.0, 0.0, 0.0, 1.0];
+        let z = if focus > 0.0 { 150 } else { 120 };
+        let rr = f.s(14.0);
+        let dim = lerp(0.78, 1.0, focus) * edge;
+        p.shadow_xf(z, [center[0], center[1] + f.s(12.0)], half, xf, rr, f.s(20.0), [0.0, 0.0, 0.0, 0.45 * dim]);
+        let drawn = cover_art(g).is_some_and(|path| p.image_cover_xf(z, &path, center, half, xf, rr, [dim, dim, dim, edge]));
+        if !drawn {
+            placeholder(p, z, &format!("hh.c.{i}"), &g.title, center, half, xf, rr, dim, f.u * 0.55);
+        } else {
+            card_label(p, z, &format!("hh.l.{i}"), g, center, half, xf, rr, dim, f.u * 0.55);
+        }
+        if focus > 0.0 {
+            p.stroke_xf(z, center, half, xf, rr + f.s(5.0), f.s(3.0), f.s(5.0), [1.0, 1.0, 1.0, 1.0]);
+        }
+        p.hit(z, card_box(center, half, xf), Hit::Card(i));
     }
 }
 

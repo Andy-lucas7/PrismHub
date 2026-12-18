@@ -73,6 +73,8 @@ pub struct Handheld {
     quick: bool,
     /// Foco (seta/joystick) no botão do gato do cabeçalho.
     pub(crate) cat_focus: bool,
+    /// Linha da grade (animada) que o estilo Grade mostra no topo.
+    pub(crate) grid_row: f32,
     /// Foco no topo: 0 = gato, 1..=n = abas, n+1 = botão de estilo.
     hf: Option<usize>,
     /// Foco na barra de baixo: 0 = editar, 1 = favorito, 2 = mais.
@@ -187,6 +189,7 @@ impl Handheld {
             section: 0,
             quick: false,
             cat_focus: false,
+            grid_row: 0.0,
             hf: None,
             bar: None,
             quick_t: Spring::expand(0.0),
@@ -383,6 +386,22 @@ impl Handheld {
         if self.bar.is_some() {
             return self.bar_action(a, games);
         }
+        if self.style() == prefs::LibraryStyle::Grid && !self.list.is_empty() {
+            let cols = library::GRID_COLS;
+            match a {
+                NavAction::Move(Direction::Up) if self.index >= cols => {
+                    self.index -= cols;
+                    self.pos.set_target(self.index as f32);
+                    return None;
+                }
+                NavAction::Move(Direction::Down) if (self.index / cols + 1) * cols < self.list.len() => {
+                    self.index = (self.index + cols).min(self.list.len() - 1);
+                    self.pos.set_target(self.index as f32);
+                    return None;
+                }
+                _ => {}
+            }
+        }
         if !self.list.is_empty() {
             match a {
                 NavAction::Move(Direction::Up) => {
@@ -419,7 +438,7 @@ impl Handheld {
                 self.open_sheet();
             }
             NavAction::Favorite => self.toggle_favorite(games),
-            NavAction::Home if self.prefs.home_opens_quick => self.set_quick(true),
+            NavAction::Home => self.set_quick(true),
             NavAction::Start => self.open_settings(),
             _ => {}
         }

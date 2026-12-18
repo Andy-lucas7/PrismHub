@@ -798,7 +798,7 @@ impl App {
         }
         let views = self.add.step(dt) | self.search.animating(dt) | self.step_portal(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.toast.active();
         moving |= views | self.handheld.step(dt) | self.handheld.tick_style(dt);
-        let (cat_moving, cat_out) = self.cat.update(dt, self.tv.splash_alpha());
+        let (cat_moving, cat_out) = self.cat.update(dt, if self.handheld.is_active() { 0.0 } else { self.tv.splash_alpha() });
         moving |= cat_moving | crate::ui::mark::animating();
         if cat_out == CatOut::Entered {
             self.input.reset();
@@ -1247,7 +1247,7 @@ impl App {
         // 4) O gato: entrada, splash e tutorial, acima de tudo.
         {
             let scene_id = self.scene.as_ref().map(|s| s.id);
-            let splash = self.tv.splash_alpha();
+            let splash = if self.handheld.is_active() { 0.0 } else { self.tv.splash_alpha() };
             let mut p = Self::tv_painter(&mut self.front, &mut self.compositor, &mut self.text, &mut self.tv_text, &mut self.images, &mut self.glass_layer, &self.gpu, size);
             self.cat.draw(&mut p, scene_id, splash);
         }

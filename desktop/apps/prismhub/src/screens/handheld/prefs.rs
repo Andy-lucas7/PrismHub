@@ -63,7 +63,7 @@ impl LibraryStyle {
         }
     }
     pub fn is_handheld(self) -> bool {
-        matches!(self, LibraryStyle::Carousel | LibraryStyle::Shelf | LibraryStyle::Orbit)
+        true
     }
     fn key(self) -> &'static str {
         match self {
