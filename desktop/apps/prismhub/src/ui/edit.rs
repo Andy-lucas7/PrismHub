@@ -291,7 +291,7 @@ impl EditView {
         p.rect(z + 2, pic, 20.0 * s, white(0.06));
         draw_picture(p, z + 3, &game, pic, 20.0 * s);
         p.text(z + 2, "edit.title", &ellipsize(&game.title, 34), Txt::new(24.0 * s, 700, TEXT), aside.x + 28.0 * s, pic.bottom() + 18.0 * s);
-        let meta = format!("{} · {}", game.platform.label(), game.source.label());
+        let meta = if game.platform.key() == "pc" { game.source.label().to_string() } else { format!("{} · {}", game.platform.label(), game.source.label()) };
         p.text(z + 2, "edit.meta", &meta, Txt::new(14.0 * s, 500, TEXT2), aside.x + 28.0 * s, pic.bottom() + 54.0 * s);
 
         let main = Rect::new(aside.right() + 32.0 * s, m, w - aside.right() - 32.0 * s - m, h - 2.0 * m);

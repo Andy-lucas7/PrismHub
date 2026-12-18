@@ -229,7 +229,7 @@ impl SearchView {
                 let fg = if on { BLACK } else { TEXT };
                 let sub = if on { gray(0.0, 0.7) } else { TEXT2 };
                 p.text(z + 2, &format!("search.r.{slot}.t"), &ellipsize(&g.title, 56), Txt::new(19.0 * s, 600, fg), th.right() + 18.0 * s, b.y + 17.0 * s);
-                let mut meta = format!("{} · {}", g.platform.label(), g.source.label());
+                let mut meta = if g.platform.key() == "pc" { g.source.label().to_string() } else { format!("{} · {}", g.platform.label(), g.source.label()) };
                 if let Some(e) = &g.engine {
                     meta.push_str(" · ");
                     meta.push_str(e);

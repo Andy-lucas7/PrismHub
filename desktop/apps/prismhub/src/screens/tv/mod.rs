@@ -645,7 +645,7 @@ impl TvScreen {
         };
         // Selo de plataforma/loja (contorno, caixa alta).
         let plat = if g.platform.key() == "pc" { "PC".to_string() } else { short_platform(g.platform.label()) };
-        let tag = format!("{} · {}", plat, store_name(g)).to_uppercase();
+        let tag = if g.platform.key() == "pc" { store_name(g).to_string() } else { format!("{} · {}", plat, store_name(g)) }.to_uppercase();
         let tag_x = (right + 28.0).min(96.0 + 1000.0);
         let (tw, _) = p.text(41, "tv.tag", &tag, BODY, 13.0, 600, tag_x + 12.0, logo_box.y + logo_box.h - 10.0 - 26.0, Anchor::Start, white(1.0), 0.0);
         p.stroke(41, R::new(tag_x, logo_box.y + logo_box.h - 10.0 - 32.0, tw + 24.0, 32.0), 8.0, 1.5, white(0.55));

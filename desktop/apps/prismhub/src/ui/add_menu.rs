@@ -599,7 +599,7 @@ impl AddMenuView {
                 let glyph = if checked { ic::CHECK_ON } else { ic::CHECK_OFF };
                 p.icon(z + 2, &format!("add.c.{slot}.k"), glyph, 22.0 * s, fg, b.x + 28.0 * s, b.y + row_h * 0.5);
                 p.text(z + 2, &format!("add.c.{slot}.t"), &ellipsize(&c.game.title, if c.in_library || c.game.confidence < 100 { 34 } else { 52 }), Txt::new(17.0 * s, 600, fg), b.x + 56.0 * s, b.y + 10.0 * s);
-                let mut meta = format!("{} · {}", c.game.platform.label(), c.game.source.label());
+                let mut meta = if c.game.platform.key() == "pc" { c.game.source.label().to_string() } else { format!("{} · {}", c.game.platform.label(), c.game.source.label()) };
                 if !c.note.is_empty() {
                     meta.push_str(" · ");
                     meta.push_str(&c.note);
