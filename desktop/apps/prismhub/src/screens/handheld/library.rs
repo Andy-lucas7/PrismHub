@@ -131,6 +131,25 @@ fn placeholder(p: &mut Painter<'_>, z: u32, slot: &str, title: &str, center: [f3
     p.text_at_center_xf_wrapped(z, slot, title, font, max_w, c, xf, [op, op, op, op]);
 }
 
+/// Como no Android: escurecido embaixo e, sobre ele, a logo do jogo (ou o nome, sem logo).
+#[allow(clippy::too_many_arguments)]
+fn card_label(p: &mut Painter<'_>, z: u32, slot: &str, g: &Game, center: [f32; 2], half: [f32; 2], xf: [f32; 4], radius: f32, op: f32, u: f32) {
+    p.gradient_xf(z, center, half, xf, radius, GradientKind::Linear, [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.62 * op], [0.0, 1.0]);
+    let logo = g.art.logo.as_deref().filter(|l| super::is_image(l));
+    let at = |local: [f32; 2]| [center[0] + xf[0] * local[0] + xf[2] * local[1], center[1] + xf[1] * local[0] + xf[3] * local[1]];
+    if let Some(l) = logo {
+        let bh = half[1] * 0.22;
+        let local = [0.0, half[1] - 18.0 * u - bh];
+        p.image_contain_xf(z + 1, l, at(local), [half[0] * 0.78, bh], xf, [op, op, op, op]);
+    } else {
+        let font = Font::new(DISPLAY, 26.0 * u, 700);
+        let max_w = (half[0] * 2.0 - 40.0 * u).max(40.0);
+        let ll = p.measure(slot, &g.title, font, max_w);
+        let local = [-half[0] + 20.0 * u + ll.quad_width * 0.5, half[1] - 24.0 * u - ll.height + ll.quad_height * 0.5];
+        p.text_at_center_xf_wrapped(z + 1, slot, &g.title, font, max_w, at(local), xf, [op, op, op, op]);
+    }
+}
+
 // ───────────────────────── Carrossel ─────────────────────────
 
 fn carousel(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
@@ -160,6 +179,8 @@ fn carousel(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         let drawn = cover_art(g).is_some_and(|path| p.image_cover_xf(z, &path, center, half, xf, r, solid(op)));
         if !drawn {
             placeholder(p, z, &format!("hh.c.{k}"), &g.title, center, half, xf, r, op, f.u);
+        } else {
+            card_label(p, z, &format!("hh.l.{k}"), g, center, half, xf, r, op, f.u);
         }
         if focus > 0.01 {
             p.stroke_xf(z, center, half, xf, r * sc + f.s(6.5), f.s(3.0), f.s(5.0 + 1.5), [1.0, 1.0, 1.0, focus]);
@@ -212,15 +233,20 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
                 p.image_cover_xf(z, &path, c, [rect.h * 0.5, rect.w * 0.5], basis(1.0, 1.0, -std::f32::consts::FRAC_PI_2), f.s(6.0), [spine_op; 4]);
             }
             p.gradient(z, rect, f.s(6.0), GradientKind::Linear, [1.0, 1.0, 1.0, 0.18 * spine_op], [0.0, 0.0, 0.0, 0.45 * spine_op], [1.0, 0.0]);
-            let font = Font::new(DISPLAY, f.s(15.0), 800).caps(0.06);
-            let slot = format!("hh.s.{k}");
-            let l = p.measure(&slot, &g.title, font, 0.0);
             let max_len = rect.h - f.s(32.0);
-            if l.width > 0.0 {
-                // Lê de baixo para cima (writing-mode vertical + rotate 180°).
-                let k_fit = (max_len / l.width).min(1.0);
-                let cy = rect.bottom() - f.s(16.0) - l.width * k_fit * 0.5;
-                p.text_at_center_xf(z, &slot, &g.title, font, [c[0], cy], basis(k_fit, k_fit, -std::f32::consts::FRAC_PI_2), [spine_op; 4]);
+            if let Some(l) = g.art.logo.as_deref().filter(|l| super::is_image(l)) {
+                // Logo deitada à esquerda, como o nome (lê de baixo para cima).
+                let cy = rect.bottom() - f.s(16.0) - max_len * 0.5;
+                p.image_contain_xf(z, l, [c[0], cy], [max_len * 0.5, (rect.w - f.s(14.0)).max(8.0) * 0.5], basis(1.0, 1.0, -std::f32::consts::FRAC_PI_2), [spine_op; 4]);
+            } else {
+                let font = Font::new(DISPLAY, f.s(15.0), 800).caps(0.06);
+                let slot = format!("hh.s.{k}");
+                let l = p.measure(&slot, &g.title, font, 0.0);
+                if l.width > 0.0 {
+                    let k_fit = (max_len / l.width).min(1.0);
+                    let cy = rect.bottom() - f.s(16.0) - l.width * k_fit * 0.5;
+                    p.text_at_center_xf(z, &slot, &g.title, font, [c[0], cy], basis(k_fit, k_fit, -std::f32::consts::FRAC_PI_2), [spine_op; 4]);
+                }
             }
         }
         // Frente do livro: capa, brilho da lombada e o miolo de páginas à direita.
@@ -233,6 +259,8 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             let drawn = super::cover_art(g).is_some_and(|path| p.image_cover(z, &path, front, f.s(6.0), w));
             if !drawn {
                 placeholder(p, z, &format!("hh.c.{k}"), &g.title, front.center(), front.half(), IDENTITY, f.s(6.0), w, f.u);
+            } else {
+                card_label(p, z, &format!("hh.l.{k}"), g, front.center(), front.half(), IDENTITY, f.s(6.0), w, f.u * 0.8);
             }
             p.gradient(z, Rect::new(front.x, front.y, f.s(10.0), front.h), f.s(3.0), GradientKind::Linear, [1.0, 1.0, 1.0, 0.35 * w], [0.0, 0.0, 0.0, 0.4 * w], [1.0, 0.0]);
             let pages = Rect::new(front.right(), front.y + f.s(8.0), f.s(14.0) * w, front.h - f.s(16.0));

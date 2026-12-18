@@ -720,6 +720,16 @@ impl TvScreen {
                 let slot = self.tile_slots[k].clone();
                 p.text(32, &slot, &initials(&g.title), HEAD, 40.0, 700, r.x + r.w * 0.5, r.y + th * 0.5 - 24.0, Anchor::Center, white(0.85 * edge), 0.0);
             }
+            if drew {
+                // Como no Android: escurecido embaixo, logo do jogo (ou o nome) por cima.
+                p.gradient(32, R::new(r.x, r.y + r.h * 0.45, r.w, r.h * 0.55), 18.0, [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.62 * op], [0.0, 1.0]);
+                let lb = R::new(r.x + r.w * 0.11, r.y + r.h - 16.0 - r.h * 0.2, r.w * 0.78, r.h * 0.2);
+                let logo = g.art.logo.clone().filter(|l| is_image(l));
+                if logo.map(|l| p.image_contain_lb(33, &l, lb, op).is_some()) != Some(true) && fc <= 0.01 {
+                    let nm = crate::ui::paint::ellipsize(&g.title, 18);
+                    p.text(33, "tv.grid.in", &nm, HEAD, 16.0, 700, r.x + r.w * 0.5, r.y + r.h - 34.0, Anchor::Center, white(0.9 * op), 0.0);
+                }
+            }
             if fc > 0.01 {
                 p.stroke(33, R::new(r.x - 5.0, r.y - 5.0, r.w + 10.0, r.h + 10.0), 22.0, 3.0, white(fc * edge));
                 let name = crate::ui::paint::ellipsize(&g.title, 22);

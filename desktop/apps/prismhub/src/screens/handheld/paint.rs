@@ -288,6 +288,19 @@ impl Painter<'_> {
         true
     }
 
+    /// Imagem inteira (contain) numa caixa local `box_half` centrada em `center`, com base `xf`.
+    /// Devolve o meio-tamanho local realmente usado.
+    #[allow(clippy::too_many_arguments)]
+    pub fn image_contain_xf(&mut self, z: u32, path: &Path, center: [f32; 2], box_half: [f32; 2], xf: [f32; 4], tint: [f32; 4]) -> Option<[f32; 2]> {
+        let img = self.image_entry(path)?;
+        let (iw, ih) = (img.w.max(1) as f32, img.h.max(1) as f32);
+        let k = (box_half[0] / iw).min(box_half[1] / ih);
+        let half = [iw * k, ih * k];
+        let q = QuadInstance::new(center, half, xf, 1.0).kind(QuadKind::Texture).color(tint);
+        self.push(z, img.id, q);
+        Some(half)
+    }
+
     pub fn image_cover(&mut self, z: u32, path: &Path, r: Rect, radius: f32, opacity: f32) -> bool {
         self.image_cover_xf(z, path, r.center(), r.half(), IDENTITY, radius, [opacity, opacity, opacity, opacity])
     }
