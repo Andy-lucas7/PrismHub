@@ -32,7 +32,7 @@ enum Row {
     /// Bloco com legenda, controle segmentado e uma nota embaixo.
     Choice { id: &'static str, title: &'static str, options: Vec<String>, sel: usize, note: String },
     /// Cartões dos cinco estilos da biblioteca.
-    Styles { sel: usize },
+    Styles { sel: usize, list: Vec<LibraryStyle> },
     Toggle { id: &'static str, title: &'static str, desc: String, on: bool },
     Slider { id: &'static str, title: &'static str, value: f32 },
     Action { id: &'static str, title: &'static str, desc: String, button: &'static str },
@@ -95,11 +95,10 @@ impl Settings {
                     sel: Family::ALL.iter().position(|f| *f == prefs.family).unwrap_or(2),
                     note: prefs.family.note().to_string(),
                 },
-                Row::Styles {
-                    sel: LibraryStyle::ALL
-                        .iter()
-                        .position(|s| *s == if prefs.family == Family::Console { prefs.console_style } else { prefs.handheld_style })
-                        .unwrap_or(0),
+                {
+                    let list = style_list(prefs, dev);
+                    let cur = if list.first().is_some_and(|s| s.is_handheld()) { prefs.handheld_style } else { prefs.console_style };
+                    Row::Styles { sel: list.iter().position(|s| *s == cur).unwrap_or(0), list }
                 },
                 Row::Toggle { id: "media", title: "Música e trailer de fundo", desc: "Toca no jogo em foco depois de 2 s".into(), on: prefs.background_media },
                 Row::Toggle { id: "reduced", title: "Movimento reduzido", desc: "Troca molas e 3D por cortes curtos".into(), on: prefs.reduced_motion },
@@ -246,10 +245,10 @@ impl Settings {
                             return self.apply_choice(id, next, prefs, status, dev);
                         }
                     }
-                    Row::Styles { sel } => {
-                        let next = (sel as i32 + d).clamp(0, 4) as usize;
+                    Row::Styles { sel, list } => {
+                        let next = (sel as i32 + d).clamp(0, list.len() as i32 - 1) as usize;
                         if next != sel {
-                            return self.apply_style(next, prefs);
+                            return self.apply_style(next, prefs, dev);
                         }
                     }
                     Row::Slider { id, value, .. } => self.apply_slider(id, value + d as f32 * 0.05),
@@ -307,7 +306,7 @@ impl Settings {
             Hit::SetStyle(r, i) => {
                 self.in_nav = false;
                 self.row = r;
-                self.apply_style(i, prefs)
+                self.apply_style(i, prefs, dev)
             }
             Hit::SetSlider(r, tx, tw) => {
                 self.in_nav = false;
@@ -356,8 +355,9 @@ impl Settings {
         }
     }
 
-    fn apply_style(&mut self, sel: usize, prefs: &mut Prefs) -> Outcome {
-        let s = LibraryStyle::ALL[sel.min(4)];
+    fn apply_style(&mut self, sel: usize, prefs: &mut Prefs, dev: &DeviceStatus) -> Outcome {
+        let list = style_list(prefs, dev);
+        let Some(&s) = list.get(sel) else { return Outcome::Stay };
         if s.is_handheld() {
             prefs.handheld_style = s;
         } else {
@@ -565,21 +565,18 @@ impl Settings {
                     }
                     p.text(zr, &format!("set.r{idx}.n"), note, Font::new(BODY, s(18.0), 400), [r.x, seg.bottom() + s(16.0)], [0.77, 0.77, 0.8, a]);
                 }
-                Row::Styles { sel } => {
+                Row::Styles { sel, list } => {
                     p.text(zr, &format!("set.r{idx}.t"), "ESTILO DA BIBLIOTECA", Font::new(BODY, s(13.0), 600).caps(0.14), [r.x, r.y], alpha(SUB, a));
                     let gap = s(18.0);
-                    let cw = (r.w - gap * 4.0) / 5.0;
+                    let n = list.len().max(1) as f32;
+                    let cw = ((r.w - gap * (n - 1.0)) / n).min(s(300.0));
                     let sample: Vec<&Game> = games.iter().filter(|g| cover_art(g).is_some()).take(5).collect();
-                    for (si, st) in LibraryStyle::ALL.iter().enumerate() {
+                    for (si, st) in list.iter().enumerate() {
                         let card = Rect::new(r.x + si as f32 * (cw + gap), r.y + s(29.0), cw, s(220.0));
                         let on = si == *sel;
                         p.hit(zr + 3, card, Hit::SetStyle(*ri, si));
                         let card = if on && focused { card.scaled(self.press.value) } else { card };
-                        let dim = match prefs.family {
-                            Family::Console if st.is_handheld() => 0.4,
-                            Family::Handheld if !st.is_handheld() => 0.4,
-                            _ => 1.0,
-                        } * a;
+                        let dim = a;
                         p.glass(zr, card, s(24.0), GlassLook::chrome(u).with_opacity(dim));
                         let img = Rect::new(card.x + s(18.0), card.y + s(18.0), card.w - s(36.0), s(118.0));
                         let art = sample.get(si % sample.len().max(1)).and_then(|g| if si % 2 == 0 { wide_art(g) } else { cover_art(g) });
@@ -589,16 +586,12 @@ impl Settings {
                         }
                         let tf = Font::new(DISPLAY, s(21.0), 700);
                         p.text(zr + 3, &format!("set.st{si}"), st.label(), tf, [card.x + s(18.0), card.bottom() - s(18.0 + 26.0)], alpha(WHITE, dim));
-                        let fam = if st.is_handheld() { "Portátil" } else { "Console" };
-                        let ff = Font::new(BODY, s(14.0), 500);
-                        let fl = p.measure(&format!("set.stf{si}"), fam, ff, 0.0);
-                        p.text(zr + 3, &format!("set.stf{si}"), fam, ff, [card.right() - s(18.0) - fl.width, card.bottom() - s(18.0 + 20.0)], alpha(SUB, dim));
                         if on {
                             p.stroke(zr + 4, card.outset(s(4.0 + 1.5)), s(29.5), s(3.0), alpha(WHITE, a));
                         }
                     }
                     if focused {
-                        let all = Rect::new(r.x, r.y + s(29.0), r.w, s(220.0)).outset(s(14.0));
+                        let all = Rect::new(r.x, r.y + s(29.0), (cw + gap) * n - gap, s(220.0)).outset(s(14.0));
                         p.stroke(zr + 4, all, s(34.0), s(1.5), [1.0, 1.0, 1.0, 0.35 * a]);
                     }
                 }
@@ -666,4 +659,14 @@ fn row_text(p: &mut Painter<'_>, z: u32, idx: usize, r: Rect, title: &str, desc:
     let y = r.center()[1] - total * 0.5;
     p.text(z, &format!("set.r{idx}.t"), title, tf, [r.x + s(28.0), y], alpha(WHITE, a));
     p.text_ellipsis(z, &format!("set.r{idx}.d"), desc, df, r.w * 0.55, [r.x + s(28.0), y + tl.height + s(4.0)], alpha(SUB, a));
+}
+
+/// Estilos que valem para a família atual: só os do modo que vai aparecer (Automático decide pelo aparelho).
+pub(super) fn style_list(prefs: &Prefs, dev: &DeviceStatus) -> Vec<LibraryStyle> {
+    let handheld = match prefs.family {
+        Family::Handheld => true,
+        Family::Console => false,
+        Family::Auto => dev.battery.is_some() && crate::system::device::primary_diagonal_inches().is_some_and(|d| d < 17.5),
+    };
+    LibraryStyle::ALL.iter().copied().filter(|s| s.is_handheld() == handheld).collect()
 }

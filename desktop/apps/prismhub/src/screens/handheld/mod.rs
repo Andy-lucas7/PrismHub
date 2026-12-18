@@ -122,6 +122,8 @@ pub enum Hit {
     SetRow(usize),
     SetOption(usize, usize),
     SetStyle(usize, usize),
+    /// Botão do topo que passa para o próximo estilo da biblioteca.
+    StyleCycle,
     /// Slider das configurações: linha, x e largura da trilha.
     SetSlider(usize, f32, f32),
 }
@@ -660,6 +662,21 @@ impl Handheld {
             }
             Hit::More => {
                 self.open_sheet();
+                None
+            }
+            Hit::StyleCycle => {
+                let list = settings::style_list(&self.prefs, &self.dev);
+                let cur = if list.first().is_some_and(|s| s.is_handheld()) { self.prefs.handheld_style } else { self.prefs.console_style };
+                let i = list.iter().position(|s| *s == cur).map_or(0, |i| (i + 1) % list.len().max(1));
+                if let Some(&s) = list.get(i) {
+                    if s.is_handheld() {
+                        self.prefs.handheld_style = s;
+                    } else {
+                        self.prefs.console_style = s;
+                    }
+                    self.prefs.save();
+                    self.sync_games(games);
+                }
                 None
             }
             Hit::Play | Hit::SheetPlay => Some(Command::Launch(usize::MAX)),

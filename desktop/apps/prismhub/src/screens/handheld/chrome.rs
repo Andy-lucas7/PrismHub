@@ -66,6 +66,16 @@ fn header(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
         p.hit(z, r, Hit::Tab(i));
     }
 
+    // Botão de estilo: troca Carrossel, Estante e Órbita sem abrir as configurações.
+    let sb = Rect::new(rail.right() + f.s(12.0), rail.y, f.s(52.0), rail.h);
+    p.glass(z - 10, sb, sb.h * 0.5, GlassLook::chrome(f.u));
+    for (k, (dx, dy)) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].into_iter().enumerate() {
+        let c = sb.center();
+        let _ = k;
+        p.rect(z + 1, Rect::new(c[0] + dx * f.s(7.0) - f.s(5.0), c[1] + dy * f.s(7.0) - f.s(5.0), f.s(10.0), f.s(10.0)), f.s(3.0), WHITE);
+    }
+    p.hit(z + 1, sb, Hit::StyleCycle);
+
     draw_status(p, z, &hh.dev, f.w - left, cy, f.u, SOFT);
 }
 
