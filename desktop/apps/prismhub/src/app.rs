@@ -143,6 +143,8 @@ pub struct App {
     gpu: GpuContext,
     size: (u32, u32),
     scale: f32,
+    /// Escala do Windows (DPI); `scale` é ela vezes a escala escolhida nas configurações.
+    dpi_scale: f32,
     frame_token: u64,
 
     games: Vec<Game>,
@@ -279,6 +281,7 @@ impl App {
             gpu,
             size: (width, height),
             scale,
+            dpi_scale: scale,
             frame_token: 0,
             tv: TvScreen::new(games.clone(), true),
             games,
@@ -310,7 +313,8 @@ impl App {
 
     pub fn set_scale(&mut self, scale: f32) {
         if scale.is_finite() && scale > 0.0 {
-            self.scale = scale;
+            self.dpi_scale = scale;
+            self.scale = scale * self.handheld.prefs.ui_scale;
         }
     }
 
@@ -775,6 +779,10 @@ impl App {
 
     /// Desenha e apresenta um quadro. `true` = pedir outro quadro logo (animação ou swapchain).
     pub fn render(&mut self) -> bool {
+        let want = self.dpi_scale * self.handheld.prefs.ui_scale;
+        if (want - self.scale).abs() > 0.001 {
+            self.scale = want;
+        }
         let (w, h) = self.size;
         if w == 0 || h == 0 {
             return false; // minimizada

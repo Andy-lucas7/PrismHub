@@ -9,6 +9,9 @@ use super::paint::{alpha, basis, lerp, Font, GlassLook, Painter, Rect, DISPLAY, 
 use super::{cover_art, wide_art, Handheld, Hit, LibraryStyle};
 
 /// Mapeamento do canvas (1280×800) para a janela: escala uniforme e centro.
+/// Escala escolhida nas configurações (bits de f32; 1,0 = normal).
+pub static UI_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+
 #[derive(Clone, Copy)]
 pub(super) struct Frame {
     pub u: f32,
@@ -21,7 +24,7 @@ pub(super) struct Frame {
 impl Frame {
     pub fn new(p: &Painter<'_>) -> Self {
         let (w, h) = p.size();
-        let u = (w / 1280.0).min(h / 800.0).max(0.1);
+        let u = (w / 1280.0).min(h / 800.0).max(0.1) * f32::from_bits(UI_SCALE.load(std::sync::atomic::Ordering::Relaxed));
         Self { u, ox: (w - 1280.0 * u) * 0.5, oy: (h - 800.0 * u) * 0.5, w, h }
     }
     pub fn x(&self, x: f32) -> f32 {

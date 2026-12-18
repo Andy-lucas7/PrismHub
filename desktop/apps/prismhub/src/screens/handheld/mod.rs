@@ -1002,6 +1002,7 @@ impl Handheld {
 
     /// Desenha o modo portátil inteiro (ou só as configurações, se o modo tela as abriu).
     pub fn draw(&mut self, p: &mut Painter<'_>, games: &[Game], scanning: bool, scale: f32) {
+        library::UI_SCALE.store(self.prefs.ui_scale.to_bits(), std::sync::atomic::Ordering::Relaxed);
         if self.is_active() {
             library::draw(self, p, games, scanning, scale);
             chrome::draw(self, p, games, scale);

@@ -48,6 +48,8 @@ impl Row {
     }
 }
 
+const SCALES: [(&str, f32); 5] = [("80%", 0.8), ("90%", 0.9), ("100%", 1.0), ("110%", 1.1), ("120%", 1.2)];
+
 pub struct Settings {
     cat: usize,
     in_nav: bool,
@@ -91,6 +93,13 @@ impl Settings {
     fn rows(&self, prefs: &Prefs, dev: &DeviceStatus, games: &[Game]) -> Vec<Row> {
         match self.cat {
             0 => vec![
+                Row::Choice {
+                    id: "scale",
+                    title: "Tamanho da interface",
+                    options: SCALES.iter().map(|(l, _)| l.to_string()).collect(),
+                    sel: SCALES.iter().position(|(_, v)| (*v - prefs.ui_scale).abs() < 0.01).unwrap_or(2),
+                    note: "Muda menus, fontes e itens de todos os estilos".to_string(),
+                },
                 Row::Choice {
                     id: "sound",
                     title: "Sons da interface",
@@ -353,6 +362,10 @@ impl Settings {
 
     fn apply_choice(&mut self, id: &str, sel: usize, prefs: &mut Prefs, status: &StatusMonitor, dev: &mut DeviceStatus) -> Outcome {
         match id {
+            "scale" => {
+                prefs.ui_scale = SCALES[sel.min(SCALES.len() - 1)].1;
+                Outcome::PrefsChanged
+            }
             "sound" => {
                 prefs.sound = prism_cat::sound::Theme::ALL[sel.min(4)];
                 prism_cat::sound::prepare(prefs.sound);
