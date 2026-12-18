@@ -35,6 +35,7 @@ impl Step {
     /// Passos que também aparecem nas Configurações.
     pub const SETTINGS: [Step; 1] = [Step::Art];
 
+    #[allow(dead_code)]
     pub fn title(self) -> &'static str {
         match self {
             Step::Scan => "Procurando seus jogos",

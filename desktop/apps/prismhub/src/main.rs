@@ -8,6 +8,10 @@ mod app;
 #[cfg(windows)]
 mod launch;
 #[cfg(windows)]
+mod overlay;
+#[cfg(windows)]
+mod ui;
+#[cfg(windows)]
 mod window;
 
 #[cfg(windows)]

@@ -6,8 +6,7 @@
 //! entram sobre esta mesma ligação.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::{mpsc, Arc};
+use std::sync::Arc;
 use std::time::Instant;
 
 use prism_engine::compositor::{
@@ -26,6 +25,15 @@ use prism_ui::motion::Spring;
 use prism_ui::Direction;
 
 use crate::launch;
+use crate::overlay::{self, Overlay};
+use crate::ui::add_menu::{self, AddMenuView};
+use crate::ui::edit::{self, EditView};
+use crate::ui::paint::{Painter, TextTex};
+use crate::ui::search::{self, SearchView};
+use crate::ui::service::{Cmd, LibraryService, Reply};
+use crate::ui::setup::{self, SetupView};
+use crate::ui::Toast;
+use windows::Win32::Foundation::HWND;
 
 /// Fundo da janela (RGBA linear, alpha pré-multiplicado).
 const CLEAR: [f32; 4] = [0.02, 0.02, 0.03, 1.0];
@@ -40,6 +48,24 @@ const MARGIN_X: f32 = 72.0;
 
 /// Acorda o laço da janela (InvalidateRect) a partir de qualquer thread.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
+/// Janela da sobreposição com superfície e canvas próprios (pré-criados, escondidos).
+struct OverlayWindow {
+    hwnd: isize,
+    canvas: Canvas,
+    surface: WindowSurface,
+    size: (u32, u32),
+    last: Instant,
+    /// Modo da janela agora: fechada, HUD ou sobreposição.
+    shown: Shown,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    Hidden,
+    Hud,
+    Full,
+}
 
 pub struct App {
     // Ordem de queda: recursos da GPU antes do contexto.
@@ -56,8 +82,17 @@ pub struct App {
 
     games: Vec<Game>,
     scanning: bool,
-    library_rx: Option<mpsc::Receiver<Vec<Game>>>,
+    svc: LibraryService,
     status: Option<String>,
+    hwnd: isize,
+    ui_text: TextTex,
+    add: AddMenuView,
+    search: SearchView,
+    edit: EditView,
+    setup: SetupView,
+    toast: Toast,
+    overlay: Overlay,
+    ov: Option<OverlayWindow>,
 
     tree: UiTree,
     layout_dirty: bool,
@@ -71,7 +106,15 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(handles: NativeHandles, width: u32, height: u32, scale: f32, waker: Waker) -> Result<Self, String> {
+    pub fn new(
+        handles: NativeHandles,
+        hwnd: isize,
+        overlay_handles: Option<(isize, NativeHandles)>,
+        width: u32,
+        height: u32,
+        scale: f32,
+        waker: Waker,
+    ) -> Result<Self, String> {
         let (gpu, surface) = GpuContext::new(handles, width.max(1), height.max(1)).map_err(|e| e.to_string())?;
         eprintln!("[prismhub] adapter: {}", gpu.adapter_name());
         let compositor = Compositor2D::new(gpu.device(), gpu.queue(), surface.format());
@@ -82,18 +125,33 @@ impl App {
         let image_waker = Arc::clone(&waker);
         prism_engine::images::set_image_waker(Arc::new(move || image_waker()));
 
-        // Primeiro quadro vem do snapshot (na hora); a varredura roda numa thread.
-        let dir = Library::default_dir();
-        let games = Library::open(&dir).games().to_vec();
-        let (tx, rx) = mpsc::channel();
-        let scan_waker = Arc::clone(&waker);
-        let _ = std::thread::Builder::new().name("prismhub-library".into()).spawn(move || {
-            let mut lib = Library::open(&dir);
-            let report = lib.refresh();
-            eprintln!("[prismhub] biblioteca: {report:?}");
-            let _ = tx.send(lib.games().to_vec());
-            scan_waker();
+        // Primeiro quadro vem do snapshot (na hora); a varredura e a arte rodam no serviço.
+        let games = Library::open(&Library::default_dir()).games().to_vec();
+        crate::ui::dialogs::com_init();
+        let svc = LibraryService::start(Arc::clone(&waker));
+        svc.send(Cmd::Refresh);
+        let mut overlay = Overlay::new();
+        overlay.set_games(&games);
+        overlay.restore_gamma();
+        let ov = overlay_handles.and_then(|(h, nh)| {
+            let (w, hgt) = (640, 360);
+            match gpu.create_surface(nh, w, hgt) {
+                Ok(surface) => Some(OverlayWindow {
+                    hwnd: h,
+                    canvas: compositor.create_canvas(gpu.device()),
+                    surface,
+                    size: (w, hgt),
+                    last: Instant::now(),
+                    shown: Shown::Hidden,
+                }),
+                Err(e) => {
+                    eprintln!("[prismhub] sobreposição indisponível: {e}");
+                    None
+                }
+            }
         });
+        let mut setup = SetupView::new();
+        setup.open_first_run_if_needed();
 
         let mut focus = FocusGraph::new();
         focus.configure_group(ROW_GROUP, GroupConfig { wrap: false, remember: true });
@@ -111,8 +169,17 @@ impl App {
             scale,
             games,
             scanning: true,
-            library_rx: Some(rx),
+            svc,
             status: None,
+            hwnd,
+            ui_text: TextTex::new(),
+            add: AddMenuView::new(),
+            search: SearchView::new(),
+            edit: EditView::new(),
+            setup,
+            toast: Toast::default(),
+            overlay,
+            ov,
             tree: UiTree::new(),
             layout_dirty: true,
             focus,
@@ -140,8 +207,32 @@ impl App {
         }
     }
 
+    /// Alguma tela quer o teclado como texto (busca, endereço, nota, chave).
+    fn wants_text(&self) -> bool {
+        self.overlay.wants_text()
+            || (!self.overlay.open
+                && (self.setup.wants_text() || self.edit.wants_text() || self.search.wants_text() || self.add.wants_text()))
+    }
+
     /// Tecla pressionada (código virtual do Windows); `repeat` = auto-repetição do SO.
     pub fn key_down(&mut self, vk: u32, repeat: bool) {
+        if self.wants_text() {
+            if vk == 0x08 {
+                let ctrl = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) } < 0;
+                self.backspace(ctrl);
+                return;
+            }
+            // Com texto, só setas, Enter, Esc e PgUp/PgDn navegam; letras e espaço viram texto.
+            if !matches!(vk, 0x0D | 0x1B | 0x21 | 0x22 | 0x25..=0x28) {
+                return;
+            }
+        } else if !self.overlay.open && !self.any_view_open() {
+            match vk {
+                0x2D => return self.open_add(),    // Insert
+                0x72 => return self.search.open(), // F3
+                _ => {}
+            }
+        }
         if let Some(k) = Key::from_vk(vk) {
             self.input.key_down(k, repeat);
         }
@@ -153,10 +244,82 @@ impl App {
         }
     }
 
+    /// Caractere digitado (WM_CHAR). Ctrl+N abre o menu de adicionar, Ctrl+F a busca.
+    pub fn char_in(&mut self, c: char) {
+        let svc = &self.svc;
+        if self.overlay.open {
+            let h = self.ov.as_ref().map_or(self.hwnd, |o| o.hwnd);
+            self.overlay.char_in(c, h);
+            return;
+        }
+        match c {
+            '\u{0E}' if !self.any_view_open() => return self.open_add(),
+            '\u{06}' if !self.wants_text() => return self.search.open(),
+            '\u{08}' | '\r' | '\u{1B}' | '\t' => return,
+            _ => {}
+        }
+        if c.is_control() && c != '\u{16}' {
+            return;
+        }
+        if self.setup.is_open() {
+            self.setup.char_in(c, &setup::Ctx { svc, hwnd: self.hwnd });
+        } else if self.edit.is_open() {
+            self.edit.char_in(c, &edit::Ctx { svc, hwnd: self.hwnd });
+        } else if self.search.is_open() {
+            self.search.char_in(c, self.hwnd, svc);
+        } else if self.add.is_open() {
+            self.add.char_in(c, &add_menu::Ctx { svc, hwnd: self.hwnd });
+        }
+    }
+
+    fn backspace(&mut self, word: bool) {
+        if self.overlay.open {
+            self.overlay.backspace(word);
+        } else if self.setup.is_open() {
+            self.setup.backspace(word);
+        } else if self.edit.is_open() {
+            self.edit.backspace(word);
+        } else if self.search.is_open() {
+            self.search.backspace(word, &self.svc);
+        } else if self.add.is_open() {
+            self.add.backspace(word);
+        }
+    }
+
+    fn any_view_open(&self) -> bool {
+        self.setup.is_open() || self.edit.is_open() || self.search.is_open() || self.add.is_open()
+    }
+
+    fn open_add(&mut self) {
+        self.add.open(&self.svc);
+    }
+
+    /// O hub ou a sobreposição estão na frente.
+    fn we_are_foreground(&self) -> bool {
+        let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize;
+        fg == self.hwnd || self.ov.as_ref().is_some_and(|o| o.hwnd == fg)
+    }
+
     /// Lê os controles (SDL3). `true` = algo chegou e a tela deve redesenhar.
+    ///
+    /// Com um jogo na frente, o hub não reage ao controle (o A do jogo não pode abrir outro
+    /// jogo): só o Guide passa, e abre a sobreposição.
     pub fn poll_gamepads(&mut self) -> bool {
         if let Some(p) = &mut self.pads {
             p.pump(&mut self.input);
+        }
+        if !self.overlay.open && !self.we_are_foreground() {
+            let mut acts = std::mem::take(&mut self.actions);
+            self.input.poll(0.016, &mut acts);
+            let guide = acts.contains(&NavAction::Home);
+            acts.clear();
+            self.actions = acts;
+            if guide {
+                self.input.reset();
+                self.open_overlay();
+                return true;
+            }
+            return false;
         }
         self.input.wants_tick()
     }
@@ -164,6 +327,164 @@ impl App {
     /// Janela perdeu o foco: solta teclas presas.
     pub fn focus_lost(&mut self) {
         self.input.reset();
+    }
+
+    // ───────────────────────── Sobreposição ─────────────────────────
+
+    pub fn toggle_overlay(&mut self) {
+        if self.overlay.open {
+            self.close_overlay();
+        } else {
+            self.open_overlay();
+        }
+    }
+
+    fn open_overlay(&mut self) {
+        let Some(ov) = &mut self.ov else { return };
+        let t = Instant::now();
+        let own = [self.hwnd, ov.hwnd];
+        // Esconde o HUD antes da captura para ele não sair no fundo.
+        if ov.shown == Shown::Hud {
+            overlay::win::hide(HWND(ov.hwnd as _));
+        }
+        let fg = self.overlay.open(&own);
+        if let Some(old) = self.overlay.take_backdrop_texture() {
+            self.compositor.release_texture(old);
+        }
+        if let Some(f) = self.overlay.backdrop_frame() {
+            let px = f.rgba.clone();
+            let (w, h) = (f.w, f.h);
+            if let Some(id) = self.compositor.create_texture_rgba(self.gpu.device(), self.gpu.queue(), w, h, &px) {
+                self.overlay.set_backdrop_texture(id);
+            }
+        }
+        let r = match &fg {
+            Some(f) => overlay::sys::monitor_rect(f.hwnd),
+            None => overlay::sys::monitor_rect(self.hwnd),
+        };
+        ov.shown = Shown::Full;
+        ov.last = Instant::now();
+        self.input.reset();
+        overlay::win::show_full(HWND(ov.hwnd as _), r);
+        if self.overlay.vibration() {
+            if let Some(p) = &mut self.pads {
+                p.rumble(0x3000, 0x3000, 60);
+            }
+        }
+        eprintln!("[prismhub] sobreposição pronta em {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    pub fn close_overlay(&mut self) {
+        self.overlay.close();
+        self.after_overlay_closed();
+    }
+
+    /// Esconde a janela, ou a deixa como HUD se ele estiver ligado.
+    fn after_overlay_closed(&mut self) {
+        let Some(ov) = &mut self.ov else { return };
+        self.input.reset();
+        let hud = self.overlay.hud();
+        match (hud, self.overlay.monitor_of_game()) {
+            (overlay::settings::Hud::Off, _) | (_, None) => {
+                overlay::win::hide(HWND(ov.hwnd as _));
+                ov.shown = Shown::Hidden;
+            }
+            (_, Some(r)) => {
+                overlay::win::show_hud(HWND(ov.hwnd as _), r, self.overlay.hud_size(self.scale));
+                ov.shown = Shown::Hud;
+            }
+        }
+        // O fundo capturado não serve para a próxima vez: libera a memória da GPU.
+        if let Some(old) = self.overlay.take_backdrop_texture() {
+            self.compositor.release_texture(old);
+        }
+    }
+
+    pub fn overlay_resize(&mut self, w: u32, h: u32) {
+        if let Some(ov) = &mut self.ov {
+            if w > 0 && h > 0 && (w, h) != ov.size {
+                ov.size = (w, h);
+                ov.surface.resize(w, h);
+            }
+        }
+    }
+
+    fn handle_overlay_out(&mut self, out: overlay::Out) {
+        match out {
+            overlay::Out::None => {
+                if !self.overlay.open {
+                    self.after_overlay_closed();
+                }
+            }
+            overlay::Out::ShowHub => {
+                self.after_overlay_closed();
+                self.show_hub();
+            }
+            overlay::Out::Launch(g) => {
+                self.after_overlay_closed();
+                // O jogo atual recebeu WM_CLOSE; dá um instante para ele salvar e fechar.
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    if let Err(e) = launch::launch(&g) {
+                        eprintln!("[prismhub] trocar de jogo: {e}");
+                    }
+                });
+            }
+        }
+    }
+
+    fn show_hub(&self) {
+        use windows::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, ShowWindow, SW_RESTORE};
+        unsafe {
+            let _ = ShowWindow(HWND(self.hwnd as _), SW_RESTORE);
+            let _ = SetForegroundWindow(HWND(self.hwnd as _));
+        }
+    }
+
+    /// Desenha a janela da sobreposição (aberta ou como HUD). `true` = outro quadro logo.
+    pub fn render_overlay(&mut self) -> bool {
+        let Some(ovw) = &mut self.ov else { return false };
+        if ovw.shown == Shown::Hidden {
+            return false;
+        }
+        let now = Instant::now();
+        let dt = now.duration_since(ovw.last).as_secs_f32().min(0.1);
+        ovw.last = now;
+        self.poll_library();
+        if self.overlay.open {
+            self.handle_input(dt);
+        }
+        let moving = self.overlay.tick(dt);
+        let Some(ovw) = &mut self.ov else { return false };
+        if ovw.shown == Shown::Hidden {
+            return false;
+        }
+        let (w, h) = ovw.size;
+        ovw.canvas.begin(w, h);
+        {
+            let mut p = Painter {
+                canvas: &mut ovw.canvas,
+                compositor: &mut self.compositor,
+                text: &mut self.text,
+                text_tex: &mut self.ui_text,
+                images: &mut self.images,
+                gpu: &self.gpu,
+                viewport: (w, h),
+                s: self.scale,
+            };
+            if self.overlay.open {
+                self.overlay.draw(&mut p);
+            } else {
+                let s = self.scale;
+                self.overlay.draw_hud_box(&mut p, s, w as f32, 0.0, false);
+            }
+        }
+        ovw.canvas.flush(&self.compositor, self.gpu.device(), self.gpu.queue());
+        let compositor = &self.compositor;
+        let canvas = &ovw.canvas;
+        let status = ovw.surface.render_with(&self.gpu, |encoder, view| compositor.render(encoder, view, [0.0, 0.0, 0.0, 1.0], canvas));
+        let open = self.overlay.open;
+        (open && (moving || self.input.wants_tick() || self.images.take_completed())) || status == FrameStatus::Retry
     }
 
     /// Desenha e apresenta um quadro. `true` = pedir outro quadro logo (animação ou swapchain).
@@ -178,8 +499,11 @@ impl App {
 
         self.poll_library();
         self.update_layout();
-        self.handle_input(dt);
-        let moving = self.scroll.step(dt) | self.focus_pop.step(dt);
+        if !self.overlay.open {
+            self.handle_input(dt);
+        }
+        let views = self.add.step(dt) | self.search.animating(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.toast.active();
+        let moving = self.scroll.step(dt) | self.focus_pop.step(dt) | views;
 
         self.build_frame();
         let compositor = &self.compositor;
@@ -199,19 +523,29 @@ impl App {
     }
 
     fn poll_library(&mut self) {
-        let Some(rx) = &self.library_rx else { return };
-        if let Ok(games) = rx.try_recv() {
-            let keep = self.focused_game().map(|g| g.id.clone());
-            self.games = games;
-            self.scanning = false;
-            self.library_rx = None;
-            self.layout_dirty = true;
-            self.update_layout();
-            if let Some(id) = keep {
-                if let Some(i) = self.games.iter().position(|g| g.id == id) {
-                    self.focus.focus(i as u64);
+        while let Some(r) = self.svc.try_recv() {
+            if let Reply::Games { games, scanning } = &r {
+                let keep = self.focused_game().map(|g| g.id.clone());
+                self.games = games.clone();
+                self.scanning = *scanning;
+                self.overlay.set_games(&self.games);
+                self.layout_dirty = true;
+                self.update_layout();
+                if let Some(id) = keep {
+                    if let Some(i) = self.games.iter().position(|g| g.id == id) {
+                        self.focus.focus(i as u64);
+                    }
                 }
             }
+            if let Reply::Done(m) = &r {
+                if !self.any_view_open() {
+                    self.toast.show(m.clone());
+                }
+            }
+            self.add.on_reply(&r);
+            self.search.on_reply(&r, &self.svc);
+            self.edit.on_reply(&r);
+            self.setup.on_reply(&r);
         }
     }
 
@@ -239,10 +573,56 @@ impl App {
         self.retarget_scroll(true);
     }
 
+    fn launch_game(&mut self, g: &Game) {
+        let title = g.title.clone();
+        self.overlay.launched(g);
+        match launch::launch(g) {
+            Ok(()) => {
+                self.input.reset();
+                self.status = Some(format!("Abrindo {title}…"));
+            }
+            Err(e) => self.toast.show(format!("Não abriu: {e}")),
+        }
+    }
+
     fn handle_input(&mut self, dt: f32) {
         let mut actions = std::mem::take(&mut self.actions);
         self.input.poll(dt, &mut actions);
         for a in actions.iter().copied() {
+            // A sobreposição aberta fica com tudo.
+            if self.overlay.open {
+                let out = self.overlay.nav(a);
+                self.handle_overlay_out(out);
+                continue;
+            }
+            let svc = &self.svc;
+            let hwnd = self.hwnd;
+            if self.setup.is_open() {
+                if self.setup.nav(a, &setup::Ctx { svc, hwnd }) == setup::Out::OpenAdd {
+                    self.add.open(svc);
+                }
+                continue;
+            }
+            if self.edit.is_open() {
+                self.edit.nav(a, &edit::Ctx { svc, hwnd });
+                continue;
+            }
+            if self.search.is_open() {
+                if a == NavAction::Options {
+                    if let Some(g) = self.search.focused().cloned() {
+                        self.edit.open(g);
+                    }
+                    continue;
+                }
+                if let search::Out::Launch(g) = self.search.nav(a) {
+                    self.launch_game(&g);
+                }
+                continue;
+            }
+            if self.add.is_open() {
+                self.add.nav(a, &add_menu::Ctx { svc, hwnd });
+                continue;
+            }
             match a {
                 NavAction::Move(dir) => {
                     if let Move::Moved { .. } = self.focus.navigate(dir) {
@@ -259,17 +639,18 @@ impl App {
                     self.retarget_scroll(false);
                 }
                 NavAction::Confirm => {
-                    let result = self.focused_game().map(|g| (g.title.clone(), launch::launch(g)));
-                    if let Some((title, r)) = result {
-                        self.status = Some(match r {
-                            Ok(()) => {
-                                self.input.reset();
-                                format!("Abrindo {title}…")
-                            }
-                            Err(e) => format!("Não abriu: {e}"),
-                        });
+                    if let Some(g) = self.focused_game().cloned() {
+                        self.launch_game(&g);
                     }
                 }
+                NavAction::Start => self.open_add(),
+                NavAction::Help => self.search.open(),
+                NavAction::Options => {
+                    if let Some(g) = self.focused_game().cloned() {
+                        self.edit.open(g);
+                    }
+                }
+                NavAction::Home => self.setup.open_settings(&self.svc),
                 _ => {}
             }
         }
@@ -292,14 +673,13 @@ impl App {
         self.focus.focused().and_then(|i| self.games.get(i as usize))
     }
 
-    fn cover_path(game: &Game) -> Option<PathBuf> {
-        let a = &game.art;
-        let is_image = |p: &&PathBuf| {
-            p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp")
-            })
-        };
-        [&a.cover, &a.wide, &a.hero, &a.icon].into_iter().flatten().find(is_image).cloned()
+    /// Capa ou arte larga do jogo; o ícone do exe vem à parte (desenhado no centro do card).
+    fn cover_path(game: &Game) -> (Option<std::path::PathBuf>, Option<std::path::PathBuf>) {
+        match game.art.picture() {
+            Some(prism_library::Picture::Cover(p)) | Some(prism_library::Picture::Wide(p)) => (Some(p.to_path_buf()), None),
+            Some(prism_library::Picture::Icon(p)) => (None, Some(p.to_path_buf())),
+            None => (None, None),
+        }
     }
 
     fn build_frame(&mut self) {
@@ -347,7 +727,8 @@ impl App {
                 .shadow(28.0 * s);
             self.canvas.push(20, BlendKind::Normal, TextureId::WHITE, shadow);
 
-            let image = Self::cover_path(&self.games[i]).and_then(|p| {
+            let (cover, icon) = Self::cover_path(&self.games[i]);
+            let image = cover.and_then(|p| {
                 self.images.get(&p, vw, &mut self.compositor, self.gpu.device(), self.gpu.queue())
             });
             let dim = if is_focus { 1.0 } else { 0.72 };
@@ -377,6 +758,15 @@ impl App {
             let (tex, inst) = card;
             let inst = inst.radius(radius).border(1.0 * s, [1.0, 1.0, 1.0, if is_focus { 0.0 } else { 0.10 }]);
             self.canvas.push(21, BlendKind::Normal, tex, inst);
+            if let Some(img) = icon.and_then(|p| self.images.get(&p, vw, &mut self.compositor, self.gpu.device(), self.gpu.queue())) {
+                // Ícone do exe (256 px) no centro do card, acima do nome.
+                let side = (half[0] * 1.1).min(128.0 * s * k);
+                let q = QuadInstance::new([center[0], center[1] - half[1] * 0.18], [side * 0.5, side * 0.5], IDENTITY, 1.0)
+                    .kind(QuadKind::Texture)
+                    .uv([0.0, 0.0, 1.0, 1.0])
+                    .color([dim, dim, dim, 1.0]);
+                self.canvas.push(22, BlendKind::Normal, img.id, q);
+            }
             if no_art {
                 let slot = card_slot(&mut self.card_slots, i);
                 let name = self.games[i].title.clone();
@@ -409,8 +799,29 @@ impl App {
             }
             None => {}
         }
-        let legend = self.status.clone().unwrap_or_else(|| "Enter / A  Jogar     ← →  Navegar     PgUp / PgDn  Pular".into());
+        let legend = self.status.clone().unwrap_or_else(|| {
+            "A  Jogar     X  Editar     Start / Insert  Adicionar     View / Ctrl+F  Buscar     Guide  Configurações".into()
+        });
         self.draw_text("prismhub.legend", &legend, 15.0 * s, 500, [MARGIN_X * s, h - 56.0 * s], [0.63, 0.63, 0.67, 1.0], 30);
+
+        // Telas por cima do hub.
+        {
+            let mut p = Painter {
+                canvas: &mut self.canvas,
+                compositor: &mut self.compositor,
+                text: &mut self.text,
+                text_tex: &mut self.ui_text,
+                images: &mut self.images,
+                gpu: &self.gpu,
+                viewport: self.size,
+                s,
+            };
+            self.add.draw(&mut p, 100);
+            self.search.draw(&mut p, 200);
+            self.edit.draw(&mut p, 300);
+            self.setup.draw(&mut p, 400);
+            self.toast.draw(&mut p, 500, w * 0.5, h - 96.0 * s);
+        }
 
         self.canvas.flush(&self.compositor, self.gpu.device(), self.gpu.queue());
     }

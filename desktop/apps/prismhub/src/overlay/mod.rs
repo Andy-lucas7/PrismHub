@@ -569,13 +569,14 @@ impl Overlay {
             Ctl::PerGame => {
                 if let Some(g) = self.game.clone() {
                     let on = self.per_game_on();
+                    let (hud, power) = (self.settings.hud, self.settings.power);
                     let pg = self.settings.game_mut(&g.id);
                     if on {
                         pg.hud = None;
                         pg.power = None;
                     } else {
-                        pg.hud = Some(self.settings.hud);
-                        pg.power = Some(self.settings.power);
+                        pg.hud = Some(hud);
+                        pg.power = Some(power);
                     }
                     self.settings.save();
                 }

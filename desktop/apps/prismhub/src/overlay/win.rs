@@ -1,0 +1,157 @@
+//! Janela da sobreposição: criada uma vez na abertura do hub, escondida, com a superfície da GPU
+//! já pronta. Abrir é só capturar o fundo, mostrar e desenhar (1 a 2 quadros). Fechada, não
+//! desenha nada. Com o HUD ligado, a mesma janela vira uma caixinha no canto, sem foco e
+//! transparente ao mouse, redesenhada uma vez por segundo.
+
+use std::sync::atomic::{AtomicIsize, Ordering};
+
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, KillTimer,
+    RegisterClassExW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, BringWindowToTop,
+    GWL_EXSTYLE, HMENU, HWND_TOPMOST, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WINDOW_EX_STYLE,
+    WM_CHAR, WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_MOUSEACTIVATE, WM_PAINT, WM_SIZE, WM_SYSKEYDOWN,
+    WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+};
+
+use crate::window::with_app;
+
+const CLASS: PCWSTR = w!("PrismHubOverlay");
+/// Timer do HUD (1 s) e das animações da sobreposição aberta.
+pub const HUD_TIMER: usize = 2;
+
+/// Janela da sobreposição (0 antes de criar). Lida pelo acordador de outras threads.
+pub static HWND_OVERLAY: AtomicIsize = AtomicIsize::new(0);
+
+pub fn create(hinstance: HINSTANCE) -> Option<HWND> {
+    unsafe {
+        let class = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinstance,
+            lpszClassName: CLASS,
+            ..Default::default()
+        };
+        RegisterClassExW(&class);
+        let hwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            CLASS,
+            w!("PrismHub · sobreposição"),
+            WS_POPUP,
+            0,
+            0,
+            640,
+            360,
+            HWND::default(),
+            HMENU::default(),
+            hinstance,
+            None,
+        )
+        .ok()?;
+        HWND_OVERLAY.store(hwnd.0 as isize, Ordering::Relaxed);
+        Some(hwnd)
+    }
+}
+
+fn set_ex(hwnd: HWND, hud: bool) {
+    unsafe {
+        let mut ex = WINDOW_EX_STYLE(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32);
+        if hud {
+            ex |= WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+        } else {
+            ex &= !(WS_EX_NOACTIVATE | WS_EX_TRANSPARENT);
+        }
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex.0 as isize);
+    }
+}
+
+/// Mostra em tela cheia no monitor `r` e toma o foco do jogo.
+pub fn show_full(hwnd: HWND, r: RECT) {
+    unsafe {
+        set_ex(hwnd, false);
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_SHOWWINDOW);
+        // O Windows só deixa trocar o primeiro plano de quem recebeu a última entrada: com o
+        // controle (SDL) não fomos nós, então junta a fila de entrada da janela da frente.
+        let fg = GetForegroundWindow();
+        let fg_thread = GetWindowThreadProcessId(fg, None);
+        let me = GetCurrentThreadId();
+        let attached = fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, true).as_bool();
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        if attached {
+            let _ = AttachThreadInput(me, fg_thread, false);
+        }
+        let _ = SetTimer(hwnd, HUD_TIMER, 250, None);
+        let _ = InvalidateRect(hwnd, None, false);
+    }
+}
+
+/// Caixinha do HUD no canto superior direito de `r`, sem foco e sem mouse.
+pub fn show_hud(hwnd: HWND, r: RECT, size: (i32, i32)) {
+    unsafe {
+        set_ex(hwnd, true);
+        let (w, h) = size;
+        let m = 24;
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, r.right - w - m, r.top + m, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        let _ = SetTimer(hwnd, HUD_TIMER, 1000, None);
+        let _ = InvalidateRect(hwnd, None, false);
+    }
+}
+
+pub fn hide(hwnd: HWND) {
+    unsafe {
+        let _ = KillTimer(hwnd, HUD_TIMER);
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_SIZE => {
+            let (w, h) = ((lparam.0 & 0xFFFF) as u32, ((lparam.0 >> 16) & 0xFFFF) as u32);
+            with_app(|a| a.overlay_resize(w, h));
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let mut again = false;
+            with_app(|a| again = a.render_overlay());
+            let _ = ValidateRect(hwnd, None);
+            if again {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == HUD_TIMER => {
+            let _ = InvalidateRect(hwnd, None, false);
+            LRESULT(0)
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let repeat = (lparam.0 >> 30) & 1 == 1;
+            with_app(|a| a.key_down(wparam.0 as u32, repeat));
+            let _ = InvalidateRect(hwnd, None, false);
+            LRESULT(0)
+        }
+        WM_KEYUP => {
+            with_app(|a| a.key_up(wparam.0 as u32));
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            if let Some(c) = char::from_u32(wparam.0 as u32) {
+                with_app(|a| a.char_in(c));
+            }
+            let _ = InvalidateRect(hwnd, None, false);
+            LRESULT(0)
+        }
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        // Alt+F4 na sobreposição fecha só ela, nunca o hub.
+        WM_CLOSE => {
+            with_app(|a| a.close_overlay());
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}

@@ -21,8 +21,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW,
     CS_VREDRAW, CW_USEDEFAULT, HMENU, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW,
     WINDOW_EX_STYLE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_PAINT, WM_SIZE, WM_TIMER, SetTimer,
-    WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+    WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WM_CHAR, WM_HOTKEY,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT};
 
 use crate::app::App;
 use prism_engine::gpu::NativeHandles;
@@ -54,7 +55,7 @@ thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
 }
 
-fn with_app(f: impl FnOnce(&mut App)) {
+pub(crate) fn with_app(f: impl FnOnce(&mut App)) {
     APP.with(|cell| {
         // `try_borrow_mut`: mensagens reentrantes (ex.: `SetWindowPos` dentro do handler) não
         // podem dar pânico; elas só são ignoradas e o quadro seguinte corrige.
@@ -67,6 +68,19 @@ fn with_app(f: impl FnOnce(&mut App)) {
 }
 
 const INPUT_TIMER: usize = 1;
+/// Ctrl+Shift+H abre e fecha a sobreposição de qualquer lugar.
+const OVERLAY_HOTKEY: i32 = 1;
+
+/// Pede quadro ao hub e, se aberta, à sobreposição.
+fn invalidate_all(hub: HWND) {
+    unsafe {
+        let _ = InvalidateRect(hub, None, false);
+        let ov = crate::overlay::win::HWND_OVERLAY.load(std::sync::atomic::Ordering::Relaxed);
+        if ov != 0 {
+            let _ = InvalidateRect(HWND(ov as _), None, false);
+        }
+    }
+}
 
 /// Cria a janela, sobe a GPU e roda o laço até a janela fechar.
 pub fn run() -> Result<(), WindowError> {
@@ -134,10 +148,12 @@ pub fn run() -> Result<(), WindowError> {
         let handles = native_handles(hwnd, hinstance)?;
         // HWND não é Send: guarda o valor cru; InvalidateRect pode vir de qualquer thread.
         let raw = hwnd.0 as isize;
-        let waker: crate::app::Waker = std::sync::Arc::new(move || {
-            let _ = InvalidateRect(HWND(raw as _), None, false);
-        });
-        let app = App::new(handles, width, height, scale, waker).map_err(WindowError::Gpu)?;
+        let waker: crate::app::Waker = std::sync::Arc::new(move || invalidate_all(HWND(raw as _)));
+        // Sobreposição pré-aquecida: janela e superfície criadas agora, escondidas.
+        let overlay = crate::overlay::win::create(hinstance)
+            .and_then(|h| native_handles(h, hinstance).ok().map(|nh| (h.0 as isize, nh)));
+        let app = App::new(handles, raw, overlay, width, height, scale, waker).map_err(WindowError::Gpu)?;
+        let _ = RegisterHotKey(hwnd, OVERLAY_HOTKEY, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 0x48);
         // Controles (SDL3) não acordam o laço Win32: consulta a cada ~16 ms, barato sem eventos.
         let _ = SetTimer(hwnd, INPUT_TIMER, 16, None);
         APP.with(|cell| *cell.borrow_mut() = Some(app));
@@ -230,6 +246,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             with_app(|app| app.key_up(wparam.0 as u32));
             LRESULT(0)
         }
+        WM_CHAR => {
+            if let Some(c) = char::from_u32(wparam.0 as u32) {
+                with_app(|app| app.char_in(c));
+            }
+            let _ = InvalidateRect(hwnd, None, false);
+            LRESULT(0)
+        }
+        WM_HOTKEY if wparam.0 as i32 == OVERLAY_HOTKEY => {
+            with_app(|app| app.toggle_overlay());
+            invalidate_all(hwnd);
+            LRESULT(0)
+        }
         WM_KILLFOCUS => {
             with_app(|app| app.focus_lost());
             LRESULT(0)
@@ -238,7 +266,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let mut again = false;
             with_app(|app| again = app.poll_gamepads());
             if again {
-                let _ = InvalidateRect(hwnd, None, false);
+                invalidate_all(hwnd);
             }
             LRESULT(0)
         }

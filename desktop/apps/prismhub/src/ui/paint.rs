@@ -76,9 +76,7 @@ pub mod ic {
     pub const EDIT: char = '\u{E70F}';
     pub const GLOBE: char = '\u{E774}';
     pub const CLOCK: char = '\u{E823}';
-    pub const MOON: char = '\u{E708}';
     pub const HOME: char = '\u{E80F}';
-    pub const CHIP: char = '\u{E950}';
     pub const WARN: char = '\u{E7BA}';
     pub const BACK: char = '\u{E72B}';
 }
@@ -157,6 +155,7 @@ impl Painter<'_> {
         self.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
     }
 
+    #[allow(dead_code)]
     pub fn shadow(&mut self, z: u32, r: Rect, radius: f32, alpha: f32, blur: f32) {
         let q = Self::quad(r).radius(radius).color([0.0, 0.0, 0.0, alpha]).shadow(blur);
         self.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);

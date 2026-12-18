@@ -369,6 +369,7 @@ pub const POWER_SAVER: GUID = GUID::from_u128(0xa1841308_3541_4fab_bc81_f71556f2
 pub const POWER_BALANCED: GUID = GUID::from_u128(0x381b4222_f694_41f0_9685_ff5bb260df2e);
 pub const POWER_HIGH: GUID = GUID::from_u128(0x8c5e7fda_e8bf_4a96_9a85_a6e23a8c635c);
 
+#[allow(dead_code)]
 pub fn power_scheme() -> Option<GUID> {
     unsafe {
         let mut p: *mut GUID = std::ptr::null_mut();
