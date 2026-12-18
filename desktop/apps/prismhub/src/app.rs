@@ -335,7 +335,6 @@ impl App {
 
     /// Tecla pressionada (código virtual do Windows); `repeat` = auto-repetição do SO.
     pub fn key_down(&mut self, vk: u32, repeat: bool) {
-        crate::ui::mark::nudge(matches!(vk, 0x25..=0x28 | 0x09 | 0x0D));
         if self.wants_text() {
             if vk == 0x08 {
                 let ctrl = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) } < 0;
@@ -508,7 +507,7 @@ impl App {
     }
 
     pub fn pointer_move(&mut self, x: f32, y: f32) -> bool {
-        crate::ui::mark::nudge(false);
+        crate::ui::mark::pointer(x, y);
         if self.cat.intro_active() || self.cat.tutorial_active() {
             return false;
         }
@@ -781,6 +780,7 @@ impl App {
             self.input.reset();
         }
         let free = !self.any_view_open() && !self.handheld.settings_open();
+        crate::ui::mark::home(free);
         self.cat.maybe_start_tutorial(free);
         self.cat.set_badge(self.setup.badge().is_some());
         if let Some(s) = &self.saber {
@@ -889,9 +889,6 @@ impl App {
                 Some(t) => self.cat.pull((t.x - 0.5) * 2.0, (t.y - 0.5) * 2.0),
                 None => self.cat.pull(sx, sy),
             }
-        }
-        if !actions.is_empty() {
-            crate::ui::mark::nudge(true);
         }
         let mut tv_actions = Vec::new();
         for a in actions.iter().copied() {

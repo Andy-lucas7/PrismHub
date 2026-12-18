@@ -17,6 +17,8 @@ struct Anim {
     since_blink: f32,
     blink: Option<f32>,
     seq: Option<f32>,
+    rect: [f32; 4],
+    over: bool,
 }
 
 static M: Mutex<Option<Anim>> = Mutex::new(None);
@@ -30,6 +32,8 @@ fn with<R>(f: impl FnOnce(&mut Anim) -> R) -> Option<R> {
         since_blink: BLINK_GAP,
         blink: None,
         seq: None,
+        rect: [0.0; 4],
+        over: false,
     });
     Some(f(a))
 }
@@ -71,17 +75,48 @@ fn advance(a: &mut Anim) {
     }
 }
 
-/// Qualquer entrada do usuário: zera a espera de 20 s. Com `blink`, o foco mudou e ele pisca.
-pub fn nudge(blink: bool) {
+fn start_blink(a: &mut Anim) {
+    if a.since_blink >= BLINK_GAP && a.blink.is_none() {
+        a.blink = Some(0.0);
+        a.since_blink = 0.0;
+    }
+}
+
+/// Onde o gato foi desenhado (pixels da janela), para o hover do mouse.
+pub fn set_rect(cx: f32, cy: f32, half: f32) {
+    with(|a| a.rect = [cx - half, cy - half, cx + half, cy + half]);
+}
+
+/// Mouse em (x, y): ao sair de cima do gato ele pisca (com a espera de 5 s).
+pub fn pointer(x: f32, y: f32) {
     with(|a| {
         advance(a);
-        if a.seq.take().is_some() {
-            a.cat.look_forward();
+        let r = a.rect;
+        let over = x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3];
+        if a.over && !over {
+            start_blink(a);
         }
-        a.idle = 0.0;
-        if blink && a.since_blink >= BLINK_GAP && a.blink.is_none() {
-            a.blink = Some(0.0);
-            a.since_blink = 0.0;
+        a.over = over;
+    });
+}
+
+/// Foco (seta/joystick) saiu do botão do gato: pisca.
+pub fn focus_left() {
+    with(|a| {
+        advance(a);
+        start_blink(a);
+    });
+}
+
+/// A cada quadro: `home` é falso quando outra tela cobre a inicial (zera a espera de 20 s).
+/// Mexer ou trocar de estilo na inicial não zera.
+pub fn home(on: bool) {
+    with(|a| {
+        if !on {
+            a.idle = 0.0;
+            if a.seq.take().is_some() {
+                a.cat.look_forward();
+            }
         }
     });
 }

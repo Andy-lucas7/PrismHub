@@ -129,6 +129,7 @@ pub fn cat_mark(p: &mut Painter<'_>, z: u32, center: [f32; 2], size: f32, color:
     // O gato de verdade (a mesma silhueta do app Android), nítido, sem brilho nem halo.
     if let Some(a) = crate::screens::tv::MARK.get() {
         let pose = crate::ui::mark::pose(color[3]);
+        crate::ui::mark::set_rect(center[0], center[1], size * 0.6);
         let place = prism_cat::CatPlacement::centered(center, size);
         if z >= super::handheld::paint::FRONT_Z {
             a.draw(p.front, z, place, &pose);

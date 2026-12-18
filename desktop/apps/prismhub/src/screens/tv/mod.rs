@@ -1066,6 +1066,7 @@ fn draw_mark(p: &mut Painter, z: u32, r: R, op: f32) {
     let c = [(r.x + r.w * 0.5) * k, (r.y + r.h * 0.5) * k];
     if let Some(a) = MARK.get() {
         let pose = crate::ui::mark::pose(op);
+        crate::ui::mark::set_rect(c[0], c[1], r.h * k * 0.6);
         a.draw(p.canvas, z, prism_cat::CatPlacement::centered(c, r.h * k * 0.95), &pose);
         return;
     }
