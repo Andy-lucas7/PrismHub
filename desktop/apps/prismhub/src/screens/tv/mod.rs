@@ -679,7 +679,13 @@ impl TvScreen {
         let favr = R::new(play.x + play.w + 16.0, buttons_y, 66.0, 66.0);
         p.glass(40, favr, 33.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, focus_btn == Some(1));
         let star_c = if fav { rgb(0xffd76a, 1.0) } else { white(1.0) };
-        p.text(41, "tv.star", if fav { "★" } else { "☆" }, SYM, 28.0, 400, favr.x + 33.0, favr.y + 14.0, Anchor::Center, star_c, 0.0);
+        if let Some(&(full, line)) = crate::ui::star::STARS.get() {
+            let sz = 30.0;
+            let r = R::new(favr.x + 33.0 - sz * 0.5, favr.y + 33.0 - sz * 0.5, sz, sz);
+            let c = [star_c[0] * star_c[3], star_c[1] * star_c[3], star_c[2] * star_c[3], star_c[3]];
+            let q = p.quad(r).kind(prism_engine::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color(c);
+            p.push(41, if fav { full } else { line }, q);
+        }
         self.hits.push((favr, Hit::Fav));
         let more = R::new(favr.x + 66.0 + 16.0, buttons_y, 66.0, 66.0);
         p.glass(40, more, 33.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, focus_btn == Some(2));

@@ -3,6 +3,7 @@
 //! A sobreposição durante o jogo fica em `crate::overlay`.
 
 pub mod add_menu;
+pub mod star;
 pub mod dialogs;
 pub mod edit;
 pub mod paint;

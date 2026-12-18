@@ -218,6 +218,7 @@ impl App {
         let mut setup = SetupView::new();
         setup.open_first_run_if_needed();
 
+        crate::ui::star::init(&mut compositor, gpu.device(), gpu.queue());
         let assets = prism_cat::CatAssets::new(&mut compositor, gpu.device(), gpu.queue());
         if assets.is_none() {
             eprintln!("[prismhub] texturas do gato recusadas pela GPU");

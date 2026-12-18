@@ -82,9 +82,12 @@ fn force(dst: &mut Option<PathBuf>, src: &Option<PathBuf>) {
 /// Aplica a arte extra sobre a do jogo.
 pub fn apply(g: &mut Game, e: &ArtEntry) {
     let a = &mut g.art;
-    for (d, s) in [(&mut a.cover, &e.auto.cover), (&mut a.wide, &e.auto.wide), (&mut a.hero, &e.auto.hero), (&mut a.logo, &e.auto.logo), (&mut a.icon, &e.auto.icon)] {
-        fill(d, s);
+    // A arte online automática só existe quando a local faltava ou era fraca (ver `Need::of`),
+    // então ela substitui a local; o ícone do exe continua só como reserva.
+    for (d, s) in [(&mut a.cover, &e.auto.cover), (&mut a.wide, &e.auto.wide), (&mut a.hero, &e.auto.hero), (&mut a.logo, &e.auto.logo)] {
+        force(d, s);
     }
+    fill(&mut a.icon, &e.auto.icon);
     for (d, s) in [(&mut a.cover, &e.user.cover), (&mut a.wide, &e.user.wide), (&mut a.hero, &e.user.hero), (&mut a.logo, &e.user.logo), (&mut a.icon, &e.user.icon)] {
         force(d, s);
     }
@@ -101,7 +104,21 @@ pub struct Need {
 impl Need {
     pub fn of(a: &Art) -> Need {
         let has = |p: &Option<PathBuf>| p.as_ref().is_some_and(|p| is_image(p) && p.is_file());
-        Need { cover: !has(&a.cover), hero: !has(&a.hero) && !has(&a.wide), logo: !has(&a.logo) }
+        // Arte local fraca (tela de abertura do pacote Xbox, miniatura) conta como faltando:
+        // procura a versão online, e a local fica só de reserva.
+        let size = |p: &Option<PathBuf>| p.as_ref().filter(|p| is_image(p)).and_then(|p| image::image_dimensions(p).ok());
+        let good_cover = |p: &Option<PathBuf>| has(p) && size(p).map_or(true, |(w, h)| w >= 300 && h * 10 >= w * 11);
+        let good_wide = |p: &Option<PathBuf>| has(p) && size(p).map_or(true, |(w, h)| w >= 1000 && w * 10 >= h * 14);
+        Need { cover: !good_cover(&a.cover), hero: !good_wide(&a.hero) && !good_wide(&a.wide), logo: !has(&a.logo) }
+    }
+    /// Como `of`, e a tela de abertura do pacote Xbox (logo pequeno no meio do preto) nunca
+    /// vale como fundo: jogos Xbox sempre procuram o fundo online.
+    pub fn of_game(g: &Game) -> Need {
+        let mut n = Need::of(&g.art);
+        if g.source.key() == "xbox" {
+            n.hero = true;
+        }
+        n
     }
     pub fn any(self) -> bool {
         self.cover || self.hero || self.logo

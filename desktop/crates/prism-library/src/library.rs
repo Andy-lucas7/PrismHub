@@ -441,13 +441,19 @@ impl Library {
         self.view
             .iter()
             .filter(|g| {
-                let need = crate::art::Need::of(&g.art);
+                let need = crate::art::Need::of_game(g);
                 (need.cover || need.hero) && !matches!(g.platform, Platform::Other(_))
             })
-            .filter(|g| match self.snap.art.iter().find(|e| e.id == g.id).map(|e| e.online) {
-                Some(crate::art::OnlineState::Done) => false,
-                Some(crate::art::OnlineState::Miss(t)) => now.saturating_sub(t) > crate::art::MISS_RETRY_SECS,
-                _ => true,
+            .filter(|g| match self.snap.art.iter().find(|e| e.id == g.id) {
+                // Concluído só com logo (sem capa nem fundo online) e arte local fraca: tenta de novo.
+                Some(e) if e.online == crate::art::OnlineState::Done => {
+                    !(e.auto.cover.is_some() || e.auto.hero.is_some() || e.auto.wide.is_some())
+                }
+                Some(e) => match e.online {
+                    crate::art::OnlineState::Miss(t) => now.saturating_sub(t) > crate::art::MISS_RETRY_SECS,
+                    _ => true,
+                },
+                None => true,
             })
             .map(|g| g.id.clone())
             .collect()
@@ -460,7 +466,7 @@ impl Library {
             return 0;
         }
         let ids: Vec<GameId> = self.art_missing().into_iter().take(budget).collect();
-        let jobs: Vec<(Game, crate::art::Need)> = ids.iter().filter_map(|id| self.game(id).map(|g| (g.clone(), crate::art::Need::of(&g.art)))).collect();
+        let jobs: Vec<(Game, crate::art::Need)> = ids.iter().filter_map(|id| self.game(id).map(|g| (g.clone(), crate::art::Need::of_game(&g)))).collect();
         if jobs.is_empty() {
             return 0;
         }
@@ -482,7 +488,8 @@ impl Library {
                     *d = s;
                 }
             }
-            e.online = if found { crate::art::OnlineState::Done } else { crate::art::OnlineState::Miss(crate::art::now_secs()) };
+            let main = e.auto.cover.is_some() || e.auto.hero.is_some() || e.auto.wide.is_some();
+            e.online = if main { crate::art::OnlineState::Done } else { crate::art::OnlineState::Miss(crate::art::now_secs()) };
             n += usize::from(found);
         }
         self.rebuild();

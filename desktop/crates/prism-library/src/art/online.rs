@@ -87,7 +87,7 @@ pub fn title_queries(raw: &str) -> Vec<String> {
         return Vec::new();
     }
     let mut stripped = clean.clone();
-    for suf in [" HD", " Remastered", " Optimized", " Recompiled"] {
+    for suf in [" HD", " Remastered", " Optimized", " Recompiled", " Java Edition", " Bedrock Edition", " Launcher", " for Windows"] {
         if stripped.to_lowercase().ends_with(&suf.to_lowercase()) {
             stripped.truncate(stripped.len() - suf.len());
         }
@@ -214,7 +214,8 @@ pub fn sgdb_key_ok(key: &str) -> bool {
 
 // ---------- Wikipedia ----------
 
-const WIKI_UI: [&str; 23] = [
+const WIKI_UI: [&str; 24] = [
+    "wikiversity",
     "commons-logo", "wikidata", "wikibooks", "wikiquote", "wikisource", "wiktionary", "ambox", "question_book", "oojs", "symbol_", "lock-",
     "padlock", "disambig", "folder", "steady", "increase", "decrease", "speakerlink", "crystal_clear", "nuvola", "edit-clear", "wikimedia", "portal",
 ];
@@ -384,4 +385,15 @@ pub fn search(query: &str, sgdb_key: Option<&str>) -> Vec<ArtMatch> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod net_probe {
+    #[test]
+    #[ignore]
+    fn minecraft() {
+        for q in super::title_queries("Minecraft Launcher") {
+            eprintln!("q={q} logo={:?} cover={:?}", super::wikipedia_logo(&q), super::wikipedia_cover(&q));
+        }
+    }
 }

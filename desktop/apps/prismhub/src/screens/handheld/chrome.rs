@@ -1,7 +1,7 @@
 //! Moldura do modo portátil: topo (marca, abas de plataforma em vidro, status), barra de ações
 //! em vidro, folha do jogo, painel rápido, splash de abertura e avisos curtos.
 
-use prism_engine::compositor::GradientKind;
+use prism_engine::compositor::{GradientKind, QuadInstance, QuadKind};
 use prism_library::Game;
 
 use super::library::Frame;
@@ -110,8 +110,13 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
     p.panel(z, fav, fav.h * 0.5, [1.0, 1.0, 1.0, 0.08], f.s(1.0), [1.0, 1.0, 1.0, 0.22]);
     p.hit(z + 1, fav, Hit::Fav);
     let star = if fav_on { [1.0, 0.843, 0.416, 1.0] } else { WHITE };
-    let sf = Font::new("Segoe UI Symbol", f.s(21.0) * hh.fav_pop.value, 400);
-    p.text_centered(z + 1, "hh.star", if fav_on { "★" } else { "☆" }, sf, fav.center(), star);
+    if let Some(&(full, line)) = crate::ui::star::STARS.get() {
+        let h = f.s(11.0) * hh.fav_pop.value;
+        let tex = if fav_on { full } else { line };
+        let c = [star[0] * star[3], star[1] * star[3], star[2] * star[3], star[3]];
+        let q = QuadInstance::new(fav.center(), [h, h], [1.0, 0.0, 0.0, 1.0], 1.0).kind(QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color(c);
+        p.quad(z + 1, tex, q);
+    }
 
     // Editar o visual do jogo (capa, logo e ícone).
     let edit = Rect::new(fav.x - f.s(10.0 + 52.0), cy - f.s(26.0), f.s(52.0), f.s(52.0));
