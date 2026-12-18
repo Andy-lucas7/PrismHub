@@ -260,6 +260,18 @@ impl GlassLayer {
         self.draws.len()
     }
 
+    /// Centro, meio tamanho e base do vidro `i` (para achar quais vidros estão dentro de outros).
+    pub fn extent(&self, i: usize) -> Option<([f32; 2], [f32; 2], [f32; 4])> {
+        self.draws.get(i).map(|d| (d.center, d.half, d.basis))
+    }
+
+    /// Troca o backdrop do vidro `i` (antes de `GlassRenderer::flush`).
+    pub fn set_backdrop(&mut self, i: usize, b: GlassBackdrop) {
+        if let Some(d) = self.draws.get_mut(i) {
+            d.backdrop = b;
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.draws.is_empty()
     }

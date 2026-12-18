@@ -728,6 +728,29 @@ impl Compositor2D {
         self.draw_with(canvas, &mut pass, on_marker);
     }
 
+    /// Pontos de corte para vidro em camadas: `(índice do batch, nível)` onde o primeiro marcador
+    /// de um nível maior que o atual aparece. O app renderiza cada trecho, copia o resultado e
+    /// prepara os vidros daquele nível contra a cópia, para o blur pegar o que está logo atrás.
+    pub fn level_cuts(&self, canvas: &Canvas, level_of: impl Fn(u32) -> u32) -> Vec<(usize, u32)> {
+        let mut cuts = Vec::new();
+        let mut cur = 0u32;
+        for (i, b) in canvas.batches.iter().enumerate() {
+            if b.marker != NO_MARKER {
+                let l = level_of(b.marker);
+                if l > cur {
+                    cuts.push((i, l));
+                    cur = l;
+                }
+            }
+        }
+        cuts
+    }
+
+    /// Número de batches (para fechar o último trecho de `render_range_with`).
+    pub fn batch_count(&self, canvas: &Canvas) -> usize {
+        canvas.batches.len()
+    }
+
     /// Renderiza um intervalo de batches (`range`) em `view`, limpando com `clear` (ou mantendo
     /// o conteúdo anterior com `LoadOp::Load` quando `clear` é `None`). Usado tanto no passe final
     /// quanto na captura progressiva de múltiplos estágios de vidro intercalados com 3D/vídeo.

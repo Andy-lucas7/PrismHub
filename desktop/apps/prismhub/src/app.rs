@@ -85,17 +85,31 @@ enum Shown {
 }
 
 struct Scene {
-    _texture: wgpu::Texture,
+    texture: wgpu::Texture,
     view: wgpu::TextureView,
     id: TextureId,
     size: (u32, u32),
+    /// Cópia do que já foi desenhado: backdrop do vidro que fica dentro de outro vidro.
+    snap_tex: wgpu::Texture,
+    snap_view: wgpu::TextureView,
+    snap_id: TextureId,
+    /// Alvo do palco da frente quando há vidro dentro de vidro (depois vai para a tela).
+    front_tex: wgpu::Texture,
+    front_view: wgpu::TextureView,
+    front_id: TextureId,
 }
 
 pub struct App {
     // Ordem de queda: recursos da GPU antes do contexto.
     canvas: Canvas,
     front: Canvas,
+    blit: Canvas,
     scene: Option<Scene>,
+    /// Nível de cada vidro (0 = sobre a arte, 1 = dentro de um vidro, 2 = dentro de dois) e as listas por nível.
+    back_lv: Vec<u32>,
+    back_by: Vec<Vec<u32>>,
+    front_lv: Vec<u32>,
+    front_by: Vec<Vec<u32>>,
     back_markers: Vec<u32>,
     front_markers: Vec<u32>,
     /// Áreas clicáveis do modo portátil no último quadro.
@@ -157,6 +171,7 @@ impl App {
         let mut compositor = Compositor2D::new(gpu.device(), gpu.queue(), surface.format());
         let canvas = compositor.create_canvas(gpu.device());
         let front = compositor.create_canvas(gpu.device());
+        let blit = compositor.create_canvas(gpu.device());
         let glass = GlassRenderer::new(gpu.device(), surface.format());
         let glass_layer = glass.create_layer(gpu.device());
         let mut text = TextSystem::new(gpu.device(), gpu.queue());
@@ -225,7 +240,12 @@ impl App {
         Ok(Self {
             canvas,
             front,
+            blit,
             scene: None,
+            back_lv: Vec::new(),
+            back_by: Vec::new(),
+            front_lv: Vec::new(),
+            front_by: Vec::new(),
             back_markers: Vec::new(),
             front_markers: Vec::new(),
             hits: Vec::new(),
@@ -775,30 +795,42 @@ impl App {
         let device = self.gpu.device();
         let queue = self.gpu.queue();
         let token = self.frame_token;
-        let (back_markers, front_markers) = (&self.back_markers, &self.front_markers);
-        let scene_view = &scene.view;
+        let (back_lv, back_by, front_lv, front_by) = (&self.back_lv, &self.back_by, &self.front_lv, &self.front_by);
+        let blit = &self.blit;
+        let size = scene.size;
+        let (scene_tex, scene_view) = (&scene.texture, &scene.view);
+        let (snap_tex, snap_view, snap_id) = (&scene.snap_tex, &scene.snap_view, scene.snap_id);
+        let (front_tex, front_view) = (&scene.front_tex, &scene.front_view);
         let scene_id = scene.id;
         let scene_version = compositor.texture_version(scene_id);
+        let snap_version = compositor.texture_version(snap_id);
+        let nested_front = front_by.iter().skip(1).any(|l| !l.is_empty());
         let status = self.surface.render_with(&self.gpu, |encoder, view| {
             let backdrop = |id: TextureId| {
                 if id == scene_id {
                     Some((scene_view, scene_version))
+                } else if id == snap_id {
+                    Some((snap_view, snap_version))
                 } else {
                     compositor.texture_view(id).map(|v| (v, compositor.texture_version(id)))
                 }
             };
-            // 1) Cena numa textura; o vidro dela usa a arte do jogo.
+            let none: Vec<u32> = Vec::new();
+            // 1) Cena numa textura; o vidro dela usa a arte do jogo (e a cópia, quando aninhado).
             glass.begin_prepare();
-            glass.prepare_markers(device, queue, encoder, layer, back_markers, token, backdrop, |_| None);
-            {
+            glass.prepare_markers(device, queue, encoder, layer, back_by.first().unwrap_or(&none), token, &backdrop, |_| None);
+            run_stages(compositor, glass, layer, encoder, (device, queue, token), &backdrop, canvas, (scene_tex, scene_view), snap_tex, size, (back_lv, back_by));
+            // 2) Frente: a cena composta e o vidro que borra o que já está pronto neste quadro.
+            glass.prepare_markers(device, queue, encoder, layer, front_by.first().unwrap_or(&none), token, &backdrop, |_| None);
+            if nested_front {
+                run_stages(compositor, glass, layer, encoder, (device, queue, token), &backdrop, front, (front_tex, front_view), snap_tex, size, (front_lv, front_by));
+                glass.finish_prepare();
+                compositor.render(encoder, view, CLEAR, blit);
+            } else {
+                glass.finish_prepare();
                 let (g, l) = (&*glass, &*layer);
-                compositor.render_with(encoder, scene_view, CLEAR, canvas, |pass, marker| g.draw(l, pass, marker));
+                compositor.render_with(encoder, view, CLEAR, front, |pass, marker| g.draw(l, pass, marker));
             }
-            // 2) Frente: a cena composta e o vidro que borra a cena já pronta deste quadro.
-            glass.prepare_markers(device, queue, encoder, layer, front_markers, token, backdrop, |_| None);
-            glass.finish_prepare();
-            let (g, l) = (&*glass, &*layer);
-            compositor.render_with(encoder, view, CLEAR, front, |pass, marker| g.draw(l, pass, marker));
         });
         let retry = match status {
             FrameStatus::Presented => false,
@@ -957,19 +989,30 @@ impl App {
             return;
         }
         let device = self.gpu.device();
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("prismhub_scene"),
-            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: self.surface.format(),
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let id = self.compositor.bind_view(device, self.scene.as_ref().map(|s| s.id), &view);
-        self.scene = Some(Scene { _texture: texture, view, id, size });
+        let format = self.surface.format();
+        let make = |label: &str, usage: wgpu::TextureUsages| {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            (texture, view)
+        };
+        let rt = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC;
+        let (texture, view) = make("prismhub_scene", rt);
+        let (snap_tex, snap_view) = make("prismhub_snap", wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        let (front_tex, front_view) = make("prismhub_front", rt);
+        let old = self.scene.as_ref();
+        let id = self.compositor.bind_view(device, old.map(|s| s.id), &view);
+        let snap_id = self.compositor.bind_view(device, old.map(|s| s.snap_id), &snap_view);
+        let front_id = self.compositor.bind_view(device, old.map(|s| s.front_id), &front_view);
+        self.scene = Some(Scene { texture, view, id, size, snap_tex, snap_view, snap_id, front_tex, front_view, front_id });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1103,6 +1146,103 @@ impl App {
         self.text.flush(device, queue);
         self.canvas.flush(&self.compositor, device, queue);
         self.front.flush(&self.compositor, device, queue);
+        // Vidro dentro de vidro: quem borra deve pegar o que está logo atrás (o painel), não a arte.
+        if let Some(scene) = &self.scene {
+            let snap = |tag: &str, lvl: u32| GlassBackdrop {
+                texture: scene.snap_id,
+                size,
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
+                src_per_screen_px: 1.0,
+                content_hash: hash_str(&format!("prismhub.snap.{tag}.{lvl}")),
+                live: true,
+                opaque: true,
+            };
+            let back_ids = self.canvas.stage_markers.clone();
+            let front_ids = self.front.stage_markers.clone();
+            (self.back_lv, self.back_by) = glass_levels(&mut self.glass_layer, &back_ids, |l| snap("back", l));
+            (self.front_lv, self.front_by) = glass_levels(&mut self.glass_layer, &front_ids, |l| snap("front", l));
+            let q = QuadInstance::new([w * 0.5, h * 0.5], [w * 0.5, h * 0.5], IDENTITY, 1.0).kind(QuadKind::Opaque);
+            self.blit.begin(size.0, size.1);
+            self.blit.push(0, BlendKind::Normal, scene.front_id, q);
+            self.blit.flush(&self.compositor, device, queue);
+        }
         self.glass.flush(&mut self.glass_layer, device, queue);
     }
+}
+
+/// Nível de cada vidro pela ordem de desenho: 0 sobre a arte; +1 para cada vidro maior que o
+/// contém por baixo. Os de nível ≥ 1 passam a usar a cópia do que já foi desenhado como backdrop.
+fn glass_levels(layer: &mut GlassLayer, order: &[u32], snap: impl Fn(u32) -> GlassBackdrop) -> (Vec<u32>, Vec<Vec<u32>>) {
+    let mut by_marker = vec![0u32; layer.len()];
+    let upright = |b: [f32; 4]| (b[0] - 1.0).abs() < 1e-3 && (b[3] - 1.0).abs() < 1e-3 && b[1].abs() < 1e-3 && b[2].abs() < 1e-3;
+    for (j, &m) in order.iter().enumerate() {
+        let Some((c, h, b)) = layer.extent(m as usize) else { continue };
+        if !upright(b) {
+            continue;
+        }
+        let mut lv = 0u32;
+        for &e in &order[..j] {
+            let Some((ec, eh, eb)) = layer.extent(e as usize) else { continue };
+            let inside = (c[0] - ec[0]).abs() + h[0] <= eh[0] + 1.5 && (c[1] - ec[1]).abs() + h[1] <= eh[1] + 1.5;
+            let smaller = h[0] + 2.0 < eh[0] || h[1] + 2.0 < eh[1];
+            if upright(eb) && inside && smaller {
+                lv = lv.max(by_marker.get(e as usize).copied().unwrap_or(0) + 1);
+            }
+        }
+        by_marker[m as usize] = lv.min(3);
+    }
+    let mut by_level: Vec<Vec<u32>> = vec![Vec::new(); 4];
+    for &m in order {
+        let l = by_marker.get(m as usize).copied().unwrap_or(0);
+        if l >= 1 {
+            layer.set_backdrop(m as usize, snap(l));
+        }
+        by_level[l as usize].push(m);
+    }
+    (by_marker, by_level)
+}
+
+/// Desenha um palco em camadas: a cada nível de vidro novo, copia o que já está pronto e prepara
+/// o blur dos vidros daquele nível contra a cópia.
+#[allow(clippy::too_many_arguments)]
+fn run_stages<'v, B>(
+    compositor: &Compositor2D,
+    glass: &mut GlassRenderer,
+    layer: &mut GlassLayer,
+    encoder: &mut wgpu::CommandEncoder,
+    (device, queue, token): (&wgpu::Device, &wgpu::Queue, u64),
+    backdrop: &B,
+    canvas: &Canvas,
+    (tex, view): (&wgpu::Texture, &wgpu::TextureView),
+    snap: &wgpu::Texture,
+    size: (u32, u32),
+    (lv, by): (&[u32], &[Vec<u32>]),
+) where
+    B: Fn(TextureId) -> Option<(&'v wgpu::TextureView, u64)>,
+{
+    let cuts = compositor.level_cuts(canvas, |m| lv.get(m as usize).copied().unwrap_or(0));
+    let total = compositor.batch_count(canvas);
+    let mut start = 0usize;
+    let mut clear = Some(CLEAR);
+    let mut prepared = 0u32;
+    for (cut, level) in cuts {
+        {
+            let (g, l) = (&*glass, &*layer);
+            compositor.render_range_with(encoder, view, clear.take(), canvas, start..cut, |pass, m| g.draw(l, pass, m));
+        }
+        encoder.copy_texture_to_texture(
+            tex.as_image_copy(),
+            snap.as_image_copy(),
+            wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+        );
+        for l in (prepared + 1)..=level {
+            if let Some(list) = by.get(l as usize) {
+                glass.prepare_markers(device, queue, encoder, layer, list, token, backdrop, |_| None);
+            }
+        }
+        prepared = level;
+        start = cut;
+    }
+    let (g, l) = (&*glass, &*layer);
+    compositor.render_range_with(encoder, view, clear.take(), canvas, start..total, |pass, m| g.draw(l, pass, m));
 }
