@@ -654,8 +654,9 @@ impl TvScreen {
         // Selo de plataforma/loja (contorno, caixa alta).
         let plat = if g.platform.key() == "pc" { "PC".to_string() } else { short_platform(g.platform.label()) };
         let tag = if g.platform.key() == "pc" { store_name(g).to_string() } else { plat.clone() }.to_uppercase();
-        let tag_x = (right + 28.0).min(96.0 + 1000.0);
-        let base_y = logo_box.y + logo_box.h - 10.0;
+        let _ = right;
+        let tag_x = 96.0;
+        let base_y = meta_y + 38.0;
         let console_logo = if g.platform.key() == "pc" { None } else { crate::ui::consoles::logo(g.platform.key()) };
         let store_icon = if g.platform.key() == "pc" { crate::ui::consoles::store_icon(g.source.key()) } else { None };
         if let Some(l) = console_logo {
