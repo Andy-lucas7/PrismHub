@@ -249,26 +249,80 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
                 }
             }
         }
-        // Frente do livro: capa, brilho da lombada e o miolo de páginas à direita.
+        // Jogo em foco: uma caixa de jogo em 3D, virada de leve (frente para a direita e para cima,
+        // o fundo puxado para a esquerda e para baixo): a frente lisa e, ao lado, a lombada.
         if w > 0.01 {
-            let front = Rect::new(rect.x, rect.y, f.s(372.0).min(rect.w), rect.h);
-            let press = hh.press.value;
-            let front = front.scaled(press);
-            p.shadow(z, front, f.s(8.0), f.s(35.0), f.s(30.0), [0.0, 0.0, 0.0, 0.55 * w]);
-            p.rect(z, front, f.s(6.0), alpha([0.09, 0.09, 0.11, 1.0], w));
-            let drawn = super::cover_art(g).is_some_and(|path| p.image_cover(z, &path, front, f.s(6.0), w));
-            if !drawn {
-                placeholder(p, z, &format!("hh.c.{k}"), &g.title, front.center(), front.half(), IDENTITY, f.s(6.0), w, f.u);
-            } else {
-                card_label(p, z, &format!("hh.l.{k}"), g, front.center(), front.half(), IDENTITY, f.s(6.0), w, f.u * 0.8);
+            let rect = rect.scaled(hh.press.value);
+            let th = 0.46 * w;
+            let slope = 0.045 * w;
+            let depth = f.s(64.0);
+            let sw = (f.s(46.0) * w).min(rect.w * 0.5);
+            let fw = rect.w - sw;
+            let cy = rect.center()[1];
+            let dist = f.s(1500.0);
+            p.shadow(z, rect, f.s(8.0), f.s(35.0), f.s(30.0), [0.0, 0.0, 0.0, 0.55 * w]);
+
+            // Lombada (lado esquerdo, mais longe): tamanho natural no plano dela, encurtada pela base.
+            let (sa, sb) = (sw / depth, -slope * sw / depth);
+            let sx = rect.x + sw * 0.5;
+            let sc_y = cy + slope * (fw * 0.5 + sw * 0.5);
+            let s_center = [sx, sc_y];
+            let s_half = [depth * 0.5, rect.h * 0.5];
+            let s_xf = [sa, sb, 0.0, 1.0];
+            p.begin_card(s_center, s_xf, 1.0, -th, dist);
+            let rr = f.s(5.0);
+            p.rect_xf(z, s_center, s_half, s_xf, rr, alpha([0.05, 0.05, 0.06, 1.0], w));
+            let rot_xf = [0.0, -1.0, sa, sb];
+            if let Some(path) = wide_art(g) {
+                p.image_cover_xf(z, &path, s_center, [rect.h * 0.5, depth * 0.5], rot_xf, rr, [w; 4]);
             }
-            p.gradient(z, Rect::new(front.x, front.y, f.s(10.0), front.h), f.s(3.0), GradientKind::Linear, [1.0, 1.0, 1.0, 0.35 * w], [0.0, 0.0, 0.0, 0.4 * w], [1.0, 0.0]);
-            let pages = Rect::new(front.right(), front.y + f.s(8.0), f.s(14.0) * w, front.h - f.s(16.0));
-            p.gradient(z, pages, f.s(2.0), GradientKind::Linear, alpha([0.165, 0.165, 0.19, 1.0], w), alpha([0.047, 0.047, 0.055, 1.0], w), [1.0, 0.0]);
+            p.gradient_xf(z, s_center, s_half, s_xf, rr, GradientKind::Linear, [0.0, 0.0, 0.0, 0.5 * w], [0.0, 0.0, 0.0, 0.2 * w], [1.0, 0.0]);
+            // Ícone do console no alto (nada para jogo do Windows, loja ou o que for).
+            let mut top = rect.h * 0.5;
+            if g.platform.key() != "pc" {
+                if let Some(ic) = crate::ui::consoles::logo(g.platform.key()) {
+                    let ih = f.s(22.0);
+                    let at = [s_center[0], s_center[1] - rect.h * 0.5 + f.s(16.0) + ih * 0.5];
+                    p.image_contain_xf(z + 1, &ic, at, [depth * 0.4, ih * 0.5], s_xf, [w; 4]);
+                    top = rect.h * 0.5 - f.s(16.0) - ih - f.s(8.0);
+                }
+            }
+            // Nome ou logo deitado, lendo de baixo para cima, no espaço que sobra.
+            let bottom = rect.h * 0.5 - f.s(16.0);
+            let max_len = (top + bottom).max(10.0) - f.s(16.0);
+            let mid = (top - bottom) * 0.5;
+            let l_center = [s_center[0], s_center[1] + mid];
+            if let Some(l) = g.art.logo.as_deref().filter(|l| super::is_image(l)) {
+                p.image_contain_xf(z + 1, l, l_center, [max_len * 0.5, (depth - f.s(14.0)).max(8.0) * 0.5], rot_xf, [w; 4]);
+            } else {
+                let font = Font::new(DISPLAY, f.s(15.0), 800).caps(0.06);
+                let slot = format!("hh.s.{k}");
+                let l = p.measure(&slot, &g.title, font, 0.0);
+                if l.width > 0.0 {
+                    let kf = (max_len / l.width).min(1.0);
+                    p.text_at_center_xf(z + 1, &slot, &g.title, font, l_center, [rot_xf[0] * kf, rot_xf[1] * kf, rot_xf[2] * kf, rot_xf[3] * kf], [w; 4]);
+                }
+            }
+            p.end_card();
+
+            // Frente: lisa e quadrada, bordas de leve arredondadas, inclinada para cima à direita.
+            let f_center = [rect.x + sw + fw * 0.5, cy];
+            let f_half = [fw * 0.5, rect.h * 0.5];
+            let f_xf = [1.0, -slope, 0.0, 1.0];
+            p.begin_card(f_center, f_xf, 1.0, -th, dist);
+            let fr = f.s(6.0);
+            p.rect_xf(z, f_center, f_half, f_xf, fr, alpha([0.09, 0.09, 0.11, 1.0], w));
+            let drawn = super::cover_art(g).is_some_and(|path| p.image_cover_xf(z, &path, f_center, f_half, f_xf, fr, [w; 4]));
+            if !drawn {
+                placeholder(p, z, &format!("hh.c.{k}"), &g.title, f_center, f_half, f_xf, fr, w, f.u);
+            } else {
+                card_label(p, z, &format!("hh.l.{k}"), g, f_center, f_half, f_xf, fr, w, f.u * 0.8);
+            }
             if w > 0.5 {
                 let ring_a = (w - 0.5) * 2.0;
-                p.stroke(z + 1, rect.outset(f.s(4.0 + 1.5)), f.s(13.0), f.s(3.0), [1.0, 1.0, 1.0, ring_a]);
+                p.stroke_xf(z + 1, f_center, f_half, f_xf, fr, f.s(3.0), f.s(5.5), [1.0, 1.0, 1.0, ring_a]);
             }
+            p.end_card();
         }
     }
 }

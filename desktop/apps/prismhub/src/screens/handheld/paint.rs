@@ -197,6 +197,13 @@ impl Painter<'_> {
         self.push(z, TextureId::WHITE, q);
     }
 
+    /// Retângulo arredondado sólido com base `xf`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rect_xf(&mut self, z: u32, center: [f32; 2], half: [f32; 2], xf: [f32; 4], radius: f32, color: [f32; 4]) {
+        let q = QuadInstance::new(center, half, xf, 1.0).radius(radius).color(color);
+        self.push(z, TextureId::WHITE, q);
+    }
+
     /// Retângulo arredondado sólido.
     pub fn rect(&mut self, z: u32, r: Rect, radius: f32, color: [f32; 4]) {
         if color[3] <= 0.001 {
