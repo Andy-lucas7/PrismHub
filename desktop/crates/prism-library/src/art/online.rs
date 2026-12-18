@@ -188,10 +188,10 @@ pub fn sgdb_game_id(query: &str, key: &str) -> Option<u32> {
 /// URLs dos melhores assets de um tipo: "heroes", "logos", "grids", "grids_clean", "icons".
 pub fn sgdb_assets(kind: &str, id: u32, key: &str) -> Vec<String> {
     let filters = match kind {
-        "heroes" => "?types=static&nsfw=false&humor=false&dimensions=1920x620,3840x1240,1600x650",
-        "grids" => "?types=static&nsfw=false&humor=false&dimensions=600x900,342x482,660x930",
-        "grids_clean" => "?types=static&nsfw=false&humor=false&styles=no_logo&dimensions=600x900,342x482,660x930",
-        _ => "?types=static&nsfw=false&humor=false&mimes=image/png",
+        "heroes" => "?types=static&nsfw=false&humor=false&epilepsy=false&dimensions=1920x620,3840x1240,1600x650",
+        "grids" => "?types=static&nsfw=false&humor=false&epilepsy=false&dimensions=600x900,342x482,660x930",
+        "grids_clean" => "?types=static&nsfw=false&humor=false&epilepsy=false&styles=no_logo&dimensions=600x900,342x482,660x930",
+        _ => "?types=static&nsfw=false&humor=false&epilepsy=false&mimes=image/png",
     };
     let path = if kind == "grids_clean" { "grids" } else { kind };
     let Some(v) = get_json(&format!("{SGDB_API}/{path}/game/{id}{filters}"), Some(key)) else { return Vec::new() };
@@ -201,7 +201,7 @@ pub fn sgdb_assets(kind: &str, id: u32, key: &str) -> Vec<String> {
 }
 
 fn sgdb_thumb(id: u32, key: &str) -> Option<String> {
-    let v = get_json(&format!("{SGDB_API}/grids/game/{id}?types=static&nsfw=false&humor=false"), Some(key))?;
+    let v = get_json(&format!("{SGDB_API}/grids/game/{id}?types=static&nsfw=false&humor=false&epilepsy=false"), Some(key))?;
     let mut data: Vec<&Value> = v.get("data")?.as_array()?.iter().collect();
     data.sort_by_key(|o| std::cmp::Reverse(o["score"].as_i64().unwrap_or(0)));
     data.iter().filter_map(|o| o["thumb"].as_str()).find(|u| u.starts_with("https://")).map(str::to_string)
