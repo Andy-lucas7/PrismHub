@@ -88,6 +88,13 @@ impl Settings {
     fn rows(&self, prefs: &Prefs, dev: &DeviceStatus, games: &[Game]) -> Vec<Row> {
         match self.cat {
             0 => vec![
+                Row::Choice {
+                    id: "sound",
+                    title: "Sons da interface",
+                    options: prism_cat::sound::Theme::ALL.iter().map(|t| t.label().to_string()).collect(),
+                    sel: prism_cat::sound::Theme::ALL.iter().position(|t| *t == prefs.sound).unwrap_or(1),
+                    note: prefs.sound.note().to_string(),
+                },
                 {
                     let list = style_list(prefs, dev);
                     let cur = prefs.wanted(auto_handheld(dev));
@@ -334,8 +341,10 @@ impl Settings {
 
     fn apply_choice(&mut self, id: &str, sel: usize, prefs: &mut Prefs, status: &StatusMonitor, dev: &mut DeviceStatus) -> Outcome {
         match id {
-            "family" => {
-                prefs.family = Family::ALL[sel.min(2)];
+            "sound" => {
+                prefs.sound = prism_cat::sound::Theme::ALL[sel.min(4)];
+                prism_cat::sound::prepare(prefs.sound);
+                prism_cat::sound::play(prefs.sound, prism_cat::sound::Sfx::Select);
                 Outcome::PrefsChanged
             }
             "power" => {
@@ -551,7 +560,7 @@ impl Settings {
                     if focused {
                         p.stroke(zr + 4, seg.outset(s(5.0)), seg.h * 0.5 + s(5.0), s(3.0), alpha(WHITE, a));
                     }
-                    p.text(zr, &format!("set.r{idx}.n"), note, Font::new(BODY, s(18.0), 400), [r.x, seg.bottom() + s(16.0)], [0.77, 0.77, 0.8, a]);
+                    p.text(zr, &format!("set.r{idx}.n"), note, Font::new(BODY, s(18.0), 600), [r.x, seg.bottom() + s(16.0)], [0.95, 0.95, 0.97, a]);
                 }
                 Row::Styles { sel, list } => {
                     p.text(zr, &format!("set.r{idx}.t"), "ESTILO DA BIBLIOTECA", Font::new(BODY, s(13.0), 600).caps(0.14), [r.x, r.y], alpha(SUB, a));

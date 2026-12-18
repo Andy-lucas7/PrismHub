@@ -893,6 +893,32 @@ impl App {
         }
     }
 
+    /// Sons da interface (o tema vem das configurações): o mais marcante da rodada vence.
+    fn play_sounds(&mut self, actions: &[NavAction]) {
+        use prism_cat::sound::Sfx;
+        let theme = self.handheld.prefs.sound;
+        if theme == prism_cat::sound::Theme::Off || self.cat.intro_active() {
+            return;
+        }
+        let mut pick: Option<Sfx> = None;
+        for a in actions {
+            let s = match a {
+                NavAction::Move(_) | NavAction::PagePrev | NavAction::PageNext => Sfx::Move,
+                NavAction::Confirm => Sfx::Select,
+                NavAction::Back => Sfx::Back,
+                NavAction::TabPrev | NavAction::TabNext => Sfx::Section,
+                NavAction::Start | NavAction::Help | NavAction::Options | NavAction::Favorite => Sfx::Open,
+                _ => continue,
+            };
+            if pick.map_or(true, |p| p == Sfx::Move) {
+                pick = Some(s);
+            }
+        }
+        if let Some(s) = pick {
+            prism_cat::sound::play(theme, s);
+        }
+    }
+
     fn launch_game(&mut self, g: &Game) -> Result<(), String> {
         if self.portal.is_some() {
             return Ok(());
@@ -905,6 +931,7 @@ impl App {
         let k = self.design_k();
         let from = self.tv.focused_rect().map(|(x, y, rw, rh)| (x * k, y * k, rw * k, rh * k)).unwrap_or((w * 0.38, h * 0.3, w * 0.24, h * 0.4));
         let art = g.art.hero.clone().or_else(|| g.art.wide.clone()).or_else(|| g.art.cover.clone());
+        prism_cat::sound::play(self.handheld.prefs.sound, prism_cat::sound::Sfx::Enter);
         self.portal = Some(Portal { game: g.clone(), art, from, t: 0.0, launched: false, fade: 0.0 });
         Ok(())
     }
@@ -944,6 +971,7 @@ impl App {
     fn handle_input(&mut self, dt: f32) -> bool {
         let mut actions = std::mem::take(&mut self.actions);
         self.input.poll(dt, &mut actions);
+        self.play_sounds(&actions);
         // A entrada do Android: o analógico/dedo puxa as luzes.
         if self.cat.intro_active() {
             let (sx, sy) = self.input.stick_raw();

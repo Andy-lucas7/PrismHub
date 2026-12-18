@@ -85,6 +85,8 @@ pub struct Prefs {
     pub handheld_style: LibraryStyle,
     /// Estilo escolhido (um só, para todas as telas). `None`: o aparelho decide.
     pub style: Option<LibraryStyle>,
+    /// Tema dos sons da interface.
+    pub sound: prism_cat::sound::Theme,
     /// Uma biblioteca só, sem abas de plataforma.
     pub all_together: bool,
     /// Música e trailer do jogo em foco depois de 2 s (o modo tela toca; aqui só fica salvo).
@@ -105,6 +107,7 @@ impl Default for Prefs {
             console_style: LibraryStyle::Spotlight,
             handheld_style: LibraryStyle::Carousel,
             style: None,
+            sound: prism_cat::sound::Theme::Modern,
             all_together: false,
             background_media: true,
             auto_art: true,
@@ -147,6 +150,11 @@ impl Prefs {
                         }
                     }
                 }
+                "som" => {
+                    if let Some(t) = prism_cat::sound::Theme::ALL.into_iter().find(|t| t.key() == v) {
+                        p.sound = t;
+                    }
+                }
                 "tudo_junto" => p.all_together = on,
                 "musica_trailer" => p.background_media = on,
                 "arte_automatica" => p.auto_art = on,
@@ -177,8 +185,9 @@ impl Prefs {
     pub fn save(&self) {
         let b = |v: bool| if v { "1" } else { "0" };
         let mut out = format!(
-            "familia={}\nestilo={}\nestilo_tela={}\nestilo_portatil={}\ntudo_junto={}\nmusica_trailer={}\narte_automatica={}\nmovimento_reduzido={}\nhome_painel={}\n",
+            "familia={}\nsom={}\nestilo={}\nestilo_tela={}\nestilo_portatil={}\ntudo_junto={}\nmusica_trailer={}\narte_automatica={}\nmovimento_reduzido={}\nhome_painel={}\n",
             self.family.key(),
+            self.sound.key(),
             self.style.map_or("auto", |s| s.key()),
             self.console_style.key(),
             self.handheld_style.key(),

@@ -216,6 +216,7 @@ impl Handheld {
         let i = all.iter().position(|s| *s == cur).map_or(0, |i| (i + 1) % all.len());
         self.prefs.style = Some(all[i]);
         self.prefs.save();
+        prism_cat::sound::play(self.prefs.sound, prism_cat::sound::Sfx::Layout);
     }
 
     /// Anda a transição entre estilos: escurece, troca e clareia. Devolve `true` se mexeu.
