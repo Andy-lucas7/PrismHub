@@ -819,6 +819,13 @@ impl TvScreen {
         } else if let Some(ic) = store_icon {
             // Loja: só o ícone branco vazado, sem caixa.
             p.image_contain_lb(41, &ic, R::new(tag_x, base_y - 40.0, 44.0, 40.0), 1.0);
+        } else if crate::ui::consoles::is_native_unknown(g) {
+            // Jogo avulso, atalho da Steam ou nativo sem origem: o logo do Windows 11, branco vazado.
+            let (sz, gap) = (15.0, 3.0);
+            for (i, (dx, dy)) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].into_iter().enumerate() {
+                let _ = i;
+                p.rect(41, R::new(tag_x + dx * (sz + gap), base_y - 36.0 + dy * (sz + gap), sz, sz), 1.5, white(1.0));
+            }
         } else {
             let (tw, _) = p.text(41, "tv.tag", &tag, BODY, 13.0, 600, tag_x + 12.0, base_y - 26.0, Anchor::Start, white(1.0), 0.0);
             p.stroke(41, R::new(tag_x, base_y - 32.0, tw + 24.0, 32.0), 8.0, 1.5, white(0.55));

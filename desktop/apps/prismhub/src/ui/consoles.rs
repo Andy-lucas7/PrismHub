@@ -78,3 +78,10 @@ fn white_silhouette(src: &std::path::Path, key: &str) -> Option<PathBuf> {
     img.save_with_format(&out, image::ImageFormat::Png).ok()?;
     Some(out)
 }
+
+/// Jogo nativo do PC sem origem conhecida: avulso, atalho da Steam, importado ou manual
+/// (fora lojas, ports e emuladores). A etiqueta vira o logo do Windows.
+pub fn is_native_unknown(g: &prism_library::Game) -> bool {
+    use prism_library::SourceKind::*;
+    g.platform.key() == "pc" && matches!(g.source, Loose | SteamShortcut | HubImport | Manual)
+}

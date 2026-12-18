@@ -138,7 +138,8 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
     let cl = p.measure("hh.chip", &chip_text, chip_font, 0.0);
     let console_logo = if g.platform.key() == "pc" { None } else { crate::ui::consoles::logo(g.platform.key()) };
     let store_icon: Option<std::path::PathBuf> = None; // loja: só o nome na caixa com borda
-    let badge_w = if console_logo.is_some() { f.s(64.0) } else if store_icon.is_some() { f.s(30.0) } else { cl.width + f.s(14.0) };
+    let win_logo = console_logo.is_none() && crate::ui::consoles::is_native_unknown(g);
+    let badge_w = if console_logo.is_some() { f.s(64.0) } else if store_icon.is_some() || win_logo { f.s(30.0) } else { cl.width + f.s(14.0) };
     let max_name = (edit.x - name_x - f.s(24.0) - badge_w - f.s(14.0 + 12.0)).max(f.s(80.0));
     let nf = Font::new(DISPLAY, f.s(24.0), 700);
     let nl = p.measure("hh.name", &g.title, nf, 0.0);
@@ -159,6 +160,12 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
             let ar = img.w as f32 / (img.h as f32).max(1.0);
             let (w, h) = ((box_h * ar).min(f.s(30.0)), box_h.min(f.s(30.0) / ar));
             p.image_cover(z, &ic, Rect::new(bx, cy - h * 0.5, w, h), 0.0, 1.0);
+        }
+    } else if win_logo {
+        // Logo do Windows 11, branco vazado.
+        let (sz, gap) = (f.s(11.0), f.s(2.0));
+        for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+            p.rect(z, Rect::new(bx + dx * (sz + gap), cy - sz - gap * 0.5 + dy * (sz + gap), sz, sz), f.s(1.0), WHITE);
         }
     } else {
         let chip = Rect::new(bx, cy - cl.height * 0.5 - f.s(4.0), cl.width + f.s(14.0), cl.height + f.s(8.0));
