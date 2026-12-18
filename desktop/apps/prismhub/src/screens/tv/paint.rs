@@ -156,7 +156,7 @@ impl<'a> Painter<'a> {
         Some(r)
     }
 
-    /// Vidro óptico (GlassRenderer: Dual Kawase + refração + especular) sobre o fundo
+    /// Vidro (GlassRenderer: só o blur Dual Kawase, sem efeitos de lente) sobre o fundo
     /// `backdrop`, que cobre a tela inteira, + véu de tinta e borda clara como o `.glass` do canvas.
     /// Sem fundo carregado, cai numa placa de tinta sólida.
     #[allow(clippy::too_many_arguments)]
@@ -186,17 +186,19 @@ impl<'a> Painter<'a> {
                     },
                     params: GlassParams {
                         blur_px: 28.0 * k,
-                        refraction_px: 10.0 * k,
-                        bevel_px: (radius * 0.9).clamp(6.0, 24.0) * k,
+                        // Regra do app: só blur real, tinta e borda plana. Sem refração, dispersão,
+                        // especular ou luz de canto imitando vidro.
+                        refraction_px: 0.0,
+                        bevel_px: 0.0,
                         radius_px: radius * k,
-                        chroma_px: 1.2 * k,
+                        chroma_px: 0.0,
                         // O fundo da tela está escurecido pelos gradientes; o vidro, que refrata a
                         // arte crua, escurece junto para não "acender" sobre ela.
                         frost: (tint[3] * 1.25).min(0.9),
                         brightness: 0.62,
                         tint: [tint[0], tint[1], tint[2]],
-                        noise: 0.035,
-                        specular: 0.35,
+                        noise: 0.0,
+                        specular: 0.0,
                         border: 0.0,
                         saturation: 1.5,
                         opacity,
