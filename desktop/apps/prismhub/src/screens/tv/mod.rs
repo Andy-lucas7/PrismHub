@@ -263,6 +263,11 @@ impl TvScreen {
         self.status = Some((s.into(), 3.0));
     }
 
+    /// Retângulo (px do desenho) do jogo em foco, para o portal de lançamento.
+    pub fn focused_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        self.hits.iter().rev().find(|(_, h)| matches!(h, Hit::Tile(i) if *i == self.i)).map(|(r, _)| (r.x, r.y, r.w, r.h))
+    }
+
     fn expanded(&self) -> bool {
         self.expand.target > 0.5
     }

@@ -100,6 +100,18 @@ struct Scene {
     front_id: TextureId,
 }
 
+/// Portal de lançamento (como no Android): a capa do jogo cresce do cartão até a tela inteira,
+/// o jogo abre por baixo e o preto some.
+struct Portal {
+    game: Game,
+    art: Option<std::path::PathBuf>,
+    /// Retângulo de origem, em px da janela: x, y, largura, altura.
+    from: (f32, f32, f32, f32),
+    t: f32,
+    launched: bool,
+    fade: f32,
+}
+
 pub struct App {
     // Ordem de queda: recursos da GPU antes do contexto.
     canvas: Canvas,
@@ -145,6 +157,7 @@ pub struct App {
     add: AddMenuView,
     search: SearchView,
     consoles: ConsolesView,
+    portal: Option<Portal>,
     edit: EditView,
     setup: SetupView,
     toast: Toast,
@@ -279,6 +292,7 @@ impl App {
             add: AddMenuView::new(),
             search: SearchView::new(),
             consoles: ConsolesView::new(),
+            portal: None,
             edit: EditView::new(),
             setup,
             toast: Toast::default(),
@@ -333,7 +347,7 @@ impl App {
     }
 
     fn covered_by_views(&self) -> bool {
-        self.cat.intro_active() || self.cat.tutorial_active() || self.any_view_open()
+        self.cat.intro_active() || self.cat.tutorial_active() || self.any_view_open() || self.portal.is_some()
     }
 
     /// Tecla pressionada (código virtual do Windows); `repeat` = auto-repetição do SO.
@@ -782,7 +796,7 @@ impl App {
         if !self.overlay.open {
             moving |= self.handle_input(dt);
         }
-        let views = self.add.step(dt) | self.search.animating(dt) | self.consoles.animating(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.toast.active();
+        let views = self.add.step(dt) | self.search.animating(dt) | self.consoles.animating(dt) | self.step_portal(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.toast.active();
         moving |= views | self.handheld.step(dt) | self.handheld.tick_style(dt);
         let (cat_moving, cat_out) = self.cat.update(dt, self.tv.splash_alpha());
         moving |= cat_moving | crate::ui::mark::animating();
@@ -880,6 +894,22 @@ impl App {
     }
 
     fn launch_game(&mut self, g: &Game) -> Result<(), String> {
+        if self.portal.is_some() {
+            return Ok(());
+        }
+        // O portátil tem a própria tela de abertura; sem movimento, abre direto.
+        if self.handheld.is_active() || self.handheld.prefs.reduced_motion {
+            return self.launch_now(g);
+        }
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        let k = self.design_k();
+        let from = self.tv.focused_rect().map(|(x, y, rw, rh)| (x * k, y * k, rw * k, rh * k)).unwrap_or((w * 0.38, h * 0.3, w * 0.24, h * 0.4));
+        let art = g.art.hero.clone().or_else(|| g.art.wide.clone()).or_else(|| g.art.cover.clone());
+        self.portal = Some(Portal { game: g.clone(), art, from, t: 0.0, launched: false, fade: 0.0 });
+        Ok(())
+    }
+
+    fn launch_now(&mut self, g: &Game) -> Result<(), String> {
         self.overlay.launched(g);
         let r = launch::launch(g).map_err(|e| e.to_string());
         match &r {
@@ -887,6 +917,27 @@ impl App {
             Err(e) => self.toast.show(format!("Não abriu: {e}")),
         }
         r
+    }
+
+    /// Anda o portal: cresce, abre o jogo e some. `true` = mexeu.
+    fn step_portal(&mut self, dt: f32) -> bool {
+        let Some(mut pt) = self.portal.take() else { return false };
+        if !pt.launched {
+            pt.t = (pt.t + dt / 0.42).min(1.0);
+            if pt.t >= 1.0 {
+                pt.launched = true;
+                if self.launch_now(&pt.game.clone()).is_err() {
+                    return true; // falhou: o portal some e o toast explica
+                }
+            }
+        } else {
+            pt.fade += dt / 0.55;
+            if pt.fade >= 1.0 {
+                return true;
+            }
+        }
+        self.portal = Some(pt);
+        true
     }
 
     /// Lê a entrada e reparte entre as camadas (a de cima fica com a ação). `true` = mexeu.
@@ -1151,6 +1202,19 @@ impl App {
             self.add.draw(&mut p, VIEWS_Z + 100);
             self.search.draw(&mut p, VIEWS_Z + 200);
             self.consoles.draw(&mut p, VIEWS_Z + 250);
+            if let Some(pt) = &self.portal {
+                let e = 1.0 - (1.0 - pt.t).powi(3);
+                let a = 1.0 - pt.fade.clamp(0.0, 1.0);
+                let (fx, fy, fw, fh) = pt.from;
+                let r = crate::ui::paint::Rect::new(fx + (0.0 - fx) * e, fy + (0.0 - fy) * e, fw + (w - fw) * e, fh + (h - fh) * e);
+                p.rect(VIEWS_Z + 600, crate::ui::paint::Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, e * a]);
+                match &pt.art {
+                    Some(path) => {
+                        p.image_cover(VIEWS_Z + 601, path, r, 22.0 * s * (1.0 - e), a);
+                    }
+                    None => p.rect(VIEWS_Z + 601, r, 22.0 * s * (1.0 - e), [0.12, 0.12, 0.16, a]),
+                }
+            }
             self.edit.draw(&mut p, VIEWS_Z + 300);
             self.setup.draw(&mut p, VIEWS_Z + 400);
             let badge = self.setup.badge();
