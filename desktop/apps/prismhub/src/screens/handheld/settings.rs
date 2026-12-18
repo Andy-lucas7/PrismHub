@@ -430,13 +430,13 @@ impl Settings {
         let s = |v: f32| v * u;
         let z = 1000;
         // Fundo: escurece o que estiver atrás e, se houver arte, o vidro a borra.
-        p.rect(z, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.6 * t]);
+        p.rect(z, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.1 * t]);
         p.hit(z, Rect::new(0.0, 0.0, w, h), Hit::Block);
-        p.glass(z + 1, Rect::new(-s(80.0), -s(80.0), w + s(160.0), h + s(160.0)), 0.0, GlassLook::backdrop(u * 1.25).with_opacity(0.9 * t));
-        p.rect(z + 2, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.3 * t]);
+        p.glass(z + 1, Rect::new(-s(80.0), -s(80.0), w + s(160.0), h + s(160.0)), 0.0, GlassLook { brightness: 3.0, saturation: 1.2, ..GlassLook::backdrop(u * 1.25) }.with_opacity(0.95 * t));
+        p.rect(z + 2, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.12 * t]);
         // Fechar (mouse e toque).
         let cb = Rect::new(w - s(48.0 + 52.0), s(48.0), s(52.0), s(52.0));
-        p.glass(z + 12, cb, s(26.0), GlassLook::chrome(u).with_opacity(t));
+        p.glass(z + 12, cb, s(26.0), GlassLook { veil: 0.68, tint: [0.055, 0.055, 0.07, 1.0], ..GlassLook::chrome(u) }.with_opacity(t));
         for sign in [1.0_f32, -1.0] {
             let c = cb.center();
             let bar = Rect::new(c[0] - s(10.0), c[1] - s(1.5), s(20.0), s(3.0));
@@ -449,7 +449,7 @@ impl Settings {
 
         // Trilho de categorias.
         let nav = Rect::new(ox + s(48.0), s(48.0), s(420.0), h - s(96.0));
-        p.glass(zc, nav, s(34.0), GlassLook::chrome(u).with_opacity(t));
+        p.glass(zc, nav, s(34.0), GlassLook { veil: 0.68, tint: [0.055, 0.055, 0.07, 1.0], ..GlassLook::chrome(u) }.with_opacity(t));
         cat_mark(p, zc + 3, [nav.x + s(24.0 + 14.0 + 20.0), nav.y + s(36.0 + 20.0)], s(40.0), alpha(WHITE, t));
         p.text(zc + 3, "set.title", "Configurações", Font::new(DISPLAY, s(30.0), 700), [nav.x + s(24.0 + 14.0 + 54.0), nav.y + s(36.0 + 2.0)], alpha(WHITE, t));
         let list_y = nav.y + s(36.0 + 40.0 + 28.0);
@@ -525,7 +525,7 @@ impl Settings {
             let last = boxes[gi - 1].1;
             let group = Rect::new(first.x, first.y - sy - s(8.0), first.w, last.bottom() - first.y + s(16.0));
             if group.bottom() > 0.0 && group.y < h {
-                p.glass(zc, group, s(28.0), GlassLook::chrome(u).with_opacity(a));
+                p.glass(zc, group, s(28.0), GlassLook { veil: 0.68, tint: [0.055, 0.055, 0.07, 1.0], ..GlassLook::chrome(u) }.with_opacity(a));
             }
         }
 
@@ -548,7 +548,7 @@ impl Settings {
                         widths.push(p.measure(&format!("set.r{idx}.o{oi}"), o, of, 0.0).width + s(60.0));
                     }
                     let seg = Rect::new(r.x, r.y + s(29.0), widths.iter().sum::<f32>() + s(12.0) + s(4.0) * (options.len() as f32 - 1.0), s(68.0));
-                    p.glass(zr, seg, seg.h * 0.5, GlassLook::chrome(u).with_opacity(a));
+                    p.glass(zr, seg, seg.h * 0.5, GlassLook { veil: 0.68, tint: [0.055, 0.055, 0.07, 1.0], ..GlassLook::chrome(u) }.with_opacity(a));
                     let mut x = seg.x + s(6.0);
                     for (oi, o) in options.iter().enumerate() {
                         let b = Rect::new(x, seg.y + s(6.0), widths[oi], s(56.0));
@@ -577,7 +577,7 @@ impl Settings {
                         p.hit(zr + 3, card, Hit::SetStyle(*ri, si));
                         let card = if on && focused { card.scaled(self.press.value) } else { card };
                         let dim = a;
-                        p.glass(zr, card, s(24.0), GlassLook::chrome(u).with_opacity(dim));
+                        p.glass(zr, card, s(24.0), GlassLook { veil: 0.68, tint: [0.055, 0.055, 0.07, 1.0], ..GlassLook::chrome(u) }.with_opacity(dim));
                         let img = Rect::new(card.x + s(18.0), card.y + s(18.0), card.w - s(36.0), s(118.0));
                         let art = sample.get(si % sample.len().max(1)).and_then(|g| if si % 2 == 0 { wide_art(g) } else { cover_art(g) });
                         let drew = art.is_some_and(|path| p.image_cover(zr + 2, &path, img, s(14.0), dim));

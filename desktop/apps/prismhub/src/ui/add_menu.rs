@@ -439,7 +439,7 @@ impl AddMenuView {
         let s = p.s;
         let (w, h) = (p.w(), p.h());
         let k = self.appear.value.clamp(0.0, 1.0);
-        p.scrim(z, k, 0.78);
+        p.scrim(z, k, 0.3);
         p.close_button(z + 30, Rect::new(w - 48.0 * s - 52.0 * s, 48.0 * s, 52.0 * s, 52.0 * s), ic::CLOSE);
 
         let m = 48.0 * s;

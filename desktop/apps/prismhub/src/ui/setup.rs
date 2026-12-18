@@ -426,7 +426,7 @@ impl SetupView {
             let glow = Rect::new(-w * 0.1, h * 0.1, w * 0.8, h * 0.8);
             p.rect(z, glow, glow.h * 0.5, white(0.045 * k));
         } else {
-            p.scrim(z, k, 0.8);
+            p.scrim(z, k, 0.3);
             p.close_button(z + 30, Rect::new(w - 48.0 * real_s - 52.0 * real_s, 48.0 * real_s, 52.0 * real_s, 52.0 * real_s), ic::CLOSE);
         }
         p.s = real_s * fit;

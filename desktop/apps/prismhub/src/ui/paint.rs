@@ -180,7 +180,9 @@ impl Painter<'_> {
                     noise: 0.0,
                     specular: 0.0,
                     border: 0.0,
-                    saturation: 1.15,
+                    saturation: 1.25,
+                    // O fundo do hub é escurecido pela vinheta: levanta o brilho para o blur aparecer.
+                    brightness: 3.0,
                     ..GlassParams::default()
                 };
                 let id = layer.push(GlassDraw {
@@ -232,7 +234,7 @@ impl Painter<'_> {
     /// Painel de vidro do canvas: rgba(28,28,34,.42) com borda branca a 14%. Sobre o fundo
     /// desfocado da sobreposição ele lê como vidro; no hub, como cartão escuro.
     pub fn glass(&mut self, z: u32, r: Rect, radius: f32) {
-        let a = self.flat_tint.unwrap_or(0.42);
+        let a = self.flat_tint.unwrap_or(0.66);
         self.glass_alpha(z, r, radius, a);
     }
 
@@ -265,7 +267,7 @@ impl Painter<'_> {
             });
             self.canvas.push_marker(z, id);
         }
-        let fill = rgba(28.0 / 255.0, 28.0 / 255.0, 34.0 / 255.0, alpha);
+        let fill = rgba(14.0 / 255.0, 14.0 / 255.0, 18.0 / 255.0, alpha);
         self.rect_border(z, r, radius, fill, 1.0 * self.s, white(0.14));
     }
 

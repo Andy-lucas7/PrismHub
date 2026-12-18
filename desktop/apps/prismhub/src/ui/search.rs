@@ -171,7 +171,7 @@ impl SearchView {
         let s = p.s;
         let (w, h) = (p.w(), p.h());
         let k = self.appear.value.clamp(0.0, 1.0);
-        p.scrim(z, k, 0.82);
+        p.scrim(z, k, 0.3);
         p.close_button(z + 30, Rect::new(w - 48.0 * s - 52.0 * s, 64.0 * s, 52.0 * s, 52.0 * s), ic::CLOSE);
         let cw = (980.0 * s).min(w - 96.0 * s);
         let x = (w - cw) * 0.5;
