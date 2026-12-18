@@ -127,6 +127,8 @@ pub enum Hit {
     SetStyle(usize, usize),
     /// Botão do topo que passa para o próximo estilo da biblioteca.
     StyleCycle,
+    /// Gato do canto superior esquerdo: abre o painel rápido.
+    Menu,
     /// Slider das configurações: linha, x e largura da trilha.
     SetSlider(usize, f32, f32),
 }
@@ -665,6 +667,10 @@ impl Handheld {
             }
             Hit::More => {
                 self.open_sheet();
+                None
+            }
+            Hit::Menu => {
+                self.set_quick(true);
                 None
             }
             Hit::StyleCycle => {

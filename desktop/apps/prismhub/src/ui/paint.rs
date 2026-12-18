@@ -182,7 +182,7 @@ impl Painter<'_> {
                     border: 0.0,
                     saturation: 1.25,
                     // O fundo do hub é escurecido pela vinheta: levanta o brilho para o blur aparecer.
-                    brightness: 3.0,
+                    brightness: 1.8,
                     ..GlassParams::default()
                 };
                 let id = layer.push(GlassDraw {

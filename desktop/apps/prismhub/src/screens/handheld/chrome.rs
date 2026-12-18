@@ -38,6 +38,9 @@ fn header(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     let top = f.s(18.0);
     let cy = top + f.s(26.0);
     cat_mark(p, z, [left + f.s(24.0), cy], f.s(30.0), WHITE);
+    let menu = Rect::new(left - f.s(4.0), top, f.s(56.0), f.s(56.0));
+    p.glass(z - 10, menu, menu.h * 0.5, GlassLook::chrome(f.u).with_opacity(0.0));
+    p.hit(z + 1, menu, Hit::Menu);
 
     // Abas de plataforma num trilho de vidro; a pílula branca desliza com mola.
     let font = Font::new(DISPLAY, f.s(17.0), 600);

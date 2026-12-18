@@ -54,19 +54,19 @@ pub(super) fn draw(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], scann
     if let Some(prev) = hh.bg_prev.clone() {
         if t < 0.999 {
             p.set_backdrop(Some(&prev));
-            p.glass(1, full, 0.0, GlassLook::backdrop(f.u).with_opacity(0.5 * (1.0 - t)));
+            p.glass(1, full, 0.0, GlassLook::backdrop(f.u).with_opacity(0.9 * (1.0 - t)));
         }
     }
     p.set_backdrop(hh.bg_cur.as_deref());
-    p.glass(2, full, 0.0, GlassLook::backdrop(f.u).with_opacity(0.5 * t));
+    p.glass(2, full, 0.0, GlassLook::backdrop(f.u).with_opacity(0.9 * t));
     // Vinheta radial do canvas: rgba(0,0,0,.45) no centro → .9 nas bordas.
     p.gradient(
         4,
         Rect::new(0.0, 0.0, f.w, f.h),
         0.0,
         GradientKind::Radial,
-        [0.0, 0.0, 0.0, 0.45],
-        [0.0, 0.0, 0.0, 0.9],
+        [0.0, 0.0, 0.0, 0.12],
+        [0.0, 0.0, 0.0, 0.55],
         [0.0, 0.0],
     );
 

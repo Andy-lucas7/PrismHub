@@ -432,7 +432,7 @@ impl Settings {
         // Fundo: escurece o que estiver atrás e, se houver arte, o vidro a borra.
         p.rect(z, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.1 * t]);
         p.hit(z, Rect::new(0.0, 0.0, w, h), Hit::Block);
-        p.glass(z + 1, Rect::new(-s(80.0), -s(80.0), w + s(160.0), h + s(160.0)), 0.0, GlassLook { brightness: 3.0, saturation: 1.2, ..GlassLook::backdrop(u * 1.25) }.with_opacity(0.95 * t));
+        p.glass(z + 1, Rect::new(-s(80.0), -s(80.0), w + s(160.0), h + s(160.0)), 0.0, GlassLook { brightness: 1.8, saturation: 1.2, ..GlassLook::backdrop(u * 1.25) }.with_opacity(0.95 * t));
         p.rect(z + 2, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.12 * t]);
         // Fechar (mouse e toque).
         let cb = Rect::new(w - s(48.0 + 52.0), s(48.0), s(52.0), s(52.0));
