@@ -93,8 +93,24 @@ impl Font {
     }
 }
 
+/// Z a partir do qual o desenho vai para o palco da frente. Tudo abaixo (biblioteca, modo tela)
+/// é a "cena": ela é desenhada numa textura e o vidro da frente borra essa textura de verdade.
+pub const FRONT_Z: u32 = 200;
+
 pub struct Painter<'a> {
+    /// Palco de trás (a cena que o vidro borra).
     pub canvas: &'a mut Canvas,
+    /// Palco da frente (barras, painéis, folha, configurações).
+    pub front: &'a mut Canvas,
+    /// A cena deste quadro como backdrop do vidro da frente.
+    pub scene: Option<GlassBackdrop>,
+    /// Índices de vidro de cada palco (preparados em etapas no quadro).
+    pub back_markers: &'a mut Vec<u32>,
+    pub front_markers: &'a mut Vec<u32>,
+    /// Perspectiva ativa (card girado em 3D): profundidade por px de tela e pivô.
+    pub persp: Option<([f32; 2], [f32; 2])>,
+    /// Áreas clicáveis deste quadro (Z, retângulo em px de tela, o quê). Mouse e toque.
+    pub hits: &'a mut Vec<(u32, Rect, super::Hit)>,
     pub compositor: &'a mut Compositor2D,
     pub text: &'a mut TextSystem,
     pub text_tex: &'a mut HashMap<String, (TextureId, u64)>,
@@ -112,8 +128,73 @@ impl Painter<'_> {
         (self.viewport.0 as f32, self.viewport.1 as f32)
     }
 
+    /// Enfileira um quad no palco do seu Z, aplicando a perspectiva do card atual.
+    pub fn quad(&mut self, z: u32, tex: TextureId, mut q: QuadInstance) {
+        if let Some((kv, pivot)) = self.persp {
+            let b = q.basis; // [m00, m10, m01, m11]
+            let det = b[0] * b[3] - b[2] * b[1];
+            if det.abs() > 1e-6 {
+                let d = [q.center_half[0] - pivot[0], q.center_half[1] - pivot[1]];
+                let off = [(b[3] * d[0] - b[2] * d[1]) / det, (-b[1] * d[0] + b[0] * d[1]) / det];
+                let kq = [kv[0] * b[0] + kv[1] * b[1], kv[0] * b[2] + kv[1] * b[3]];
+                q = q.perspective(kq, off);
+            }
+        }
+        if z >= FRONT_Z {
+            self.front.push(z, BlendKind::Normal, tex, q);
+        } else {
+            self.canvas.push(z, BlendKind::Normal, tex, q);
+        }
+    }
+
     fn push(&mut self, z: u32, tex: TextureId, q: QuadInstance) {
-        self.canvas.push(z, BlendKind::Normal, tex, q);
+        self.quad(z, tex, q);
+    }
+
+    /// Começa um card girado `angle` rad em Y (como `rotateY` do CSS: positivo afasta a
+    /// borda direita), com escala `sc` e base `xf` já com o cosseno. Câmera a `dist` px.
+    /// Tudo o que for desenhado até `end_card` entra no mesmo plano em perspectiva.
+    pub fn begin_card(&mut self, center: [f32; 2], xf: [f32; 4], sc: f32, angle: f32, dist: f32) {
+        let det = xf[0] * xf[3] - xf[2] * xf[1];
+        if angle.abs() < 1e-4 || det.abs() < 1e-6 {
+            self.persp = None;
+            return;
+        }
+        // Profundidade por px local do card = sc·sen(θ)/dist; vira por px de tela com a inversa.
+        let kc = sc * angle.sin() / dist.max(1.0);
+        let row0 = [xf[3] / det, -xf[2] / det];
+        self.persp = Some(([kc * row0[0], kc * row0[1]], center));
+    }
+
+    /// Registra uma área clicável (a de maior Z ganha; empate: a registrada por último).
+    pub fn hit(&mut self, z: u32, r: Rect, what: super::Hit) {
+        self.hits.push((z, r, what));
+    }
+
+    pub fn end_card(&mut self) {
+        self.persp = None;
+    }
+
+    /// Contorno com transformação (anel de foco de cards girados): `outset` em px de tela.
+    #[allow(clippy::too_many_arguments)]
+    pub fn stroke_xf(&mut self, z: u32, center: [f32; 2], half: [f32; 2], xf: [f32; 4], radius: f32, width: f32, outset: f32, color: [f32; 4]) {
+        if color[3] <= 0.001 {
+            return;
+        }
+        let k = ((xf[0] * xf[0] + xf[1] * xf[1]).sqrt()).max(1e-3);
+        let ky = ((xf[2] * xf[2] + xf[3] * xf[3]).sqrt()).max(1e-3);
+        let q = QuadInstance::new(center, [half[0] + outset / k, half[1] + outset / ky], xf, ky)
+            .radius(radius / ky)
+            .color([0.0; 4])
+            .border(width / ky, color);
+        self.push(z, TextureId::WHITE, q);
+    }
+
+    /// Gradiente com transformação (véu sobre cards girados).
+    #[allow(clippy::too_many_arguments)]
+    pub fn gradient_xf(&mut self, z: u32, center: [f32; 2], half: [f32; 2], xf: [f32; 4], radius: f32, kind: GradientKind, a: [f32; 4], b: [f32; 4], dir: [f32; 2]) {
+        let q = QuadInstance::new(center, half, xf, 1.0).radius(radius).color(a).gradient(kind, b, dir);
+        self.push(z, TextureId::WHITE, q);
     }
 
     /// Retângulo arredondado sólido.
@@ -287,6 +368,16 @@ impl Painter<'_> {
         (layout.width, layout.height)
     }
 
+    /// Texto com quebra de linha, girado/transformado, com centro em `center`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_at_center_xf_wrapped(&mut self, z: u32, slot: &str, text: &str, font: Font, max_w: f32, center: [f32; 2], xf: [f32; 4], color: [f32; 4]) {
+        let layout = self.measure(slot, text, font, max_w);
+        if layout.empty || color[3] <= 0.001 {
+            return;
+        }
+        self.text_quad(z, slot, &layout, center, xf, color);
+    }
+
     fn text_quad(&mut self, z: u32, slot: &str, layout: &TextLayout, center: [f32; 2], xf: [f32; 4], color: [f32; 4]) {
         let Some(view) = self.text.texture_view(slot) else { return };
         let id = match self.text_tex.get(slot).copied() {
@@ -335,7 +426,9 @@ impl Painter<'_> {
         if look.opacity <= 0.001 {
             return;
         }
-        match self.backdrop {
+        let front = z >= FRONT_Z;
+        let source = if front { self.scene } else { self.backdrop };
+        match source {
             Some(backdrop) => {
                 let idx = self.glass.push(GlassDraw {
                     mode: GlassMode::Plate,
@@ -345,7 +438,7 @@ impl Painter<'_> {
                         refraction_px: look.refraction,
                         bevel_px: look.bevel,
                         radius_px: radius,
-                        chroma_px: look.refraction * 0.08,
+                        chroma_px: 0.0,
                         frost: look.veil,
                         tint: [look.tint[0], look.tint[1], look.tint[2]],
                         noise: 0.0,
@@ -363,14 +456,20 @@ impl Painter<'_> {
                     basis: xf,
                     glyph: None,
                 });
-                self.canvas.push_marker(z, idx);
+                if front {
+                    self.front.push_marker(z, idx);
+                    self.front_markers.push(idx);
+                } else {
+                    self.canvas.push_marker(z, idx);
+                    self.back_markers.push(idx);
+                }
             }
             None => {
                 let fill = [look.tint[0], look.tint[1], look.tint[2], (look.veil + 0.35).min(0.92) * look.opacity];
                 let q = QuadInstance::new(center, half, xf, 1.0)
                     .radius(radius)
                     .color(fill)
-                    .border(1.0, [1.0, 1.0, 1.0, look.border * 0.5 * look.opacity]);
+                    ;
                 self.push(z, TextureId::WHITE, q);
             }
         }
@@ -404,19 +503,21 @@ pub struct GlassLook {
 }
 
 impl GlassLook {
-    /// `.glass` do canvas: rgba(28,28,34,.42) + blur(28px) saturate(1.5) + borda branca 14%.
+    /// `.glass` do canvas: rgba(28,28,34,.42) + blur(28px) saturate(1.5) + borda plana branca 10%.
     pub fn chrome(scale: f32) -> Self {
         Self {
             blur: 28.0 * scale,
-            refraction: 10.0 * scale,
-            bevel: 14.0 * scale,
+            // Só blur de verdade + tint + borda plana: sem lente, bisel, brilho de canto ou
+            // reflexo (nada de "imitar vidro" com luz).
+            refraction: 0.0,
+            bevel: 0.0,
             veil: 0.42,
             tint: rgba(28, 28, 34, 1.0),
             saturation: 1.5,
             brightness: 1.0,
-            specular: 0.18,
-            border: 0.2,
-            edge: 0.14,
+            specular: 0.0,
+            border: 0.0,
+            edge: 0.10,
             opacity: 1.0,
         }
     }

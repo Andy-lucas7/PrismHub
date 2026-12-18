@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use prism_engine::compositor::{
     BlendKind, Canvas, Compositor2D, GradientKind, QuadInstance, QuadKind, TextureId,
 };
-use prism_engine::glass::{GlassLayer, GlassRenderer};
+use prism_engine::glass::{hash_str, GlassBackdrop, GlassLayer, GlassRenderer};
 use prism_engine::gpu::{FrameStatus, GpuContext, NativeHandles, WindowSurface};
 use prism_engine::images::ImageCache;
 use prism_engine::platform::windows::resolve_font_files;
@@ -27,8 +27,8 @@ use prism_ui::motion::Spring;
 use prism_ui::Direction;
 
 use crate::launch;
-use crate::screens::handheld::paint::Painter;
-use crate::screens::handheld::{Command, Handheld};
+use crate::screens::handheld::paint::{Painter, Rect as HitRect};
+use crate::screens::handheld::{Command, Handheld, Hit};
 use crate::system::StatusMonitor;
 
 /// Fundo da janela (RGBA linear, alpha pré-multiplicado).
@@ -48,6 +48,14 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 pub struct App {
     // Ordem de queda: recursos da GPU antes do contexto.
     canvas: Canvas,
+    /// Palco da frente: compõe a cena (textura) e desenha o que tem vidro por cima dela.
+    front: Canvas,
+    /// A cena (palco de trás) renderizada numa textura, para o vidro borrar de verdade.
+    scene: Option<Scene>,
+    back_markers: Vec<u32>,
+    front_markers: Vec<u32>,
+    /// Áreas clicáveis do último quadro (mouse e toque).
+    hits: Vec<(u32, HitRect, Hit)>,
     glass_layer: GlassLayer,
     glass: GlassRenderer,
     compositor: Compositor2D,
@@ -88,6 +96,7 @@ impl App {
         eprintln!("[prismhub] adapter: {}", gpu.adapter_name());
         let compositor = Compositor2D::new(gpu.device(), gpu.queue(), surface.format());
         let canvas = compositor.create_canvas(gpu.device());
+        let front = compositor.create_canvas(gpu.device());
         let glass = GlassRenderer::new(gpu.device(), surface.format());
         let glass_layer = glass.create_layer(gpu.device());
         let status_waker = Arc::clone(&waker);
@@ -110,6 +119,11 @@ impl App {
 
         Ok(Self {
             canvas,
+            front,
+            scene: None,
+            back_markers: Vec::new(),
+            front_markers: Vec::new(),
+            hits: Vec::new(),
             glass_layer,
             glass,
             compositor,
@@ -183,6 +197,53 @@ impl App {
         self.input.wants_tick()
     }
 
+    fn pointer_target(&self) -> bool {
+        self.handheld.is_active() || self.handheld.settings_open()
+    }
+
+    /// Mouse/toque em px da janela. `true` = redesenhar.
+    pub fn pointer_down(&mut self, x: f32, y: f32) -> bool {
+        if !self.pointer_target() {
+            return false;
+        }
+        let cmd = self.handheld.pointer_down(x, y, &self.hits, &self.games);
+        if let Some(c) = cmd {
+            self.run_command(c);
+        }
+        true
+    }
+
+    pub fn pointer_move(&mut self, x: f32, y: f32) -> bool {
+        if !self.pointer_target() {
+            return false;
+        }
+        if let Some(c) = self.handheld.pointer_move(x, y, &self.games) {
+            self.run_command(c);
+        }
+        true
+    }
+
+    pub fn pointer_up(&mut self, x: f32, y: f32) -> bool {
+        if !self.pointer_target() {
+            return false;
+        }
+        if let Some(c) = self.handheld.pointer_up(x, y, &self.games) {
+            self.run_command(c);
+        }
+        true
+    }
+
+    /// Roda do mouse em "dentes" (+ = para cima).
+    pub fn wheel(&mut self, notches: f32) -> bool {
+        if !self.pointer_target() {
+            return false;
+        }
+        if let Some(c) = self.handheld.wheel(notches, &self.games) {
+            self.run_command(c);
+        }
+        true
+    }
+
     /// Janela perdeu o foco: solta teclas presas.
     pub fn focus_lost(&mut self) {
         self.input.reset();
@@ -205,25 +266,39 @@ impl App {
 
         self.build_frame();
         self.frame_token = self.frame_token.wrapping_add(1);
+        let Some(scene) = self.scene.as_ref() else { return true };
         let compositor = &self.compositor;
         let canvas = &self.canvas;
+        let front = &self.front;
         let glass = &mut self.glass;
         let layer = &mut self.glass_layer;
         let device = self.gpu.device();
         let queue = self.gpu.queue();
         let token = self.frame_token;
+        let (back_markers, front_markers) = (&self.back_markers, &self.front_markers);
+        let scene_view = &scene.view;
+        let scene_id = scene.id;
+        let scene_version = compositor.texture_version(scene_id);
         let status = self.surface.render_with(&self.gpu, |encoder, view| {
-            glass.prepare(
-                device,
-                queue,
-                encoder,
-                layer,
-                token,
-                |id| compositor.texture_view(id).map(|v| (v, compositor.texture_version(id))),
-                |_| None,
-            );
-            let (glass, layer) = (&*glass, &*layer);
-            compositor.render_with(encoder, view, CLEAR, canvas, |pass, marker| glass.draw(layer, pass, marker));
+            let backdrop = |id: TextureId| {
+                if id == scene_id {
+                    Some((scene_view, scene_version))
+                } else {
+                    compositor.texture_view(id).map(|v| (v, compositor.texture_version(id)))
+                }
+            };
+            // 1) Cena (biblioteca ou modo tela) numa textura; o vidro dela usa a arte do jogo.
+            glass.begin_prepare();
+            glass.prepare_markers(device, queue, encoder, layer, back_markers, token, backdrop, |_| None);
+            {
+                let (g, l) = (&*glass, &*layer);
+                compositor.render_with(encoder, scene_view, CLEAR, canvas, |pass, marker| g.draw(l, pass, marker));
+            }
+            // 2) Frente: a cena composta e o vidro que borra a cena já pronta deste quadro.
+            glass.prepare_markers(device, queue, encoder, layer, front_markers, token, backdrop, |_| None);
+            glass.finish_prepare();
+            let (g, l) = (&*glass, &*layer);
+            compositor.render_with(encoder, view, CLEAR, front, |pass, marker| g.draw(l, pass, marker));
         });
         let retry = match status {
             FrameStatus::Presented => false,
@@ -322,6 +397,28 @@ impl App {
         self.actions = actions;
     }
 
+    /// Textura da cena no tamanho da janela (recriada só quando o tamanho muda).
+    fn ensure_scene(&mut self) {
+        let size = (self.size.0.max(1), self.size.1.max(1));
+        if self.scene.as_ref().is_some_and(|s| s.size == size) {
+            return;
+        }
+        let device = self.gpu.device();
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("prismhub_scene"),
+            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.surface.format(),
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let id = self.compositor.bind_view(device, self.scene.as_ref().map(|s| s.id), &view);
+        self.scene = Some(Scene { _texture: texture, view, id, size });
+    }
+
     fn run_command(&mut self, cmd: Command) {
         match self.handheld.resolve(cmd, &self.games) {
             Some(Command::Launch(i)) => {
@@ -372,7 +469,12 @@ impl App {
     fn build_frame(&mut self) {
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
         let s = self.scale;
+        self.ensure_scene();
         self.canvas.begin(self.size.0, self.size.1);
+        self.front.begin(self.size.0, self.size.1);
+        self.back_markers.clear();
+        self.front_markers.clear();
+        self.hits.clear();
         self.glass.begin_build();
         self.glass_layer.begin(self.size.0, self.size.1);
         if self.handheld.is_active() {
@@ -492,8 +594,24 @@ impl App {
     fn draw_handheld(&mut self) {
         let device = self.gpu.device();
         let queue = self.gpu.queue();
+        let (w, h) = self.size;
+        let scene = self.scene.as_ref().map(|s| GlassBackdrop {
+            texture: s.id,
+            size: (w, h),
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
+            src_per_screen_px: 1.0,
+            content_hash: hash_str("prismhub.scene"),
+            live: true,
+            opaque: true,
+        });
         let mut p = Painter {
             canvas: &mut self.canvas,
+            front: &mut self.front,
+            scene,
+            back_markers: &mut self.back_markers,
+            front_markers: &mut self.front_markers,
+            persp: None,
+            hits: &mut self.hits,
             compositor: &mut self.compositor,
             text: &mut self.text,
             text_tex: &mut self.hh_text_tex,
@@ -505,8 +623,15 @@ impl App {
             backdrop: None,
         };
         self.handheld.draw(&mut p, &self.games, self.scanning, self.scale);
+        // A cena entra no palco da frente como um quad de tela cheia, por baixo de tudo.
+        if let Some(scene) = &self.scene {
+            let (fw, fh) = (w as f32, h as f32);
+            let q = QuadInstance::new([fw * 0.5, fh * 0.5], [fw * 0.5, fh * 0.5], IDENTITY, 1.0).kind(QuadKind::Opaque);
+            self.front.push(0, BlendKind::Normal, scene.id, q);
+        }
         self.text.flush(device, queue);
         self.canvas.flush(&self.compositor, device, queue);
+        self.front.flush(&self.compositor, device, queue);
         self.glass.flush(&mut self.glass_layer, device, queue);
     }
 
@@ -582,4 +707,11 @@ fn spawn_scan(waker: Waker) -> mpsc::Receiver<Vec<Game>> {
         waker();
     });
     rx
+}
+
+struct Scene {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    id: TextureId,
+    size: (u32, u32),
 }

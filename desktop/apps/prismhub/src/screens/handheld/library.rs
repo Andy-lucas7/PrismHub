@@ -6,7 +6,7 @@ use prism_engine::compositor::GradientKind;
 use prism_library::Game;
 
 use super::paint::{alpha, basis, lerp, Font, GlassLook, Painter, Rect, DISPLAY, IDENTITY};
-use super::{cover_art, wide_art, Handheld, LibraryStyle};
+use super::{cover_art, wide_art, Handheld, Hit, LibraryStyle};
 
 /// Mapeamento do canvas (1280×800) para a janela: escala uniforme e centro.
 #[derive(Clone, Copy)]
@@ -76,6 +76,12 @@ pub(super) fn draw(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], scann
         return;
     }
 
+    // Quantos px de arrasto valem um jogo (o espaçamento de cada estilo).
+    hh.drag_step = f.s(match hh.prefs.handheld_style {
+        LibraryStyle::Shelf => 84.0,
+        LibraryStyle::Orbit => 260.0,
+        _ => 230.0,
+    });
     match hh.prefs.handheld_style {
         LibraryStyle::Shelf => shelf(hh, p, games, &f),
         LibraryStyle::Orbit => orbit(hh, p, games, &f),
@@ -98,23 +104,31 @@ fn solid(op: f32) -> [f32; 4] {
     [op, op, op, a]
 }
 
+/// Caixa de tela de um card com base `xf` (para clique; a perspectiva mexe pouco nisso).
+fn card_box(center: [f32; 2], half: [f32; 2], xf: [f32; 4]) -> Rect {
+    let (hx, hy) = (half[0] * xf[0].abs(), half[1] * xf[3].abs());
+    Rect::new(center[0] - hx, center[1] - hy, hx * 2.0, hy * 2.0)
+}
+
 fn z_for(a: f32) -> u32 {
     150 - (a * 10.0).clamp(0.0, 49.0) as u32
 }
 
 /// Card sem arte: o nome sobre um gradiente.
 fn placeholder(p: &mut Painter<'_>, z: u32, slot: &str, title: &str, center: [f32; 2], half: [f32; 2], xf: [f32; 4], radius: f32, op: f32, u: f32) {
-    use prism_engine::compositor::{BlendKind, QuadInstance, TextureId};
+    use prism_engine::compositor::{QuadInstance, TextureId};
     let q = QuadInstance::new(center, half, xf, 1.0)
         .radius(radius)
         .color([0.16 * op, 0.17 * op, 0.23 * op, solid(op)[3]])
         .gradient(GradientKind::Linear, [0.07 * op, 0.07 * op, 0.10 * op, solid(op)[3]], [0.0, 1.0]);
-    p.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
-    let font = Font::new(DISPLAY, 26.0 * u * xf[3].abs().max(0.3), 700);
-    let max_w = (half[0] * 2.0 * xf[0].abs() - 40.0 * u).max(40.0);
+    p.quad(z, TextureId::WHITE, q);
+    // O nome no mesmo plano do card: posição local (antes da base) levada pela base `xf`.
+    let font = Font::new(DISPLAY, 26.0 * u, 700);
+    let max_w = (half[0] * 2.0 - 40.0 * u).max(40.0);
     let l = p.measure(slot, title, font, max_w);
-    let pos = [center[0] - half[0] * xf[0].abs() + 20.0 * u, center[1] + half[1] * xf[3].abs() - l.height - 24.0 * u];
-    p.text_wrapped(z, slot, title, font, max_w, pos, [op, op, op, op]);
+    let local = [-half[0] + 20.0 * u + l.quad_width * 0.5, half[1] - 24.0 * u - l.height + l.quad_height * 0.5];
+    let c = [center[0] + xf[0] * local[0] + xf[2] * local[1], center[1] + xf[1] * local[0] + xf[3] * local[1]];
+    p.text_at_center_xf_wrapped(z, slot, title, font, max_w, c, xf, [op, op, op, op]);
 }
 
 // ───────────────────────── Carrossel ─────────────────────────
@@ -136,8 +150,9 @@ fn carousel(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         let press = if a < 0.5 { hh.press.value } else { 1.0 };
         let center = [f.x(640.0 + sg * step), f.y(84.0 + 30.0 + 270.0)];
         let half = [f.s(cw * 0.5), f.s(ch * 0.5)];
-        // rotateY com perspectiva vira encolhimento horizontal (o compositor é afim).
+        // rotateY de verdade: cosseno na base e perspectiva no shader (câmera a 1200 px do canvas).
         let xf = basis(sc * rot.cos() * press, sc * press, 0.0);
+        p.begin_card(center, xf, sc * press, rot, f.s(1200.0));
         let z = z_for(a);
         let focus = (1.0 - a * 2.0).clamp(0.0, 1.0);
         let r = f.s(24.0);
@@ -147,9 +162,10 @@ fn carousel(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             placeholder(p, z, &format!("hh.c.{k}"), &g.title, center, half, xf, r, op, f.u);
         }
         if focus > 0.01 {
-            let ring = Rect::new(center[0] - half[0] * xf[0], center[1] - half[1] * xf[3], half[0] * 2.0 * xf[0], half[1] * 2.0 * xf[3]).outset(f.s(5.0 + 1.5));
-            p.stroke(z, ring, r + f.s(6.5), f.s(3.0), [1.0, 1.0, 1.0, focus]);
+            p.stroke_xf(z, center, half, xf, r * sc + f.s(6.5), f.s(3.0), f.s(5.0 + 1.5), [1.0, 1.0, 1.0, focus]);
         }
+        p.end_card();
+        p.hit(z, card_box(center, half, xf), Hit::Card(k));
     }
 }
 
@@ -186,6 +202,7 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             continue;
         }
         let z = 60;
+        p.hit(z, rect, Hit::Card(k));
         // Lombada: a arte larga deitada, brilho à esquerda e sombra à direita, nome na vertical.
         let spine_op = 1.0 - w;
         if spine_op > 0.01 {
@@ -251,6 +268,7 @@ fn orbit(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         let center = [f.x(cx), f.y(cy)];
         let half = [f.s(cw * 0.5), f.s(ch * 0.5)];
         let xf = basis(sc * rot.cos().abs() * press, sc * press, 0.0);
+        p.begin_card(center, xf, sc * press, rot, f.s(1400.0));
         let z = z_for(a);
         let focus = (1.0 - a * 2.0).clamp(0.0, 1.0);
         let r = f.s(22.0);
@@ -262,11 +280,12 @@ fn orbit(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             placeholder(p, z, &format!("hh.c.{k}"), &g.title, center, half, xf, r, op, f.u);
         }
         // Escurecido no canto de baixo à esquerda e borda clara de 1,75 px.
-        let box_ = Rect::new(center[0] - half[0] * xf[0], center[1] - half[1] * xf[3], half[0] * 2.0 * xf[0], half[1] * 2.0 * xf[3]);
-        p.gradient(z, box_, r * sc, GradientKind::Linear, [0.0, 0.0, 0.0, 0.55 * op], [0.0, 0.0, 0.0, 0.0], [0.34, -0.94]);
-        p.stroke(z, box_, r * sc, f.s(1.75), [1.0, 1.0, 1.0, 0.28 * op]);
+        p.gradient_xf(z, center, half, xf, r, GradientKind::Linear, [0.0, 0.0, 0.0, 0.55 * op], [0.0, 0.0, 0.0, 0.0], [0.34, -0.94]);
+        p.stroke_xf(z, center, half, xf, r * sc, f.s(1.75), 0.0, [1.0, 1.0, 1.0, 0.28 * op]);
         if focus > 0.01 {
-            p.stroke(z, box_.outset(f.s(6.5)), r * sc + f.s(6.5), f.s(3.0), [1.0, 1.0, 1.0, focus]);
+            p.stroke_xf(z, center, half, xf, r * sc + f.s(6.5), f.s(3.0), f.s(6.5), [1.0, 1.0, 1.0, focus]);
         }
+        p.end_card();
+        p.hit(z, card_box(center, half, xf), Hit::Card(k));
     }
 }

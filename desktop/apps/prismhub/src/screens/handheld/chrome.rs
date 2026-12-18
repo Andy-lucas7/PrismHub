@@ -6,7 +6,7 @@ use prism_library::Game;
 
 use super::library::Frame;
 use super::paint::{alpha, lerp, Font, GlassLook, Painter, Rect, BODY, DISPLAY};
-use super::{wide_art, Handheld, QuickItem, SECTIONS};
+use super::{wide_art, Handheld, Hit, QuickItem, SECTIONS};
 use crate::screens::status::{cat_mark, draw_status};
 use crate::system::Connection;
 
@@ -63,6 +63,7 @@ fn header(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
         let on = (tx - i as f32).abs() < 0.5;
         let r = Rect::new(sx, rail.y + f.s(4.0), w, f.s(44.0));
         p.text_centered(z + 1, &format!("hh.tab.{i}"), label, font, r.center(), if on { [0.0, 0.0, 0.0, 1.0] } else { MUTED });
+        p.hit(z, r, Hit::Tab(i));
     }
 
     draw_status(p, z, &hh.dev, f.w - left, cy, f.u, SOFT);
@@ -74,6 +75,7 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
     let Some(g) = hh.focused(games) else { return };
     let z = 280;
     let bar = Rect::new(f.s(20.0), f.h - f.s(16.0 + 76.0), f.w - f.s(40.0), f.s(76.0));
+    p.hit(z, bar, Hit::Block);
     p.glass(z - 10, bar, bar.h * 0.5, GlassLook::chrome(f.u));
     let cy = bar.center()[1];
 
@@ -88,9 +90,12 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
         let c = more.center();
         p.rect(z + 1, Rect::new(c[0] + i as f32 * f.s(7.0) - f.s(2.2), c[1] - f.s(2.2), f.s(4.4), f.s(4.4)), f.s(2.2), WHITE);
     }
+    p.hit(z + 1, play, Hit::Play);
+    p.hit(z + 1, more, Hit::More);
     let fav_on = hh.prefs.favorites.contains(&g.id);
     let fav = Rect::new(more.x - f.s(10.0 + 52.0), cy - f.s(26.0), f.s(52.0), f.s(52.0));
     p.panel(z, fav, fav.h * 0.5, [1.0, 1.0, 1.0, 0.08], f.s(1.0), [1.0, 1.0, 1.0, 0.22]);
+    p.hit(z + 1, fav, Hit::Fav);
     let star = if fav_on { [1.0, 0.843, 0.416, 1.0] } else { WHITE };
     let sf = Font::new("Segoe UI Symbol", f.s(21.0) * hh.fav_pop.value, 400);
     p.text_centered(z + 1, "hh.star", if fav_on { "★" } else { "☆" }, sf, fav.center(), star);
@@ -126,6 +131,9 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     let op = t.clamp(0.0, 1.0);
     p.shadow(z, r, radius, f.s(60.0), f.s(40.0), [0.0, 0.0, 0.0, 0.8 * op]);
     p.panel(z, r, radius, alpha([0.0235, 0.0235, 0.027, 1.0], op), f.s(1.0), [1.0, 1.0, 1.0, 0.16 * op]);
+    if hh.sheet {
+        p.hit(z, Rect::new(0.0, 0.0, f.w, f.h), Hit::Block);
+    }
     let hero = Rect::new(r.x, r.y, r.w, f.s(440.0).min(r.h));
     if let Some(path) = wide_art(g) {
         p.image_cover(z, &path, hero, radius, op);
@@ -145,6 +153,7 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     let b = Rect::new(back.x + f.s(8.0), back.y + f.s(8.0), f.s(28.0), f.s(28.0));
     p.stroke(zi + 1, b, f.s(14.0), f.s(1.5), alpha(WHITE, inner));
     p.text_centered(zi + 1, "hh.sh.b", "B", Font::new(BODY, f.s(13.0), 700), b.center(), alpha(WHITE, inner));
+    p.hit(zi, back, Hit::SheetBack);
     p.text(zi + 1, "hh.sh.back", "Recolher", Font::new(BODY, f.s(15.0), 500), [b.right() + f.s(8.0), back.center()[1] - f.s(10.0)], alpha(WHITE, inner));
 
     // Logo do jogo (ou o nome).
@@ -167,6 +176,8 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     let store = Rect::new(play.right() + f.s(10.0), play.y, sl.width + f.s(40.0), f.s(52.0));
     p.panel(zi, store, store.h * 0.5, [0.11, 0.11, 0.133, 0.55 * inner], f.s(1.0), [1.0, 1.0, 1.0, 0.14 * inner]);
     p.text_centered(zi + 1, "hh.sh.store", &store_label, sf, store.center(), alpha(WHITE, inner));
+    p.hit(zi, play, Hit::SheetPlay);
+    p.hit(zi, store, Hit::SheetStore);
     let focused = if hh.sheet_focus == 0 { play } else { store };
     focus_ring(p, zi + 2, focused, focused.h * 0.5, f.u, inner);
 
@@ -180,6 +191,7 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         if on {
             p.rect(zi, Rect::new(sx, sy + f.s(10.0) + h + f.s(8.0), w, f.s(2.0)), 0.0, alpha(WHITE, inner));
         }
+        p.hit(zi, Rect::new(sx - f.s(10.0), sy, w + f.s(20.0), h + f.s(28.0)), Hit::Section(i));
         sx += w + f.s(28.0);
     }
 
@@ -228,6 +240,10 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     let op = t.clamp(0.0, 1.0);
     p.rect(z - 5, Rect::new(0.0, 0.0, f.w, f.h), 0.0, [0.0, 0.0, 0.0, 0.45 * op]);
     let panel = Rect::new(lerp(-f.s(440.0), f.s(16.0), t), f.s(16.0), f.s(400.0), f.h - f.s(32.0));
+    if hh.quick {
+        p.hit(z - 5, Rect::new(0.0, 0.0, f.w, f.h), Hit::QuickScrim);
+        p.hit(z, panel, Hit::Block);
+    }
     p.glass(z, panel, f.s(30.0), GlassLook::deep(f.u).with_opacity(op));
     let zi = z + 3;
     let pad = f.s(26.0);
@@ -263,23 +279,39 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     let tile_w = (inner_w - f.s(10.0)) * 0.5;
     for (i, item) in items.iter().take(4).enumerate() {
         let (label, state, on) = match item {
-            QuickItem::Wifi => (
-                match net.connection {
-                    Connection::Ethernet => "Rede",
-                    Connection::Mobile => "Dados móveis",
-                    _ => "Wi-Fi",
-                }
-                .to_string(),
-                net.describe(),
-                net.connection != Connection::None,
-            ),
-            QuickItem::Bluetooth => ("Bluetooth".into(), "Ajustes do Windows".into(), false),
+            QuickItem::Wifi => match hh.radios.wifi {
+                // Com rádio Wi-Fi o bloco liga/desliga ele de verdade.
+                Some(on) => (
+                    "Wi-Fi".to_string(),
+                    match (on, net.connection) {
+                        (false, _) => "Desligado".to_string(),
+                        (true, Connection::Wifi { .. }) => net.describe(),
+                        (true, _) => "Ligado".to_string(),
+                    },
+                    on,
+                ),
+                None => (
+                    match net.connection {
+                        Connection::Ethernet => "Rede",
+                        Connection::Mobile => "Dados móveis",
+                        _ => "Wi-Fi",
+                    }
+                    .to_string(),
+                    net.describe(),
+                    net.connection != Connection::None,
+                ),
+            },
+            QuickItem::Bluetooth => match hh.radios.bluetooth {
+                Some(on) => ("Bluetooth".into(), if on { "Ligado".into() } else { "Desligado".into() }, on),
+                None => ("Bluetooth".into(), "Ajustes do Windows".into(), false),
+            },
             QuickItem::Power => ("Desempenho".into(), hh.dev.power_mode.map(|m| m.label()).unwrap_or("—").into(), true),
             QuickItem::Settings => ("Configurações".into(), "Do PrismHub".into(), false),
             QuickItem::NightLight => ("Luz noturna".into(), "Ajustes do Windows".into(), false),
             _ => continue,
         };
         let r = Rect::new(x0 + (i % 2) as f32 * (tile_w + f.s(10.0)), y + (i / 2) as f32 * f.s(82.0), tile_w, f.s(72.0));
+        p.hit(zi, r, Hit::Quick(*item));
         let r = if focus == Some(*item) { r.scaled(hh.press.value) } else { r };
         let (bg, fg) = if on { (WHITE, [0.0, 0.0, 0.0, 1.0]) } else { ([1.0, 1.0, 1.0, 0.06], WHITE) };
         p.panel(zi, r, f.s(20.0), alpha(bg, op), f.s(1.0), [1.0, 1.0, 1.0, 0.16 * op]);
@@ -304,6 +336,7 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
         let l = p.measure(&format!("hh.q.{label}.v"), &pct, lf, 0.0);
         p.text(zi, &format!("hh.q.{label}.v"), &pct, lf, [row.right() - l.width, row.y], SOFT);
         let track = Rect::new(row.x, row.y + f.s(36.0), row.w, f.s(6.0));
+        p.hit(zi, Rect::new(track.x, row.y, track.w, row.h), Hit::QuickSlider(*item, track.x, track.w));
         p.rect(zi, track, f.s(3.0), [1.0, 1.0, 1.0, 0.18 * op]);
         p.rect(zi, Rect::new(track.x, track.y, track.w * v.clamp(0.0, 1.0), track.h), f.s(3.0), alpha(WHITE, op));
         let knob = Rect::new(track.x + track.w * v.clamp(0.0, 1.0) - f.s(10.0), track.center()[1] - f.s(10.0), f.s(20.0), f.s(20.0));
@@ -341,6 +374,7 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
         .enumerate()
     {
         let r = Rect::new(x0 + i as f32 * (bw + f.s(10.0)), by, bw, f.s(52.0));
+        p.hit(zi, r, Hit::Quick(*item));
         let r = if focus == Some(*item) { r.scaled(hh.press.value) } else { r };
         let danger = *item == QuickItem::Shutdown && armed;
         let fill = if danger { [1.0, 0.35, 0.32, 0.85 * op] } else { [1.0, 1.0, 1.0, 0.06 * op] };

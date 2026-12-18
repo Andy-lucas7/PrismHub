@@ -9,6 +9,7 @@ pub mod controls;
 pub mod device;
 pub mod network;
 pub mod power;
+pub mod radios;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

@@ -2,7 +2,7 @@
 //! (cabo, Wi-Fi com intensidade, dados móveis, sem rede, sem internet), bateria só quando o
 //! aparelho tem uma (com carregando) e o relógio. Também a marca do PrismHub (o gato).
 
-use prism_engine::compositor::{BlendKind, QuadInstance, TextureId};
+use prism_engine::compositor::{QuadInstance, TextureId};
 
 use super::handheld::paint::{basis, Font, Painter, Rect, BODY, DISPLAY, IDENTITY};
 use crate::system::{Connection, DeviceStatus};
@@ -65,7 +65,7 @@ pub fn battery_icon(p: &mut Painter<'_>, z: u32, r: Rect, percent: u8, charging:
         let dark = [0.0, 0.0, 0.0, 0.85 * color[3]];
         for (dx, dy) in [(-1.2f32, -1.6f32), (1.2, 1.6)] {
             let q = QuadInstance::new([c[0] + dx * u, c[1] + dy * u], [1.0 * u, 3.0 * u], basis(1.0, 1.0, 0.45), 1.0).radius(0.6 * u).color(dark);
-            p.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
+            p.quad(z, TextureId::WHITE, q);
         }
     }
 }
@@ -82,7 +82,7 @@ pub fn network_icon(p: &mut Painter<'_>, z: u32, r: Rect, status: &DeviceStatus,
             wifi_fan(p, z, r, u, |_| dim);
             let c = r.center();
             let q = QuadInstance::new(c, [1.1 * u, 10.0 * u], basis(1.0, 1.0, -0.8), 1.0).radius(u).color(color);
-            p.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
+            p.quad(z, TextureId::WHITE, q);
         }
         Connection::Ethernet => {
             // Plugue: corpo, três contatos e o cabo.
@@ -120,7 +120,7 @@ fn wifi_fan(p: &mut Painter<'_>, z: u32, r: Rect, u: f32, color_of: impl Fn(usiz
             .color([0.0; 4])
             .border(1.9 * u, color_of(i))
             .clip(clip_c, clip_half, 0.0);
-        p.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
+        p.quad(z, TextureId::WHITE, q);
     }
 }
 
@@ -134,7 +134,7 @@ pub fn cat_mark(p: &mut Painter<'_>, z: u32, center: [f32; 2], size: f32, color:
         let q = QuadInstance::new([center[0] + dx * s, center[1] - 30.0 * s], [16.0 * s, 16.0 * s], basis(1.0, 1.4, 0.785), 1.0)
             .radius(4.0 * s)
             .color([color[0], color[1], color[2], color[3] * a]);
-        p.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
+        p.quad(z, TextureId::WHITE, q);
     };
     ear(-32.0, 1.0, p);
     ear(32.0, 0.45, p);

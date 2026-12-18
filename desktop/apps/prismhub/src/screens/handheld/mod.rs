@@ -19,6 +19,7 @@ use prism_ui::motion::Spring;
 use prism_ui::Direction;
 
 use crate::system::controls;
+use crate::system::radios::{self, RadioWhich, Radios};
 use crate::system::{DeviceStatus, StatusMonitor};
 use paint::Painter;
 pub use prefs::{Family, LibraryStyle, Prefs};
@@ -85,6 +86,54 @@ pub struct Handheld {
     clock: f32,
 
     toast: Option<(String, Instant)>,
+
+    // Rádios (Wi-Fi e Bluetooth) lidos ao abrir o painel rápido e trocados direto.
+    pub(crate) radios: Radios,
+    radios_rx: Option<std::sync::mpsc::Receiver<Radios>>,
+    radio_set_rx: Option<std::sync::mpsc::Receiver<(Radios, bool)>>,
+
+    // Mouse e toque.
+    drag: Option<Drag>,
+    pub(crate) drag_step: f32,
+}
+
+/// Algo clicável na tela (registrado no desenho de cada quadro).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hit {
+    /// Cobre o que está atrás (painel, barra) sem fazer nada.
+    Block,
+    /// Card da biblioteca (índice na lista filtrada).
+    Card(usize),
+    Tab(usize),
+    Fav,
+    More,
+    Play,
+    SheetBack,
+    SheetPlay,
+    SheetStore,
+    Section(usize),
+    QuickScrim,
+    Quick(QuickItem),
+    /// Slider do painel rápido: item, x e largura da trilha.
+    QuickSlider(QuickItem, f32, f32),
+    SetCat(usize),
+    SetRow(usize),
+    SetOption(usize, usize),
+    SetStyle(usize, usize),
+    /// Slider das configurações: linha, x e largura da trilha.
+    SetSlider(usize, f32, f32),
+}
+
+/// Arrasto em andamento (mouse com botão apertado ou dedo na tela).
+struct Drag {
+    start: [f32; 2],
+    last_x: f32,
+    last_t: Instant,
+    /// Velocidade horizontal (px/s), suavizada: decide o swipe.
+    vel: f32,
+    hit: Option<Hit>,
+    moved: bool,
+    pos0: f32,
 }
 
 impl Handheld {
@@ -124,6 +173,11 @@ impl Handheld {
             splash_t: Spring::expand(0.0),
             clock: 0.0,
             toast: None,
+            radios: Radios::default(),
+            radios_rx: None,
+            radio_set_rx: None,
+            drag: None,
+            drag_step: 230.0,
         }
     }
 
@@ -208,6 +262,9 @@ impl Handheld {
             self.shutdown_armed = None;
             // Volume e brilho são lidos ao abrir (o brilho custa ~0,5 s: numa thread).
             self.volume = controls::volume();
+            if self.radio_set_rx.is_none() {
+                self.radios_rx = Some(radios::read());
+            }
             if self.brightness_ctl.is_none() {
                 self.brightness_ctl = Some(controls::Brightness::start());
                 let (tx, rx) = std::sync::mpsc::channel();
@@ -409,8 +466,14 @@ impl Handheld {
                 self.press.snap(0.95);
                 self.press.set_target(1.0);
                 match cur {
-                    QuickItem::Wifi => controls::open_windows_settings("network-wifi"),
-                    QuickItem::Bluetooth => controls::open_windows_settings("bluetooth"),
+                    QuickItem::Wifi => match self.radios.wifi {
+                        Some(on) => self.toggle_radio(RadioWhich::Wifi, !on),
+                        None => controls::open_windows_settings("network-wifi"),
+                    },
+                    QuickItem::Bluetooth => match self.radios.bluetooth {
+                        Some(on) => self.toggle_radio(RadioWhich::Bluetooth, !on),
+                        None => controls::open_windows_settings("bluetooth"),
+                    },
                     QuickItem::NightLight => controls::open_windows_settings("nightlight"),
                     QuickItem::Settings => {
                         self.set_quick(false);
@@ -467,6 +530,218 @@ impl Handheld {
         }
     }
 
+    // ───────────── Mouse e toque ─────────────
+
+    fn topmost(hits: &[(u32, paint::Rect, Hit)], x: f32, y: f32) -> Option<Hit> {
+        let mut best: Option<(u32, Hit)> = None;
+        for (z, r, h) in hits {
+            if x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom() && best.is_none_or(|(bz, _)| *z >= bz) {
+                best = Some((*z, *h));
+            }
+        }
+        best.map(|(_, h)| h)
+    }
+
+    /// Botão do mouse (ou dedo) desceu em (x, y), px da janela.
+    pub fn pointer_down(&mut self, x: f32, y: f32, hits: &[(u32, paint::Rect, Hit)], games: &[Game]) -> Option<Command> {
+        let hit = Self::topmost(hits, x, y);
+        self.drag = Some(Drag { start: [x, y], last_x: x, last_t: Instant::now(), vel: 0.0, hit, moved: false, pos0: self.pos.value });
+        // Sliders respondem já no toque e seguem o dedo.
+        match hit {
+            Some(Hit::QuickSlider(item, tx, tw)) => self.set_slider(item, (x - tx) / tw.max(1.0)),
+            Some(h @ Hit::SetSlider(..)) => return self.settings_click(h, x, games),
+            _ => {}
+        }
+        None
+    }
+
+    pub fn pointer_move(&mut self, x: f32, y: f32, games: &[Game]) -> Option<Command> {
+        let modal = self.settings.is_some() || self.quick || self.sheet;
+        let step = self.drag_step.max(1.0);
+        let Some(d) = &mut self.drag else { return None };
+        let now = Instant::now();
+        let dt = now.duration_since(d.last_t).as_secs_f32().max(1e-3);
+        d.vel = d.vel * 0.6 + (x - d.last_x) / dt * 0.4;
+        d.last_x = x;
+        d.last_t = now;
+        let (dx, dy) = (x - d.start[0], y - d.start[1]);
+        if !d.moved && dx.hypot(dy) > 10.0 {
+            d.moved = true;
+        }
+        match d.hit {
+            Some(Hit::QuickSlider(item, tx, tw)) => {
+                self.set_slider(item, (x - tx) / tw.max(1.0));
+                None
+            }
+            Some(h @ Hit::SetSlider(..)) => self.settings_click(h, x, games),
+            Some(Hit::Card(_)) | None if !modal && d.moved && !self.list.is_empty() => {
+                // A fileira segue o dedo (com resistência nas pontas).
+                let max = (self.list.len() - 1) as f32;
+                let raw = d.pos0 - dx / step;
+                let p = if raw < 0.0 { raw * 0.35 } else if raw > max { max + (raw - max) * 0.35 } else { raw };
+                self.pos.snap(p);
+                None
+            }
+            _ => None,
+        }
+    }
+
+    pub fn pointer_up(&mut self, x: f32, _y: f32, games: &[Game]) -> Option<Command> {
+        let d = self.drag.take()?;
+        if d.moved {
+            let modal = self.settings.is_some() || self.quick || self.sheet;
+            if matches!(d.hit, Some(Hit::Card(_)) | None) && !modal && !self.list.is_empty() {
+                // Swipe: a velocidade empurra alguns jogos além de onde o dedo soltou.
+                let max = (self.list.len() - 1) as f32;
+                let fling = (d.vel / self.drag_step.max(1.0) * 0.18).clamp(-6.0, 6.0);
+                let target = (self.pos.value - fling).round().clamp(0.0, max);
+                self.index = target as usize;
+                self.pos.set_target(target);
+            }
+            return None;
+        }
+        let hit = d.hit?;
+        self.click(hit, x, games)
+    }
+
+    /// Roda do mouse: `notches` > 0 = para cima / para trás.
+    pub fn wheel(&mut self, notches: f32, games: &[Game]) -> Option<Command> {
+        let down = notches < 0.0;
+        if let Some(s) = &mut self.settings {
+            let out = s.wheel(down, &mut self.prefs, &self.status, &mut self.dev, games);
+            return self.settings_outcome(out, games);
+        }
+        if self.quick {
+            let item = self.quick_items().get(self.quick_focus).copied();
+            if let Some(item) = item.filter(|i| i.is_slider()) {
+                self.nudge_slider(item, if down { -0.05 } else { 0.05 });
+            }
+            return None;
+        }
+        if self.sheet {
+            self.section = if down { (self.section + 1).min(SECTIONS.len() - 1) } else { self.section.saturating_sub(1) };
+            return None;
+        }
+        self.step_focus(if down { 1 } else { -1 });
+        None
+    }
+
+    fn click(&mut self, hit: Hit, x: f32, games: &[Game]) -> Option<Command> {
+        if self.launching.is_some() {
+            return None;
+        }
+        self.press.snap(0.96);
+        self.press.set_target(1.0);
+        match hit {
+            Hit::Block => None,
+            Hit::Card(k) => {
+                if k == self.index {
+                    self.open_sheet();
+                } else {
+                    self.index = k.min(self.list.len().saturating_sub(1));
+                    self.pos.set_target(self.index as f32);
+                }
+                None
+            }
+            Hit::Tab(i) => {
+                if i != self.tab && i < self.tabs.len() {
+                    self.tab = i;
+                    self.index = 0;
+                    self.refilter(games);
+                    self.tab_x.set_target(i as f32);
+                }
+                None
+            }
+            Hit::Fav => {
+                self.toggle_favorite(games);
+                None
+            }
+            Hit::More => {
+                self.open_sheet();
+                None
+            }
+            Hit::Play | Hit::SheetPlay => Some(Command::Launch(usize::MAX)),
+            Hit::SheetBack => {
+                self.close_sheet();
+                None
+            }
+            Hit::SheetStore => {
+                self.sheet_focus = 1;
+                self.sheet_action(NavAction::Confirm)
+            }
+            Hit::Section(i) => {
+                self.section = i.min(SECTIONS.len() - 1);
+                None
+            }
+            Hit::QuickScrim => {
+                self.set_quick(false);
+                None
+            }
+            Hit::Quick(item) => {
+                if let Some(i) = self.quick_items().iter().position(|x| *x == item) {
+                    self.quick_focus = i;
+                    return self.quick_action(NavAction::Confirm);
+                }
+                None
+            }
+            Hit::QuickSlider(item, tx, tw) => {
+                self.set_slider(item, (x - tx) / tw.max(1.0));
+                None
+            }
+            h @ (Hit::SetCat(_) | Hit::SetRow(_) | Hit::SetOption(..) | Hit::SetStyle(..) | Hit::SetSlider(..)) => self.settings_click(h, x, games),
+        }
+    }
+
+    fn settings_click(&mut self, hit: Hit, x: f32, games: &[Game]) -> Option<Command> {
+        let s = self.settings.as_mut()?;
+        let out = s.click(hit, x, &mut self.prefs, &self.status, &mut self.dev, games);
+        self.settings_outcome(out, games)
+    }
+
+    fn settings_outcome(&mut self, out: settings::Outcome, games: &[Game]) -> Option<Command> {
+        match out {
+            settings::Outcome::Stay => None,
+            settings::Outcome::Close => {
+                self.prefs.save();
+                self.settings = None;
+                self.settings_t.set_target(0.0);
+                self.sync_games(games);
+                None
+            }
+            settings::Outcome::Rescan => Some(Command::Rescan),
+            settings::Outcome::PrefsChanged => {
+                self.prefs.save();
+                self.sync_games(games);
+                None
+            }
+        }
+    }
+
+    /// Liga/desliga o rádio já na tela (otimista); a thread confirma com o estado real.
+    fn toggle_radio(&mut self, which: RadioWhich, on: bool) {
+        if self.radio_set_rx.is_some() {
+            return;
+        }
+        match which {
+            RadioWhich::Wifi => self.radios.wifi = Some(on),
+            RadioWhich::Bluetooth => self.radios.bluetooth = Some(on),
+        }
+        self.radios_rx = None;
+        self.radio_set_rx = Some(radios::set(which, on));
+    }
+
+    fn set_slider(&mut self, item: QuickItem, v: f32) {
+        let v = v.clamp(0.0, 1.0);
+        if let Some(i) = self.quick_items().iter().position(|x| *x == item) {
+            self.quick_focus = i;
+        }
+        let cur = match item {
+            QuickItem::Volume => self.volume.unwrap_or(0.0),
+            _ => self.brightness.unwrap_or(0) as f32 / 100.0,
+        };
+        self.nudge_slider(item, v - cur);
+    }
+
     /// O app abriu (ou não) o jogo pedido em `Command::Launch`.
     pub fn launch_result(&mut self, result: Result<(), String>) {
         if let Err(e) = result {
@@ -497,6 +772,23 @@ impl Handheld {
         let new_dev = self.status.get();
         let mut moving = new_dev != self.dev;
         self.dev = new_dev;
+        if let Some(rx) = &self.radios_rx {
+            moving = true;
+            if let Ok(r) = rx.try_recv() {
+                self.radios = r;
+                self.radios_rx = None;
+            }
+        }
+        if let Some(rx) = &self.radio_set_rx {
+            moving = true;
+            if let Ok((r, ok)) = rx.try_recv() {
+                self.radios = r;
+                self.radio_set_rx = None;
+                if !ok {
+                    self.toast("O Windows não deixou mudar esse rádio");
+                }
+            }
+        }
         if let Some(rx) = &self.pending_brightness {
             if let Ok(b) = rx.try_recv() {
                 self.brightness = b;
@@ -567,7 +859,7 @@ impl Handheld {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum QuickItem {
+pub enum QuickItem {
     Wifi,
     Bluetooth,
     Power,

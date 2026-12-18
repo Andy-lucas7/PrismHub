@@ -9,7 +9,7 @@ use prism_ui::motion::Spring;
 use prism_ui::Direction;
 
 use super::paint::{alpha, lerp, Font, GlassLook, Painter, Rect, BODY, DISPLAY};
-use super::{cover_art, wide_art, Family, LibraryStyle, Prefs};
+use super::{cover_art, wide_art, Family, Hit, LibraryStyle, Prefs};
 use crate::screens::status::cat_mark;
 use crate::system::controls;
 use crate::system::device::DeviceInfo;
@@ -279,6 +279,60 @@ impl Settings {
         Outcome::Stay
     }
 
+    /// Clique/toque numa área das configurações. `x` = posição horizontal (sliders).
+    pub fn click(&mut self, hit: Hit, x: f32, prefs: &mut Prefs, status: &StatusMonitor, dev: &mut DeviceStatus, games: &[Game]) -> Outcome {
+        match hit {
+            Hit::SetCat(i) => {
+                self.set_cat(i);
+                self.in_nav = true;
+                Outcome::Stay
+            }
+            Hit::SetRow(r) => {
+                self.in_nav = false;
+                self.row = r;
+                match self.rows(prefs, dev, games).get(r) {
+                    Some(Row::Toggle { .. } | Row::Action { .. }) => self.action(NavAction::Confirm, prefs, status, dev, games),
+                    _ => Outcome::Stay,
+                }
+            }
+            Hit::SetOption(r, i) => {
+                self.in_nav = false;
+                self.row = r;
+                match self.rows(prefs, dev, games).get(r) {
+                    Some(Row::Choice { id, .. }) => self.apply_choice(id, i, prefs, status, dev),
+                    _ => Outcome::Stay,
+                }
+            }
+            Hit::SetStyle(r, i) => {
+                self.in_nav = false;
+                self.row = r;
+                self.apply_style(i, prefs)
+            }
+            Hit::SetSlider(r, tx, tw) => {
+                self.in_nav = false;
+                self.row = r;
+                if let Some(Row::Slider { id, .. }) = self.rows(prefs, dev, games).get(r) {
+                    self.apply_slider(id, (x - tx) / tw.max(1.0));
+                }
+                Outcome::Stay
+            }
+            _ => Outcome::Stay,
+        }
+    }
+
+    /// Roda do mouse: rola as linhas (move o foco), ou as categorias se o foco está nelas.
+    pub fn wheel(&mut self, down: bool, prefs: &mut Prefs, status: &StatusMonitor, dev: &mut DeviceStatus, games: &[Game]) -> Outcome {
+        if self.in_nav {
+            self.in_nav = false;
+            self.row = self.rows(prefs, dev, games).iter().position(Row::focusable).unwrap_or(0);
+            return Outcome::Stay;
+        }
+        let dir = if down { Direction::Down } else { Direction::Up };
+        let out = self.action(NavAction::Move(dir), prefs, status, dev, games);
+        self.in_nav = false;
+        out
+    }
+
     fn set_cat(&mut self, cat: usize) {
         self.cat = cat;
         self.row = 0;
@@ -376,6 +430,7 @@ impl Settings {
         let z = 1000;
         // Fundo: escurece o que estiver atrás e, se houver arte, o vidro a borra.
         p.rect(z, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.88 * t]);
+        p.hit(z, Rect::new(0.0, 0.0, w, h), Hit::Block);
         p.glass(z + 1, Rect::new(-s(80.0), -s(80.0), w + s(160.0), h + s(160.0)), 0.0, GlassLook::backdrop(u * 1.25).with_opacity(0.35 * t));
         p.rect(z + 2, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.55 * t]);
         let zc = z + 10;
@@ -395,6 +450,7 @@ impl Settings {
         }
         for (i, name) in CATS.iter().enumerate() {
             let r = Rect::new(sel.x, list_y + i as f32 * s(70.0), sel.w, s(64.0));
+            p.hit(zc + 4, r, Hit::SetCat(i));
             let on = (self.nav_y.value - i as f32).abs() < 0.5;
             let fg = if on { [0.0, 0.0, 0.0, t] } else { [0.894, 0.894, 0.918, t] };
             let nf = Font::new(DISPLAY, s(22.0), 600);
@@ -470,6 +526,9 @@ impl Settings {
             }
             let focused = !self.in_nav && self.row == *ri;
             let zr = zc + 4;
+            if rows[*ri].focusable() {
+                p.hit(zr, r, Hit::SetRow(*ri));
+            }
             match &rows[*ri] {
                 Row::Choice { title, options, sel, note, .. } => {
                     p.text(zr, &format!("set.r{idx}.t"), &title.to_uppercase(), Font::new(BODY, s(13.0), 600).caps(0.14), [r.x, r.y], alpha(SUB, a));
@@ -484,6 +543,7 @@ impl Settings {
                     for (oi, o) in options.iter().enumerate() {
                         let b = Rect::new(x, seg.y + s(6.0), widths[oi], s(56.0));
                         let on = oi == *sel;
+                        p.hit(zr + 3, b, Hit::SetOption(*ri, oi));
                         if on {
                             p.rect(zr + 2, b, s(26.0), alpha(WHITE, a));
                         }
@@ -503,6 +563,7 @@ impl Settings {
                     for (si, st) in LibraryStyle::ALL.iter().enumerate() {
                         let card = Rect::new(r.x + si as f32 * (cw + gap), r.y + s(29.0), cw, s(220.0));
                         let on = si == *sel;
+                        p.hit(zr + 3, card, Hit::SetStyle(*ri, si));
                         let card = if on && focused { card.scaled(self.press.value) } else { card };
                         let dim = match prefs.family {
                             Family::Console if st.is_handheld() => 0.4,
@@ -546,6 +607,7 @@ impl Settings {
                     let pct = format!("{}%", (value * 100.0).round() as i32);
                     row_text(p, zr, idx, r, title, &pct, u, a);
                     let track = Rect::new(r.right() - s(28.0 + 360.0), r.center()[1] - s(3.0), s(360.0), s(6.0));
+                    p.hit(zr + 3, Rect::new(track.x - s(14.0), r.y, track.w + s(28.0), r.h), Hit::SetSlider(*ri, track.x, track.w));
                     p.rect(zr, track, s(3.0), [1.0, 1.0, 1.0, 0.18 * a]);
                     p.rect(zr, Rect::new(track.x, track.y, track.w * value, track.h), s(3.0), alpha(WHITE, a));
                     let knob = Rect::new(track.x + track.w * value - s(12.0), track.center()[1] - s(12.0), s(24.0), s(24.0));
