@@ -539,7 +539,10 @@ impl AddMenuView {
             let sub = if on { gray(0.0, 0.7) } else { [0.706 * dim, 0.706 * dim, 0.737 * dim, dim] };
             let ib = Rect::new(b.x + 14.0 * s, b.y + (row_h - 44.0 * s) * 0.5, 44.0 * s, 44.0 * s);
             p.rect(z + 2, ib, 12.0 * s, if on { gray(0.0, 0.08) } else { white(0.08) });
-            p.icon(z + 3, &format!("add.it.{slot}.i"), item_glyph(it), 20.0 * s, fg, ib.x + ib.w * 0.5, ib.y + ib.h * 0.5);
+            let drew = it.icon.as_ref().is_some_and(|path| p.image_cover(z + 3, path, Rect::new(ib.x + 3.0 * s, ib.y + 3.0 * s, ib.w - 6.0 * s, ib.h - 6.0 * s), 9.0 * s, dim));
+            if !drew {
+                p.icon(z + 3, &format!("add.it.{slot}.i"), item_glyph(it), 20.0 * s, fg, ib.x + ib.w * 0.5, ib.y + ib.h * 0.5);
+            }
             p.text(z + 3, &format!("add.it.{slot}.t"), &ellipsize(&it.label, 48), Txt::new(17.0 * s, 600, fg), ib.right() + 16.0 * s, b.y + 15.0 * s);
             let detail = if it.available { it.detail.clone() } else { format!("{} · A para mostrar onde está", it.detail) };
             p.text(z + 3, &format!("add.it.{slot}.d"), &ellipsize(&detail, 70), Txt::new(13.0 * s, 500, sub), ib.right() + 16.0 * s, b.y + 43.0 * s);

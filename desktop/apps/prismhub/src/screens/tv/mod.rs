@@ -618,7 +618,7 @@ impl TvScreen {
             p.stroke(33, r, radius, 2.0, white(fc));
             self.hits.push((r, Hit::Tile(vi)));
             if fc > 0.02 {
-                let name = g.title.clone();
+                let name = crate::ui::paint::ellipsize(&g.title, 26);
                 let (lw, _) = p.text(33, "tv.rowname", &name, HEAD, 24.0, 700, r.x + tile + 20.0, cy - 17.0, Anchor::Start, white(fc), 0.0);
                 self.label_w[k] = lw.min(360.0);
             }

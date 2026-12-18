@@ -172,6 +172,7 @@ impl App {
         let games = Library::open(&Library::default_dir()).games().to_vec();
         crate::ui::dialogs::com_init();
         let svc = LibraryService::start(Arc::clone(&waker));
+        svc.send(Cmd::Menu); // pré-carrega o menu de Adicionar: abre na hora
         svc.send(Cmd::Refresh);
 
         let status_waker = Arc::clone(&waker);

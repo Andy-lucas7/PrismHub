@@ -161,7 +161,11 @@ pub fn build(lib: &Library) -> AddMenu {
             } else {
                 plural(games.len(), "jogo", "jogos")
             },
-            icon: None,
+            icon: if s.kind().is_store() {
+                crate::sources::launcher_exe(&key).and_then(|exe| crate::art::icon::exe_icon(&exe, &lib.art_dir()))
+            } else {
+                None
+            },
             action: MenuAction::Browse(BrowseTarget::Source(key.clone())),
             pending,
             available: true,

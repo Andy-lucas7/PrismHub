@@ -220,7 +220,7 @@ impl Settings {
             return Outcome::Stay;
         };
         match a {
-            NavAction::Back => self.in_nav = true,
+            NavAction::Back => return Outcome::Close,
             NavAction::Start => return Outcome::Close,
             NavAction::TabPrev | NavAction::TabNext => {
                 let next = if a == NavAction::TabNext { (self.cat + 1).min(CATS.len() - 1) } else { self.cat.saturating_sub(1) };
