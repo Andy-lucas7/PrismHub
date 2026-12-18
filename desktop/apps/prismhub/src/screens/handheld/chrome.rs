@@ -154,9 +154,12 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
             p.image_cover(z, &l, Rect::new(bx, cy - h * 0.5, w, h), 0.0, 1.0);
         }
     } else if let Some(ic) = store_icon {
-        let sq = Rect::new(bx, cy - f.s(15.0), f.s(30.0), f.s(30.0));
-        p.stroke(z, sq, f.s(7.0), f.s(1.0), [1.0, 1.0, 1.0, 0.3]);
-        p.image_cover(z, &ic, Rect::new(sq.x + f.s(5.0), sq.y + f.s(5.0), f.s(20.0), f.s(20.0)), f.s(4.0), 1.0);
+        if let Some(img) = p.image_entry(&ic) {
+            let box_h = f.s(26.0);
+            let ar = img.w as f32 / (img.h as f32).max(1.0);
+            let (w, h) = ((box_h * ar).min(f.s(30.0)), box_h.min(f.s(30.0) / ar));
+            p.image_cover(z, &ic, Rect::new(bx, cy - h * 0.5, w, h), 0.0, 1.0);
+        }
     } else {
         let chip = Rect::new(bx, cy - cl.height * 0.5 - f.s(4.0), cl.width + f.s(14.0), cl.height + f.s(8.0));
         p.stroke(z, chip, f.s(6.0), f.s(1.0), [1.0, 1.0, 1.0, 0.3]);
