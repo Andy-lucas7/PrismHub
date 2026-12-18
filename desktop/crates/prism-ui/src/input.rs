@@ -486,6 +486,13 @@ impl InputRouter {
         }
     }
 
+    /// Nenhum controle segura direção: solta a repetição que veio do controle.
+    pub fn release_pad_directions(&mut self) {
+        if self.stick_dir.take().is_some() || (self.held.is_some() && self.last_source == InputSource::Gamepad) {
+            self.held = None;
+        }
+    }
+
     /// Pointer interaction switches glyphs to pointer mode.
     pub fn pointer_moved(&mut self) {
         self.last_source = InputSource::Pointer;

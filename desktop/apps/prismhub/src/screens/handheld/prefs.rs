@@ -83,6 +83,8 @@ pub struct Prefs {
     pub console_style: LibraryStyle,
     /// Estilo usado no modo portátil (Carrossel, Estante ou Órbita).
     pub handheld_style: LibraryStyle,
+    /// Estilo escolhido (um só, para todas as telas). `None`: o aparelho decide.
+    pub style: Option<LibraryStyle>,
     /// Uma biblioteca só, sem abas de plataforma.
     pub all_together: bool,
     /// Música e trailer do jogo em foco depois de 2 s (o modo tela toca; aqui só fica salvo).
@@ -102,6 +104,7 @@ impl Default for Prefs {
             family: Family::Auto,
             console_style: LibraryStyle::Spotlight,
             handheld_style: LibraryStyle::Carousel,
+            style: None,
             all_together: false,
             background_media: true,
             auto_art: true,
@@ -130,6 +133,11 @@ impl Prefs {
                         p.family = f;
                     }
                 }
+                "estilo" => {
+                    if let Some(s) = LibraryStyle::ALL.into_iter().find(|s| s.key() == v) {
+                        p.style = Some(s);
+                    }
+                }
                 "estilo_tela" | "estilo_portatil" => {
                     if let Some(s) = LibraryStyle::ALL.into_iter().find(|s| s.key() == v) {
                         if s.is_handheld() {
@@ -150,14 +158,28 @@ impl Prefs {
                 _ => {}
             }
         }
+        // Preferências antigas (família + um estilo por família) viram um estilo só.
+        if p.style.is_none() {
+            match p.family {
+                Family::Console => p.style = Some(p.console_style),
+                Family::Handheld => p.style = Some(p.handheld_style),
+                Family::Auto => {}
+            }
+        }
         p
+    }
+
+    /// O estilo que vale agora: o escolhido, ou o do aparelho (portátil na tela integrada).
+    pub fn wanted(&self, auto_handheld: bool) -> LibraryStyle {
+        self.style.unwrap_or(if auto_handheld { self.handheld_style } else { self.console_style })
     }
 
     pub fn save(&self) {
         let b = |v: bool| if v { "1" } else { "0" };
         let mut out = format!(
-            "familia={}\nestilo_tela={}\nestilo_portatil={}\ntudo_junto={}\nmusica_trailer={}\narte_automatica={}\nmovimento_reduzido={}\nhome_painel={}\n",
+            "familia={}\nestilo={}\nestilo_tela={}\nestilo_portatil={}\ntudo_junto={}\nmusica_trailer={}\narte_automatica={}\nmovimento_reduzido={}\nhome_painel={}\n",
             self.family.key(),
+            self.style.map_or("auto", |s| s.key()),
             self.console_style.key(),
             self.handheld_style.key(),
             b(self.all_together),

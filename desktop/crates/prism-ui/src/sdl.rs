@@ -138,12 +138,20 @@ impl SdlGamepads {
                 }
                 Event::GamepadAxisMotion { axis, value, .. } => match axis {
                     Axis::LeftX | Axis::LeftY => {
-                        let v = (value as f32 / 32767.0).clamp(-1.0, 1.0);
-                        if axis == Axis::LeftX {
-                            self.left.0 = v;
-                        } else {
-                            self.left.1 = v;
+                        // Estado vivo de todos os controles (o mais inclinado vence): um controle
+                        // duplicado (Steam Input, DS4Windows) parado não desfaz o outro.
+                        let (mut x, mut y) = (0i16, 0i16);
+                        for p in &self.pads {
+                            let (px, py) = (p.axis(Axis::LeftX), p.axis(Axis::LeftY));
+                            if px.unsigned_abs() > x.unsigned_abs() {
+                                x = px;
+                            }
+                            if py.unsigned_abs() > y.unsigned_abs() {
+                                y = py;
+                            }
                         }
+                        let _ = value;
+                        self.left = ((x as f32 / 32767.0).clamp(-1.0, 1.0), (y as f32 / 32767.0).clamp(-1.0, 1.0));
                         router.stick(self.left.0, self.left.1);
                     }
                     Axis::TriggerLeft | Axis::TriggerRight => {
@@ -161,6 +169,17 @@ impl SdlGamepads {
                 },
                 _ => {}
             }
+        }
+        // Botão ou eixo solto sem evento (troca de foco, driver): se nenhum controle segura mais
+        // direção nenhuma, a repetição para.
+        let dpad = [Button::DPadUp, Button::DPadDown, Button::DPadLeft, Button::DPadRight];
+        let active = self.pads.iter().any(|p| {
+            dpad.iter().any(|b| p.button(*b))
+                || p.axis(Axis::LeftX).unsigned_abs() > 11_000
+                || p.axis(Axis::LeftY).unsigned_abs() > 11_000
+        });
+        if !active {
+            router.release_pad_directions();
         }
     }
 }

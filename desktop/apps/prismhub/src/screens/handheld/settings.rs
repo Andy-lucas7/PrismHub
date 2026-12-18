@@ -88,16 +88,9 @@ impl Settings {
     fn rows(&self, prefs: &Prefs, dev: &DeviceStatus, games: &[Game]) -> Vec<Row> {
         match self.cat {
             0 => vec![
-                Row::Choice {
-                    id: "family",
-                    title: "Família da interface",
-                    options: Family::ALL.iter().map(|f| f.label().to_string()).collect(),
-                    sel: Family::ALL.iter().position(|f| *f == prefs.family).unwrap_or(2),
-                    note: prefs.family.note().to_string(),
-                },
                 {
                     let list = style_list(prefs, dev);
-                    let cur = if list.first().is_some_and(|s| s.is_handheld()) { prefs.handheld_style } else { prefs.console_style };
+                    let cur = prefs.wanted(auto_handheld(dev));
                     Row::Styles { sel: list.iter().position(|s| *s == cur).unwrap_or(0), list }
                 },
                 Row::Toggle { id: "media", title: "Música e trailer de fundo", desc: "Toca no jogo em foco depois de 2 s".into(), on: prefs.background_media },
@@ -187,7 +180,7 @@ impl Settings {
 
     fn cat_detail(&self, i: usize, prefs: &Prefs, games: &[Game]) -> String {
         match i {
-            0 => prefs.family.label().into(),
+            0 => prefs.style.map_or("Automático", |s| s.label()).into(),
             1 => format!("{} jogos", games.len()),
             2 => "Teclado e controle".into(),
             3 => "Rede, som, energia".into(),
@@ -355,14 +348,9 @@ impl Settings {
         }
     }
 
-    fn apply_style(&mut self, sel: usize, prefs: &mut Prefs, dev: &DeviceStatus) -> Outcome {
-        let list = style_list(prefs, dev);
-        let Some(&s) = list.get(sel) else { return Outcome::Stay };
-        if s.is_handheld() {
-            prefs.handheld_style = s;
-        } else {
-            prefs.console_style = s;
-        }
+    fn apply_style(&mut self, sel: usize, prefs: &mut Prefs, _dev: &DeviceStatus) -> Outcome {
+        let Some(&s) = LibraryStyle::ALL.get(sel) else { return Outcome::Stay };
+        prefs.style = Some(s);
         Outcome::PrefsChanged
     }
 
@@ -661,12 +649,11 @@ fn row_text(p: &mut Painter<'_>, z: u32, idx: usize, r: Rect, title: &str, desc:
     p.text_ellipsis(z, &format!("set.r{idx}.d"), desc, df, r.w * 0.55, [r.x + s(28.0), y + tl.height + s(4.0)], alpha(SUB, a));
 }
 
-/// Estilos que valem para a família atual: só os do modo que vai aparecer (Automático decide pelo aparelho).
-pub(super) fn style_list(prefs: &Prefs, dev: &DeviceStatus) -> Vec<LibraryStyle> {
-    let handheld = match prefs.family {
-        Family::Handheld => true,
-        Family::Console => false,
-        Family::Auto => dev.battery.is_some() && crate::system::device::primary_diagonal_inches().is_some_and(|d| d < 17.5),
-    };
-    LibraryStyle::ALL.iter().copied().filter(|s| s.is_handheld() == handheld).collect()
+/// Todos os estilos: não há mais separação entre modos.
+pub(super) fn style_list(_prefs: &Prefs, _dev: &DeviceStatus) -> Vec<LibraryStyle> {
+    LibraryStyle::ALL.to_vec()
+}
+
+pub(super) fn auto_handheld(dev: &DeviceStatus) -> bool {
+    dev.battery.is_some() && crate::system::device::primary_diagonal_inches().is_some_and(|d| d < 17.5)
 }

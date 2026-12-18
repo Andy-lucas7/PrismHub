@@ -775,7 +775,7 @@ impl App {
             moving |= self.handle_input(dt);
         }
         let views = self.add.step(dt) | self.search.animating(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.toast.active();
-        moving |= views | self.handheld.step(dt);
+        moving |= views | self.handheld.step(dt) | self.handheld.tick_style(dt);
         let (cat_moving, cat_out) = self.cat.update(dt, self.tv.splash_alpha());
         moving |= cat_moving | crate::ui::mark::animating();
         if cat_out == CatOut::Entered {
@@ -931,6 +931,7 @@ impl App {
                 TvRequest::Settings => self.handheld.open_settings(),
                 TvRequest::Edit(g) => self.edit.open(g),
                 TvRequest::Search => self.search.open(),
+                TvRequest::Style => self.handheld.cycle_style(),
                 TvRequest::Library => self.setup.open_settings(&self.svc),
             }
         }
@@ -1073,7 +1074,7 @@ impl App {
         // 1) Modo tela (Destaque) na cena, quando o portátil não está ativo.
         if !self.handheld.is_active() {
             let start = self.glass_layer.len() as u32;
-            self.tv.grid = self.handheld.prefs.console_style == crate::screens::handheld::prefs::LibraryStyle::Grid;
+            self.tv.grid = self.handheld.style() == crate::screens::handheld::prefs::LibraryStyle::Grid;
             self.tv.legend_hidden = self.any_view_open();
             let mut p = Self::tv_painter(&mut self.canvas, &mut self.compositor, &mut self.text, &mut self.tv_text, &mut self.images, &mut self.glass_layer, &self.gpu, size);
             self.tv.draw(&mut p, &self.input, self.scanning);
@@ -1122,6 +1123,9 @@ impl App {
                 last: None,
                 flat_tint: None,
             };
+            if self.handheld.style_fade > 0.01 {
+                p.scrim(VIEWS_Z + 50, self.handheld.style_fade, 0.85);
+            }
             self.add.draw(&mut p, VIEWS_Z + 100);
             self.search.draw(&mut p, VIEWS_Z + 200);
             self.edit.draw(&mut p, VIEWS_Z + 300);

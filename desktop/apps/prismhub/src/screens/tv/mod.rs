@@ -26,6 +26,8 @@ pub enum TvRequest {
     Edit(Game),
     /// Busca global.
     Search,
+    /// Próximo estilo da biblioteca (com transição).
+    Style,
     /// Biblioteca: fontes de jogos, pastas e contas (a tela de primeira abertura).
     Library,
 }
@@ -35,6 +37,8 @@ enum Zone {
     Row,
     Buttons,
     Logo,
+    /// Botão de estilo no topo, à direita das abas.
+    Style,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -45,6 +49,7 @@ enum Hit {
     Fav,
     More,
     Collapse,
+    Style,
     Store,
     Section(usize),
     HomeLogo,
@@ -427,6 +432,11 @@ impl TvScreen {
             }
             Move(Direction::Up) if self.zone == Zone::Buttons => self.zone = Zone::Row,
             Move(Direction::Up) if self.zone == Zone::Row => self.zone = Zone::Logo,
+            Move(Direction::Right) if self.zone == Zone::Logo => self.zone = Zone::Style,
+            Move(Direction::Left) if self.zone == Zone::Style => self.zone = Zone::Logo,
+            Move(Direction::Down) if self.zone == Zone::Style => self.zone = Zone::Row,
+            Confirm if self.zone == Zone::Style => self.requests.push(TvRequest::Style),
+            Move(_) if self.zone == Zone::Style => {}
             Move(Direction::Down) if self.zone == Zone::Logo => {
                 self.zone = Zone::Row;
                 crate::ui::mark::focus_left();
@@ -525,6 +535,7 @@ impl TvScreen {
             Some(Hit::Collapse) => self.expand.set_target(0.0),
             Some(Hit::Store) => self.store_pick += 1,
             Some(Hit::Section(s)) => self.section = s,
+            Some(Hit::Style) => self.requests.push(TvRequest::Style),
             Some(Hit::HomeLogo) => {
                 self.home_i = 1;
                 self.vol = crate::overlay::sys::system_volume().unwrap_or(self.vol);
@@ -646,6 +657,16 @@ impl TvScreen {
             x += tw + 36.0;
         }
         chip(p, 20, "tv.r1", "R1", x, mid, rgb(0xc9c9cf, 1.0));
+        // Botão de estilo: troca Destaque, Grade, Carrossel, Estante e Órbita.
+        let sb = R::new(w - 96.0 - 150.0, mid - 22.0, 44.0, 44.0);
+        p.rect(20, sb, 22.0, white(0.14));
+        for (dx, dy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            p.rect(21, R::new(sb.x + 22.0 + dx * 6.0 - 4.0, sb.y + 22.0 + dy * 6.0 - 4.0, 8.0, 8.0), 2.5, white(1.0));
+        }
+        if self.zone == Zone::Style {
+            p.stroke(22, sb, 22.0, 2.5, white(1.0));
+        }
+        self.hits.push((sb, Hit::Style));
         p.text(20, "tv.clock", clock, HEAD, 22.0, 600, w - 96.0, mid - 15.0, Anchor::End, rgb(0xe4e4ea, 1.0), 0.0);
     }
 

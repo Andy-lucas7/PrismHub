@@ -77,12 +77,12 @@ pub(super) fn draw(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], scann
     }
 
     // Quantos px de arrasto valem um jogo (o espaçamento de cada estilo).
-    hh.drag_step = f.s(match hh.prefs.handheld_style {
+    hh.drag_step = f.s(match hh.style() {
         LibraryStyle::Shelf => 84.0,
         LibraryStyle::Orbit => 260.0,
         _ => 230.0,
     });
-    match hh.prefs.handheld_style {
+    match hh.style() {
         LibraryStyle::Shelf => shelf(hh, p, games, &f),
         LibraryStyle::Orbit => orbit(hh, p, games, &f),
         _ => carousel(hh, p, games, &f),

@@ -99,6 +99,10 @@ pub struct Handheld {
     // Mouse e toque.
     drag: Option<Drag>,
     pub(crate) drag_step: f32,
+    /// Estilo em tela (só troca no meio da transição).
+    shown: Option<prefs::LibraryStyle>,
+    /// 0 a 1: véu escuro da troca de estilo.
+    pub style_fade: f32,
 }
 
 /// Algo clicável na tela (registrado no desenho de cada quadro).
@@ -190,20 +194,51 @@ impl Handheld {
             radio_set_rx: None,
             drag: None,
             drag_step: 230.0,
+            shown: None,
+            style_fade: 0.0,
         }
     }
 
-    /// O modo portátil é o que aparece agora? (A família Automático decide pelo aparelho.)
-    pub fn is_active(&self) -> bool {
-        match self.prefs.family {
-            Family::Handheld => true,
-            Family::Console => false,
-            Family::Auto => {
-                // Tela integrada de notebook ou portátil: há bateria e a tela é pequena.
-                self.dev.battery.is_some()
-                    && crate::system::device::primary_diagonal_inches().is_some_and(|d| d < 17.5)
+    /// Tela integrada de notebook ou portátil: há bateria e a tela é pequena.
+    fn auto_handheld(&self) -> bool {
+        self.dev.battery.is_some() && crate::system::device::primary_diagonal_inches().is_some_and(|d| d < 17.5)
+    }
+
+    /// Estilo desenhado agora (muda no meio da transição).
+    pub fn style(&self) -> prefs::LibraryStyle {
+        self.shown.unwrap_or_else(|| self.prefs.wanted(self.auto_handheld()))
+    }
+
+    /// Próximo estilo da lista (vale para todas as telas).
+    pub fn cycle_style(&mut self) {
+        let cur = self.prefs.wanted(self.auto_handheld());
+        let all = prefs::LibraryStyle::ALL;
+        let i = all.iter().position(|s| *s == cur).map_or(0, |i| (i + 1) % all.len());
+        self.prefs.style = Some(all[i]);
+        self.prefs.save();
+    }
+
+    /// Anda a transição entre estilos: escurece, troca e clareia. Devolve `true` se mexeu.
+    pub fn tick_style(&mut self, dt: f32) -> bool {
+        let want = self.prefs.wanted(self.auto_handheld());
+        let cur = *self.shown.get_or_insert(want);
+        if cur != want {
+            self.style_fade = (self.style_fade + dt / 0.16).min(1.0);
+            if self.style_fade >= 1.0 {
+                self.shown = Some(want);
             }
+            return true;
         }
+        if self.style_fade > 0.0 {
+            self.style_fade = (self.style_fade - dt / 0.22).max(0.0);
+            return true;
+        }
+        false
+    }
+
+    /// O modo portátil é o que aparece agora? (Carrossel, Estante e Órbita; os outros são o modo tela.)
+    pub fn is_active(&self) -> bool {
+        self.style().is_handheld()
     }
 
     /// As configurações estão abertas (por cima de qualquer modo).
@@ -698,18 +733,7 @@ impl Handheld {
                 None
             }
             Hit::StyleCycle => {
-                let list = settings::style_list(&self.prefs, &self.dev);
-                let cur = if list.first().is_some_and(|s| s.is_handheld()) { self.prefs.handheld_style } else { self.prefs.console_style };
-                let i = list.iter().position(|s| *s == cur).map_or(0, |i| (i + 1) % list.len().max(1));
-                if let Some(&s) = list.get(i) {
-                    if s.is_handheld() {
-                        self.prefs.handheld_style = s;
-                    } else {
-                        self.prefs.console_style = s;
-                    }
-                    self.prefs.save();
-                    self.sync_games(games);
-                }
+                self.cycle_style();
                 None
             }
             Hit::Edit => Some(Command::Edit),
