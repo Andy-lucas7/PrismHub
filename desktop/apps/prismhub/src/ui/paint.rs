@@ -296,6 +296,18 @@ impl Painter<'_> {
         true
     }
 
+    /// Imagem inteira dentro de `r`, sem cortar nem esticar (logos).
+    pub fn image_contain(&mut self, z: u32, path: &Path, r: Rect, dim: f32) -> bool {
+        let Some(img) = self.images.get(path, self.viewport, self.compositor, self.gpu.device(), self.gpu.queue()) else {
+            return false;
+        };
+        let (iw, ih) = (img.w as f32, img.h.max(1) as f32);
+        let k = (r.w / iw).min(r.h / ih);
+        let (w, h) = (iw * k, ih * k);
+        self.texture(z, img.id, Rect::new(r.x + (r.w - w) * 0.5, r.y + (r.h - h) * 0.5, w, h), [0.0, 0.0, 1.0, 1.0], [dim, dim, dim, 1.0], 0.0);
+        true
+    }
+
     /// Rasteriza (se mudou) e devolve a textura e o layout do slot.
     fn prepare(&mut self, slot: &str, text: &str, st: Txt, spacing_em: f32) -> Option<(TextureId, prism_engine::text::TextLayout)> {
         let device = self.gpu.device();

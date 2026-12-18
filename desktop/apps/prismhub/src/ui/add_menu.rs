@@ -539,7 +539,17 @@ impl AddMenuView {
             let sub = if on { gray(0.0, 0.7) } else { [0.706 * dim, 0.706 * dim, 0.737 * dim, dim] };
             let ib = Rect::new(b.x + 14.0 * s, b.y + (row_h - 44.0 * s) * 0.5, 44.0 * s, 44.0 * s);
             p.rect(z + 2, ib, 12.0 * s, if on { gray(0.0, 0.08) } else { white(0.08) });
-            let drew = it.icon.as_ref().is_some_and(|path| p.image_cover(z + 3, path, Rect::new(ib.x + 3.0 * s, ib.y + 3.0 * s, ib.w - 6.0 * s, ib.h - 6.0 * s), 9.0 * s, dim));
+            // Emulador: o logo real do console que ele roda, não o ícone do emulador.
+            let console = it
+                .id
+                .strip_prefix("emu:")
+                .and_then(prism_library::emu::profile)
+                .and_then(|pr| pr.platforms().into_iter().find_map(|pl| crate::ui::consoles::logo(pl.key())));
+            let drew = if let Some(l) = console {
+                p.image_contain(z + 3, &l, Rect::new(ib.x + 5.0 * s, ib.y + 5.0 * s, ib.w - 10.0 * s, ib.h - 10.0 * s), if on { 0.05 } else { dim })
+            } else {
+                it.icon.as_ref().is_some_and(|path| p.image_cover(z + 3, path, Rect::new(ib.x + 3.0 * s, ib.y + 3.0 * s, ib.w - 6.0 * s, ib.h - 6.0 * s), 9.0 * s, dim))
+            };
             if !drew {
                 p.icon(z + 3, &format!("add.it.{slot}.i"), item_glyph(it), 20.0 * s, fg, ib.x + ib.w * 0.5, ib.y + ib.h * 0.5);
             }

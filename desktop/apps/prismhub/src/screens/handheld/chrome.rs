@@ -130,7 +130,7 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
 
     // Esquerda: nome e a etiqueta de plataforma · loja.
     let name_x = bar.x + f.s(26.0);
-    let chip_text = if g.platform.key() == "pc" { g.source.label().to_string() } else { format!("{} · {}", g.platform.label(), g.source.label()) }.to_uppercase();
+    let chip_text = if g.platform.key() == "pc" { g.source.label().to_string() } else { g.platform.label().to_string() }.to_uppercase();
     let chip_font = Font::new(BODY, f.s(11.0), 600).caps(0.14);
     let cl = p.measure("hh.chip", &chip_text, chip_font, 0.0);
     let console_logo = if g.platform.key() == "pc" { None } else { crate::ui::consoles::logo(g.platform.key()) };
