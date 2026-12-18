@@ -331,6 +331,13 @@ impl App {
                 _ => {}
             }
             let hh = self.handheld.is_active() || self.handheld.settings_open();
+            if vk == 0x45 && self.handheld.is_active() && !self.handheld.settings_open() {
+                // E: editar o visual do jogo em foco (capa, logo e ícone).
+                if let Some(g) = self.handheld.focused(&self.games).cloned() {
+                    self.edit.open(g);
+                    return;
+                }
+            }
             if (hh || vk == 0x43) && self.handheld.raw_key(vk) {
                 return; // H (painel rápido do portátil) e C (configurações em qualquer modo)
             }
@@ -934,6 +941,11 @@ impl App {
                 }
             }
             Some(Command::Rescan) => self.svc.send(Cmd::Refresh),
+            Some(Command::Edit) => {
+                if let Some(g) = self.handheld.focused(&self.games).cloned() {
+                    self.edit.open(g);
+                }
+            }
             None => {}
         }
     }

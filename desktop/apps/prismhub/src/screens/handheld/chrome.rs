@@ -110,12 +110,18 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
     let sf = Font::new("Segoe UI Symbol", f.s(21.0) * hh.fav_pop.value, 400);
     p.text_centered(z + 1, "hh.star", if fav_on { "★" } else { "☆" }, sf, fav.center(), star);
 
+    // Editar o visual do jogo (capa, logo e ícone).
+    let edit = Rect::new(fav.x - f.s(10.0 + 52.0), cy - f.s(26.0), f.s(52.0), f.s(52.0));
+    p.panel(z, edit, edit.h * 0.5, [1.0, 1.0, 1.0, 0.08], f.s(1.0), [1.0, 1.0, 1.0, 0.22]);
+    p.hit(z + 1, edit, Hit::Edit);
+    p.text_centered(z + 1, "hh.edit", "✎", Font::new("Segoe UI Symbol", f.s(22.0), 400), edit.center(), WHITE);
+
     // Esquerda: nome e a etiqueta de plataforma · loja.
     let name_x = bar.x + f.s(26.0);
     let chip_text = if g.platform.key() == "pc" { g.source.label().to_string() } else { format!("{} · {}", g.platform.label(), g.source.label()) }.to_uppercase();
     let chip_font = Font::new(BODY, f.s(11.0), 600).caps(0.14);
     let cl = p.measure("hh.chip", &chip_text, chip_font, 0.0);
-    let max_name = (fav.x - name_x - f.s(24.0) - cl.width - f.s(14.0 + 12.0)).max(f.s(80.0));
+    let max_name = (edit.x - name_x - f.s(24.0) - cl.width - f.s(14.0 + 12.0)).max(f.s(80.0));
     let nf = Font::new(DISPLAY, f.s(24.0), 700);
     let nl = p.measure("hh.name", &g.title, nf, 0.0);
     let (nw, nh) = p.text_ellipsis(z, "hh.name", &g.title, nf, max_name, [name_x, cy - nl.height * 0.5], WHITE);

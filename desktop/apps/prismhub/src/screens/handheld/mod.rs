@@ -30,6 +30,8 @@ use settings::Settings;
 pub enum Command {
     Launch(usize),
     Rescan,
+    /// Editar o visual (capa, logo, ícone) do jogo em foco.
+    Edit,
 }
 
 /// Teclas cruas além do vocabulário do prism-ui.
@@ -107,6 +109,7 @@ pub enum Hit {
     Tab(usize),
     Fav,
     More,
+    Edit,
     Play,
     SheetBack,
     SheetPlay,
@@ -679,6 +682,7 @@ impl Handheld {
                 }
                 None
             }
+            Hit::Edit => Some(Command::Edit),
             Hit::Play | Hit::SheetPlay => Some(Command::Launch(usize::MAX)),
             Hit::SheetBack => {
                 self.close_sheet();
