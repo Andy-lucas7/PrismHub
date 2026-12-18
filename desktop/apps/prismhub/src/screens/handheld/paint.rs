@@ -216,6 +216,16 @@ impl Painter<'_> {
     }
 
     /// Só a borda (contorno), sem preenchimento. Também é o anel de foco.
+    /// Retângulo girado em torno do centro (`angle` em rad).
+    pub fn rect_rot(&mut self, z: u32, r: Rect, radius: f32, color: [f32; 4], angle: f32) {
+        if color[3] <= 0.001 {
+            return;
+        }
+        let (c, s) = (angle.cos(), angle.sin());
+        let q = QuadInstance::new(r.center(), r.half(), [c, s, -s, c], 1.0).radius(radius).color(color);
+        self.push(z, TextureId::WHITE, q);
+    }
+
     pub fn stroke(&mut self, z: u32, r: Rect, radius: f32, width: f32, color: [f32; 4]) {
         if color[3] <= 0.001 {
             return;

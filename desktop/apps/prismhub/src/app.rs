@@ -21,6 +21,7 @@ use prism_engine::platform::windows::resolve_font_files;
 use prism_engine::text::TextSystem;
 use prism_library::{Game, Library};
 use prism_ui::input::{InputRouter, Key, NavAction};
+use prism_ui::Direction;
 use windows::Win32::Foundation::HWND;
 
 use crate::launch;
@@ -99,6 +100,10 @@ pub struct App {
     front_markers: Vec<u32>,
     /// Áreas clicáveis do modo portátil no último quadro.
     hits: Vec<(u32, HitRect, Hit)>,
+    /// Áreas clicáveis das telas por cima (adicionar, busca, editar, primeira abertura).
+    ui_hot: Vec<(u32, crate::ui::paint::Rect, u32)>,
+    /// Áreas clicáveis da sobreposição aberta.
+    ov_hot: Vec<(u32, crate::ui::paint::Rect, u32)>,
     glass_layer: GlassLayer,
     glass: GlassRenderer,
     compositor: Compositor2D,
@@ -202,6 +207,9 @@ impl App {
             eprintln!("[prismhub] texturas do gato recusadas pela GPU");
         }
 
+        if let Some(a) = &assets {
+            let _ = crate::screens::tv::MARK.set(a.clone());
+        }
         let mut input = InputRouter::new();
         let pads = prism_ui::sdl::SdlGamepads::new()
             .map_err(|e| eprintln!("[prismhub] controles indisponíveis: {e}"))
@@ -220,6 +228,8 @@ impl App {
             back_markers: Vec::new(),
             front_markers: Vec::new(),
             hits: Vec::new(),
+            ui_hot: Vec::new(),
+            ov_hot: Vec::new(),
             glass_layer,
             glass,
             compositor,
@@ -414,14 +424,46 @@ impl App {
         self.handheld.is_active() || self.handheld.settings_open()
     }
 
+    /// Área clicável das telas por cima sob o ponteiro (a de maior z).
+    fn hot_at(&self, x: f32, y: f32) -> Option<u32> {
+        self.ui_hot
+            .iter()
+            .filter(|(_, r, _)| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)
+            .max_by_key(|(z, _, _)| *z)
+            .map(|(_, _, id)| *id)
+    }
+
+    /// Entrega o clique (ou o passar do mouse, `act = false`) à tela aberta de cima.
+    fn view_click(&mut self, id: u32, act: bool) {
+        let svc = &self.svc;
+        let hwnd = self.hwnd;
+        if self.setup.is_open() {
+            if self.setup.click(id, act, &setup::Ctx { svc, hwnd }) == setup::Out::OpenAdd {
+                self.add.open(svc);
+            }
+        } else if self.edit.is_open() {
+            self.edit.click(id, act, &edit::Ctx { svc, hwnd });
+        } else if self.search.is_open() {
+            if let search::Out::Launch(g) = self.search.click(id, act) {
+                let _ = self.launch_game(&g);
+            }
+        } else if self.add.is_open() {
+            self.add.click(id, act, &add_menu::Ctx { svc, hwnd });
+        }
+    }
+
     /// Mouse/toque em px da janela. `true` = redesenhar.
     pub fn pointer_down(&mut self, x: f32, y: f32) -> bool {
         self.input.pointer_moved();
-        if self.cat.click() {
-            return true;
+        if self.cat.intro_active() || self.cat.tutorial_active() {
+            let k = self.design_k();
+            return self.cat.click(x / k, y / k, self.size.0 as f32 / k);
         }
         if self.any_view_open() {
-            return false;
+            if let Some(id) = self.hot_at(x, y) {
+                self.view_click(id, true);
+            }
+            return true;
         }
         if self.handheld_pointer() {
             if let Some(c) = self.handheld.pointer_down(x, y, &self.hits, &self.games) {
@@ -435,7 +477,16 @@ impl App {
     }
 
     pub fn pointer_move(&mut self, x: f32, y: f32) -> bool {
-        if !self.handheld_pointer() || self.covered_by_views() {
+        if self.cat.intro_active() || self.cat.tutorial_active() {
+            return false;
+        }
+        if self.any_view_open() {
+            if let Some(id) = self.hot_at(x, y) {
+                self.view_click(id, false);
+            }
+            return true;
+        }
+        if !self.handheld_pointer() {
             return false;
         }
         if let Some(c) = self.handheld.pointer_move(x, y, &self.games) {
@@ -456,6 +507,13 @@ impl App {
 
     /// Roda do mouse em "dentes" (+ = para cima / esquerda).
     pub fn wheel(&mut self, notches: f32, horizontal: bool) -> bool {
+        if self.any_view_open() && !self.overlay.open {
+            let a = NavAction::Move(if notches > 0.0 { Direction::Up } else { Direction::Down });
+            for _ in 0..(notches.abs().ceil() as usize).clamp(1, 4) {
+                self.nav_views(a);
+            }
+            return true;
+        }
         if self.handheld_pointer() && !self.covered_by_views() {
             if let Some(c) = self.handheld.wheel(notches, &self.games) {
                 self.run_command(c);
@@ -589,6 +647,24 @@ impl App {
         }
     }
 
+    /// Mouse/toque na janela da sobreposição. `down` = botão apertado; `act` = clique/arrasto.
+    pub fn overlay_pointer(&mut self, x: f32, y: f32, down: bool, drag: bool) -> bool {
+        if !self.overlay.open {
+            return false;
+        }
+        let hit = self
+            .ov_hot
+            .iter()
+            .filter(|(_, r, _)| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)
+            .max_by_key(|(z, _, _)| *z)
+            .map(|(_, r, id)| (*r, *id));
+        if let Some((r, id)) = hit {
+            let out = self.overlay.click(id, r, x, down, drag);
+            self.handle_overlay_out(out);
+        }
+        true
+    }
+
     pub fn show_hub(&self) {
         use windows::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, ShowWindow, SW_RESTORE};
         unsafe {
@@ -628,9 +704,13 @@ impl App {
                 viewport: (w, h),
                 s: self.scale,
                 glass: None,
+                hot: Vec::new(),
+                last: None,
+                flat_tint: None,
             };
             if self.overlay.open {
                 self.overlay.draw(&mut p);
+                self.ov_hot = std::mem::take(&mut p.hot);
             } else {
                 let s = self.scale;
                 self.overlay.draw_hud_box(&mut p, s, w as f32, 0.0, false);
@@ -670,6 +750,7 @@ impl App {
         }
         let free = !self.any_view_open() && !self.handheld.settings_open();
         self.cat.maybe_start_tutorial(free);
+        self.cat.set_badge(self.setup.badge().is_some());
         if let Some(s) = &self.saber {
             let (gain, vowel, pitch) = if self.cat.intro_active() { (0.0, 0.0, 0.0) } else { self.tv.saber() };
             s.update(gain, vowel, pitch);
@@ -776,32 +857,7 @@ impl App {
             if self.cat.action(a).0 {
                 continue;
             }
-            let svc = &self.svc;
-            let hwnd = self.hwnd;
-            if self.setup.is_open() {
-                if self.setup.nav(a, &setup::Ctx { svc, hwnd }) == setup::Out::OpenAdd {
-                    self.add.open(svc);
-                }
-                continue;
-            }
-            if self.edit.is_open() {
-                self.edit.nav(a, &edit::Ctx { svc, hwnd });
-                continue;
-            }
-            if self.search.is_open() {
-                if a == NavAction::Options {
-                    if let Some(g) = self.search.focused().cloned() {
-                        self.edit.open(g);
-                    }
-                    continue;
-                }
-                if let search::Out::Launch(g) = self.search.nav(a) {
-                    let _ = self.launch_game(&g);
-                }
-                continue;
-            }
-            if self.add.is_open() {
-                self.add.nav(a, &add_menu::Ctx { svc, hwnd });
+            if self.nav_views(a) {
                 continue;
             }
             if self.handheld.is_active() || self.handheld.settings_open() {
@@ -833,6 +889,39 @@ impl App {
             }
         }
         moving
+    }
+
+    /// Ação de navegação para a tela aberta de cima. `true` = alguma tela ficou com ela.
+    fn nav_views(&mut self, a: NavAction) -> bool {
+        let svc = &self.svc;
+        let hwnd = self.hwnd;
+        if self.setup.is_open() {
+            if self.setup.nav(a, &setup::Ctx { svc, hwnd }) == setup::Out::OpenAdd {
+                self.add.open(svc);
+            }
+            return true;
+        }
+        if self.edit.is_open() {
+            self.edit.nav(a, &edit::Ctx { svc, hwnd });
+            return true;
+        }
+        if self.search.is_open() {
+            if a == NavAction::Options {
+                if let Some(g) = self.search.focused().cloned() {
+                    self.edit.open(g);
+                }
+                return true;
+            }
+            if let search::Out::Launch(g) = self.search.nav(a) {
+                let _ = self.launch_game(&g);
+            }
+            return true;
+        }
+        if self.add.is_open() {
+            self.add.nav(a, &add_menu::Ctx { svc, hwnd });
+            return true;
+        }
+        false
     }
 
     fn run_command(&mut self, cmd: Command) {
@@ -965,13 +1054,21 @@ impl App {
                 viewport: size,
                 s,
                 glass: scene_backdrop.map(|b| (&mut self.glass_layer, b)),
+                hot: Vec::new(),
+                last: None,
+                flat_tint: None,
             };
             self.add.draw(&mut p, VIEWS_Z + 100);
             self.search.draw(&mut p, VIEWS_Z + 200);
             self.edit.draw(&mut p, VIEWS_Z + 300);
             self.setup.draw(&mut p, VIEWS_Z + 400);
+            let badge = self.setup.badge();
             self.toast.draw(&mut p, VIEWS_Z + 500, w * 0.5, h - 96.0 * s);
+            self.ui_hot = std::mem::take(&mut p.hot);
             drop(p);
+            if let Some((c, hgt)) = badge {
+                self.cat.draw_badge(&mut self.front, VIEWS_Z + 405, c, hgt);
+            }
             let end = self.glass_layer.len() as u32;
             self.front_markers.extend(start..end);
         }

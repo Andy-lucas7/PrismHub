@@ -140,6 +140,25 @@ impl SearchView {
         Out::Stay
     }
 
+    /// Mouse/toque numa linha (`1000 + índice`) ou no botão de fechar.
+    pub fn click(&mut self, id: u32, act: bool) -> Out {
+        match id {
+            HOT_BACK if act => return self.nav(NavAction::Back),
+            1000.. => {
+                let i = (id - 1000) as usize;
+                if i < self.hits.len() {
+                    let again = i == self.cur;
+                    self.cur = i;
+                    if act && again {
+                        return self.nav(NavAction::Confirm);
+                    }
+                }
+            }
+            _ => {}
+        }
+        Out::Stay
+    }
+
     /// Jogo em foco na lista (para o "Editar jogo" abrir dali).
     pub fn focused(&self) -> Option<&Game> {
         self.hits.get(self.cur).map(|(g, _)| g)
@@ -152,7 +171,8 @@ impl SearchView {
         let s = p.s;
         let (w, h) = (p.w(), p.h());
         let k = self.appear.value.clamp(0.0, 1.0);
-        p.rect(z, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.82 * k]);
+        p.scrim(z, k, 0.82);
+        p.close_button(z + 30, Rect::new(w - 48.0 * s - 52.0 * s, 64.0 * s, 52.0 * s, 52.0 * s), ic::CLOSE);
         let cw = (980.0 * s).min(w - 96.0 * s);
         let x = (w - cw) * 0.5;
         let y0 = 64.0 * s - (1.0 - k) * 20.0 * s;
@@ -195,6 +215,7 @@ impl SearchView {
                 let (g, _) = &self.hits[i];
                 let b = Rect::new(area.x, area.y + slot as f32 * (row_h + gap), area.w, row_h);
                 let on = i == self.cur;
+                p.hot(z + 5, b, 1000 + i as u32);
                 if on {
                     p.rect(z + 1, b, 20.0 * s, white(1.0));
                 } else {

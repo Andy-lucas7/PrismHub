@@ -49,6 +49,7 @@ enum Hit {
     HomeLogo,
     HomeItem(usize),
     HomeScrim,
+    HomeVol,
     CancelSplash,
 }
 
@@ -90,6 +91,9 @@ pub struct TvScreen {
     store_pick: usize,
     home: Spring,
     home_i: usize,
+    /// Volume do Windows no Home e a trilha do slider (design).
+    vol: f32,
+    vol_track: R,
     splash: Option<Splash>,
     splash_op: Spring,
 
@@ -127,6 +131,8 @@ impl TvScreen {
             store_pick: 0,
             home: Spring::tactile(0.0).with_rest(0.002, 0.01),
             home_i: 1,
+            vol: 0.5,
+            vol_track: R::new(0.0, 0.0, 1.0, 1.0),
             splash: None,
             splash_op: Spring::tactile(0.0).with_rest(0.002, 0.01),
             light: (Spring::new(LIGHT_SPRING, 0.0), Spring::new(LIGHT_SPRING, 0.0)),
@@ -453,11 +459,17 @@ impl TvScreen {
             Some(Hit::Section(s)) => self.section = s,
             Some(Hit::HomeLogo) => {
                 self.home_i = 1;
+                self.vol = crate::overlay::sys::system_volume().unwrap_or(self.vol);
                 self.home.set_target(1.0);
             }
             Some(Hit::HomeItem(k)) => {
                 self.home_i = k;
                 self.home_activate(k);
+            }
+            Some(Hit::HomeVol) => {
+                let t = self.vol_track;
+                self.vol = ((x - t.x) / t.w.max(1.0)).clamp(0.0, 1.0);
+                crate::overlay::sys::set_system_volume(self.vol);
             }
             Some(Hit::HomeScrim) => self.home.set_target(0.0),
             Some(Hit::CancelSplash) => self.splash_op.set_target(0.0),
@@ -727,7 +739,7 @@ impl TvScreen {
         let z = z + 5;
         // Recolher (B) e hora.
         let col = R::new(ox + 72.0, oy + 40.0, 150.0, 48.0);
-        p.glass(z, col, 24.0, hero_path(g).as_deref(), [0.11, 0.11, 0.13, 0.42], a, false);
+        p.glass(z, col, 24.0, None, [0.11, 0.11, 0.13, 0.42], a, false);
         p.stroke(z + 1, R::new(col.x + 10.0, col.y + 9.0, 30.0, 30.0), 15.0, 1.5, white(a));
         p.text(z + 1, "tv.pg.b", "B", BODY, 14.0, 700, col.x + 25.0, col.y + 15.0, Anchor::Center, white(a), 0.0);
         p.text(z + 1, "tv.pg.col", "Recolher", BODY, 17.0, 500, col.x + 50.0, col.y + 13.0, Anchor::Start, white(a), 0.0);
@@ -752,7 +764,7 @@ impl TvScreen {
         let store = stores[self.store_pick % stores.len()].clone();
         let (sw, _) = measure(&store, 19.0);
         let sr = R::new(play.x + play.w + 14.0, by, sw + 24.0 * 2.0 + 24.0, 62.0);
-        p.glass(z, sr, 31.0, hero_path(g).as_deref(), [0.11, 0.11, 0.13, 0.42], a, false);
+        p.glass(z, sr, 31.0, None, [0.11, 0.11, 0.13, 0.42], a, false);
         let (stw, _) = p.text(z + 1, "tv.pg.store", &store, HEAD, 19.0, 600, sr.x + 24.0, sr.y + 18.0, Anchor::Start, white(a), 0.0);
         p.text(z + 1, "tv.pg.caret", "▾", SYM, 16.0, 400, sr.x + 24.0 + stw + 12.0, sr.y + 19.0, Anchor::Start, white(a), 0.0);
         self.hits.push((sr, Hit::Store));
@@ -778,7 +790,7 @@ impl TvScreen {
         let panels = if self.section == 0 { overview_panels(g) } else { soon_panels(self.section) };
         for (k, (cap, value, note, big)) in panels.iter().enumerate() {
             let pr = R::new(ox + 72.0 + k as f32 * (pw + 22.0), top, pw, ph);
-            p.glass(z, pr, 22.0, hero_path(g).as_deref(), [0.11, 0.11, 0.13, 0.42], a, false);
+            p.glass(z, pr, 22.0, None, [0.11, 0.11, 0.13, 0.42], a, false);
             p.text(z + 1, &format!("tv.pg.k{k}"), &cap.to_uppercase(), BODY, 13.0, 600, pr.x + 28.0, pr.y + 28.0, Anchor::Start, [0.706, 0.706, 0.737, a], 0.0);
             let vs = if *big { 56.0 } else { 34.0 };
             p.text(z + 1, &format!("tv.pg.v{k}"), value, HEAD, vs, 700, pr.x + 28.0, pr.y + ph * 0.5 - vs * 0.6, Anchor::Start, white(a), pw - 56.0);
@@ -793,7 +805,7 @@ impl TvScreen {
         p.rect(z, R::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.55 * op]);
         self.hits.push((R::new(0.0, 0.0, w, h), Hit::HomeScrim));
         let top = 220.0 - 40.0 * hm;
-        let panel = R::new((w - 800.0) * 0.5, top, 800.0, 40.0 + 44.0 + 28.0 + 118.0 * 2.0 + 14.0 + 40.0);
+        let panel = R::new((w - 800.0) * 0.5, top, 800.0, 40.0 + 44.0 + 28.0 + 118.0 * 2.0 + 14.0 + 40.0 + 92.0);
         p.shadow(z + 1, R::new(panel.x, panel.y + 30.0, panel.w, panel.h), 36.0, 80.0, [0.0, 0.0, 0.0, 0.5 * op]);
         p.glass(z + 1, panel, 36.0, self.bg_cur.as_deref(), [0.07, 0.07, 0.086, 0.74], op, false);
         self.hits.push((panel, Hit::HomeLogo));
@@ -832,6 +844,16 @@ impl TvScreen {
             p.text(z + 1, &format!("tv.hm.d{k}"), &desc, BODY, 16.0, 400, r.x + 22.0, r.y + 118.0 - 20.0 - 22.0, Anchor::Start, [fg[0], fg[1], fg[2], 0.75 * op], cw - 44.0);
             self.hits.push((r, Hit::HomeItem(k)));
         }
+        // Volume do Windows, como o slider do protótipo.
+        let vy = panel.y + 40.0 + 44.0 + 28.0 + 2.0 * (118.0 + 14.0) + 20.0;
+        p.text(z + 1, "tv.hm.vl", "Volume", BODY, 16.0, 600, panel.x + 40.0, vy + 2.0, Anchor::Start, [0.769, 0.769, 0.8, op], 0.0);
+        let track = R::new(panel.x + 150.0, vy + 4.0, panel.w - 150.0 - 110.0, 12.0);
+        self.vol_track = track;
+        p.rect(z + 1, R::new(track.x, track.y + 3.0, track.w, 6.0), 3.0, white(0.18 * op));
+        p.rect(z + 1, R::new(track.x, track.y + 3.0, track.w * self.vol, 6.0), 3.0, white(op));
+        p.rect(z + 2, R::new(track.x + track.w * self.vol - 9.0, track.y - 3.0, 18.0, 18.0), 9.0, white(op));
+        p.text(z + 1, "tv.hm.vv", &format!("{}%", (self.vol * 100.0).round()), BODY, 16.0, 600, panel.x + panel.w - 40.0, vy + 2.0, Anchor::End, white(op), 0.0);
+        self.hits.push((R::new(track.x - 12.0, track.y - 12.0, track.w + 24.0, 36.0), Hit::HomeVol));
     }
 
     fn draw_splash(&mut self, p: &mut Painter, op: f32) {
@@ -1009,16 +1031,26 @@ fn play_icon(p: &mut Painter, z: u32, x: f32, y: f32, size: f32, color: [f32; 4]
     p.text(z, &format!("tv.playicon.{}", size as u32), "▶", SYM, size, 400, x, y - size * 0.25, Anchor::Center, color, 0.0);
 }
 
-/// Marca do PrismHub: prisma (losango de vidro) com brilho.
+/// Texturas do gato para a marca do cabeçalho (preenchidas pelo app ao criar a GPU).
+pub static MARK: std::sync::OnceLock<prism_cat::CatAssets> = std::sync::OnceLock::new();
+
+/// Marca do PrismHub: o gato do protótipo (mesma silhueta, orelha de vidro, olhos), parado.
 fn draw_mark(p: &mut Painter, z: u32, r: R, op: f32) {
     let k = p.k;
     let c = [(r.x + r.w * 0.5) * k, (r.y + r.h * 0.5) * k];
+    if let Some(a) = MARK.get() {
+        let mut pose = prism_cat::Cat::new(prism_cat::CatMode::Hero).pose();
+        pose.glow_opacity = 0.0;
+        pose.halo_opacity = 0.0;
+        pose.opacity = op;
+        a.draw(p.canvas, z, prism_cat::CatPlacement::centered(c, r.h * k * 0.95), &pose);
+        return;
+    }
     let half = [r.w * 0.33 * k, r.h * 0.33 * k];
     let s = std::f32::consts::FRAC_1_SQRT_2;
     let q = prism_engine::compositor::QuadInstance::new(c, half, [s, s, -s, s], 1.0)
         .radius(r.w * 0.12 * k)
         .color(white(0.95 * op))
-        .gradient(prism_engine::compositor::GradientKind::Linear, [0.75, 0.78, 0.86, op], [0.6, 0.8])
         .border(1.5 * k, white(0.9 * op));
     p.push(z, prism_engine::compositor::TextureId::WHITE, q);
 }

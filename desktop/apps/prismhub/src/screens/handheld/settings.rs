@@ -282,6 +282,7 @@ impl Settings {
     /// Clique/toque numa área das configurações. `x` = posição horizontal (sliders).
     pub fn click(&mut self, hit: Hit, x: f32, prefs: &mut Prefs, status: &StatusMonitor, dev: &mut DeviceStatus, games: &[Game]) -> Outcome {
         match hit {
+            Hit::SetClose => Outcome::Close,
             Hit::SetCat(i) => {
                 self.set_cat(i);
                 self.in_nav = true;
@@ -429,10 +430,19 @@ impl Settings {
         let s = |v: f32| v * u;
         let z = 1000;
         // Fundo: escurece o que estiver atrás e, se houver arte, o vidro a borra.
-        p.rect(z, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.88 * t]);
+        p.rect(z, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.6 * t]);
         p.hit(z, Rect::new(0.0, 0.0, w, h), Hit::Block);
-        p.glass(z + 1, Rect::new(-s(80.0), -s(80.0), w + s(160.0), h + s(160.0)), 0.0, GlassLook::backdrop(u * 1.25).with_opacity(0.35 * t));
-        p.rect(z + 2, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.55 * t]);
+        p.glass(z + 1, Rect::new(-s(80.0), -s(80.0), w + s(160.0), h + s(160.0)), 0.0, GlassLook::backdrop(u * 1.25).with_opacity(0.9 * t));
+        p.rect(z + 2, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.3 * t]);
+        // Fechar (mouse e toque).
+        let cb = Rect::new(w - s(48.0 + 52.0), s(48.0), s(52.0), s(52.0));
+        p.glass(z + 12, cb, s(26.0), GlassLook::chrome(u).with_opacity(t));
+        for sign in [1.0_f32, -1.0] {
+            let c = cb.center();
+            let bar = Rect::new(c[0] - s(10.0), c[1] - s(1.5), s(20.0), s(3.0));
+            p.rect_rot(z + 13, bar, s(1.5), alpha(WHITE, t), sign * std::f32::consts::FRAC_PI_4);
+        }
+        p.hit(z + 14, cb, Hit::SetClose);
         let zc = z + 10;
         let k = lerp(0.96, 1.0, t);
         let ox = (w - w * k) * 0.5;

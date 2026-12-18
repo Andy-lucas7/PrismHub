@@ -139,6 +139,48 @@ impl EditView {
         }
     }
 
+    /// Mouse/toque: `act` = clique, sem ele só move o foco.
+    pub fn click(&mut self, id: u32, act: bool, cx: &Ctx) {
+        if !self.open {
+            return;
+        }
+        if id == HOT_BACK {
+            if act {
+                self.nav(NavAction::Back, cx);
+            }
+            return;
+        }
+        let mut confirm = false;
+        match &mut self.page {
+            Page::Menu { cur, confirm_hide } => {
+                if (100..100 + OPTS.len() as u32).contains(&id) {
+                    let i = (id - 100) as usize;
+                    if *cur != i {
+                        *cur = i;
+                        *confirm_hide = false;
+                    }
+                    confirm = act;
+                }
+            }
+            Page::Art { cur, in_field, results, .. } => {
+                if id == 200 {
+                    *in_field = true;
+                } else if id >= 1000 {
+                    let i = (id - 1000) as usize;
+                    if i < results.as_ref().map_or(0, Vec::len) {
+                        *cur = i;
+                        *in_field = false;
+                        confirm = act;
+                    }
+                }
+            }
+            Page::Rename { .. } => {}
+        }
+        if confirm {
+            self.nav(NavAction::Confirm, cx);
+        }
+    }
+
     pub fn nav(&mut self, a: NavAction, cx: &Ctx) {
         if !self.open {
             return;
@@ -234,7 +276,8 @@ impl EditView {
         let s = p.s;
         let (w, h) = (p.w(), p.h());
         let k = self.appear.value.clamp(0.0, 1.0);
-        p.rect(z, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.8 * k]);
+        p.scrim(z, k, 0.8);
+        p.close_button(z + 30, Rect::new(w - 48.0 * s - 52.0 * s, 48.0 * s, 52.0 * s, 52.0 * s), ic::CLOSE);
         let m = 48.0 * s;
         let col_w = (440.0 * s).min(w * 0.34);
         let aside = Rect::new(m, m, col_w, h - 2.0 * m);
@@ -260,6 +303,7 @@ impl EditView {
                     let on = i == *cur;
                     let b = Rect::new(aside.x + 24.0 * s, y, aside.w - 48.0 * s, step - 6.0 * s);
                     p.rect(z + 2, b, 20.0 * s, if on { white(1.0) } else { white(0.06) });
+                    p.hot(z + 5, b, 100 + i as u32);
                     let fg = if on { BLACK } else { TEXT };
                     p.icon(z + 3, &format!("edit.o.{i}.i"), *glyph, 20.0 * s, fg, b.x + 30.0 * s, b.y + b.h * 0.5);
                     let (l, d) = if *opt == Opt::Hide && *confirm_hide && on {
@@ -289,6 +333,7 @@ impl EditView {
         p.text(z, "edit.art.h", "Qual jogo é este?", Txt::new(36.0 * s, 700, TEXT), r.x + 6.0 * s, r.y + 6.0 * s);
         let f = Rect::new(r.x, r.y + 64.0 * s, r.w, 60.0 * s);
         draw_field(p, z, "edit.art.f", f, &query.text, "Nome do jogo", in_field);
+        p.hot(z + 5, f, 200);
         let grid = Rect::new(r.x, f.bottom() + 20.0 * s, r.w, r.bottom() - f.bottom() - 60.0 * s);
         match results {
             None => {
@@ -311,6 +356,7 @@ impl EditView {
                         break;
                     }
                     let on = !in_field && i == cur;
+                    p.hot(z + 5, b, 1000 + i as u32);
                     p.glass(z, b, 20.0 * s);
                     let ti = Rect::new(b.x + 8.0 * s, b.y + 8.0 * s, b.w - 16.0 * s, th - 8.0 * s);
                     p.rect(z + 1, ti, 14.0 * s, white(0.05));

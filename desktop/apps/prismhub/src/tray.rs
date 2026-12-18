@@ -47,7 +47,7 @@ pub fn add(hwnd: HWND, hinstance: HINSTANCE) {
     let mut d = data(hwnd);
     d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     d.uCallbackMessage = WM_TRAY;
-    d.hIcon = load_icon(hinstance, TRAY_ICON, 0);
+    d.hIcon = load_icon(hinstance, TRAY_ICON, 32);
     for (dst, src) in d.szTip.iter_mut().zip("PrismHub".encode_utf16()) {
         *dst = src;
     }

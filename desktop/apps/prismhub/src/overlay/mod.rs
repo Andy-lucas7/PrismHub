@@ -105,6 +105,8 @@ pub struct Overlay {
     opened_at: Instant,
     break_warned: bool,
     games: Vec<Game>,
+    /// Zona sendo desenhada (0 = coluna da esquerda, 1 = seção): vira o id do clique.
+    draw_zone: std::cell::Cell<usize>,
 }
 
 impl Default for Overlay {
@@ -147,6 +149,7 @@ impl Overlay {
             opened_at: Instant::now(),
             break_warned: false,
             games: Vec::new(),
+            draw_zone: std::cell::Cell::new(0),
         }
     }
 
@@ -663,7 +666,9 @@ impl Overlay {
         let mut ctl1 = Vec::new();
         let off = (1.0 - k) * -40.0 * s;
         let aside = Rect::new(48.0 * s + off, 48.0 * s, (540.0 * s).min(w * 0.36), h - 96.0 * s);
+        self.draw_zone.set(0);
         self.draw_aside(p, s, aside, &mut ctl0);
+        self.draw_zone.set(1);
         let main = Rect::new(aside.right() + 32.0 * s, 48.0 * s, (860.0 * s).min(w - aside.right() - 96.0 * s), h - 96.0 * s);
         match self.section {
             0 => self.draw_game(p, s, main, &mut ctl1),
@@ -677,6 +682,51 @@ impl Overlay {
             self.focus[z] = self.focus[z].min(self.ctls[z].len().saturating_sub(1));
         }
         self.toast.draw(p, 90, w * 0.5, h - 40.0 * s);
+    }
+
+    /// Registra o controle recém-desenhado: foco por teclado e área de clique.
+    fn reg(&self, p: &mut Painter, ctls: &mut Vec<Ctl>, c: Ctl) {
+        if let Some(r) = p.last.take() {
+            p.hot(50, r, (self.draw_zone.get() * 1000 + 100 + ctls.len()) as u32);
+        }
+        ctls.push(c);
+    }
+
+    /// Mouse/toque num controle (`id` da área, `r` o retângulo, `x` o ponteiro). `act` = clique;
+    /// `drag` = botão já apertado (só sliders respondem).
+    pub fn click(&mut self, id: u32, r: Rect, x: f32, act: bool, drag: bool) -> Out {
+        if !self.open || self.editing_notes {
+            return Out::None;
+        }
+        let (zone, idx) = ((id / 1000) as usize, (id % 1000).saturating_sub(100) as usize);
+        if zone > 1 || idx >= self.ctls[zone].len() {
+            return Out::None;
+        }
+        let c = self.ctls[zone][idx];
+        let slider = matches!(c, Ctl::GameVol | Ctl::SysVol | Ctl::Brightness | Ctl::Warmth);
+        if drag && !slider {
+            return Out::None;
+        }
+        self.zone = zone;
+        self.focus[zone] = idx;
+        if !act {
+            return Out::None;
+        }
+        if slider {
+            let v = ((x - r.x) / r.w.max(1.0)).clamp(0.0, 1.0);
+            let cur = match c {
+                Ctl::GameVol => self.game_vol.unwrap_or(1.0),
+                Ctl::SysVol => self.sys_vol,
+                Ctl::Brightness => self.settings.brightness,
+                _ => self.settings.night_warmth,
+            };
+            self.adjust(c, v - cur);
+            return Out::None;
+        }
+        if c == Ctl::Notes {
+            return self.activate(c);
+        }
+        self.activate(c)
     }
 
     fn focused(&self, zone: usize, list: &[Ctl]) -> bool {
@@ -715,11 +765,11 @@ impl Overlay {
         let bw = (iw - 12.0 * s) / 2.0;
         let r = Rect::new(x, y, bw, 56.0 * s);
         p.pill(12, "ov.resume", "Retomar", Some(ic::PLAY), r, true, self.focused(0, ctls), 17.0 * s);
-        ctls.push(Ctl::Resume);
+        self.reg(p, ctls, Ctl::Resume);
         let r = Rect::new(x + bw + 12.0 * s, y, bw, 56.0 * s);
         let exit = if self.confirm_exit { "Confirmar saída" } else { "Sair do jogo" };
         p.pill(12, "ov.exit", exit, Some(ic::POWER), r, false, self.focused(0, ctls), 17.0 * s);
-        ctls.push(Ctl::Exit);
+        self.reg(p, ctls, Ctl::Exit);
         y += 68.0 * s;
 
         // Captura.
@@ -727,7 +777,7 @@ impl Overlay {
         for (i, (c, l, g)) in [(Ctl::Shot, "Print", ic::CAMERA), (Ctl::Clip, "Últimos 30 s", ic::CLIP), (Ctl::Record, "Gravar", ic::RECORD)].into_iter().enumerate() {
             let r = Rect::new(x + i as f32 * (bw3 + 12.0 * s), y, bw3, 48.0 * s);
             p.pill(12, &format!("ov.cap.{i}"), l, Some(g), r, false, self.focused(0, ctls), 15.0 * s);
-            ctls.push(c);
+            self.reg(p, ctls, c);
         }
         y += 64.0 * s;
 
@@ -742,7 +792,7 @@ impl Overlay {
             let val = v.map_or("sem som".to_string(), |v| format!("{}%", (v * 100.0).round()));
             p.text(12, &format!("{slot}.v"), &val, Txt::new(14.0 * s, 600, TEXT).align(Align::End), a.right() - 28.0 * s, y + 4.0 * s);
             p.slider(12, Rect::new(x, y + 26.0 * s, iw, 22.0 * s), v.unwrap_or(0.0), self.focused(0, ctls));
-            ctls.push(c);
+            self.reg(p, ctls, c);
             y += 60.0 * s;
         }
         y += 4.0 * s;
@@ -763,7 +813,8 @@ impl Overlay {
             p.icon(14, &format!("ov.s.{i}.i"), *glyph, 22.0 * s, fg, r.x + 30.0 * s, r.y + r.h * 0.5);
             p.text(14, &format!("ov.s.{i}.t"), label, Txt::new(19.0 * s, 700, fg), r.x + 60.0 * s, r.y + r.h * 0.5 - 22.0 * s);
             p.text(14, &format!("ov.s.{i}.d"), &summaries[i], Txt::new(13.0 * s, 500, if on { gray(0.0, 0.72) } else { white(0.72) }), r.x + 60.0 * s, r.y + r.h * 0.5 + 2.0 * s);
-            ctls.push(Ctl::Section(i));
+            p.last = Some(r);
+            self.reg(p, ctls, Ctl::Section(i));
             y += sec_h + 8.0 * s;
         }
 
@@ -822,7 +873,7 @@ impl Overlay {
         if recents.is_empty() {
             p.text(21, "ov.sw.none", "Os jogos que você abrir pelo PrismHub aparecem aqui.", Txt::new(15.0 * s, 500, TEXT2), card.x + 20.0 * s, iy + 8.0 * s);
             p.pill(21, "ov.hub", "Abrir o hub", Some(ic::HOME), Rect::new(card.x + 20.0 * s, iy + 44.0 * s, 200.0 * s, 48.0 * s), false, self.focused(1, ctls), 15.0 * s);
-            ctls.push(Ctl::OpenHub);
+            self.reg(p, ctls, Ctl::OpenHub);
         } else {
             let tw = (card.w - 40.0 * s - 3.0 * 12.0 * s) / 4.0;
             for (i, g) in recents.iter().enumerate() {
@@ -835,7 +886,8 @@ impl Overlay {
                 }
                 let label = if self.confirm_switch == Some(i) { "A de novo: salvar e trocar".to_string() } else { ellipsize(&g.title, 22) };
                 p.text(22, &format!("ov.sw.{i}"), &label, Txt::new(13.0 * s, 600, if self.confirm_switch == Some(i) { TEXT } else { TEXT2 }), r.x, r.bottom() + 8.0 * s);
-                ctls.push(Ctl::Recent(i));
+                p.last = Some(r);
+                self.reg(p, ctls, Ctl::Recent(i));
             }
         }
         y = card.bottom() + 16.0 * s;
@@ -848,7 +900,7 @@ impl Overlay {
             for n in 1..=4u8 {
                 let r = Rect::new(card.x + 20.0 * s + (n - 1) as f32 * (sw + 10.0 * s), iy, sw, 44.0 * s);
                 p.pill(22, &format!("ov.slot.{n}"), &format!("Slot {n}"), None, r, self.slot == n, self.focused(1, ctls), 15.0 * s);
-                ctls.push(Ctl::Slot(n));
+                self.reg(p, ctls, Ctl::Slot(n));
             }
             iy += 60.0 * s;
             let acts: Vec<(Ctl, &str, char)> = [
@@ -864,7 +916,7 @@ impl Overlay {
             for (i, (c, l, g)) in acts.into_iter().enumerate() {
                 let r = Rect::new(card.x + 20.0 * s + i as f32 * (bw + 10.0 * s), iy, bw, 52.0 * s);
                 p.pill(22, &format!("ov.ea.{i}"), l, Some(g), r, false, self.focused(1, ctls), 15.0 * s);
-                ctls.push(c);
+                self.reg(p, ctls, c);
             }
             p.text(21, "ov.emu.note", "Usa os atalhos padrão do emulador. Se você mudou os atalhos lá, mude de volta para estes funcionarem.", Txt::new(12.0 * s, 500, TEXT3).wrap(card.w - 40.0 * s), card.x + 20.0 * s, iy + 64.0 * s);
             y = card.bottom() + 16.0 * s;
@@ -881,9 +933,10 @@ impl Overlay {
             let (t, c) = if self.notes.is_empty() { ("Onde parei, senhas, a próxima missão… (A para escrever)", TEXT3) } else { (self.notes.text.as_str(), TEXT) };
             let t = t.to_string();
             p.text(23, "ov.notes", &t, Txt::new(15.0 * s, 500, c).wrap(f.w - 28.0 * s), f.x + 14.0 * s, f.y + 12.0 * s);
-            ctls.push(Ctl::Notes);
+            p.last = Some(f);
+            self.reg(p, ctls, Ctl::Notes);
             p.pill(21, "ov.guide", "Abrir guia na web", Some(ic::GLOBE), Rect::new(card.x + 20.0 * s, card.bottom() - 66.0 * s, 240.0 * s, 48.0 * s), false, self.focused(1, ctls), 15.0 * s);
-            ctls.push(Ctl::Guide);
+            self.reg(p, ctls, Ctl::Guide);
         }
     }
 
@@ -897,7 +950,7 @@ impl Overlay {
             for (i, (c, l)) in items.iter().enumerate() {
                 let r = Rect::new(card.x + 20.0 * s + i as f32 * (bw + 10.0 * s), iy, bw, 52.0 * s);
                 p.pill(22, &format!("{slot}.{i}"), l, None, r, *c == cur, this.focused(1, ctls), 16.0 * s);
-                ctls.push(*c);
+                this.reg(p, ctls, *c);
             }
             if !note.is_empty() {
                 p.text(21, &format!("{slot}.n"), note, Txt::new(13.0 * s, 500, TEXT3), card.x + 20.0 * s, iy + 66.0 * s);
@@ -914,7 +967,7 @@ impl Overlay {
             p.text(21, "ov.pg.t", "Salvar só para este jogo", Txt::new(18.0 * s, 600, TEXT), card.x + 20.0 * s, card.y + 18.0 * s);
             p.text(21, "ov.pg.d", "HUD e energia voltam a estes valores quando ele abrir", Txt::new(13.0 * s, 500, TEXT2), card.x + 20.0 * s, card.y + 48.0 * s);
             p.switch(21, card.right() - 84.0 * s, card.y + 28.0 * s, self.per_game_on(), self.focused(1, ctls));
-            ctls.push(Ctl::PerGame);
+            self.reg(p, ctls, Ctl::PerGame);
             y = card.bottom() + 16.0 * s;
         }
         // Números ao vivo.
@@ -952,7 +1005,7 @@ impl Overlay {
             p.text(21, &format!("ov.pad.{t}.t"), t, Txt::new(18.0 * s, 600, TEXT), card.x + 20.0 * s, card.y + 18.0 * s);
             p.text(21, &format!("ov.pad.{t}.d"), d, Txt::new(13.0 * s, 500, TEXT2), card.x + 20.0 * s, card.y + 48.0 * s);
             p.switch(21, card.right() - 84.0 * s, card.y + 28.0 * s, on, self.focused(1, ctls));
-            ctls.push(c);
+            self.reg(p, ctls, c);
             y = card.bottom() + 16.0 * s;
         }
         let card = Rect::new(m.x, y, m.w, 250.0 * s);
@@ -979,7 +1032,7 @@ impl Overlay {
         p.text(21, "ov.snd.t", "Sistema", Txt::new(15.0 * s, 600, TEXT2), card.x + 20.0 * s, iy);
         p.text(21, "ov.snd.v", &format!("{}%", (self.sys_vol * 100.0).round()), Txt::new(15.0 * s, 600, TEXT).align(Align::End), card.right() - 20.0 * s, iy);
         p.slider(21, Rect::new(card.x + 20.0 * s, iy + 24.0 * s, card.w - 40.0 * s, 22.0 * s), self.sys_vol, self.focused(1, ctls));
-        ctls.push(Ctl::SysVol);
+        self.reg(p, ctls, Ctl::SysVol);
         y = card.bottom() + 16.0 * s;
 
         // Conforto.
@@ -993,17 +1046,17 @@ impl Overlay {
         p.text(21, "ov.cf.s", &format!("Sessão: {sess}"), Txt::new(18.0 * s, 600, TEXT), card.x + 20.0 * s, iy);
         let r = Rect::new(card.right() - 320.0 * s, iy - 8.0 * s, 300.0 * s, 44.0 * s);
         p.pill(21, "ov.cf.b", &br, Some(ic::CLOCK), r, false, self.focused(1, ctls), 14.0 * s);
-        ctls.push(Ctl::BreakReminder);
+        self.reg(p, ctls, Ctl::BreakReminder);
         iy += 56.0 * s;
         p.text(21, "ov.nl.t", "Luz noturna", Txt::new(18.0 * s, 600, TEXT), card.x + 20.0 * s, iy);
         p.text(21, "ov.nl.d", "Deixa a tela mais quente à noite", Txt::new(13.0 * s, 500, TEXT2), card.x + 20.0 * s, iy + 28.0 * s);
         p.switch(21, card.right() - 84.0 * s, iy + 6.0 * s, self.settings.night_light, self.focused(1, ctls));
-        ctls.push(Ctl::Night);
+        self.reg(p, ctls, Ctl::Night);
         iy += 64.0 * s;
         if self.settings.night_light {
             p.text(21, "ov.nl.w", "Calor", Txt::new(15.0 * s, 600, TEXT2), card.x + 20.0 * s, iy);
             p.slider(21, Rect::new(card.x + 120.0 * s, iy - 2.0 * s, card.w - 140.0 * s, 22.0 * s), self.settings.night_warmth, self.focused(1, ctls));
-            ctls.push(Ctl::Warmth);
+            self.reg(p, ctls, Ctl::Warmth);
         }
         y = card.bottom() + 16.0 * s;
 

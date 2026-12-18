@@ -64,6 +64,7 @@ impl CatPlacement {
 }
 
 /// Texturas do gato (assadas uma vez por `Compositor2D`).
+#[derive(Clone)]
 pub struct CatAssets {
     body: TextureId,
     body_box: [f32; 4],
@@ -77,7 +78,7 @@ pub struct CatAssets {
 }
 
 /// Resolução das texturas nítidas (px por unidade): ~3× a entrada a 1080p, com mips para baixo.
-const SHARP_RES: f32 = 8.0;
+const SHARP_RES: f32 = 12.0;
 /// O brilho é desfocado: 2 px por unidade bastam.
 const GLOW_RES: f32 = 2.0;
 /// Desvio do brilho no canvas (`feGaussianBlur stdDeviation=7`), em unidades.

@@ -203,6 +203,63 @@ impl AddMenuView {
         }
     }
 
+    /// Mouse/toque: `act` = clique (executa); sem ele só move o foco (passar o mouse).
+    pub fn click(&mut self, id: u32, act: bool, cx: &Ctx) {
+        if !self.open {
+            return;
+        }
+        match id {
+            HOT_BACK if act => {
+                self.nav(NavAction::Back, cx);
+            }
+            100..=199 => {
+                let i = (id - 100) as usize;
+                if matches!(self.page, Page::Sections) {
+                    let again = i == self.sec && !self.right;
+                    self.pick_section(i);
+                    self.right = false;
+                    if act && again {
+                        self.nav(NavAction::Confirm, cx);
+                    }
+                }
+            }
+            1000.. => {
+                let i = (id - 1000) as usize;
+                match &mut self.page {
+                    Page::Sections => {
+                        let n = self.menu.as_ref().and_then(|m| m.sections.get(self.sec)).map_or(0, |s| s.items.len());
+                        if i < n {
+                            self.right = true;
+                            self.item = i;
+                            if act {
+                                self.nav(NavAction::Confirm, cx);
+                            }
+                        }
+                    }
+                    Page::Browse { cur, .. } => {
+                        *cur = i;
+                        if act {
+                            self.nav(NavAction::Confirm, cx);
+                        }
+                    }
+                    Page::Uri { .. } => {}
+                }
+            }
+            20 if act => {
+                self.nav(NavAction::Options, cx);
+            }
+            21 if act => {
+                self.nav(NavAction::Start, cx);
+            }
+            30 | 31 => {
+                if let Page::Uri { field, .. } = &mut self.page {
+                    *field = (id - 30) as usize;
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Aplica uma ação de navegação. Devolve `false` se o menu fechou.
     pub fn nav(&mut self, a: NavAction, cx: &Ctx) -> bool {
         if !self.open {
@@ -382,7 +439,8 @@ impl AddMenuView {
         let s = p.s;
         let (w, h) = (p.w(), p.h());
         let k = self.appear.value.clamp(0.0, 1.0);
-        p.rect(z, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.78 * k]);
+        p.scrim(z, k, 0.78);
+        p.close_button(z + 30, Rect::new(w - 48.0 * s - 52.0 * s, 48.0 * s, 52.0 * s, 52.0 * s), ic::CLOSE);
 
         let m = 48.0 * s;
         let col_w = (540.0 * s).min(w * 0.38);
@@ -416,6 +474,7 @@ impl AddMenuView {
             let on = i == self.sec;
             let b = Rect::new(x, y, inner, 80.0 * s);
             p.rect(z, b, 20.0 * s, if on { white(1.0) } else { white(0.06) });
+            p.hot(z + 4, b, 100 + i as u32);
             if on && focus_left {
                 p.focus_ring(z + 1, b, 20.0 * s);
             }
@@ -469,6 +528,7 @@ impl AddMenuView {
             let y = card.y + pad + slot as f32 * (row_h + gap);
             let b = Rect::new(card.x + pad, y, card.w - 2.0 * pad, row_h);
             let on = self.right && i == self.item;
+            p.hot(z + 5, b, 1000 + i as u32);
             if on {
                 p.rect(z + 1, b, 18.0 * s, white(1.0));
             } else if i == self.item {
@@ -528,6 +588,7 @@ impl AddMenuView {
                 let y = card.y + pad + slot as f32 * (row_h + gap);
                 let b = Rect::new(card.x + pad, y, card.w - 2.0 * pad, row_h);
                 let on = i == *cur;
+                p.hot(z + 5, b, 1000 + i as u32);
                 if on {
                     p.rect(z + 1, b, 16.0 * s, white(1.0));
                 }
@@ -537,7 +598,7 @@ impl AddMenuView {
                 let checked = picked.get(i).copied().unwrap_or(false) || c.in_library;
                 let glyph = if checked { ic::CHECK_ON } else { ic::CHECK_OFF };
                 p.icon(z + 2, &format!("add.c.{slot}.k"), glyph, 22.0 * s, fg, b.x + 28.0 * s, b.y + row_h * 0.5);
-                p.text(z + 2, &format!("add.c.{slot}.t"), &ellipsize(&c.game.title, 52), Txt::new(17.0 * s, 600, fg), b.x + 56.0 * s, b.y + 10.0 * s);
+                p.text(z + 2, &format!("add.c.{slot}.t"), &ellipsize(&c.game.title, if c.in_library || c.game.confidence < 100 { 34 } else { 52 }), Txt::new(17.0 * s, 600, fg), b.x + 56.0 * s, b.y + 10.0 * s);
                 let mut meta = format!("{} · {}", c.game.platform.label(), c.game.source.label());
                 if !c.note.is_empty() {
                     meta.push_str(" · ");
@@ -556,10 +617,14 @@ impl AddMenuView {
         // Rodapé: adicionar os marcados (X) e, para pastas, vigiar (Start).
         let by = card.bottom() + 16.0 * s;
         let label = if n_pick == 0 { "Adicionar".to_string() } else { format!("Adicionar {n_pick}") };
-        p.pill(z + 1, "add.btn.add", &label, Some(ic::ADD), Rect::new(r.x, by, 240.0 * s, 52.0 * s), n_pick > 0, false, 16.0 * s);
+        let addr = Rect::new(r.x, by, 240.0 * s, 52.0 * s);
+        p.pill(z + 1, "add.btn.add", &label, Some(ic::ADD), addr, n_pick > 0, false, 16.0 * s);
+        p.hot(z + 5, addr, 20);
         p.text(z + 1, "add.btn.addk", "X", Txt::new(13.0 * s, 700, TEXT3), r.x + 252.0 * s, by + 17.0 * s);
         if matches!(target, BrowseTarget::Folder(_)) {
-            p.pill(z + 1, "add.btn.watch", "Vigiar esta pasta", Some(ic::FOLDER), Rect::new(r.x + 290.0 * s, by, 260.0 * s, 52.0 * s), false, false, 16.0 * s);
+            let wr = Rect::new(r.x + 290.0 * s, by, 260.0 * s, 52.0 * s);
+            p.pill(z + 1, "add.btn.watch", "Vigiar esta pasta", Some(ic::FOLDER), wr, false, false, 16.0 * s);
+            p.hot(z + 5, wr, 21);
             p.text(z + 1, "add.btn.watchk", "Start", Txt::new(13.0 * s, 700, TEXT3), r.x + 562.0 * s, by + 17.0 * s);
         }
     }
@@ -584,6 +649,7 @@ impl AddMenuView {
             p.cap(z + 1, &format!("add.uri.{i}.c"), label, card.x + 24.0 * s, y);
             let b = Rect::new(card.x + 20.0 * s, y + 26.0 * s, card.w - 40.0 * s, 56.0 * s);
             p.rect_border(z + 1, b, 16.0 * s, white(0.06), 1.0 * s, white(0.14));
+            p.hot(z + 5, b, 30 + i as u32);
             if i == *field {
                 p.focus_ring(z + 2, b, 16.0 * s);
             }

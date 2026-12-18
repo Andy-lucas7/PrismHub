@@ -80,6 +80,7 @@ pub mod ic {
     pub const HOME: char = '\u{E80F}';
     pub const WARN: char = '\u{E7BA}';
     pub const BACK: char = '\u{E72B}';
+    pub const CLOSE: char = '\u{E711}';
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,7 +131,16 @@ pub struct Painter<'a> {
     /// Vidro com blur real (Dual Kawase na GPU) sobre o que está atrás do painel. `None` onde o
     /// fundo já é borrado (sobreposição) ou sem tela aberta.
     pub glass: Option<(&'a mut GlassLayer, GlassBackdrop)>,
+    /// Áreas clicáveis do quadro: (z, retângulo, id). Vale a de maior z sob o ponteiro.
+    pub hot: Vec<(u32, Rect, u32)>,
+    /// Retângulo do último botão, interruptor ou slider desenhado (a sobreposição o liga ao clique).
+    pub last: Option<Rect>,
+    /// Sem vidro (fundo preto): opacidade fixa dos cartões, para aparecerem.
+    pub flat_tint: Option<f32>,
 }
+
+/// Id de "voltar / fechar" comum a todas as telas.
+pub const HOT_BACK: u32 = 1;
 
 /// Blur dos painéis (px lógicos), como o `backdrop-filter: blur(28px)` do canvas.
 pub const PANEL_BLUR: f32 = 28.0;
@@ -145,6 +155,57 @@ impl Painter<'_> {
 
     fn quad(r: Rect) -> QuadInstance {
         QuadInstance::new([r.x + r.w * 0.5, r.y + r.h * 0.5], [r.w * 0.5, r.h * 0.5], IDENTITY, 1.0)
+    }
+
+    /// Marca `r` como clicável com o id da tela.
+    pub fn hot(&mut self, z: u32, r: Rect, id: u32) {
+        self.hot.push((z, r, id));
+    }
+
+    /// Cortina atrás de uma tela: o hub desfocado de verdade (Kawase) e escurecido, em vez de um
+    /// preto chapado. Sem vidro disponível (sobreposição), cai para o preto translúcido.
+    pub fn scrim(&mut self, z: u32, k: f32, dark: f32) {
+        let (w, h) = (self.w(), self.h());
+        let full = Rect::new(0.0, 0.0, w, h);
+        if self.glass.is_some() {
+            let s = self.s;
+            if let Some((layer, backdrop)) = self.glass.as_mut() {
+                let params = GlassParams {
+                    blur_px: 22.0 * s * k.clamp(0.0, 1.0),
+                    refraction_px: 0.0,
+                    bevel_px: 0.0,
+                    radius_px: 0.0,
+                    chroma_px: 0.0,
+                    frost: 0.0,
+                    noise: 0.0,
+                    specular: 0.0,
+                    border: 0.0,
+                    saturation: 1.15,
+                    ..GlassParams::default()
+                };
+                let id = layer.push(GlassDraw {
+                    mode: GlassMode::Plate,
+                    backdrop: *backdrop,
+                    params,
+                    center: [w * 0.5, h * 0.5],
+                    half: [w * 0.5, h * 0.5],
+                    basis: IDENTITY,
+                    glyph: None,
+                });
+                self.canvas.push_marker(z, id);
+            }
+            self.rect(z, full, 0.0, [0.0, 0.0, 0.0, dark * 0.62 * k]);
+        } else {
+            self.rect(z, full, 0.0, [0.0, 0.0, 0.0, dark * k]);
+        }
+    }
+
+    /// Botão redondo "fechar" (X) no canto, clicável como Voltar.
+    pub fn close_button(&mut self, z: u32, r: Rect, glyph: char) {
+        let s = self.s;
+        self.glass(z, r, r.h * 0.5);
+        self.icon(z + 2, "ui.close", glyph, 20.0 * s, TEXT, r.x + r.w * 0.5, r.y + r.h * 0.5);
+        self.hot(z + 3, r, HOT_BACK);
     }
 
     pub fn rect(&mut self, z: u32, r: Rect, radius: f32, color: [f32; 4]) {
@@ -171,7 +232,8 @@ impl Painter<'_> {
     /// Painel de vidro do canvas: rgba(28,28,34,.42) com borda branca a 14%. Sobre o fundo
     /// desfocado da sobreposição ele lê como vidro; no hub, como cartão escuro.
     pub fn glass(&mut self, z: u32, r: Rect, radius: f32) {
-        self.glass_alpha(z, r, radius, 0.42);
+        let a = self.flat_tint.unwrap_or(0.42);
+        self.glass_alpha(z, r, radius, a);
     }
 
     pub fn glass_alpha(&mut self, z: u32, r: Rect, radius: f32, alpha: f32) {
@@ -316,6 +378,7 @@ impl Painter<'_> {
     #[allow(clippy::too_many_arguments)]
     pub fn pill(&mut self, z: u32, slot: &str, label: &str, glyph: Option<char>, r: Rect, on: bool, focus: bool, size: f32) {
         let s = self.s;
+        self.last = Some(r);
         let radius = r.h.min(56.0 * s) * 0.5;
         if on {
             self.rect(z, r, radius, white(1.0));
@@ -352,6 +415,7 @@ impl Painter<'_> {
     pub fn switch(&mut self, z: u32, x: f32, y: f32, on: bool, focus: bool) -> Rect {
         let s = self.s;
         let r = Rect::new(x, y, 60.0 * s, 32.0 * s);
+        self.last = Some(Rect::new(x - 12.0 * s, y - 8.0 * s, 84.0 * s, 48.0 * s));
         self.rect(z, r, 16.0 * s, if on { white(1.0) } else { white(0.18) });
         let kx = if on { x + 32.0 * s } else { x + 4.0 * s };
         let k = Rect::new(kx, y + 4.0 * s, 24.0 * s, 24.0 * s);
@@ -366,6 +430,7 @@ impl Painter<'_> {
     pub fn slider(&mut self, z: u32, r: Rect, value: f32, focus: bool) {
         let s = self.s;
         let v = value.clamp(0.0, 1.0);
+        self.last = Some(r);
         let track = Rect::new(r.x, r.y + r.h * 0.5 - 3.0 * s, r.w, 6.0 * s);
         self.rect(z, track, 3.0 * s, white(0.18));
         self.rect(z + 1, Rect::new(track.x, track.y, track.w * v, track.h), 3.0 * s, white(1.0));

@@ -117,6 +117,8 @@ pub enum Hit {
     /// Slider do painel rápido: item, x e largura da trilha.
     QuickSlider(QuickItem, f32, f32),
     SetCat(usize),
+    /// Botão de fechar das configurações.
+    SetClose,
     SetRow(usize),
     SetOption(usize, usize),
     SetStyle(usize, usize),
@@ -688,7 +690,7 @@ impl Handheld {
                 self.set_slider(item, (x - tx) / tw.max(1.0));
                 None
             }
-            h @ (Hit::SetCat(_) | Hit::SetRow(_) | Hit::SetOption(..) | Hit::SetStyle(..) | Hit::SetSlider(..)) => self.settings_click(h, x, games),
+            h @ (Hit::SetClose | Hit::SetCat(_) | Hit::SetRow(_) | Hit::SetOption(..) | Hit::SetStyle(..) | Hit::SetSlider(..)) => self.settings_click(h, x, games),
         }
     }
 

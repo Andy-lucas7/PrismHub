@@ -138,6 +138,10 @@ pub struct SetupView {
     ctls: Vec<Ctl>,
     toast: Toast,
     appear: Spring,
+    /// Tempo desde que o passo abriu (entrada em sequência dos itens).
+    t: f32,
+    /// Onde desenhar o gato da primeira abertura: centro e altura em px.
+    badge: Option<([f32; 2], f32)>,
 }
 
 impl Default for SetupView {
@@ -172,6 +176,8 @@ impl SetupView {
             ctls: Vec::new(),
             toast: Toast::default(),
             appear: Spring::expand(0.0),
+            t: 0.0,
+            badge: None,
         }
     }
 
@@ -206,6 +212,12 @@ impl SetupView {
         self.focus = 0;
         self.appear.snap(0.0);
         self.appear.set_target(1.0);
+        self.t = 0.0;
+    }
+
+    /// Gato da primeira abertura (centro, altura) se o passo atual mostra um.
+    pub fn badge(&self) -> Option<([f32; 2], f32)> {
+        if self.open { self.badge } else { None }
     }
 
     fn step(&self) -> Option<Step> {
@@ -218,7 +230,31 @@ impl SetupView {
     }
 
     pub fn animating(&mut self, dt: f32) -> bool {
-        self.open && (self.appear.step(dt) | self.toast.active() | (self.scanning && self.step() == Some(Step::Scan)))
+        if !self.open {
+            return false;
+        }
+        self.t += dt;
+        self.appear.step(dt) | self.toast.active() | (self.t < 2.2) | (self.mode == Mode::FirstRun) | (self.scanning && self.step() == Some(Step::Scan))
+    }
+
+    /// Mouse/toque: `100 + índice` é um controle da tela; `act` = clique (executa).
+    pub fn click(&mut self, id: u32, act: bool, cx: &Ctx) -> Out {
+        if !self.open {
+            return Out::Closed;
+        }
+        if id == HOT_BACK {
+            return if act { self.nav(NavAction::Back, cx) } else { Out::Stay };
+        }
+        if id >= 100 {
+            let i = (id - 100) as usize;
+            if i < self.ctls.len() {
+                self.focus = i;
+                if act {
+                    return self.nav(NavAction::Confirm, cx);
+                }
+            }
+        }
+        Out::Stay
     }
 
     pub fn on_reply(&mut self, r: &Reply) {
@@ -284,6 +320,7 @@ impl SetupView {
         if self.mode == Mode::FirstRun {
             self.at += 1;
             self.focus = 0;
+            self.t = 0.0;
             if self.at >= self.steps.len() {
                 self.open = false;
             }
@@ -361,103 +398,159 @@ impl SetupView {
 
     // ───────────────────────── Desenho ─────────────────────────
 
+    /// Entrada em sequência: (opacidade, deslocamento em px) do item `i`.
+    fn rise(&self, i: f32, s: f32) -> (f32, f32) {
+        let u = ((self.t - 0.1 * i) / 0.55).clamp(0.0, 1.0);
+        let e = 1.0 - (1.0 - u).powi(3);
+        (e, (1.0 - e) * 30.0 * s)
+    }
+
     pub fn draw(&mut self, p: &mut Painter, z: u32) {
         if !self.open {
+            self.badge = None;
             return;
         }
-        let s = p.s;
+        let real_s = p.s;
         let (w, h) = (p.w(), p.h());
+        // Em janelas baixas o conteúdo inteiro encolhe para caber.
+        let need = if self.mode == Mode::Settings { 800.0 } else { 820.0 };
+        let fit = (h / (need * real_s)).clamp(0.55, 1.0);
         let k = self.appear.value.clamp(0.0, 1.0);
-        p.rect(z, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, if self.mode == Mode::FirstRun { k } else { 0.8 * k }]);
+        let first = self.mode == Mode::FirstRun;
+        // Na primeira abertura o fundo é preto: os cartões não desfocam o hub que está por baixo.
+        let saved_glass = if first { p.glass.take() } else { None };
+        p.flat_tint = if first { Some(0.9) } else { None };
+        if first {
+            p.rect(z, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, k]);
+            // Brilho suave atrás do texto, como o protótipo (gradiente radial branco 7%).
+            let glow = Rect::new(-w * 0.1, h * 0.1, w * 0.8, h * 0.8);
+            p.rect(z, glow, glow.h * 0.5, white(0.045 * k));
+        } else {
+            p.scrim(z, k, 0.8);
+            p.close_button(z + 30, Rect::new(w - 48.0 * real_s - 52.0 * real_s, 48.0 * real_s, 52.0 * real_s, 52.0 * real_s), ic::CLOSE);
+        }
+        p.s = real_s * fit;
+        let s = p.s;
         let mut ctls = Vec::new();
+        self.badge = None;
         let content = if self.mode == Mode::Settings {
-            let m = 48.0 * s;
+            let m = 48.0 * real_s;
             let nav = Rect::new(m, m, (420.0 * s).min(w * 0.32), h - 2.0 * m);
             p.glass(z + 1, nav, 34.0 * s);
-            p.icon(z + 2, "set.logo", ic::SETTINGS, 26.0 * s, TEXT, nav.x + 38.0 * s, nav.y + 52.0 * s);
-            p.text(z + 2, "set.h", "Configurações", Txt::new(30.0 * s, 700, TEXT), nav.x + 64.0 * s, nav.y + 32.0 * s);
+            p.icon(z + 2, "set.logo", ic::GAME, 26.0 * s, TEXT, nav.x + 38.0 * s, nav.y + 46.0 * s);
+            p.text(z + 2, "set.h", "Biblioteca", Txt::new(30.0 * s, 700, TEXT), nav.x + 70.0 * s, nav.y + 28.0 * s);
             let cur = self.step();
             for (i, (label, st)) in settings_cats().iter().enumerate() {
                 let on = st.is_some() && *st == cur;
                 let b = Rect::new(nav.x + 24.0 * s, nav.y + 100.0 * s + i as f32 * 70.0 * s, nav.w - 48.0 * s, 64.0 * s);
                 let id = ctls.len();
                 ctls.push(Ctl::Cat(i));
-                p.rect(z + 2, b, 20.0 * s, if on { white(1.0) } else { [0.0; 4] });
-                if id == self.focus {
+                p.hot(z + 6, b, 100 + id as u32);
+                // Só um item parece selecionado: o foco do teclado fica no mesmo item aberto.
+                let focused = id == self.focus;
+                p.rect(z + 2, b, 20.0 * s, if on { white(1.0) } else if focused { white(0.1) } else { [0.0; 4] });
+                if focused && !on {
                     p.focus_ring(z + 3, b, 20.0 * s);
                 }
                 let fg = if on { BLACK } else { rgba(0.894, 0.894, 0.918, 1.0) };
-                p.text(z + 4, &format!("set.cat.{i}"), label, Txt::new(22.0 * s, 600, fg), b.x + 22.0 * s, b.y + 17.0 * s);
+                p.text(z + 4, &format!("set.cat.{i}"), label, Txt::new(21.0 * s, 600, fg), b.x + 22.0 * s, b.y + 10.0 * s);
                 let d = match st {
-                    None => "Abrir".to_string(),
+                    None => "Procurar e adicionar".to_string(),
                     Some(Step::Art) if self.has_key => "SteamGridDB conectado".into(),
                     Some(Step::Art) if self.online_art => "Steam e Wikipedia".into(),
                     Some(Step::Art) => "Desligadas".into(),
                     Some(Step::Scan) => format!("{} jogos", self.games),
                 };
-                p.text(z + 4, &format!("set.catd.{i}"), &d, Txt::new(15.0 * s, 500, if on { gray(0.0, 0.7) } else { white(0.7) }).align(Align::End), b.right() - 22.0 * s, b.y + 22.0 * s);
+                p.text(z + 4, &format!("set.catd.{i}"), &d, Txt::new(14.0 * s, 500, if on { gray(0.0, 0.7) } else { white(0.7) }), b.x + 22.0 * s, b.y + 37.0 * s);
             }
-            Rect::new(nav.right() + 56.0 * s, 72.0 * s, w - nav.right() - 56.0 * s - 96.0 * s, h - 144.0 * s)
+            Rect::new(nav.right() + 56.0 * real_s, 72.0 * real_s, w - nav.right() - 56.0 * real_s - 96.0 * real_s, h - 144.0 * real_s)
         } else {
-            Rect::new(96.0 * s, 0.0, w - 168.0 * s, h)
+            Rect::new(96.0 * real_s, 0.0, w - 192.0 * real_s, h)
         };
         match self.step() {
             Some(Step::Scan) => self.draw_scan(p, z + 2, content, &mut ctls),
             Some(Step::Art) => self.draw_art(p, z + 2, content, &mut ctls),
             None => {}
         }
-        if self.mode == Mode::FirstRun && self.steps.len() > 1 {
-            // Pontinhos do passo atual.
+        if first && self.steps.len() > 1 {
             for i in 0..self.steps.len() {
-                // Pontinhos do passo, no alto (não disputam espaço com os botões).
-                let r = Rect::new(96.0 * s + i as f32 * 22.0 * s, 28.0 * s, if i == self.at { 28.0 } else { 10.0 } * s, 10.0 * s);
+                let r = Rect::new(96.0 * real_s + i as f32 * 22.0 * s, 28.0 * s, if i == self.at { 28.0 } else { 10.0 } * s, 10.0 * s);
                 p.rect(z + 3, r, 5.0 * s, if i == self.at { white(1.0) } else { white(0.3) });
             }
         }
         self.ctls = ctls;
         self.focus = self.focus.min(self.ctls.len().saturating_sub(1));
-        self.toast.draw(p, z + 30, w * 0.5, h - 24.0 * s);
+        p.s = real_s;
+        if first {
+            p.glass = saved_glass;
+            p.flat_tint = None;
+        }
+        self.toast.draw(p, z + 30, w * 0.5, h - 24.0 * real_s);
     }
 
     #[allow(clippy::too_many_arguments)]
     fn button(&self, p: &mut Painter, z: u32, slot: &str, label: &str, r: Rect, primary: bool, ctl: Ctl, ctls: &mut Vec<Ctl>) {
         let i = ctls.len();
         ctls.push(ctl);
+        p.hot(z + 6, r, 100 + i as u32);
         p.pill(z, slot, label, None, r, primary, i == self.focus, 17.0 * p.s);
     }
 
-    fn draw_scan(&self, p: &mut Painter, z: u32, r: Rect, ctls: &mut Vec<Ctl>) {
+    fn draw_scan(&mut self, p: &mut Painter, z: u32, r: Rect, ctls: &mut Vec<Ctl>) {
         let s = p.s;
         let col_w = (520.0 * s).min(r.w * 0.46);
-        let cy = r.y + r.h * 0.5;
-        p.rect(z, Rect::new(r.x, cy - 170.0 * s, 60.0 * s, 60.0 * s), 16.0 * s, white(0.08));
-        p.icon(z + 1, "setup.scan.i", ic::SEARCH, 28.0 * s, TEXT, r.x + 30.0 * s, cy - 140.0 * s);
         let title = if self.scanning { "Procurando seus jogos" } else { "Jogos encontrados" };
-        p.text(z, "setup.scan.h", title, Txt::new(52.0 * s, 700, TEXT).wrap(col_w), r.x, cy - 90.0 * s);
         let body = if self.scanning {
             "Nada para configurar. Os jogos aparecem com arte assim que cada fonte termina.".to_string()
         } else {
             format!("{} jogos na biblioteca. Faltou algum? Adicione a pasta onde ele está.", self.games)
         };
-        p.text(z, "setup.scan.p", &body, Txt::new(19.0 * s, 400, rgba(0.769, 0.769, 0.8, 1.0)).wrap(col_w), r.x, cy - 18.0 * s);
-        let by = cy + 70.0 * s;
-        self.button(p, z, "setup.scan.go", "Ir para a biblioteca", Rect::new(r.x, by, 240.0 * s, 52.0 * s), true, Ctl::Continue, ctls);
-        self.button(p, z, "setup.scan.add", "Adicionar pasta", Rect::new(r.x + 252.0 * s, by, 200.0 * s, 52.0 * s), false, Ctl::AddFolder, ctls);
+        let tst = Txt::new(52.0 * s, 700, TEXT).wrap(col_w);
+        let bst = Txt::new(19.0 * s, 400, rgba(0.769, 0.769, 0.8, 1.0)).wrap(col_w);
+        let (_, th) = p.measure("setup.scan.h", title, tst);
+        let (_, bh) = p.measure("setup.scan.p", &body, bst);
+        let total = 96.0 * s + 26.0 * s + th + 22.0 * s + bh + 34.0 * s + 52.0 * s;
+        let mut y = r.y + ((r.h - total) * 0.5).max(40.0 * s);
+        let mut idx = 0.0;
+        let mut next = |me: &Self| {
+            idx += 1.0;
+            me.rise(idx, s)
+        };
+        // Gato à esquerda do texto, como no protótipo.
+        let (a, dy) = self.rise(0.0, s);
+        self.badge = Some(([r.x + 48.0 * s, y + 48.0 * s + dy], 96.0 * s));
+        let _ = a;
+        y += 96.0 * s + 26.0 * s;
+        let (a, dy) = next(self);
+        p.text(z, "setup.scan.h", title, Txt { color: fa(TEXT, a), ..tst }, r.x, y + dy);
+        y += th + 22.0 * s;
+        let (a, dy) = next(self);
+        p.text(z, "setup.scan.p", &body, Txt { color: fa(bst.color, a), ..bst }, r.x, y + dy);
+        y += bh + 34.0 * s;
+        let (_, dy) = next(self);
+        self.button(p, z, "setup.scan.go", "Ir para a biblioteca", Rect::new(r.x, y + dy, 240.0 * s, 52.0 * s), true, Ctl::Continue, ctls);
+        self.button(p, z, "setup.scan.add", "Adicionar pasta", Rect::new(r.x + 252.0 * s, y + dy, 200.0 * s, 52.0 * s), false, Ctl::AddFolder, ctls);
 
-        // Fontes, à direita (como o canvas).
+        // Fontes, à direita (como o canvas), entrando uma a uma.
         let rows = self.source_rows();
         let list_w = (500.0 * s).min(r.w - col_w - 60.0 * s);
         let row_h = 72.0 * s;
-        let list = Rect::new(r.right() - list_w, cy - (rows.len() as f32 * row_h) * 0.5 - 12.0 * s, list_w, rows.len() as f32 * row_h + 24.0 * s);
+        let lh = (rows.len() as f32 * row_h + 24.0 * s).min(r.h - 40.0 * s);
+        let list_dy = self.rise(1.0, s).1;
+        let list = Rect::new(r.right() - list_w, r.y + (r.h - lh) * 0.5 + list_dy, list_w, lh);
         p.glass(z, list, 30.0 * s);
         for (i, (name, sub, ok)) in rows.iter().enumerate() {
-            let y = list.y + 12.0 * s + i as f32 * row_h;
-            p.text(z + 1, &format!("setup.src.{i}.t"), name, Txt::new(19.0 * s, 600, TEXT), list.x + 26.0 * s, y + 14.0 * s);
-            p.text(z + 1, &format!("setup.src.{i}.d"), sub, Txt::new(14.0 * s, 500, TEXT2), list.x + 26.0 * s, y + 41.0 * s);
+            let (a, rdy) = self.rise(2.0 + i as f32 * 0.7, s);
+            let y = list.y + 12.0 * s + i as f32 * row_h + rdy * 0.4;
+            if y + row_h > list.bottom() {
+                break;
+            }
+            p.text(z + 1, &format!("setup.src.{i}.t"), name, Txt::new(19.0 * s, 600, fa(TEXT, a)), list.x + 26.0 * s, y + 14.0 * s);
+            p.text(z + 1, &format!("setup.src.{i}.d"), sub, Txt::new(14.0 * s, 500, fa(TEXT2, a)), list.x + 26.0 * s, y + 41.0 * s);
             let g = if *ok { ic::ACCEPT } else { ic::CLOCK };
-            p.icon(z + 1, &format!("setup.src.{i}.i"), g, 20.0 * s, if *ok { TEXT } else { TEXT3 }, list.right() - 40.0 * s, y + row_h * 0.5);
+            p.icon(z + 1, &format!("setup.src.{i}.i"), g, 20.0 * s, fa(if *ok { TEXT } else { TEXT3 }, a), list.right() - 40.0 * s, y + row_h * 0.5);
             if i + 1 < rows.len() {
-                p.rect(z + 1, Rect::new(list.x + 26.0 * s, y + row_h - 1.0 * s, list.w - 52.0 * s, 1.0 * s), 0.0, white(0.1));
+                p.rect(z + 1, Rect::new(list.x + 26.0 * s, y + row_h - 1.0 * s, list.w - 52.0 * s, 1.0 * s), 0.0, white(0.1 * a));
             }
         }
     }
@@ -498,47 +591,100 @@ impl SetupView {
         found
     }
 
-    fn draw_art(&self, p: &mut Painter, z: u32, r: Rect, ctls: &mut Vec<Ctl>) {
+
+    fn draw_art(&mut self, p: &mut Painter, z: u32, r: Rect, ctls: &mut Vec<Ctl>) {
         let s = p.s;
         let first = self.mode == Mode::FirstRun;
-        let top = if first { r.y + ((r.h - 640.0 * s) * 0.5).max(0.0) } else { r.y };
-        let tw = r.w.min(980.0 * s);
-        p.text(z, "setup.art.h", "Capas automáticas", Txt::new(if first { 52.0 } else { 48.0 } * s, 700, TEXT), r.x, top);
-        p.text(
-            z,
-            "setup.art.p",
-            "Jogos sem arte ganham capa, fundo e logo da internet: primeiro pela busca pública da Steam (sem conta), depois pelo SteamGridDB, se você conectar, e por fim pela Wikipedia. Enquanto isso, cada jogo usa o ícone do próprio exe.",
-            Txt::new(19.0 * s, 400, rgba(0.769, 0.769, 0.8, 1.0)).wrap(tw),
-            r.x,
-            top + 74.0 * s,
-        );
+        let two = r.w >= 860.0 * s;
+        let gap = 48.0 * s;
+        let (lx, lw, rx, rw) = if two { (r.x, r.w * 0.45, r.x + r.w * 0.45 + gap, r.w * 0.55 - gap) } else { (r.x, r.w.min(980.0 * s), r.x, r.w.min(980.0 * s)) };
+
+        // ── Coluna do texto: por que ──
+        let title = "Capas e arte dos jogos";
+        let why = "O PrismHub já busca capas sozinho, na Steam e na Wikipedia. O SteamGridDB é um banco gratuito de arte feita pela comunidade: cobre o que a Steam não tem, como jogos de emulador, Epic, GOG e antigos, com capa vertical, fundo largo e logo em boa qualidade.";
+        let tst = Txt::new(if first { 46.0 } else { 40.0 } * s, 700, TEXT).wrap(lw);
+        let wst = Txt::new(18.0 * s, 400, rgba(0.769, 0.769, 0.8, 1.0)).wrap(lw);
+        let (_, th) = p.measure("setup.art.h", title, tst);
+        let (_, wh) = p.measure("setup.art.p", why, wst);
+        let badge_h = if first && two { 88.0 * s + 22.0 * s } else { 0.0 };
+        let sw_h = 84.0 * s;
+        let btn_h = if first { 52.0 * s + 28.0 * s } else { 0.0 };
+        let left_h = badge_h + th + 16.0 * s + wh + 26.0 * s + sw_h + btn_h;
+        let right_h = if self.has_key { 300.0 * s } else { 520.0 * s };
+        let stacked_h = left_h + 22.0 * s + right_h;
+        let total = if two { left_h.max(right_h) } else { stacked_h };
+        let top = r.y + ((r.h - total) * 0.5).max(if first { 40.0 * s } else { 0.0 });
+
+        let mut idx = 0.0;
+        let mut y = top;
+        if badge_h > 0.0 {
+            let (_, dy) = self.rise(0.0, s);
+            self.badge = Some(([lx + 44.0 * s, y + 44.0 * s + dy], 88.0 * s));
+            y += badge_h;
+        }
+        idx += 1.0;
+        let (a, dy) = self.rise(idx, s);
+        p.text(z, "setup.art.h", title, Txt { color: fa(TEXT, a), ..tst }, lx, y + dy);
+        y += th + 16.0 * s;
+        idx += 1.0;
+        let (a, dy) = self.rise(idx, s);
+        p.text(z, "setup.art.p", why, Txt { color: fa(wst.color, a), ..wst }, lx, y + dy);
+        y += wh + 26.0 * s;
         // Interruptor geral.
-        let card = Rect::new(r.x, top + 176.0 * s, tw, 88.0 * s);
-        p.glass(z, card, 28.0 * s);
-        p.text(z + 1, "setup.art.sw.t", "Buscar capas na internet", Txt::new(22.0 * s, 600, TEXT), card.x + 28.0 * s, card.y + 16.0 * s);
-        p.text(z + 1, "setup.art.sw.d", "Só o nome do jogo é enviado, para a Steam, o SteamGridDB e a Wikipedia", Txt::new(16.0 * s, 500, TEXT2).wrap(card.w - 160.0 * s), card.x + 28.0 * s, card.y + 50.0 * s);
+        idx += 1.0;
+        let (a, dy) = self.rise(idx, s);
+        let card = Rect::new(lx, y + dy, lw, sw_h);
+        p.glass(z, card, 26.0 * s);
+        p.text(z + 1, "setup.art.sw.t", "Buscar capas na internet", Txt::new(19.0 * s, 600, fa(TEXT, a)), card.x + 24.0 * s, card.y + 16.0 * s);
+        p.text(z + 1, "setup.art.sw.d", "Só o nome do jogo é enviado", Txt::new(14.0 * s, 500, fa(TEXT2, a)), card.x + 24.0 * s, card.y + 46.0 * s);
         let i = ctls.len();
         ctls.push(Ctl::OnlineArt);
-        p.switch(z + 1, card.right() - 100.0 * s, card.y + 28.0 * s, self.online_art, i == self.focus);
+        p.hot(z + 6, card, 100 + i as u32);
+        p.switch(z + 1, card.right() - 84.0 * s, card.y + (card.h - 32.0 * s) * 0.5, self.online_art, i == self.focus);
+        y += sw_h + 26.0 * s;
 
-        // SteamGridDB.
-        let sg = Rect::new(r.x, card.bottom() + 18.0 * s, tw, 280.0 * s);
-        p.glass(z, sg, 28.0 * s);
-        p.cap(z + 1, "setup.sg.cap", "SteamGridDB · opcional", sg.x + 28.0 * s, sg.y + 24.0 * s);
-        let st = match (self.has_key, self.key_state) {
-            (_, KeyState::Checking) => "Conferindo a chave…",
-            (true, _) => "Conectado. Jogos fora da Steam ganham capas limpas, fundos e logos da comunidade.",
-            (false, KeyState::Bad) => "Chave recusada. Confira se copiou a chave inteira.",
-            (false, _) => "Arte da comunidade para jogos que não estão na Steam (emuladores, exclusivos, piratas). Pede uma chave grátis: crie uma conta no site, gere a chave em Preferências › API e cole aqui.",
-        };
-        p.text(z + 1, "setup.sg.p", st, Txt::new(16.0 * s, 500, TEXT2).wrap(sg.w - 56.0 * s), sg.x + 28.0 * s, sg.y + 52.0 * s);
+        // ── Cartão do SteamGridDB: como ──
+        let (sx, sy, sw) = if two { (rx, top + ((total - right_h) * 0.5).max(0.0), rw) } else { (rx, y - 4.0 * s, rw) };
+        idx += 1.0;
+        let (a, dy) = self.rise(idx, s);
+        let sg = Rect::new(sx, sy + dy, sw, right_h);
+        p.glass(z, sg, 30.0 * s);
+        let pad = 30.0 * s;
+        p.cap(z + 1, "setup.sg.cap", "SteamGridDB · opcional", sg.x + pad, sg.y + 26.0 * s);
+        let mut yy = sg.y + 60.0 * s;
+        let steps: [(&str, &str); 3] = [
+            ("Crie uma conta grátis", "É só entrar com Steam, Discord ou e-mail no site."),
+            ("Gere a sua chave", "Em Preferências › API, copie a chave da API."),
+            ("Cole aqui e conecte", "A chave fica só neste PC e é conferida na hora."),
+        ];
         if self.has_key {
-            let by = sg.y + 120.0 * s;
-            self.button(p, z + 1, "setup.sg.rm", "Remover chave", Rect::new(sg.x + 28.0 * s, by, 200.0 * s, 52.0 * s), false, Ctl::RemoveKey, ctls);
+            p.icon(z + 1, "setup.sg.ok.i", ic::ACCEPT, 30.0 * s, fa(TEXT, a), sg.x + pad + 15.0 * s, yy + 18.0 * s);
+            p.text(z + 1, "setup.sg.ok.t", "Conectado", Txt::new(24.0 * s, 700, fa(TEXT, a)), sg.x + pad + 48.0 * s, yy);
+            let msg = match self.key_state {
+                KeyState::Checking => "Conferindo a chave…",
+                _ => "Jogos fora da Steam agora ganham capas limpas, fundos e logos da comunidade.",
+            };
+            p.text(z + 1, "setup.sg.ok.d", msg, Txt::new(16.0 * s, 500, fa(TEXT2, a)).wrap(sg.w - 2.0 * pad), sg.x + pad, yy + 46.0 * s);
+            let by = sg.y + 190.0 * s;
+            self.button(p, z + 1, "setup.sg.site", "Abrir o site do SteamGridDB", Rect::new(sg.x + pad, by, 270.0 * s, 52.0 * s), false, Ctl::OpenSite, ctls);
+            self.button(p, z + 1, "setup.sg.rm", "Remover chave", Rect::new(sg.x + pad + 282.0 * s, by, 190.0 * s, 52.0 * s), false, Ctl::RemoveKey, ctls);
         } else {
-            let f = Rect::new(sg.x + 28.0 * s, sg.y + 124.0 * s, sg.w - 56.0 * s, 56.0 * s);
+            for (n, (t, d)) in steps.iter().enumerate() {
+                let (sa, sdy) = self.rise(idx + 0.8 + n as f32 * 0.7, s);
+                let cy = yy + sdy * 0.5;
+                let c = Rect::new(sg.x + pad, cy + 2.0 * s, 34.0 * s, 34.0 * s);
+                p.rect(z + 1, c, 17.0 * s, white(0.14 * sa));
+                p.text(z + 2, &format!("setup.sg.n{n}"), &(n + 1).to_string(), Txt::new(17.0 * s, 700, fa(TEXT, sa)).align(Align::Center), c.x + c.w * 0.5, c.y + 6.0 * s);
+                p.text(z + 1, &format!("setup.sg.s{n}.t"), t, Txt::new(18.0 * s, 600, fa(TEXT, sa)), c.right() + 16.0 * s, cy);
+                p.text(z + 1, &format!("setup.sg.s{n}.d"), d, Txt::new(14.0 * s, 500, fa(TEXT2, sa)).wrap(sg.w - 2.0 * pad - 52.0 * s), c.right() + 16.0 * s, cy + 26.0 * s);
+                yy += 66.0 * s;
+            }
+            let site = Rect::new(sg.x + pad, yy + 6.0 * s, 300.0 * s, 52.0 * s);
+            self.button(p, z + 1, "setup.sg.site", "Abrir o site do SteamGridDB", site, true, Ctl::OpenSite, ctls);
+            let f = Rect::new(sg.x + pad, site.bottom() + 20.0 * s, sg.w - 2.0 * pad, 56.0 * s);
             let fi = ctls.len();
             ctls.push(Ctl::KeyField);
+            p.hot(z + 6, f, 100 + fi as u32);
             p.rect_border(z + 1, f, 16.0 * s, white(0.06), 1.0 * s, white(0.14));
             if fi == self.focus {
                 p.focus_ring(z + 2, f, 16.0 * s);
@@ -546,7 +692,6 @@ impl SetupView {
             let (t, c) = if self.key.text.is_empty() {
                 ("Chave da API (Ctrl+V para colar)".to_string(), TEXT3)
             } else {
-                // A chave aparece mascarada, só o começo e o fim.
                 let k = &self.key.text;
                 let n = k.chars().count();
                 let shown = if n > 8 { format!("{}…{}", k.chars().take(4).collect::<String>(), k.chars().skip(n - 4).collect::<String>()) } else { "•".repeat(n) };
@@ -557,17 +702,30 @@ impl SetupView {
                 let cx = if self.key.text.is_empty() { f.x + 18.0 * s } else { f.x + 20.0 * s + tw2 };
                 p.rect(z + 3, Rect::new(cx, f.y + 14.0 * s, 2.0 * s, 28.0 * s), 1.0 * s, white(1.0));
             }
-            let by = f.bottom() + 18.0 * s;
-            self.button(p, z + 1, "setup.sg.site", "Abrir o site da chave", Rect::new(sg.x + 28.0 * s, by, 240.0 * s, 52.0 * s), false, Ctl::OpenSite, ctls);
-            self.button(p, z + 1, "setup.sg.ok", "Conectar", Rect::new(sg.x + 280.0 * s, by, 160.0 * s, 52.0 * s), !self.key.is_empty(), Ctl::Connect, ctls);
+            let st = match self.key_state {
+                KeyState::Checking => "Conferindo a chave…",
+                KeyState::Bad => "Chave recusada. Confira se copiou a chave inteira.",
+                _ => "",
+            };
+            let cy2 = f.bottom() + 16.0 * s;
+            self.button(p, z + 1, "setup.sg.ok", "Conectar", Rect::new(sg.x + pad, cy2, 160.0 * s, 52.0 * s), !self.key.is_empty(), Ctl::Connect, ctls);
+            if !st.is_empty() {
+                p.text(z + 1, "setup.sg.st", st, Txt::new(14.0 * s, 500, TEXT2), sg.x + pad + 176.0 * s, cy2 + 16.0 * s);
+            }
         }
         if first {
-            let by = sg.bottom() + 24.0 * s;
+            let (_, dy) = self.rise(idx + 0.5, s);
+            let by = if two { top + left_h - 52.0 * s } else { sg.bottom() + 24.0 * s } + dy;
             let has = self.has_key;
-            self.button(p, z, "setup.art.go", if has { "Concluir" } else { "Continuar" }, Rect::new(r.x, by, 200.0 * s, 52.0 * s), true, Ctl::Continue, ctls);
+            self.button(p, z, "setup.art.go", if has { "Concluir" } else { "Continuar" }, Rect::new(lx, by, 200.0 * s, 52.0 * s), true, Ctl::Continue, ctls);
             if !has {
-                self.button(p, z, "setup.art.skip", "Pular", Rect::new(r.x + 212.0 * s, by, 140.0 * s, 52.0 * s), false, Ctl::Skip, ctls);
+                self.button(p, z, "setup.art.skip", "Pular", Rect::new(lx + 212.0 * s, by, 140.0 * s, 52.0 * s), false, Ctl::Skip, ctls);
             }
         }
     }
+}
+
+/// Multiplica uma cor pré-multiplicada por `a` (entrada gradual).
+fn fa(c: [f32; 4], a: f32) -> [f32; 4] {
+    [c[0] * a, c[1] * a, c[2] * a, c[3] * a]
 }

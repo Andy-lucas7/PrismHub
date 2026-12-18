@@ -42,6 +42,9 @@ impl R {
     pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
         Self { x, y, w, h }
     }
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x <= self.x + self.w && y >= self.y && y <= self.y + self.h
+    }
     pub fn lerp(a: R, b: R, t: f32) -> R {
         let l = |p: f32, q: f32| p + (q - p) * t;
         R::new(l(a.x, b.x), l(a.y, b.y), l(a.w, b.w), l(a.h, b.h))

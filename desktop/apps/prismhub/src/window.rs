@@ -99,8 +99,8 @@ pub fn run() -> Result<(), WindowError> {
             lpfnWndProc: Some(wndproc),
             hInstance: hinstance,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            hIcon: crate::tray::load_icon(hinstance, crate::tray::APP_ICON, 0),
-            hIconSm: crate::tray::load_icon(hinstance, crate::tray::APP_ICON, 16),
+            hIcon: crate::tray::load_icon(hinstance, crate::tray::APP_ICON, 256),
+            hIconSm: crate::tray::load_icon(hinstance, crate::tray::APP_ICON, 32),
             hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
             lpszClassName: CLASS_NAME,
             ..Default::default()
