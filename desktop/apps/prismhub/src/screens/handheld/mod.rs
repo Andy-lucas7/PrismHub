@@ -70,6 +70,8 @@ pub struct Handheld {
 
     // Painel rápido.
     quick: bool,
+    /// Foco (seta/joystick) no botão do gato do cabeçalho.
+    pub(crate) cat_focus: bool,
     quick_t: Spring,
     quick_focus: usize,
     volume: Option<f32>,
@@ -169,6 +171,7 @@ impl Handheld {
             sheet_focus: 0,
             section: 0,
             quick: false,
+            cat_focus: false,
             quick_t: Spring::expand(0.0),
             quick_focus: 0,
             volume: None,
@@ -319,6 +322,27 @@ impl Handheld {
         }
         if self.sheet {
             return self.sheet_action(a);
+        }
+        if self.cat_focus {
+            match a {
+                NavAction::Confirm | NavAction::Options => {
+                    self.cat_focus = false;
+                    self.set_quick(true);
+                }
+                NavAction::Move(Direction::Up) => {}
+                _ => {
+                    self.cat_focus = false;
+                    crate::ui::mark::focus_left();
+                    if !matches!(a, NavAction::Move(_) | NavAction::Back) {
+                        return self.action(a, games);
+                    }
+                }
+            }
+            return None;
+        }
+        if a == NavAction::Move(Direction::Up) && !self.list.is_empty() {
+            self.cat_focus = true;
+            return None;
         }
         match a {
             NavAction::Move(Direction::Left) => self.step_focus(-1),

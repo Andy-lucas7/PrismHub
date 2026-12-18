@@ -34,6 +34,7 @@ pub enum TvRequest {
 enum Zone {
     Row,
     Buttons,
+    Logo,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -407,6 +408,18 @@ impl TvScreen {
                 self.button = 0;
             }
             Move(Direction::Up) if self.zone == Zone::Buttons => self.zone = Zone::Row,
+            Move(Direction::Up) if self.zone == Zone::Row => self.zone = Zone::Logo,
+            Move(Direction::Down) if self.zone == Zone::Logo => {
+                self.zone = Zone::Row;
+                crate::ui::mark::focus_left();
+            }
+            Confirm if self.zone == Zone::Logo => {
+                self.zone = Zone::Row;
+                self.home_i = 1;
+                self.vol = crate::overlay::sys::system_volume().unwrap_or(self.vol);
+                self.home.set_target(1.0);
+            }
+            Move(_) if self.zone == Zone::Logo => {}
             Move(Direction::Left) => self.button = self.button.saturating_sub(1),
             Move(Direction::Right) => self.button = (self.button + 1).min(2),
             PagePrev => self.set_focus(self.i.saturating_sub(6)),
@@ -433,7 +446,12 @@ impl TvScreen {
             }
             Start => self.requests.push(TvRequest::Settings),
             Help => self.requests.push(TvRequest::Search),
-            Back => self.zone = Zone::Row,
+            Back => {
+                if self.zone == Zone::Logo {
+                    crate::ui::mark::focus_left();
+                }
+                self.zone = Zone::Row;
+            }
             _ => {}
         }
     }
@@ -557,6 +575,9 @@ impl TvScreen {
         let logo = R::new(96.0, 44.0, 56.0, 56.0);
         draw_mark(p, 20, R::new(104.0, 52.0, 40.0, 40.0), 1.0);
         self.hits.push((logo, Hit::HomeLogo));
+        if self.zone == Zone::Logo {
+            p.stroke(21, logo, 28.0, 2.5, white(1.0));
+        }
 
         let mut x = 96.0 + 56.0 + 44.0;
         let mid = 72.0;
