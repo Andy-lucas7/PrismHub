@@ -40,6 +40,7 @@ pub struct AddMenuView {
     page: Page,
     toast: Toast,
     appear: Spring,
+    close_f: bool,
 }
 
 impl Default for AddMenuView {
@@ -114,6 +115,7 @@ impl AddMenuView {
             page: Page::Sections,
             toast: Toast::default(),
             appear: Spring::expand(0.0),
+            close_f: false,
         }
     }
 
@@ -264,6 +266,25 @@ impl AddMenuView {
     pub fn nav(&mut self, a: NavAction, cx: &Ctx) -> bool {
         if !self.open {
             return false;
+        }
+        if self.close_f {
+            match a {
+                NavAction::Confirm | NavAction::Back => {
+                    self.close_f = false;
+                    self.close();
+                }
+                NavAction::Move(Direction::Down) => self.close_f = false,
+                _ => {}
+            }
+            return self.open;
+        }
+        let top = match &self.page {
+            Page::Sections => if self.right { self.item == 0 } else { self.sec == 0 },
+            _ => false,
+        };
+        if a == NavAction::Move(Direction::Up) && top {
+            self.close_f = true;
+            return true;
         }
         match &mut self.page {
             Page::Sections => self.nav_sections(a, cx),
@@ -440,6 +461,7 @@ impl AddMenuView {
         let (w, h) = (p.w(), p.h());
         let k = self.appear.value.clamp(0.0, 1.0);
         p.scrim(z, k, 0.3);
+        crate::ui::paint::set_close_focus(self.close_f);
         p.close_button(z + 30, Rect::new(w - 48.0 * s - 52.0 * s, 48.0 * s, 52.0 * s, 52.0 * s), ic::CLOSE);
 
         let m = 48.0 * s;

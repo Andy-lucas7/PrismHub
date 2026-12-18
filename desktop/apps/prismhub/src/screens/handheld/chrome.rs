@@ -97,7 +97,7 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
     // Direita: favorito, detalhes (sem pílula por trás e sem botão Jogar: Enter ou clique no card jogam).
     let play = Rect::new(bar.right() - f.s(12.0), cy - f.s(26.0), 0.0, f.s(52.0));
     let more = Rect::new(play.x - f.s(10.0 + 52.0), cy - f.s(26.0), f.s(52.0), f.s(52.0));
-    p.panel(z, more, more.h * 0.5, [1.0, 1.0, 1.0, 0.08], f.s(1.0), [1.0, 1.0, 1.0, 0.22]);
+    p.panel(z, more, more.h * 0.5, [1.0, 1.0, 1.0, 0.08], 0.0, [0.0; 4]);
     for i in -1..=1 {
         let c = more.center();
         p.rect(z + 1, Rect::new(c[0] + i as f32 * f.s(7.0) - f.s(2.2), c[1] - f.s(2.2), f.s(4.4), f.s(4.4)), f.s(2.2), WHITE);
@@ -105,7 +105,7 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
     p.hit(z + 1, more, Hit::More);
     let fav_on = hh.prefs.favorites.contains(&g.id);
     let fav = Rect::new(more.x - f.s(10.0 + 52.0), cy - f.s(26.0), f.s(52.0), f.s(52.0));
-    p.panel(z, fav, fav.h * 0.5, [1.0, 1.0, 1.0, 0.08], f.s(1.0), [1.0, 1.0, 1.0, 0.22]);
+    p.panel(z, fav, fav.h * 0.5, [1.0, 1.0, 1.0, 0.08], 0.0, [0.0; 4]);
     p.hit(z + 1, fav, Hit::Fav);
     let star = if fav_on { [1.0, 0.843, 0.416, 1.0] } else { WHITE };
     if let Some(&(full, line)) = crate::ui::star::STARS.get() {
@@ -118,7 +118,7 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
 
     // Editar o visual do jogo (capa, logo e ícone).
     let edit = Rect::new(fav.x - f.s(10.0 + 52.0), cy - f.s(26.0), f.s(52.0), f.s(52.0));
-    p.panel(z, edit, edit.h * 0.5, [1.0, 1.0, 1.0, 0.08], f.s(1.0), [1.0, 1.0, 1.0, 0.22]);
+    p.panel(z, edit, edit.h * 0.5, [1.0, 1.0, 1.0, 0.08], 0.0, [0.0; 4]);
     p.hit(z + 1, edit, Hit::Edit);
     if let Some(&t) = crate::ui::star::PENCIL.get() {
         let h = f.s(11.0);
@@ -211,7 +211,7 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
 
     // Recolher (B).
     let back = Rect::new(r.x + f.s(24.0), r.y + f.s(22.0), f.s(140.0), f.s(44.0));
-    p.panel(zi, back, back.h * 0.5, [0.11, 0.11, 0.133, 0.6 * inner], f.s(1.0), [1.0, 1.0, 1.0, 0.14 * inner]);
+    p.panel(zi, back, back.h * 0.5, [0.11, 0.11, 0.133, 0.6 * inner], 0.0, [0.0; 4]);
     let b = Rect::new(back.x + f.s(8.0), back.y + f.s(8.0), f.s(28.0), f.s(28.0));
     p.stroke(zi + 1, b, f.s(14.0), f.s(1.5), alpha(WHITE, inner));
     p.text_centered(zi + 1, "hh.sh.b", "B", Font::new(BODY, f.s(13.0), 700), b.center(), alpha(WHITE, inner));
@@ -236,7 +236,7 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     let sf = Font::new(DISPLAY, f.s(17.0), 600);
     let sl = p.measure("hh.sh.store", &store_label, sf, 0.0);
     let store = Rect::new(play.right() + f.s(10.0), play.y, sl.width + f.s(40.0), f.s(52.0));
-    p.panel(zi, store, store.h * 0.5, [0.11, 0.11, 0.133, 0.55 * inner], f.s(1.0), [1.0, 1.0, 1.0, 0.14 * inner]);
+    p.panel(zi, store, store.h * 0.5, [0.11, 0.11, 0.133, 0.55 * inner], 0.0, [0.0; 4]);
     p.text_centered(zi + 1, "hh.sh.store", &store_label, sf, store.center(), alpha(WHITE, inner));
     p.hit(zi, play, Hit::SheetPlay);
     p.hit(zi, store, Hit::SheetStore);
@@ -280,7 +280,7 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     let pw = (grid.w - gap * (cols - 1.0)) / cols;
     for (i, (k, v, note)) in panels.iter().enumerate() {
         let pr = Rect::new(grid.x + i as f32 * (pw + gap), grid.y, pw, grid.h);
-        p.panel(zi, pr, f.s(18.0), [1.0, 1.0, 1.0, 0.06 * inner], f.s(1.0), [1.0, 1.0, 1.0, 0.14 * inner]);
+        p.panel(zi, pr, f.s(18.0), [1.0, 1.0, 1.0, 0.06 * inner], 0.0, [0.0; 4]);
         p.text(zi + 1, &format!("hh.sh.pk.{i}"), &k.to_uppercase(), Font::new(BODY, f.s(11.0), 600).caps(0.14), [pr.x + f.s(20.0), pr.y + f.s(20.0)], [0.706, 0.706, 0.737, inner]);
         let vf = Font::new(DISPLAY, f.s(if v.chars().count() > 10 { 24.0 } else { 34.0 }), 700);
         let vl = p.measure(&format!("hh.sh.pv.{i}"), v, vf, pr.w - f.s(40.0));
@@ -449,7 +449,8 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
 
 #[allow(clippy::too_many_arguments)]
 fn pill_rect(p: &mut Painter<'_>, z: u32, slot: &str, r: Rect, radius: f32, label: &str, font: Font, fill: [f32; 4], fg: [f32; 4], border: [f32; 4]) {
-    p.panel(z, r, radius, fill, 1.0, border);
+    let _ = border;
+    p.panel(z, r, radius, fill, 0.0, [0.0; 4]);
     p.text_centered(z + 1, slot, label, font, r.center(), fg);
 }
 

@@ -51,6 +51,8 @@ impl Row {
 pub struct Settings {
     cat: usize,
     in_nav: bool,
+    /// Foco no botão de fechar (seta para cima na primeira categoria).
+    close_f: bool,
     row: usize,
     info: DeviceInfo,
     volume: Option<f32>,
@@ -72,6 +74,7 @@ impl Settings {
         Self {
             cat: 0,
             in_nav: true,
+            close_f: false,
             row: 0,
             info: DeviceInfo::read(gpu),
             volume: controls::volume(),
@@ -196,9 +199,18 @@ impl Settings {
     }
 
     pub fn action(&mut self, a: NavAction, prefs: &mut Prefs, status: &StatusMonitor, dev: &mut DeviceStatus, games: &[Game]) -> Outcome {
+        if self.close_f {
+            match a {
+                NavAction::Confirm | NavAction::Back | NavAction::Start => return Outcome::Close,
+                NavAction::Move(Direction::Down) => self.close_f = false,
+                _ => {}
+            }
+            return Outcome::Stay;
+        }
         if self.in_nav {
             match a {
                 NavAction::Back | NavAction::Start => return Outcome::Close,
+                NavAction::Move(Direction::Up) if self.cat == 0 => self.close_f = true,
                 NavAction::Move(Direction::Up) => self.set_cat(self.cat.saturating_sub(1)),
                 NavAction::Move(Direction::Down) => self.set_cat((self.cat + 1).min(CATS.len() - 1)),
                 NavAction::TabPrev => self.set_cat(self.cat.saturating_sub(1)),
@@ -438,6 +450,9 @@ impl Settings {
             let c = cb.center();
             let bar = Rect::new(c[0] - s(10.0), c[1] - s(1.5), s(20.0), s(3.0));
             p.rect_rot(z + 13, bar, s(1.5), alpha(WHITE, t), sign * std::f32::consts::FRAC_PI_4);
+        }
+        if self.close_f {
+            p.stroke(z + 15, cb.outset(s(3.0)), s(29.0), s(2.5), [1.0, 1.0, 1.0, t]);
         }
         p.hit(z + 14, cb, Hit::SetClose);
         let zc = z + 10;

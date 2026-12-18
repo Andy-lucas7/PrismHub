@@ -138,6 +138,7 @@ pub struct SetupView {
     ctls: Vec<Ctl>,
     toast: Toast,
     appear: Spring,
+    close_f: bool,
     /// Tempo desde que o passo abriu (entrada em sequência dos itens).
     t: f32,
     /// Onde desenhar o gato da primeira abertura: centro e altura em px.
@@ -176,6 +177,7 @@ impl SetupView {
             ctls: Vec::new(),
             toast: Toast::default(),
             appear: Spring::expand(0.0),
+            close_f: false,
             t: 0.0,
             badge: None,
         }
@@ -332,6 +334,21 @@ impl SetupView {
             return Out::Closed;
         }
         let n = self.ctls.len().max(1);
+        if self.close_f {
+            match a {
+                NavAction::Confirm => {
+                    self.close_f = false;
+                    return self.nav(NavAction::Back, cx);
+                }
+                NavAction::Move(Direction::Down) | NavAction::Back => self.close_f = false,
+                _ => {}
+            }
+            return Out::Stay;
+        }
+        if a == NavAction::Move(Direction::Up) && self.focus == 0 && self.mode == Mode::Settings {
+            self.close_f = true;
+            return Out::Stay;
+        }
         match a {
             NavAction::Move(Direction::Up) | NavAction::Move(Direction::Left) => self.focus = self.focus.saturating_sub(1),
             NavAction::Move(Direction::Down) | NavAction::Move(Direction::Right) | NavAction::TabNext => self.focus = (self.focus + 1).min(n - 1),
@@ -427,6 +444,7 @@ impl SetupView {
             p.rect(z, glow, glow.h * 0.5, white(0.045 * k));
         } else {
             p.scrim(z, k, 0.3);
+            crate::ui::paint::set_close_focus(self.close_f);
             p.close_button(z + 30, Rect::new(w - 48.0 * real_s - 52.0 * real_s, 48.0 * real_s, 52.0 * real_s, 52.0 * real_s), ic::CLOSE);
         }
         p.s = real_s * fit;

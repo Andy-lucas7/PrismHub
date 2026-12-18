@@ -1203,10 +1203,10 @@ impl App {
                 flat_tint: None,
             };
             if self.handheld.style_fade > 0.01 {
-                // Mergulho no preto (sem desfoque): some, troca e volta, com curva suave.
+                // Desfoque que sobe, troca o estilo no pico e desce, com curva suave.
                 let f = self.handheld.style_fade.clamp(0.0, 1.0);
                 let e = f * f * (3.0 - 2.0 * f);
-                p.rect(VIEWS_Z + 50, crate::ui::paint::Rect::new(0.0, 0.0, w, h), 0.0, [0.02, 0.02, 0.03, e]);
+                p.blur_wash(VIEWS_Z + 50, e);
             }
             self.add.draw(&mut p, VIEWS_Z + 100);
             self.search.draw(&mut p, VIEWS_Z + 200);

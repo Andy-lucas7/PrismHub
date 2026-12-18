@@ -105,6 +105,10 @@ pub struct Handheld {
     drag: Option<Drag>,
     /// Posição do mouse (px da janela), para o destaque de hover.
     hover: Option<[f32; 2]>,
+    hl: std::cell::Cell<[f32; 4]>,
+    hl_a: std::cell::Cell<f32>,
+    hl_z: std::cell::Cell<u32>,
+    hl_t: std::cell::Cell<Option<Instant>>,
     pub(crate) drag_step: f32,
     /// Estilo em tela (só troca no meio da transição).
     shown: Option<prefs::LibraryStyle>,
@@ -203,6 +207,10 @@ impl Handheld {
             radio_set_rx: None,
             drag: None,
             hover: None,
+            hl: std::cell::Cell::new([0.0; 4]),
+            hl_a: std::cell::Cell::new(0.0),
+            hl_z: std::cell::Cell::new(0),
+            hl_t: std::cell::Cell::new(None),
             drag_step: 230.0,
             shown: None,
             style_fade: 0.0,
@@ -697,6 +705,10 @@ impl Handheld {
     }
 
     pub fn pointer_move(&mut self, x: f32, y: f32, games: &[Game]) -> Option<Command> {
+        if self.hover.is_none_or(|[hx, hy]| (hx - x).abs() + (hy - y).abs() > 3.0) && (self.hf.is_some() || self.bar.is_some()) {
+            self.set_header_focus(None);
+            self.bar = None;
+        }
         self.hover = Some([x, y]);
         let modal = self.settings.is_some() || self.quick || self.sheet;
         let step = self.drag_step.max(1.0);
@@ -1000,53 +1012,76 @@ impl Handheld {
                 s.draw(p, &self.prefs, &self.dev, games, t, scale);
             }
         }
-        self.draw_focus(p);
-        self.draw_hover(p);
+        self.draw_highlight(p);
     }
 
-    /// Anel de foco do teclado e do controle nos botões do topo e da barra de baixo.
-    fn draw_focus(&self, p: &mut Painter<'_>) {
-        if self.sheet || self.quick || self.settings_open() {
-            return;
-        }
-        let want = if let Some(i) = self.hf {
-            if i == 0 { return } else if i == self.tabs.len() + 1 { Hit::StyleCycle } else { Hit::Tab(i - 1) }
-        } else if let Some(i) = self.bar {
-            [Hit::Edit, Hit::Fav, Hit::More][i.min(2)]
-        } else {
-            return;
-        };
-        let Some((z, r, _)) = p.hits.iter().filter(|(_, _, h)| *h == want).max_by_key(|(z, _, _)| *z).copied() else { return };
+    /// Destaque único e animado: segue o foco do teclado/controle ou o botão sob o mouse,
+    /// deslizando de um botão para o outro e surgindo/sumindo suavemente.
+    fn draw_highlight(&self, p: &mut Painter<'_>) {
+        let now = Instant::now();
+        let dt = self.hl_t.get().map_or(0.016, |t| now.duration_since(t).as_secs_f32()).clamp(0.001, 0.1);
+        self.hl_t.set(Some(now));
         let u = (p.size().1 / 800.0).max(0.5);
-        let radius = if r.w < r.h * 3.5 { r.h.min(r.w) * 0.5 } else { 14.0 * u };
-        p.stroke(z + 3, r.outset(3.0 * u), radius + 3.0 * u, 2.5 * u, [1.0, 1.0, 1.0, 1.0]);
-    }
-
-    /// Destaque de hover do mouse: o botão sob o ponteiro ganha um véu claro e um contorno.
-    fn draw_hover(&self, p: &mut Painter<'_>) {
-        let Some([x, y]) = self.hover else { return };
-        if self.drag.as_ref().is_some_and(|d| d.moved) {
-            return;
-        }
-        let mut best: Option<(u32, paint::Rect, Hit)> = None;
-        for (z, r, h) in p.hits.iter() {
-            if x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom() && best.is_none_or(|(bz, _, _)| *z >= bz) {
-                best = Some((*z, *r, *h));
+        let mut target: Option<(u32, paint::Rect)> = None;
+        if !(self.sheet || self.quick || self.settings_open()) {
+            let want = if let Some(i) = self.hf {
+                if i == 0 { None } else if i == self.tabs.len() + 1 { Some(Hit::StyleCycle) } else { Some(Hit::Tab(i - 1)) }
+            } else {
+                self.bar.map(|i| [Hit::Edit, Hit::Fav, Hit::More][i.min(2)])
+            };
+            if let Some(want) = want {
+                target = p.hits.iter().filter(|(_, _, h)| *h == want).max_by_key(|(z, _, _)| *z).map(|(z, r, _)| (*z, *r));
             }
         }
-        let Some((hz, r, h)) = best else { return };
-        let button = matches!(
-            h,
-            Hit::Tab(_) | Hit::Fav | Hit::More | Hit::Edit | Hit::StyleCycle | Hit::Menu | Hit::SheetBack | Hit::SheetStore | Hit::Section(_)
-                | Hit::Quick(_) | Hit::SetCat(_) | Hit::SetClose | Hit::SetRow(_) | Hit::SetOption(..) | Hit::SetStyle(..)
-        );
-        if !button {
+        if target.is_none() && self.hf.is_none() && self.bar.is_none() {
+            if let Some([x, y]) = self.hover.filter(|_| !self.drag.as_ref().is_some_and(|d| d.moved)) {
+                let mut best: Option<(u32, paint::Rect, Hit)> = None;
+                for (z, r, h) in p.hits.iter() {
+                    if x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom() && best.is_none_or(|(bz, _, _)| *z >= bz) {
+                        best = Some((*z, *r, *h));
+                    }
+                }
+                if let Some((hz, r, h)) = best {
+                    let button = matches!(
+                        h,
+                        Hit::Tab(_) | Hit::Fav | Hit::More | Hit::Edit | Hit::StyleCycle | Hit::Menu | Hit::SheetBack | Hit::SheetStore | Hit::Section(_)
+                            | Hit::Quick(_) | Hit::SetCat(_) | Hit::SetClose | Hit::SetRow(_) | Hit::SetOption(..) | Hit::SetStyle(..)
+                    );
+                    if button {
+                        target = Some((hz, r));
+                    }
+                }
+            }
+        }
+        let k = 1.0 - (-dt * 20.0).exp();
+        let mut cur = self.hl.get();
+        let mut alpha = self.hl_a.get();
+        let mut z = self.hl_z.get();
+        match target {
+            Some((tz, r)) => {
+                if alpha < 0.05 {
+                    cur = [r.x, r.y, r.w, r.h];
+                } else {
+                    let t = [r.x, r.y, r.w, r.h];
+                    for i in 0..4 {
+                        cur[i] += (t[i] - cur[i]) * k;
+                    }
+                }
+                z = tz;
+                alpha += (1.0 - alpha) * k;
+            }
+            None => alpha += (0.0 - alpha) * k,
+        }
+        self.hl.set(cur);
+        self.hl_a.set(alpha);
+        self.hl_z.set(z);
+        if alpha < 0.02 {
             return;
         }
-        let u = (p.size().1 / 800.0).max(0.5);
+        let r = paint::Rect::new(cur[0], cur[1], cur[2], cur[3]);
         let radius = if r.w < r.h * 3.5 { r.h.min(r.w) * 0.5 } else { 14.0 * u };
-        p.rect(hz + 2, r, radius, [1.0, 1.0, 1.0, 0.13]);
-        p.stroke(hz + 3, r, radius, 1.5 * u, [1.0, 1.0, 1.0, 0.4]);
+        p.rect(z + 2, r, radius, [1.0, 1.0, 1.0, 0.13 * alpha]);
+        p.stroke(z + 3, r, radius, 1.5 * u, [1.0, 1.0, 1.0, 0.5 * alpha]);
     }
 
     /// Arte de fundo do jogo em foco (hero, larga ou capa).

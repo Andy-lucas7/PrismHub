@@ -38,6 +38,7 @@ pub struct SearchView {
     cur: usize,
     top: usize,
     appear: Spring,
+    close_f: bool,
 }
 
 impl Default for SearchView {
@@ -48,7 +49,7 @@ impl Default for SearchView {
 
 impl SearchView {
     pub fn new() -> Self {
-        Self { open: false, query: TextField::new(80), seq: 0, hits: Vec::new(), waiting: false, cur: 0, top: 0, appear: Spring::expand(0.0) }
+        Self { open: false, query: TextField::new(80), seq: 0, hits: Vec::new(), waiting: false, cur: 0, top: 0, appear: Spring::expand(0.0), close_f: false }
     }
 
     pub fn is_open(&self) -> bool {
@@ -120,6 +121,22 @@ impl SearchView {
             return Out::Closed;
         }
         let n = self.hits.len();
+        if self.close_f {
+            match a {
+                NavAction::Confirm | NavAction::Back => {
+                    self.close_f = false;
+                    self.open = false;
+                    return Out::Closed;
+                }
+                NavAction::Move(Direction::Down) => self.close_f = false,
+                _ => {}
+            }
+            return Out::Stay;
+        }
+        if a == NavAction::Move(Direction::Up) && self.cur == 0 {
+            self.close_f = true;
+            return Out::Stay;
+        }
         match a {
             NavAction::Back => {
                 self.open = false;
@@ -172,6 +189,7 @@ impl SearchView {
         let (w, h) = (p.w(), p.h());
         let k = self.appear.value.clamp(0.0, 1.0);
         p.scrim(z, k, 0.45);
+        crate::ui::paint::set_close_focus(self.close_f);
         p.close_button(z + 30, Rect::new(w - 48.0 * s - 52.0 * s, 64.0 * s, 52.0 * s, 52.0 * s), ic::CLOSE);
         let cw = (980.0 * s).min(w - 96.0 * s);
         let x = (w - cw) * 0.5;

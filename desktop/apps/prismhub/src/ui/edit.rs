@@ -48,6 +48,7 @@ pub struct EditView {
     toast: Toast,
     appear: Spring,
     seq: u64,
+    close_f: bool,
 }
 
 impl Default for EditView {
@@ -58,7 +59,7 @@ impl Default for EditView {
 
 impl EditView {
     pub fn new() -> Self {
-        Self { open: false, game: None, page: Page::Menu { cur: 0, confirm_hide: false }, toast: Toast::default(), appear: Spring::expand(0.0), seq: 0 }
+        Self { open: false, game: None, page: Page::Menu { cur: 0, confirm_hide: false }, toast: Toast::default(), appear: Spring::expand(0.0), seq: 0, close_f: false }
     }
 
     pub fn is_open(&self) -> bool {
@@ -189,6 +190,26 @@ impl EditView {
             self.open = false;
             return;
         };
+        if self.close_f {
+            match a {
+                NavAction::Confirm | NavAction::Back => {
+                    self.close_f = false;
+                    self.open = false;
+                }
+                NavAction::Move(Direction::Down) => self.close_f = false,
+                _ => {}
+            }
+            return;
+        }
+        let at_top = match &self.page {
+            Page::Menu { cur, .. } => *cur == 0,
+            Page::Art { in_field, .. } => *in_field,
+            _ => true,
+        };
+        if a == NavAction::Move(Direction::Up) && at_top {
+            self.close_f = true;
+            return;
+        }
         match &mut self.page {
             Page::Menu { cur, confirm_hide } => match a {
                 NavAction::Back => self.open = false,
@@ -277,6 +298,7 @@ impl EditView {
         let (w, h) = (p.w(), p.h());
         let k = self.appear.value.clamp(0.0, 1.0);
         p.scrim(z, k, 0.3);
+        crate::ui::paint::set_close_focus(self.close_f);
         p.close_button(z + 30, Rect::new(w - 48.0 * s - 52.0 * s, 48.0 * s, 52.0 * s, 52.0 * s), ic::CLOSE);
         let m = 48.0 * s;
         let col_w = (440.0 * s).min(w * 0.34);

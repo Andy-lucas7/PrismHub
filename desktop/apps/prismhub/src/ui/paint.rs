@@ -141,6 +141,11 @@ pub struct Painter<'a> {
 
 /// Id de "voltar / fechar" comum a todas as telas.
 pub const HOT_BACK: u32 = 1;
+/// Anel de foco do botão de fechar (as telas cheias ligam antes de desenhar).
+pub static CLOSE_FOCUS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn set_close_focus(on: bool) {
+    CLOSE_FOCUS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// Blur dos painéis (px lógicos), como o `backdrop-filter: blur(28px)` do canvas.
 pub const PANEL_BLUR: f32 = 28.0;
@@ -160,6 +165,38 @@ impl Painter<'_> {
     /// Marca `r` como clicável com o id da tela.
     pub fn hot(&mut self, z: u32, r: Rect, id: u32) {
         self.hot.push((z, r, id));
+    }
+
+    /// Desfoque de verdade sobre toda a tela, sem clarear nem escurecer (troca de estilo).
+    pub fn blur_wash(&mut self, z: u32, k: f32) {
+        let (w, h) = (self.w(), self.h());
+        let s = self.s;
+        if let Some((layer, backdrop)) = self.glass.as_mut() {
+            let params = GlassParams {
+                blur_px: 40.0 * s * k.clamp(0.0, 1.0),
+                refraction_px: 0.0,
+                bevel_px: 0.0,
+                radius_px: 0.0,
+                chroma_px: 0.0,
+                frost: 0.0,
+                noise: 0.0,
+                specular: 0.0,
+                border: 0.0,
+                saturation: 1.0,
+                brightness: 1.0,
+                ..GlassParams::default()
+            };
+            let id = layer.push(GlassDraw {
+                mode: GlassMode::Plate,
+                backdrop: *backdrop,
+                params,
+                center: [w * 0.5, h * 0.5],
+                half: [w * 0.5, h * 0.5],
+                basis: IDENTITY,
+                glyph: None,
+            });
+            self.canvas.push_marker(z, id);
+        }
     }
 
     /// Cortina atrás de uma tela: o hub desfocado de verdade (Kawase) e escurecido, em vez de um
@@ -206,6 +243,10 @@ impl Painter<'_> {
     pub fn close_button(&mut self, z: u32, r: Rect, glyph: char) {
         let s = self.s;
         self.glass(z, r, r.h * 0.5);
+        if CLOSE_FOCUS.load(std::sync::atomic::Ordering::Relaxed) {
+            let o = 3.0 * s;
+            self.rect_border(z + 4, Rect::new(r.x - o, r.y - o, r.w + 2.0 * o, r.h + 2.0 * o), r.h * 0.5 + o, [0.0; 4], 2.5 * s, [1.0, 1.0, 1.0, 1.0]);
+        }
         self.icon(z + 2, "ui.close", glyph, 20.0 * s, TEXT, r.x + r.w * 0.5, r.y + r.h * 0.5);
         self.hot(z + 3, r, HOT_BACK);
     }
