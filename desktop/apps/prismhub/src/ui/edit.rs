@@ -372,6 +372,7 @@ impl EditView {
                         p.focus_ring(z + 3, b, 20.0 * s);
                     }
                     let src = match (m.steam_appid, m.sgdb_id) {
+                        _ if m.wiki.is_some() => "Wikipédia",
                         (Some(_), Some(_)) => "Steam + SteamGridDB",
                         (Some(_), None) => "Steam",
                         _ => "SteamGridDB",

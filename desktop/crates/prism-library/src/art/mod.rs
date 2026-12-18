@@ -335,11 +335,13 @@ pub fn fetch_match(m: &ArtMatch, game_id: &str, dir: &Path, sgdb_key: Option<&st
     let sg = |kind: &str| sgdb.map(|(i, k)| online::sgdb_assets(kind, i, k)).unwrap_or_default();
     let mut hero: Vec<String> = steam.as_ref().map(|s| s.hero.clone()).unwrap_or_default();
     hero.extend(sg("heroes"));
+    hero.extend(m.wiki.clone());
     art.hero = first_saved(&hero, dir, &stem("pick_hero", &tag), |i| i.w >= 300 && i.w > i.h);
     if art.hero.is_none() {
         art.wide = first_saved(&steam.as_ref().map(|s| s.hero_with_logo.clone()).unwrap_or_default(), dir, &stem("pick_wide", &tag), |i| i.w >= 300);
     }
     let mut cover = steam.as_ref().map(|s| s.portrait.clone()).unwrap_or_default();
+    cover.extend(m.wiki.clone());
     cover.extend(sg("grids_clean"));
     cover.extend(sg("grids"));
     art.cover = first_saved(&cover, dir, &stem("pick_cover", &tag), |i| i.h > i.w && i.w >= 200);

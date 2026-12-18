@@ -24,6 +24,8 @@ pub struct ArtMatch {
     /// Miniatura para a lista (URL).
     pub thumb_url: Option<String>,
     pub year: Option<i32>,
+    /// Imagem do artigo da Wikipédia (jogos que não estão na Steam nem no SteamGridDB).
+    pub wiki: Option<String>,
 }
 
 // ---------- títulos ----------
@@ -340,6 +342,45 @@ pub fn commons_logo(title: &str) -> Option<String> {
 
 // ---------- busca manual ----------
 
+/// Artigo da Wikipédia do jogo (lançamentos só de console, anunciados, sem Steam): nome e imagem.
+fn wikipedia_match(q: &str) -> Option<ArtMatch> {
+    let mut query = q.to_string();
+    for (abbr, full) in [("gta", "Grand Theft Auto"), ("cod", "Call of Duty"), ("ff", "Final Fantasy"), ("re", "Resident Evil")] {
+        let mut w = query.split_whitespace();
+        if w.next().is_some_and(|f| f.eq_ignore_ascii_case(abbr)) {
+            query = format!("{full} {}", w.collect::<Vec<_>>().join(" "));
+            break;
+        }
+    }
+    if let Some(n) = sequel_number(&query) {
+        // "GTA 6" → "VI" no artigo.
+        if let Some((r, _)) = ROMAN.iter().find(|(_, v)| *v == n) {
+            let mut w: Vec<&str> = query.split_whitespace().collect();
+            if w.last().is_some_and(|l| l.parse::<u32>().is_ok()) {
+                w.pop();
+                query = format!("{} {r}", w.join(" "));
+            }
+        }
+    }
+    for t in wiki_search(query.trim(), 3) {
+        if t.starts_with("List of") || t.contains("series") {
+            continue;
+        }
+        let url = format!(
+            "https://en.wikipedia.org/w/api.php?action=query&titles={}&redirects=1&prop=pageimages&piprop=thumbnail&pithumbsize=1280&pilicense=any&format=json",
+            enc(&t)
+        );
+        let img = get_json(&url, None).and_then(|v| {
+            v.pointer("/query/pages")?.as_object()?.values().filter_map(|p| p.pointer("/thumbnail/source").and_then(Value::as_str)).find(|s| !s.ends_with(".svg.png")).map(str::to_string)
+        });
+        if let Some(img) = img {
+            let name = t.split(" (").next().unwrap_or(&t).to_string();
+            return Some(ArtMatch { name, steam_appid: None, sgdb_id: None, thumb_url: Some(img.clone()), year: None, wiki: Some(img) });
+        }
+    }
+    None
+}
+
 /// Busca na loja da Steam e (com chave) no SteamGridDB, para a tela "qual jogo é este?".
 pub fn search(query: &str, sgdb_key: Option<&str>) -> Vec<ArtMatch> {
     let q = query.trim();
@@ -356,7 +397,7 @@ pub fn search(query: &str, sgdb_key: Option<&str>) -> Vec<ArtMatch> {
             }
             let thumb = o["tiny_image"].as_str().filter(|u| u.starts_with("https://")).map(str::to_string)
                 .unwrap_or_else(|| format!("{STEAM_LEGACY_BASE}{id}/capsule_231x87.jpg"));
-            out.push(ArtMatch { name: name.to_string(), steam_appid: Some(id), sgdb_id: None, thumb_url: Some(thumb), year: None });
+            out.push(ArtMatch { name: name.to_string(), steam_appid: Some(id), sgdb_id: None, thumb_url: Some(thumb), year: None, wiki: None });
         }
     }
     if let Some(key) = sgdb_key.filter(|k| !k.trim().is_empty()) {
@@ -371,12 +412,17 @@ pub fn search(query: &str, sgdb_key: Option<&str>) -> Vec<ArtMatch> {
                     m.sgdb_id = Some(id);
                 } else {
                     let year = o["release_date"].as_i64().filter(|t| *t > 0).map(|t| 1970 + (t / 31_556_952) as i32);
-                    out.push(ArtMatch { name: name.to_string(), steam_appid: None, sgdb_id: Some(id), thumb_url: None, year });
+                    out.push(ArtMatch { name: name.to_string(), steam_appid: None, sgdb_id: Some(id), thumb_url: None, year, wiki: None });
                 }
             }
         }
     }
-    out.truncate(8);
+    out.truncate(7);
+    if let Some(m) = wikipedia_match(q) {
+        if !out.iter().any(|o| alnum(&o.name) == alnum(&m.name)) {
+            out.push(m);
+        }
+    }
     if let Some(key) = sgdb_key.filter(|k| !k.trim().is_empty()) {
         let missing: Vec<(usize, u32)> = out.iter().enumerate().filter(|(_, m)| m.thumb_url.is_none()).filter_map(|(i, m)| m.sgdb_id.map(|id| (i, id))).collect();
         let thumbs = crate::par::map(missing, |(i, id)| (i, sgdb_thumb(id, key)));
@@ -389,6 +435,11 @@ pub fn search(query: &str, sgdb_key: Option<&str>) -> Vec<ArtMatch> {
 
 #[cfg(test)]
 mod net_probe {
+    #[test]
+    #[ignore]
+    fn gta6() {
+        eprintln!("{:?}", super::wikipedia_match("GTA 6"));
+    }
     #[test]
     #[ignore]
     fn minecraft() {
