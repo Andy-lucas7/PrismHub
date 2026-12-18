@@ -228,6 +228,39 @@ pub fn cover_is_clean(cover: &Path) -> bool {
     cover.with_extension("clean").exists()
 }
 
+/// Cor base da imagem (média em miniatura, mais viva e escura), em cache: a caixa da Estante
+/// usa para o fundo entre a lombada e a capa. Lê o arquivo na primeira vez.
+pub fn base_color(path: &Path) -> Option<[f32; 3]> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<HashMap<PathBuf, Option<[f32; 3]>>>> = Mutex::new(None);
+    if let Some(c) = CACHE.lock().ok()?.as_ref().and_then(|m| m.get(path).copied()) {
+        return c;
+    }
+    let calc = || -> Option<[f32; 3]> {
+        let small = image::open(path).ok()?.thumbnail(12, 12).to_rgba8();
+        let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
+        for px in small.pixels() {
+            let a = f32::from(px[3]) / 255.0;
+            for i in 0..3 {
+                sum[i] += f32::from(px[i]) / 255.0 * a;
+            }
+            n += a;
+        }
+        if n < 1.0 {
+            return None;
+        }
+        let avg = [sum[0] / n, sum[1] / n, sum[2] / n];
+        let lum = 0.3 * avg[0] + 0.59 * avg[1] + 0.11 * avg[2];
+        // Um pouco mais viva, e escura o bastante para a capa se destacar.
+        let k = (0.30 / lum.max(0.05)).clamp(0.5, 1.4);
+        Some([0, 1, 2].map(|i| ((lum + (avg[i] - lum) * 1.25) * k).clamp(0.0, 1.0)))
+    };
+    let v = calc();
+    CACHE.lock().ok()?.get_or_insert_with(Default::default).insert(path.to_path_buf(), v);
+    v
+}
+
 fn stem(kind: &str, id: &str) -> String {
     format!("{kind}_{:016x}", fnv(id.as_bytes()))
 }

@@ -267,12 +267,20 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             let fw = (fh * (2.0 / 3.0)).min(rect.w - dx);
             p.shadow(z, rect, f.s(8.0), f.s(35.0), f.s(30.0), [0.0, 0.0, 0.0, 0.55 * w]);
 
+            // Cor base do jogo (da capa): o corpo da caixa entre a lombada e a capa.
+            let base = super::cover_art(g).and_then(|c| prism_library::art::base_color(&c)).unwrap_or([0.12, 0.12, 0.16]);
+            let shade = |k: f32| alpha([base[0] * k, base[1] * k, base[2] * k, 1.0], w);
+            let f_left = rect.right() - fw;
+            // Fundo (face de trás), por baixo de tudo.
+            p.rect(z, Rect::new(f_left - dx, rect.y + dy, fw, fh), f.s(6.0), shade(0.8));
+            // Face de baixo: liga a base da frente à base do fundo.
+            p.rect_xf(z, [f_left + fw * 0.5 - dx * 0.5, rect.y + fh + dy * 0.5], [fw * 0.5, dy * 0.5], [1.0, 0.0, -dx / dy.max(0.01), 1.0], 0.0, shade(0.9));
             let (sa, sb) = (dx / depth, -dy / depth);
             let s_center = [rect.right() - fw - dx * 0.5, rect.y + fh * 0.5 + dy * 0.5];
             let s_half = [depth * 0.5, fh * 0.5];
             let s_xf = [sa, sb, 0.0, 1.0];
             let rr = f.s(8.0);
-            p.rect_xf(z, s_center, s_half, s_xf, rr, alpha([0.05, 0.05, 0.06, 1.0], w));
+            p.rect_xf(z, s_center, s_half, s_xf, rr, shade(0.7));
             let rot_xf = [0.0, -1.0, sa, sb];
             if let Some(path) = wide_art(g) {
                 p.image_cover_xf(z, &path, s_center, [fh * 0.5, depth * 0.5], rot_xf, rr, [w; 4]);
