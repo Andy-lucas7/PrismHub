@@ -68,14 +68,24 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let hs = inst.center_half.zw;
     let local = corner * (hs + vec2<f32>(inst.shape.z));
     let basis = mat2x2<f32>(inst.basis.xy, inst.basis.zw);
-    let world = inst.center_half.xy + basis * local;
+    // Perspectiva: `mode.z` = kv (2×f16), `mode.w` = off (2×f16). O ponto local p = off + local
+    // (off = deslocamento deste quad até o pivô do card, na base do quad) fica a uma
+    // profundidade relativa w = 1 + kv·p e é projetado em torno do pivô. Saindo com w no clip,
+    // a GPU interpola `local` (SDF, UV) com correção de perspectiva: plano 3D de verdade.
+    // Com mode.z = mode.w = 0 tudo isso vira a transformação afim de sempre.
+    let kv = unpack2x16float(inst.mode.z);
+    let off = unpack2x16float(inst.mode.w);
+    let pl = off + local;
+    let w = max(1.0 + dot(kv, pl), 0.05);
+    let pivot = inst.center_half.xy - basis * off;
+    let world = pivot + (basis * pl) / w;
 
     var out: VOut;
     out.pos = vec4<f32>(
-        world.x / g.viewport.x * 2.0 - 1.0,
-        1.0 - world.y / g.viewport.y * 2.0,
+        (world.x / g.viewport.x * 2.0 - 1.0) * w,
+        (1.0 - world.y / g.viewport.y * 2.0) * w,
         0.0,
-        1.0,
+        w,
     );
     out.local = local;
     out.world = world;

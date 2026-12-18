@@ -1,0 +1,897 @@
+//! Modo portátil (telas de 7 a 8"), fiel ao canvas: Carrossel, Estante e Órbita, barra de ações
+//! em vidro, página do jogo como folha, painel rápido e Configurações.
+//!
+//! O estado vive aqui; `library.rs` desenha os três estilos, `chrome.rs` o topo, a barra, a folha,
+//! o painel e o splash, e `settings.rs` as configurações (que o modo tela também abre).
+
+mod chrome;
+mod library;
+pub mod paint;
+pub mod prefs;
+pub mod settings;
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use prism_library::{Game, Platform};
+use prism_ui::input::NavAction;
+use prism_ui::motion::Spring;
+use prism_ui::Direction;
+
+use crate::system::controls;
+use crate::system::radios::{self, RadioWhich, Radios};
+use crate::system::{DeviceStatus, StatusMonitor};
+use paint::Painter;
+pub use prefs::{Family, LibraryStyle, Prefs};
+use settings::Settings;
+
+/// Pedidos que o app resolve (o modo portátil não abre processos de jogo sozinho).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    Launch(usize),
+    Rescan,
+}
+
+/// Teclas cruas além do vocabulário do prism-ui.
+const VK_H: u32 = 0x48;
+const VK_C: u32 = 0x43;
+
+/// Seções da folha do jogo (o canvas).
+const SECTIONS: [&str; 5] = ["Visão geral", "Conquistas", "Saves", "Controle", "Início"];
+
+pub struct Handheld {
+    pub prefs: Prefs,
+    status: StatusMonitor,
+    pub(crate) dev: DeviceStatus,
+    gpu_name: String,
+
+    // Biblioteca.
+    tab: usize,
+    tabs: Vec<(String, Option<Platform>)>,
+    list: Vec<usize>,
+    index: usize,
+    pos: Spring,
+    tab_x: Spring,
+    press: Spring,
+    fav_pop: Spring,
+
+    // Fundo: arte do jogo em foco, com troca suave.
+    bg_cur: Option<PathBuf>,
+    bg_prev: Option<PathBuf>,
+    bg_t: Spring,
+
+    // Folha do jogo.
+    sheet: bool,
+    sheet_t: Spring,
+    sheet_focus: usize,
+    section: usize,
+
+    // Painel rápido.
+    quick: bool,
+    quick_t: Spring,
+    quick_focus: usize,
+    volume: Option<f32>,
+    brightness: Option<u8>,
+    brightness_ctl: Option<controls::Brightness>,
+    pending_brightness: Option<std::sync::mpsc::Receiver<Option<u8>>>,
+    shutdown_armed: Option<Instant>,
+
+    // Configurações.
+    pub(crate) settings: Option<Settings>,
+    settings_t: Spring,
+
+    // Splash de abertura do jogo.
+    launching: Option<(String, Instant)>,
+    splash_t: Spring,
+    clock: f32,
+
+    toast: Option<(String, Instant)>,
+
+    // Rádios (Wi-Fi e Bluetooth) lidos ao abrir o painel rápido e trocados direto.
+    pub(crate) radios: Radios,
+    radios_rx: Option<std::sync::mpsc::Receiver<Radios>>,
+    radio_set_rx: Option<std::sync::mpsc::Receiver<(Radios, bool)>>,
+
+    // Mouse e toque.
+    drag: Option<Drag>,
+    pub(crate) drag_step: f32,
+}
+
+/// Algo clicável na tela (registrado no desenho de cada quadro).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hit {
+    /// Cobre o que está atrás (painel, barra) sem fazer nada.
+    Block,
+    /// Card da biblioteca (índice na lista filtrada).
+    Card(usize),
+    Tab(usize),
+    Fav,
+    More,
+    Play,
+    SheetBack,
+    SheetPlay,
+    SheetStore,
+    Section(usize),
+    QuickScrim,
+    Quick(QuickItem),
+    /// Slider do painel rápido: item, x e largura da trilha.
+    QuickSlider(QuickItem, f32, f32),
+    SetCat(usize),
+    SetRow(usize),
+    SetOption(usize, usize),
+    SetStyle(usize, usize),
+    /// Slider das configurações: linha, x e largura da trilha.
+    SetSlider(usize, f32, f32),
+}
+
+/// Arrasto em andamento (mouse com botão apertado ou dedo na tela).
+struct Drag {
+    start: [f32; 2],
+    last_x: f32,
+    last_t: Instant,
+    /// Velocidade horizontal (px/s), suavizada: decide o swipe.
+    vel: f32,
+    hit: Option<Hit>,
+    moved: bool,
+    pos0: f32,
+}
+
+impl Handheld {
+    pub fn new(status: StatusMonitor, gpu_name: &str) -> Self {
+        let prefs = Prefs::load();
+        Self {
+            prefs,
+            dev: status.get(),
+            status,
+            gpu_name: gpu_name.to_string(),
+            tab: 0,
+            tabs: vec![("Tudo".into(), None)],
+            list: Vec::new(),
+            index: 0,
+            pos: Spring::carousel(0.0).with_rest(0.002, 0.01),
+            tab_x: Spring::tactile(0.0).with_rest(0.002, 0.01),
+            press: Spring::tactile(1.0),
+            fav_pop: Spring::tactile(1.0),
+            bg_cur: None,
+            bg_prev: None,
+            bg_t: Spring::expand(1.0),
+            sheet: false,
+            sheet_t: Spring::expand(0.0),
+            sheet_focus: 0,
+            section: 0,
+            quick: false,
+            quick_t: Spring::expand(0.0),
+            quick_focus: 0,
+            volume: None,
+            brightness: None,
+            brightness_ctl: None,
+            pending_brightness: None,
+            shutdown_armed: None,
+            settings: None,
+            settings_t: Spring::expand(0.0),
+            launching: None,
+            splash_t: Spring::expand(0.0),
+            clock: 0.0,
+            toast: None,
+            radios: Radios::default(),
+            radios_rx: None,
+            radio_set_rx: None,
+            drag: None,
+            drag_step: 230.0,
+        }
+    }
+
+    /// O modo portátil é o que aparece agora? (A família Automático decide pelo aparelho.)
+    pub fn is_active(&self) -> bool {
+        match self.prefs.family {
+            Family::Handheld => true,
+            Family::Console => false,
+            Family::Auto => {
+                // Tela integrada de notebook ou portátil: há bateria e a tela é pequena.
+                self.dev.battery.is_some()
+                    && crate::system::device::primary_diagonal_inches().is_some_and(|d| d < 17.5)
+            }
+        }
+    }
+
+    /// As configurações estão abertas (por cima de qualquer modo).
+    pub fn settings_open(&self) -> bool {
+        self.settings.is_some() || self.settings_t.value > 0.01
+    }
+
+    pub fn open_settings(&mut self) {
+        if self.settings.is_none() {
+            self.settings = Some(Settings::new(&self.gpu_name));
+            self.settings_t.set_target(1.0);
+        }
+    }
+
+    /// Recalcula abas e a lista filtrada quando a biblioteca muda.
+    pub fn sync_games(&mut self, games: &[Game]) {
+        let keep = self.list.get(self.index).and_then(|&i| games.get(i)).map(|g| g.id.clone());
+        let mut tabs: Vec<(String, Option<Platform>)> = vec![("Tudo".into(), None)];
+        if !self.prefs.all_together {
+            for g in games {
+                if !tabs.iter().any(|(_, p)| p.as_ref() == Some(&g.platform)) {
+                    tabs.push((g.platform.label().to_string(), Some(g.platform.clone())));
+                }
+            }
+        }
+        self.tabs = tabs;
+        self.tab = self.tab.min(self.tabs.len() - 1);
+        self.refilter(games);
+        if let Some(id) = keep {
+            if let Some(k) = self.list.iter().position(|&i| games[i].id == id) {
+                self.index = k;
+                self.pos.snap(k as f32);
+            }
+        }
+    }
+
+    fn refilter(&mut self, games: &[Game]) {
+        let want = self.tabs.get(self.tab).and_then(|t| t.1.clone());
+        self.list = (0..games.len()).filter(|&i| want.as_ref().is_none_or(|p| games[i].platform == *p)).collect();
+        self.index = self.index.min(self.list.len().saturating_sub(1));
+        self.pos.snap(self.index as f32);
+    }
+
+    pub fn focused<'g>(&self, games: &'g [Game]) -> Option<&'g Game> {
+        self.list.get(self.index).and_then(|&i| games.get(i))
+    }
+
+    /// Teclas cruas: H abre o painel rápido, C as configurações.
+    pub fn raw_key(&mut self, vk: u32) -> bool {
+        match vk {
+            VK_H if self.settings.is_none() && !self.sheet => {
+                self.set_quick(!self.quick);
+                true
+            }
+            VK_C if self.settings.is_none() => {
+                self.open_settings();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn set_quick(&mut self, open: bool) {
+        self.quick = open;
+        self.quick_t.set_target(if open { 1.0 } else { 0.0 });
+        if open {
+            self.quick_focus = 0;
+            self.shutdown_armed = None;
+            // Volume e brilho são lidos ao abrir (o brilho custa ~0,5 s: numa thread).
+            self.volume = controls::volume();
+            if self.radio_set_rx.is_none() {
+                self.radios_rx = Some(radios::read());
+            }
+            if self.brightness_ctl.is_none() {
+                self.brightness_ctl = Some(controls::Brightness::start());
+                let (tx, rx) = std::sync::mpsc::channel();
+                let _ = std::thread::Builder::new()
+                    .name("prismhub-read-brightness".into())
+                    .spawn(move || {
+                        let _ = tx.send(controls::read_brightness());
+                    });
+                self.pending_brightness = Some(rx);
+            }
+        }
+    }
+
+    fn toast(&mut self, text: impl Into<String>) {
+        self.toast = Some((text.into(), Instant::now()));
+    }
+
+    /// Ação de navegação (teclado, controle). Pode pedir algo ao app.
+    pub fn action(&mut self, a: NavAction, games: &[Game]) -> Option<Command> {
+        if let Some(s) = &mut self.settings {
+            let out = s.action(a, &mut self.prefs, &self.status, &mut self.dev, games);
+            match out {
+                settings::Outcome::Stay => {}
+                settings::Outcome::Close => {
+                    self.prefs.save();
+                    self.settings = None;
+                    self.settings_t.set_target(0.0);
+                    self.sync_games(games);
+                }
+                settings::Outcome::Rescan => return Some(Command::Rescan),
+                settings::Outcome::PrefsChanged => {
+                    self.prefs.save();
+                    self.sync_games(games);
+                }
+            }
+            return None;
+        }
+        if self.launching.is_some() {
+            return None;
+        }
+        if self.quick {
+            return self.quick_action(a);
+        }
+        if self.sheet {
+            return self.sheet_action(a);
+        }
+        match a {
+            NavAction::Move(Direction::Left) => self.step_focus(-1),
+            NavAction::Move(Direction::Right) => self.step_focus(1),
+            NavAction::PagePrev => self.step_focus(-5),
+            NavAction::PageNext => self.step_focus(5),
+            NavAction::TabPrev | NavAction::TabNext if self.tabs.len() > 1 => {
+                let n = self.tabs.len();
+                self.tab = if a == NavAction::TabNext { (self.tab + 1) % n } else { (self.tab + n - 1) % n };
+                self.index = 0;
+                self.refilter(games);
+                self.tab_x.set_target(self.tab as f32);
+            }
+            NavAction::Confirm | NavAction::Options if !self.list.is_empty() => {
+                self.press.snap(0.96);
+                self.press.set_target(1.0);
+                self.open_sheet();
+            }
+            NavAction::Favorite => self.toggle_favorite(games),
+            NavAction::Home if self.prefs.home_opens_quick => self.set_quick(true),
+            NavAction::Start => self.open_settings(),
+            _ => {}
+        }
+        None
+    }
+
+    fn step_focus(&mut self, d: i32) {
+        if self.list.is_empty() {
+            return;
+        }
+        let n = self.list.len() as i32;
+        let next = (self.index as i32 + d).clamp(0, n - 1) as usize;
+        if next == self.index {
+            // Fim da fileira: um empurrão elástico em vez de nada.
+            self.pos.impulse(d.signum() as f32 * 2.2);
+            return;
+        }
+        self.index = next;
+        self.pos.set_target(next as f32);
+    }
+
+    fn open_sheet(&mut self) {
+        self.sheet = true;
+        self.sheet_focus = 0;
+        self.section = 0;
+        self.sheet_t.set_target(1.0);
+    }
+
+    fn close_sheet(&mut self) {
+        self.sheet = false;
+        self.sheet_t.set_target(0.0);
+    }
+
+    fn toggle_favorite(&mut self, games: &[Game]) {
+        let Some(g) = self.focused(games) else { return };
+        let id = g.id.clone();
+        if !self.prefs.favorites.remove(&id) {
+            self.prefs.favorites.insert(id);
+        }
+        self.prefs.save();
+        self.fav_pop.snap(1.35);
+        self.fav_pop.set_target(1.0);
+    }
+
+    fn play(&mut self, games: &[Game]) -> Option<Command> {
+        let &i = self.list.get(self.index)?;
+        let g = games.get(i)?;
+        self.launching = Some((g.title.clone(), Instant::now()));
+        self.splash_t.set_target(1.0);
+        self.close_sheet();
+        Some(Command::Launch(i))
+    }
+
+    fn sheet_action(&mut self, a: NavAction) -> Option<Command> {
+        match a {
+            NavAction::Back => self.close_sheet(),
+            NavAction::Move(Direction::Left) => self.sheet_focus = self.sheet_focus.saturating_sub(1),
+            NavAction::Move(Direction::Right) => self.sheet_focus = (self.sheet_focus + 1).min(1),
+            NavAction::TabPrev | NavAction::Move(Direction::Up) if self.section > 0 => self.section -= 1,
+            NavAction::TabNext | NavAction::Move(Direction::Down) => self.section = (self.section + 1).min(SECTIONS.len() - 1),
+            NavAction::Confirm => {
+                self.press.snap(0.96);
+                self.press.set_target(1.0);
+                if self.sheet_focus == 0 {
+                    return Some(Command::Launch(usize::MAX)); // resolvido em `resolve`
+                }
+                self.toast("Este jogo abre só por esta loja");
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// Itens do painel rápido, na ordem do foco.
+    fn quick_items(&self) -> Vec<QuickItem> {
+        let mut v = vec![QuickItem::Wifi, QuickItem::Bluetooth];
+        v.push(if self.dev.power_mode.is_some() { QuickItem::Power } else { QuickItem::Settings });
+        v.push(QuickItem::NightLight);
+        if self.volume.is_some() {
+            v.push(QuickItem::Volume);
+        }
+        if self.brightness.is_some() {
+            v.push(QuickItem::Brightness);
+        }
+        v.extend([QuickItem::Suspend, QuickItem::Desktop, QuickItem::Shutdown]);
+        v
+    }
+
+    fn quick_action(&mut self, a: NavAction) -> Option<Command> {
+        let items = self.quick_items();
+        let cur = items.get(self.quick_focus).copied().unwrap_or(QuickItem::Wifi);
+        match a {
+            NavAction::Back | NavAction::Home => self.set_quick(false),
+            NavAction::Move(dir) => {
+                let tiles = 4usize;
+                let sliders: Vec<usize> = items.iter().enumerate().filter(|(_, x)| x.is_slider()).map(|(i, _)| i).collect();
+                let buttons = items.len() - 3;
+                let f = self.quick_focus;
+                match (dir, cur.is_slider()) {
+                    (Direction::Left | Direction::Right, true) => {
+                        let step = if dir == Direction::Right { 0.05 } else { -0.05 };
+                        self.nudge_slider(cur, step);
+                    }
+                    (Direction::Left, false) if f < tiles && f % 2 == 1 => self.quick_focus -= 1,
+                    (Direction::Right, false) if f < tiles && f % 2 == 0 => self.quick_focus += 1,
+                    (Direction::Left, false) if f > buttons => self.quick_focus -= 1,
+                    (Direction::Right, false) if f >= buttons && f + 1 < items.len() => self.quick_focus += 1,
+                    (Direction::Down, _) => {
+                        self.quick_focus = if f < 2 {
+                            f + 2
+                        } else if f < tiles {
+                            sliders.first().copied().unwrap_or(buttons)
+                        } else if cur.is_slider() {
+                            sliders.iter().copied().find(|&s| s > f).unwrap_or(buttons)
+                        } else {
+                            f
+                        };
+                    }
+                    (Direction::Up, _) => {
+                        self.quick_focus = if f >= buttons {
+                            sliders.last().copied().unwrap_or(2)
+                        } else if cur.is_slider() {
+                            sliders.iter().rev().copied().find(|&s| s < f).unwrap_or(2)
+                        } else if f >= 2 {
+                            f - 2
+                        } else {
+                            f
+                        };
+                    }
+                    _ => {}
+                }
+            }
+            NavAction::Confirm => {
+                self.press.snap(0.95);
+                self.press.set_target(1.0);
+                match cur {
+                    QuickItem::Wifi => match self.radios.wifi {
+                        Some(on) => self.toggle_radio(RadioWhich::Wifi, !on),
+                        None => controls::open_windows_settings("network-wifi"),
+                    },
+                    QuickItem::Bluetooth => match self.radios.bluetooth {
+                        Some(on) => self.toggle_radio(RadioWhich::Bluetooth, !on),
+                        None => controls::open_windows_settings("bluetooth"),
+                    },
+                    QuickItem::NightLight => controls::open_windows_settings("nightlight"),
+                    QuickItem::Settings => {
+                        self.set_quick(false);
+                        self.open_settings();
+                    }
+                    QuickItem::Power => {
+                        if let Some(m) = self.dev.power_mode {
+                            if self.status.set_power_mode(m.next()) {
+                                self.dev = self.status.get();
+                            } else {
+                                self.toast("O Windows não deixou trocar o modo de energia");
+                            }
+                        }
+                    }
+                    QuickItem::Volume | QuickItem::Brightness => {}
+                    QuickItem::Suspend => {
+                        self.set_quick(false);
+                        controls::suspend();
+                    }
+                    QuickItem::Desktop => {
+                        self.set_quick(false);
+                        controls::go_to_desktop();
+                    }
+                    QuickItem::Shutdown => match self.shutdown_armed {
+                        Some(t) if t.elapsed() < Duration::from_secs(4) => controls::shutdown(),
+                        _ => {
+                            self.shutdown_armed = Some(Instant::now());
+                            self.toast("Aperte de novo para desligar");
+                        }
+                    },
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn nudge_slider(&mut self, item: QuickItem, step: f32) {
+        match item {
+            QuickItem::Volume => {
+                let v = (self.volume.unwrap_or(0.5) + step).clamp(0.0, 1.0);
+                if controls::set_volume(v) {
+                    self.volume = Some(v);
+                }
+            }
+            QuickItem::Brightness => {
+                let b = (self.brightness.unwrap_or(50) as f32 + step * 100.0).clamp(0.0, 100.0) as u8;
+                self.brightness = Some(b);
+                if let Some(c) = &self.brightness_ctl {
+                    c.set(b);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ───────────── Mouse e toque ─────────────
+
+    fn topmost(hits: &[(u32, paint::Rect, Hit)], x: f32, y: f32) -> Option<Hit> {
+        let mut best: Option<(u32, Hit)> = None;
+        for (z, r, h) in hits {
+            if x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom() && best.is_none_or(|(bz, _)| *z >= bz) {
+                best = Some((*z, *h));
+            }
+        }
+        best.map(|(_, h)| h)
+    }
+
+    /// Botão do mouse (ou dedo) desceu em (x, y), px da janela.
+    pub fn pointer_down(&mut self, x: f32, y: f32, hits: &[(u32, paint::Rect, Hit)], games: &[Game]) -> Option<Command> {
+        let hit = Self::topmost(hits, x, y);
+        self.drag = Some(Drag { start: [x, y], last_x: x, last_t: Instant::now(), vel: 0.0, hit, moved: false, pos0: self.pos.value });
+        // Sliders respondem já no toque e seguem o dedo.
+        match hit {
+            Some(Hit::QuickSlider(item, tx, tw)) => self.set_slider(item, (x - tx) / tw.max(1.0)),
+            Some(h @ Hit::SetSlider(..)) => return self.settings_click(h, x, games),
+            _ => {}
+        }
+        None
+    }
+
+    pub fn pointer_move(&mut self, x: f32, y: f32, games: &[Game]) -> Option<Command> {
+        let modal = self.settings.is_some() || self.quick || self.sheet;
+        let step = self.drag_step.max(1.0);
+        let Some(d) = &mut self.drag else { return None };
+        let now = Instant::now();
+        let dt = now.duration_since(d.last_t).as_secs_f32().max(1e-3);
+        d.vel = d.vel * 0.6 + (x - d.last_x) / dt * 0.4;
+        d.last_x = x;
+        d.last_t = now;
+        let (dx, dy) = (x - d.start[0], y - d.start[1]);
+        if !d.moved && dx.hypot(dy) > 10.0 {
+            d.moved = true;
+        }
+        match d.hit {
+            Some(Hit::QuickSlider(item, tx, tw)) => {
+                self.set_slider(item, (x - tx) / tw.max(1.0));
+                None
+            }
+            Some(h @ Hit::SetSlider(..)) => self.settings_click(h, x, games),
+            Some(Hit::Card(_)) | None if !modal && d.moved && !self.list.is_empty() => {
+                // A fileira segue o dedo (com resistência nas pontas).
+                let max = (self.list.len() - 1) as f32;
+                let raw = d.pos0 - dx / step;
+                let p = if raw < 0.0 { raw * 0.35 } else if raw > max { max + (raw - max) * 0.35 } else { raw };
+                self.pos.snap(p);
+                None
+            }
+            _ => None,
+        }
+    }
+
+    pub fn pointer_up(&mut self, x: f32, _y: f32, games: &[Game]) -> Option<Command> {
+        let d = self.drag.take()?;
+        if d.moved {
+            let modal = self.settings.is_some() || self.quick || self.sheet;
+            if matches!(d.hit, Some(Hit::Card(_)) | None) && !modal && !self.list.is_empty() {
+                // Swipe: a velocidade empurra alguns jogos além de onde o dedo soltou.
+                let max = (self.list.len() - 1) as f32;
+                let fling = (d.vel / self.drag_step.max(1.0) * 0.18).clamp(-6.0, 6.0);
+                let target = (self.pos.value - fling).round().clamp(0.0, max);
+                self.index = target as usize;
+                self.pos.set_target(target);
+            }
+            return None;
+        }
+        let hit = d.hit?;
+        self.click(hit, x, games)
+    }
+
+    /// Roda do mouse: `notches` > 0 = para cima / para trás.
+    pub fn wheel(&mut self, notches: f32, games: &[Game]) -> Option<Command> {
+        let down = notches < 0.0;
+        if let Some(s) = &mut self.settings {
+            let out = s.wheel(down, &mut self.prefs, &self.status, &mut self.dev, games);
+            return self.settings_outcome(out, games);
+        }
+        if self.quick {
+            let item = self.quick_items().get(self.quick_focus).copied();
+            if let Some(item) = item.filter(|i| i.is_slider()) {
+                self.nudge_slider(item, if down { -0.05 } else { 0.05 });
+            }
+            return None;
+        }
+        if self.sheet {
+            self.section = if down { (self.section + 1).min(SECTIONS.len() - 1) } else { self.section.saturating_sub(1) };
+            return None;
+        }
+        self.step_focus(if down { 1 } else { -1 });
+        None
+    }
+
+    fn click(&mut self, hit: Hit, x: f32, games: &[Game]) -> Option<Command> {
+        if self.launching.is_some() {
+            return None;
+        }
+        self.press.snap(0.96);
+        self.press.set_target(1.0);
+        match hit {
+            Hit::Block => None,
+            Hit::Card(k) => {
+                if k == self.index {
+                    self.open_sheet();
+                } else {
+                    self.index = k.min(self.list.len().saturating_sub(1));
+                    self.pos.set_target(self.index as f32);
+                }
+                None
+            }
+            Hit::Tab(i) => {
+                if i != self.tab && i < self.tabs.len() {
+                    self.tab = i;
+                    self.index = 0;
+                    self.refilter(games);
+                    self.tab_x.set_target(i as f32);
+                }
+                None
+            }
+            Hit::Fav => {
+                self.toggle_favorite(games);
+                None
+            }
+            Hit::More => {
+                self.open_sheet();
+                None
+            }
+            Hit::Play | Hit::SheetPlay => Some(Command::Launch(usize::MAX)),
+            Hit::SheetBack => {
+                self.close_sheet();
+                None
+            }
+            Hit::SheetStore => {
+                self.sheet_focus = 1;
+                self.sheet_action(NavAction::Confirm)
+            }
+            Hit::Section(i) => {
+                self.section = i.min(SECTIONS.len() - 1);
+                None
+            }
+            Hit::QuickScrim => {
+                self.set_quick(false);
+                None
+            }
+            Hit::Quick(item) => {
+                if let Some(i) = self.quick_items().iter().position(|x| *x == item) {
+                    self.quick_focus = i;
+                    return self.quick_action(NavAction::Confirm);
+                }
+                None
+            }
+            Hit::QuickSlider(item, tx, tw) => {
+                self.set_slider(item, (x - tx) / tw.max(1.0));
+                None
+            }
+            h @ (Hit::SetCat(_) | Hit::SetRow(_) | Hit::SetOption(..) | Hit::SetStyle(..) | Hit::SetSlider(..)) => self.settings_click(h, x, games),
+        }
+    }
+
+    fn settings_click(&mut self, hit: Hit, x: f32, games: &[Game]) -> Option<Command> {
+        let s = self.settings.as_mut()?;
+        let out = s.click(hit, x, &mut self.prefs, &self.status, &mut self.dev, games);
+        self.settings_outcome(out, games)
+    }
+
+    fn settings_outcome(&mut self, out: settings::Outcome, games: &[Game]) -> Option<Command> {
+        match out {
+            settings::Outcome::Stay => None,
+            settings::Outcome::Close => {
+                self.prefs.save();
+                self.settings = None;
+                self.settings_t.set_target(0.0);
+                self.sync_games(games);
+                None
+            }
+            settings::Outcome::Rescan => Some(Command::Rescan),
+            settings::Outcome::PrefsChanged => {
+                self.prefs.save();
+                self.sync_games(games);
+                None
+            }
+        }
+    }
+
+    /// Liga/desliga o rádio já na tela (otimista); a thread confirma com o estado real.
+    fn toggle_radio(&mut self, which: RadioWhich, on: bool) {
+        if self.radio_set_rx.is_some() {
+            return;
+        }
+        match which {
+            RadioWhich::Wifi => self.radios.wifi = Some(on),
+            RadioWhich::Bluetooth => self.radios.bluetooth = Some(on),
+        }
+        self.radios_rx = None;
+        self.radio_set_rx = Some(radios::set(which, on));
+    }
+
+    fn set_slider(&mut self, item: QuickItem, v: f32) {
+        let v = v.clamp(0.0, 1.0);
+        if let Some(i) = self.quick_items().iter().position(|x| *x == item) {
+            self.quick_focus = i;
+        }
+        let cur = match item {
+            QuickItem::Volume => self.volume.unwrap_or(0.0),
+            _ => self.brightness.unwrap_or(0) as f32 / 100.0,
+        };
+        self.nudge_slider(item, v - cur);
+    }
+
+    /// O app abriu (ou não) o jogo pedido em `Command::Launch`.
+    pub fn launch_result(&mut self, result: Result<(), String>) {
+        if let Err(e) = result {
+            self.launching = None;
+            self.splash_t.set_target(0.0);
+            self.toast(format!("Não abriu: {e}"));
+        }
+    }
+
+    /// Traduz `Launch(usize::MAX)` (Jogar na folha) para o índice real do jogo.
+    pub fn resolve(&mut self, cmd: Command, games: &[Game]) -> Option<Command> {
+        match cmd {
+            Command::Launch(usize::MAX) => self.play(games),
+            Command::Launch(i) => {
+                if let Some(g) = games.get(i) {
+                    self.launching = Some((g.title.clone(), Instant::now()));
+                    self.splash_t.set_target(1.0);
+                }
+                Some(Command::Launch(i))
+            }
+            other => Some(other),
+        }
+    }
+
+    /// Avança molas e relógios. `true` = ainda animando (pedir outro quadro).
+    pub fn step(&mut self, dt: f32) -> bool {
+        self.clock += dt;
+        let new_dev = self.status.get();
+        let mut moving = new_dev != self.dev;
+        self.dev = new_dev;
+        if let Some(rx) = &self.radios_rx {
+            moving = true;
+            if let Ok(r) = rx.try_recv() {
+                self.radios = r;
+                self.radios_rx = None;
+            }
+        }
+        if let Some(rx) = &self.radio_set_rx {
+            moving = true;
+            if let Ok((r, ok)) = rx.try_recv() {
+                self.radios = r;
+                self.radio_set_rx = None;
+                if !ok {
+                    self.toast("O Windows não deixou mudar esse rádio");
+                }
+            }
+        }
+        if let Some(rx) = &self.pending_brightness {
+            if let Ok(b) = rx.try_recv() {
+                self.brightness = b;
+                self.pending_brightness = None;
+                moving = true;
+            }
+        }
+        let rm = self.prefs.reduced_motion;
+        for s in [
+            &mut self.pos,
+            &mut self.tab_x,
+            &mut self.press,
+            &mut self.fav_pop,
+            &mut self.bg_t,
+            &mut self.sheet_t,
+            &mut self.quick_t,
+            &mut self.settings_t,
+            &mut self.splash_t,
+        ] {
+            if rm {
+                s.snap(s.target);
+            } else {
+                moving |= s.step(dt);
+            }
+        }
+        if let Some(st) = &mut self.settings {
+            moving |= st.step(dt, rm);
+        }
+        // Splash: some depois de 1,8 s (o jogo já está subindo por cima).
+        if let Some((_, t)) = &self.launching {
+            moving = true;
+            if t.elapsed() > Duration::from_millis(1800) {
+                self.launching = None;
+                self.splash_t.set_target(0.0);
+            }
+        }
+        if let Some((_, t)) = &self.toast {
+            moving = true;
+            if t.elapsed() > Duration::from_millis(2600) {
+                self.toast = None;
+            }
+        }
+        if self.shutdown_armed.is_some_and(|t| t.elapsed() > Duration::from_secs(4)) {
+            self.shutdown_armed = None;
+        }
+        moving
+    }
+
+    /// Desenha o modo portátil inteiro (ou só as configurações, se o modo tela as abriu).
+    pub fn draw(&mut self, p: &mut Painter<'_>, games: &[Game], scanning: bool, scale: f32) {
+        if self.is_active() {
+            library::draw(self, p, games, scanning, scale);
+            chrome::draw(self, p, games, scale);
+        }
+        if self.settings_open() {
+            let t = self.settings_t.value.clamp(0.0, 1.0);
+            if let Some(s) = &mut self.settings {
+                s.draw(p, &self.prefs, &self.dev, games, t, scale);
+            }
+        }
+    }
+
+    /// Arte de fundo do jogo em foco (hero, larga ou capa).
+    fn background_art(g: &Game) -> Option<PathBuf> {
+        let a = &g.art;
+        [&a.hero, &a.wide, &a.cover].into_iter().flatten().find(|p| is_image(p)).cloned()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuickItem {
+    Wifi,
+    Bluetooth,
+    Power,
+    Settings,
+    NightLight,
+    Volume,
+    Brightness,
+    Suspend,
+    Desktop,
+    Shutdown,
+}
+
+impl QuickItem {
+    fn is_slider(self) -> bool {
+        matches!(self, QuickItem::Volume | QuickItem::Brightness)
+    }
+}
+
+pub(crate) fn is_image(p: &std::path::Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp"))
+}
+
+/// Capa vertical (ou o que houver) para os cards.
+pub(crate) fn cover_art(g: &Game) -> Option<PathBuf> {
+    let a = &g.art;
+    [&a.cover, &a.wide, &a.hero, &a.icon].into_iter().flatten().find(|p| is_image(p)).cloned()
+}
+
+/// Arte larga para a Órbita e a folha.
+pub(crate) fn wide_art(g: &Game) -> Option<PathBuf> {
+    let a = &g.art;
+    [&a.hero, &a.wide, &a.cover].into_iter().flatten().find(|p| is_image(p)).cloned()
+}

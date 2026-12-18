@@ -1,0 +1,182 @@
+//! Preferências do app (aparência, biblioteca, favoritos), salvas em
+//! `%LOCALAPPDATA%\PrismHub\prefs.txt` como `chave=valor` (legível e sem dependência nova).
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+/// Família da interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    /// TV e monitor, de longe, só com controle.
+    Console,
+    /// Telas de 7 a 8 polegadas, com toque e controle.
+    Handheld,
+    /// Portátil na tela integrada, console quando ligado na TV.
+    Auto,
+}
+
+impl Family {
+    pub const ALL: [Family; 3] = [Family::Console, Family::Handheld, Family::Auto];
+    pub fn label(self) -> &'static str {
+        match self {
+            Family::Console => "Console",
+            Family::Handheld => "Portátil",
+            Family::Auto => "Automático",
+        }
+    }
+    pub fn note(self) -> &'static str {
+        match self {
+            Family::Console => "Feita para TV e monitor, de longe, só com controle.",
+            Family::Handheld => "Feita para telas de 7 a 8 polegadas, com toque e controle.",
+            Family::Auto => "Escolhe sozinho: portátil na tela integrada, console quando ligado na TV.",
+        }
+    }
+    fn key(self) -> &'static str {
+        match self {
+            Family::Console => "console",
+            Family::Handheld => "portatil",
+            Family::Auto => "auto",
+        }
+    }
+}
+
+/// Estilo da biblioteca. Destaque e Grade são do modo tela; os outros três, do portátil.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LibraryStyle {
+    Spotlight,
+    Grid,
+    Carousel,
+    Shelf,
+    Orbit,
+}
+
+impl LibraryStyle {
+    pub const ALL: [LibraryStyle; 5] =
+        [LibraryStyle::Spotlight, LibraryStyle::Grid, LibraryStyle::Carousel, LibraryStyle::Shelf, LibraryStyle::Orbit];
+    pub fn label(self) -> &'static str {
+        match self {
+            LibraryStyle::Spotlight => "Destaque",
+            LibraryStyle::Grid => "Grade",
+            LibraryStyle::Carousel => "Carrossel",
+            LibraryStyle::Shelf => "Estante",
+            LibraryStyle::Orbit => "Órbita",
+        }
+    }
+    pub fn is_handheld(self) -> bool {
+        matches!(self, LibraryStyle::Carousel | LibraryStyle::Shelf | LibraryStyle::Orbit)
+    }
+    fn key(self) -> &'static str {
+        match self {
+            LibraryStyle::Spotlight => "destaque",
+            LibraryStyle::Grid => "grade",
+            LibraryStyle::Carousel => "carrossel",
+            LibraryStyle::Shelf => "estante",
+            LibraryStyle::Orbit => "orbita",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Prefs {
+    pub family: Family,
+    /// Estilo usado no modo tela (Destaque ou Grade).
+    pub console_style: LibraryStyle,
+    /// Estilo usado no modo portátil (Carrossel, Estante ou Órbita).
+    pub handheld_style: LibraryStyle,
+    /// Uma biblioteca só, sem abas de plataforma.
+    pub all_together: bool,
+    /// Música e trailer do jogo em foco depois de 2 s (o modo tela toca; aqui só fica salvo).
+    pub background_media: bool,
+    /// Buscar arte (SteamGridDB e Steam) quando faltar.
+    pub auto_art: bool,
+    /// Troca molas e 3D por cortes curtos.
+    pub reduced_motion: bool,
+    /// Guide/Home abre o painel rápido (desligado: só a tecla H).
+    pub home_opens_quick: bool,
+    pub favorites: BTreeSet<String>,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            family: Family::Auto,
+            console_style: LibraryStyle::Spotlight,
+            handheld_style: LibraryStyle::Carousel,
+            all_together: false,
+            background_media: true,
+            auto_art: true,
+            reduced_motion: false,
+            home_opens_quick: true,
+            favorites: BTreeSet::new(),
+        }
+    }
+}
+
+impl Prefs {
+    fn path() -> PathBuf {
+        prism_library::Library::default_dir().join("prefs.txt")
+    }
+
+    pub fn load() -> Self {
+        let mut p = Prefs::default();
+        let Ok(text) = std::fs::read_to_string(Self::path()) else { return p };
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let (k, v) = (k.trim(), v.trim());
+            let on = v == "1";
+            match k {
+                "familia" => {
+                    if let Some(f) = Family::ALL.into_iter().find(|f| f.key() == v) {
+                        p.family = f;
+                    }
+                }
+                "estilo_tela" | "estilo_portatil" => {
+                    if let Some(s) = LibraryStyle::ALL.into_iter().find(|s| s.key() == v) {
+                        if s.is_handheld() {
+                            p.handheld_style = s;
+                        } else {
+                            p.console_style = s;
+                        }
+                    }
+                }
+                "tudo_junto" => p.all_together = on,
+                "musica_trailer" => p.background_media = on,
+                "arte_automatica" => p.auto_art = on,
+                "movimento_reduzido" => p.reduced_motion = on,
+                "home_painel" => p.home_opens_quick = on,
+                "favorito" => {
+                    p.favorites.insert(v.to_string());
+                }
+                _ => {}
+            }
+        }
+        p
+    }
+
+    pub fn save(&self) {
+        let b = |v: bool| if v { "1" } else { "0" };
+        let mut out = format!(
+            "familia={}\nestilo_tela={}\nestilo_portatil={}\ntudo_junto={}\nmusica_trailer={}\narte_automatica={}\nmovimento_reduzido={}\nhome_painel={}\n",
+            self.family.key(),
+            self.console_style.key(),
+            self.handheld_style.key(),
+            b(self.all_together),
+            b(self.background_media),
+            b(self.auto_art),
+            b(self.reduced_motion),
+            b(self.home_opens_quick),
+        );
+        for f in &self.favorites {
+            out.push_str("favorito=");
+            out.push_str(f);
+            out.push('\n');
+        }
+        let path = Self::path();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = std::fs::write(&path, out) {
+            eprintln!("[prismhub] preferências não salvas: {e}");
+        }
+    }
+}

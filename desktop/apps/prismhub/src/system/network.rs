@@ -1,0 +1,185 @@
+//! Rede: qual conexão está em uso (cabo, Wi-Fi com intensidade, dados móveis ou nenhuma) e se
+//! há acesso à internet de verdade (Network List Manager do Windows, o mesmo do ícone da barra).
+
+use std::ffi::c_void;
+
+use windows::core::GUID;
+use windows::Win32::NetworkManagement::IpHelper::{
+    GetAdaptersAddresses, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+    GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
+};
+use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+use windows::Win32::NetworkManagement::WiFi::{
+    wlan_interface_state_connected, wlan_intf_opcode_current_connection, WlanCloseHandle, WlanEnumInterfaces,
+    WlanFreeMemory, WlanOpenHandle, WlanQueryInterface, WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO_LIST,
+};
+use windows::Win32::Networking::NetworkListManager::{
+    INetworkListManager, NetworkListManager, NLM_CONNECTIVITY_IPV4_INTERNET, NLM_CONNECTIVITY_IPV6_INTERNET,
+};
+use windows::Win32::Networking::WinSock::AF_UNSPEC;
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+
+/// Tipos de interface (IANA ifType) que importam aqui.
+const IF_TYPE_ETHERNET: u32 = 6;
+const IF_TYPE_WIFI: u32 = 71;
+const IF_TYPE_WWAN: u32 = 243;
+const IF_TYPE_WWAN2: u32 = 244;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Connection {
+    #[default]
+    None,
+    Ethernet,
+    /// Intensidade do sinal 0..=100.
+    Wifi { signal: u8 },
+    Mobile,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetworkStatus {
+    pub connection: Connection,
+    /// Conectado a uma rede, mas o Windows não vê a internet (portal cativo, sem sinal lá fora).
+    pub internet: bool,
+    /// Nome da rede Wi-Fi, quando houver.
+    pub ssid: Option<String>,
+}
+
+impl NetworkStatus {
+    /// Frase curta para o painel rápido e as configurações.
+    pub fn describe(&self) -> String {
+        let base = match self.connection {
+            Connection::None => return "Sem conexão".into(),
+            Connection::Ethernet => "Cabo".to_string(),
+            Connection::Wifi { .. } => self.ssid.clone().unwrap_or_else(|| "Wi-Fi".into()),
+            Connection::Mobile => "Dados móveis".to_string(),
+        };
+        if self.internet {
+            base
+        } else {
+            format!("{base} · sem internet")
+        }
+    }
+}
+
+/// COM na thread de status (chamar uma vez nela).
+pub fn init_thread() {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+}
+
+pub fn read() -> NetworkStatus {
+    let kinds = active_interface_kinds();
+    let wifi = wifi_link();
+    // Prioridade igual à do Windows: cabo > Wi-Fi > dados móveis.
+    let connection = if kinds.ethernet {
+        Connection::Ethernet
+    } else if let Some((signal, _)) = &wifi {
+        Connection::Wifi { signal: *signal }
+    } else if kinds.wifi {
+        Connection::Wifi { signal: 0 }
+    } else if kinds.mobile {
+        Connection::Mobile
+    } else {
+        Connection::None
+    };
+    let ssid = match connection {
+        Connection::Wifi { .. } => wifi.and_then(|(_, ssid)| ssid),
+        _ => None,
+    };
+    NetworkStatus { connection, internet: connection != Connection::None && has_internet(), ssid }
+}
+
+#[derive(Default)]
+struct Kinds {
+    ethernet: bool,
+    wifi: bool,
+    mobile: bool,
+}
+
+/// Interfaces ligadas e com gateway (as que de fato levam a algum lugar).
+fn active_interface_kinds() -> Kinds {
+    let mut kinds = Kinds::default();
+    let flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut size: u32 = 16 * 1024;
+    for _ in 0..3 {
+        // u64 garante o alinhamento de IP_ADAPTER_ADDRESSES_LH.
+        let mut buf = vec![0u64; (size as usize).div_ceil(8)];
+        let head = buf.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+        let rc = unsafe { GetAdaptersAddresses(AF_UNSPEC.0 as u32, flags, None, Some(head), &mut size) };
+        if rc == 111 {
+            continue; // ERROR_BUFFER_OVERFLOW: `size` já tem o tamanho certo.
+        }
+        if rc != 0 {
+            return kinds;
+        }
+        let mut cur = head as *const IP_ADAPTER_ADDRESSES_LH;
+        while !cur.is_null() {
+            let a = unsafe { &*cur };
+            if a.OperStatus == IfOperStatusUp && !a.FirstGatewayAddress.is_null() {
+                match a.IfType {
+                    IF_TYPE_ETHERNET => kinds.ethernet = true,
+                    IF_TYPE_WIFI => kinds.wifi = true,
+                    IF_TYPE_WWAN | IF_TYPE_WWAN2 => kinds.mobile = true,
+                    _ => {}
+                }
+            }
+            cur = a.Next;
+        }
+        return kinds;
+    }
+    kinds
+}
+
+/// Sinal (0..=100) e nome da rede do primeiro adaptador Wi-Fi conectado.
+fn wifi_link() -> Option<(u8, Option<String>)> {
+    unsafe {
+        let mut version = 0u32;
+        let mut handle = windows::Win32::Foundation::HANDLE::default();
+        if WlanOpenHandle(2, None, &mut version, &mut handle) != 0 {
+            return None;
+        }
+        let mut result = None;
+        let mut list: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
+        if WlanEnumInterfaces(handle, None, &mut list) == 0 && !list.is_null() {
+            let count = (*list).dwNumberOfItems as usize;
+            let items = std::slice::from_raw_parts((*list).InterfaceInfo.as_ptr(), count);
+            for info in items {
+                if info.isState != wlan_interface_state_connected {
+                    continue;
+                }
+                let guid: GUID = info.InterfaceGuid;
+                let mut size = 0u32;
+                let mut data: *mut c_void = std::ptr::null_mut();
+                if WlanQueryInterface(handle, &guid, wlan_intf_opcode_current_connection, None, &mut size, &mut data, None) == 0
+                    && !data.is_null()
+                {
+                    let attrs = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
+                    let assoc = &attrs.wlanAssociationAttributes;
+                    let signal = assoc.wlanSignalQuality.min(100) as u8;
+                    let len = (assoc.dot11Ssid.uSSIDLength as usize).min(assoc.dot11Ssid.ucSSID.len());
+                    let ssid = String::from_utf8_lossy(&assoc.dot11Ssid.ucSSID[..len]).trim().to_string();
+                    result = Some((signal, (!ssid.is_empty()).then_some(ssid)));
+                    WlanFreeMemory(data);
+                    break;
+                }
+            }
+            WlanFreeMemory(list as *const c_void);
+        }
+        WlanCloseHandle(handle, None);
+        result
+    }
+}
+
+/// O Windows vê a internet (IPv4 ou IPv6)?
+fn has_internet() -> bool {
+    unsafe {
+        let Ok(nlm) = CoCreateInstance::<_, INetworkListManager>(&NetworkListManager, None, CLSCTX_ALL) else {
+            return false;
+        };
+        match nlm.GetConnectivity() {
+            Ok(c) => (c.0 & (NLM_CONNECTIVITY_IPV4_INTERNET.0 | NLM_CONNECTIVITY_IPV6_INTERNET.0)) != 0,
+            Err(_) => false,
+        }
+    }
+}

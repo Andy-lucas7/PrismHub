@@ -13,6 +13,7 @@ use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM}
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{GetStockObject, InvalidateRect, ValidateRect, BLACK_BRUSH, HBRUSH};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -21,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW,
     CS_VREDRAW, CW_USEDEFAULT, HMENU, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW,
     WINDOW_EX_STYLE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_PAINT, WM_SIZE, WM_TIMER, SetTimer,
-    WM_MOUSEWHEEL, WM_MOUSEHWHEEL, WM_LBUTTONDOWN, WM_SETFOCUS, DestroyWindow,
+    WM_MOUSEWHEEL, WM_MOUSEHWHEEL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETFOCUS, DestroyWindow,
     WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
 
@@ -235,18 +236,37 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let _ = InvalidateRect(hwnd, None, false);
             LRESULT(0)
         }
-        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
-            // HIWORD de wparam = delta com sinal (120 por dente).
-            let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as f32 / 120.0;
-            with_app(|app| app.wheel(delta, msg == WM_MOUSEHWHEEL));
-            let _ = InvalidateRect(hwnd, None, false);
+        // Mouse e toque (o Windows entrega o toque como mouse: toque = clique, arrasto = arrasto).
+        WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
+            let (x, y) = (f32::from(lparam.0 as u16 as i16), f32::from((lparam.0 >> 16) as u16 as i16));
+            if msg == WM_MOUSEMOVE && wparam.0 & 0x0001 == 0 {
+                return LRESULT(0); // só arrasto com o botão apertado
+            }
+            let mut redraw = false;
+            match msg {
+                WM_LBUTTONDOWN => {
+                    let _ = SetCapture(hwnd);
+                    with_app(|app| redraw = app.pointer_down(x, y));
+                }
+                WM_MOUSEMOVE => with_app(|app| redraw = app.pointer_move(x, y)),
+                _ => {
+                    let _ = ReleaseCapture();
+                    with_app(|app| redraw = app.pointer_up(x, y));
+                }
+            }
+            if redraw {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
             LRESULT(0)
         }
-        WM_LBUTTONDOWN => {
-            let x = (lparam.0 & 0xFFFF) as u16 as i16 as f32;
-            let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as f32;
-            with_app(|app| app.click(x, y));
-            let _ = InvalidateRect(hwnd, None, false);
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+            // HIWORD de wparam = delta com sinal (120 por dente).
+            let delta = f32::from((wparam.0 >> 16) as u16 as i16) / 120.0;
+            let mut redraw = false;
+            with_app(|app| redraw = app.wheel(delta, msg == WM_MOUSEHWHEEL));
+            if redraw {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
             LRESULT(0)
         }
         WM_SETFOCUS => {

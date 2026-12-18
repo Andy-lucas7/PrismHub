@@ -11,6 +11,10 @@ mod saber;
 #[cfg(windows)]
 mod screens;
 #[cfg(windows)]
+mod screens;
+#[cfg(windows)]
+mod system;
+#[cfg(windows)]
 mod window;
 
 #[cfg(windows)]

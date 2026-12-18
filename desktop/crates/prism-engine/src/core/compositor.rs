@@ -143,6 +143,16 @@ impl QuadInstance {
         }
     }
 
+    /// Perspectiva (plano girado em 3D). `kv`: profundidade relativa por px local do quad
+    /// (w = 1 + kv·p); `off`: deslocamento local do centro deste quad até o pivô da projeção.
+    /// Os dois vão como f16 (sobra precisão para px de tela).
+    #[must_use]
+    pub fn perspective(mut self, kv: [f32; 2], off: [f32; 2]) -> Self {
+        self.mode[2] = pack_f16x2(kv);
+        self.mode[3] = pack_f16x2(off);
+        self
+    }
+
     #[must_use]
     pub fn kind(mut self, kind: QuadKind) -> Self {
         self.mode[0] = kind as u32;
@@ -1273,4 +1283,33 @@ impl Canvas {
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
     }
+}
+
+/// Empacota dois f32 como f16 (igual a `unpack2x16float` do WGSL: x nos 16 bits baixos).
+fn pack_f16x2(v: [f32; 2]) -> u32 {
+    u32::from(f32_to_f16(v[0])) | (u32::from(f32_to_f16(v[1])) << 16)
+}
+
+fn f32_to_f16(x: f32) -> u16 {
+    let bits = x.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xff) as i32;
+    let man = bits & 0x7f_ffff;
+    if exp == 0xff {
+        return sign | 0x7c00 | if man != 0 { 0x200 } else { 0 };
+    }
+    let e = exp - 127 + 15;
+    if e >= 0x1f {
+        return sign | 0x7c00;
+    }
+    if e <= 0 {
+        if e < -10 {
+            return sign;
+        }
+        let m = (man | 0x80_0000) >> (1 - e);
+        return sign | ((m + 0x1000) >> 13) as u16;
+    }
+    let half = sign | ((e as u16) << 10) | (man >> 13) as u16;
+    // Arredonda para o mais próximo (o carry pode subir o expoente, o que é o certo).
+    if man & 0x1000 != 0 { half + 1 } else { half }
 }
