@@ -78,7 +78,7 @@ pub struct CatAssets {
 }
 
 /// Resolução das texturas nítidas (px por unidade): ~3× a entrada a 1080p, com mips para baixo.
-const SHARP_RES: f32 = 12.0;
+const SHARP_RES: f32 = 20.0;
 /// O brilho é desfocado: 2 px por unidade bastam.
 const GLOW_RES: f32 = 2.0;
 /// Desvio do brilho no canvas (`feGaussianBlur stdDeviation=7`), em unidades.
@@ -94,9 +94,11 @@ impl CatAssets {
         let body_frame = Frame::new(BODY_BOX, 1.0, SHARP_RES);
         let ear_frame = Frame::new(EAR_BOX, 1.5, SHARP_RES);
         let glow_frame = Frame::new(BODY_BOX, 3.5 * GLOW_SIGMA, GLOW_RES);
-        let body = raster::bake_body(&BODY, BODY_BOX, body_frame);
-        let ear = raster::bake_ear(&EAR, EAR_BOX, ear_frame, 1.3);
-        let silhouette = raster::bake_silhouette(&BODY, &EAR, glow_frame);
+        let body_poly = raster::smooth_polygon(&BODY, 8);
+        let ear_poly = raster::smooth_polygon(&EAR, 8);
+        let body = raster::bake_body(&body_poly, BODY_BOX, body_frame);
+        let ear = raster::bake_ear(&ear_poly, EAR_BOX, ear_frame, 1.3);
+        let silhouette = raster::bake_silhouette(&body_poly, &ear_poly, glow_frame);
         let glow = raster::kawase_blur(&silhouette, &raster::kawase_passes(GLOW_SIGMA * GLOW_RES));
         let mut upload = |img: &Image, mipped: bool| {
             let rgba = img.to_rgba8();

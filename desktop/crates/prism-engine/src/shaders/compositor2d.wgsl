@@ -140,7 +140,13 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
         // `textureSampleLevel` é permitido em fluxo não uniforme (o tipo é por instância).
         let uvn = in.local / (2.0 * max(hs, vec2<f32>(1e-4))) + vec2<f32>(0.5);
         let uv = mix(inst.uv_rect.xy, inst.uv_rect.zw, uvn);
-        let t = textureSampleLevel(tex, samp, uv, 0.0);
+        // Mip por cálculo (não dá para derivar em fluxo não uniforme): texels por px de tela.
+        let dim = vec2<f32>(textureDimensions(tex, 0));
+        let span = abs(inst.uv_rect.zw - inst.uv_rect.xy) * dim;
+        let scr = vec2<f32>(length(inst.basis.xy), length(inst.basis.zw)) * 2.0 * max(hs, vec2<f32>(1e-4));
+        let ratio = span / max(scr, vec2<f32>(1e-3));
+        let lod = clamp(log2(max(max(ratio.x, ratio.y), 1.0)), 0.0, 12.0);
+        let t = textureSampleLevel(tex, samp, uv, lod);
 
         var rgba: vec4<f32>;
         if (kind == KIND_TEXTURE) {

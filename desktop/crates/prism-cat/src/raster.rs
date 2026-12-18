@@ -90,6 +90,54 @@ impl Frame {
     }
 }
 
+/// Suaviza um polígono amostrado de uma curva: Catmull-Rom centrípeto entre os pontos, mantendo
+/// as quinas verdadeiras (viradas acima de ~38°) como quinas. Tira as facetas das curvas grandes.
+pub fn smooth_polygon(poly: &[[f32; 2]], steps: usize) -> Vec<[f32; 2]> {
+    let n = poly.len();
+    if n < 4 || steps < 2 {
+        return poly.to_vec();
+    }
+    let at = |i: isize| poly[i.rem_euclid(n as isize) as usize];
+    let sub = |a: [f32; 2], b: [f32; 2]| [a[0] - b[0], a[1] - b[1]];
+    let corner = |i: isize| {
+        let (a, b, c) = (sub(at(i), at(i - 1)), sub(at(i + 1), at(i)), 0.0);
+        let _ = c;
+        let (la, lb) = ((a[0] * a[0] + a[1] * a[1]).sqrt(), (b[0] * b[0] + b[1] * b[1]).sqrt());
+        if la < 1e-6 || lb < 1e-6 {
+            return true;
+        }
+        (a[0] * b[0] + a[1] * b[1]) / (la * lb) < 0.79 // cos(38°)
+    };
+    let mut out = Vec::with_capacity(n * steps);
+    for i in 0..n as isize {
+        let (p1, p2) = (at(i), at(i + 1));
+        // Tangentes de Catmull-Rom; numa quina a tangente é zerada (a curva chega reta).
+        let m = |j: isize, other: [f32; 2]| -> [f32; 2] {
+            if corner(j) {
+                [0.0, 0.0]
+            } else {
+                let d = sub(at(j + 1), at(j - 1));
+                let _ = other;
+                [d[0] * 0.5, d[1] * 0.5]
+            }
+        };
+        let (m1, m2) = (m(i, p2), m(i + 1, p1));
+        for k in 0..steps {
+            let t = k as f32 / steps as f32;
+            let (t2, t3) = (t * t, t * t * t);
+            let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+            let h10 = t3 - 2.0 * t2 + t;
+            let h01 = -2.0 * t3 + 3.0 * t2;
+            let h11 = t3 - t2;
+            out.push([
+                h00 * p1[0] + h10 * m1[0] + h01 * p2[0] + h11 * m2[0],
+                h00 * p1[1] + h10 * m1[1] + h01 * p2[1] + h11 * m2[1],
+            ]);
+        }
+    }
+    out
+}
+
 /// Cobertura (0..1) de um polígono simples, por scanline: 5 sub-linhas por pixel e cobertura
 /// horizontal exata nas pontas dos trechos.
 pub fn coverage(poly: &[[f32; 2]], frame: Frame) -> (u32, u32, Vec<f32>) {
