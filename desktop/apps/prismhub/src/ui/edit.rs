@@ -281,7 +281,7 @@ impl EditView {
         let m = 48.0 * s;
         let col_w = (440.0 * s).min(w * 0.34);
         let aside = Rect::new(m, m, col_w, h - 2.0 * m);
-        p.glass_alpha(z + 1, aside, 32.0 * s, 0.6);
+        p.glass_alpha(z + 1, aside, 32.0 * s, 0.93);
 
         // Arte atual do jogo no topo da coluna.
         // A imagem cede altura para as cinco opções caberem sempre dentro do painel.
@@ -316,7 +316,10 @@ impl EditView {
                     y += step;
                 }
             }
-            Page::Art { query, results, cur, in_field, .. } => self.draw_art(p, z + 2, main, query, results.as_deref(), *cur, *in_field),
+            Page::Art { query, results, cur, in_field, .. } => {
+                p.glass_alpha(z + 1, Rect::new(main.x - 20.0 * s, main.y - 10.0 * s, main.w + 40.0 * s, main.h + 20.0 * s), 32.0 * s, 0.84);
+                self.draw_art(p, z + 2, main, query, results.as_deref(), *cur, *in_field)
+            }
             Page::Rename { name } => {
                 p.text(z + 2, "edit.rn.h", "Renomear", Txt::new(36.0 * s, 700, TEXT), main.x + 6.0 * s, main.y + 6.0 * s);
                 let f = Rect::new(main.x, main.y + 80.0 * s, main.w.min(760.0 * s), 60.0 * s);
@@ -361,7 +364,9 @@ impl EditView {
                     let ti = Rect::new(b.x + 8.0 * s, b.y + 8.0 * s, b.w - 16.0 * s, th - 8.0 * s);
                     p.rect(z + 1, ti, 14.0 * s, white(0.05));
                     if let Some(t) = thumb {
-                        p.image_cover(z + 2, t, ti, 14.0 * s, 1.0);
+                        // Fundo escurecido + imagem inteira (sem cortar o título da arte).
+                        p.image_cover(z + 2, t, ti, 14.0 * s, 0.3);
+                        p.image_contain(z + 3, t, ti, 1.0);
                     }
                     if on {
                         p.focus_ring(z + 3, b, 20.0 * s);
@@ -403,7 +408,11 @@ pub fn draw_field(p: &mut Painter, z: u32, slot: &str, f: Rect, value: &str, hin
 /// Melhor imagem do jogo em `r`: capa/arte cortada ao centro, ou o ícone centrado num fundo.
 pub fn draw_picture(p: &mut Painter, z: u32, g: &Game, r: Rect, radius: f32) -> bool {
     match g.art.picture() {
-        Some(prism_library::Picture::Cover(path)) | Some(prism_library::Picture::Wide(path)) => p.image_cover(z, path, r, radius, 1.0),
+        Some(prism_library::Picture::Cover(path)) | Some(prism_library::Picture::Wide(path)) => {
+            let ok = p.image_cover(z, path, r, radius, 0.3);
+            p.image_contain(z + 1, path, r, 1.0);
+            ok
+        }
         Some(prism_library::Picture::Icon(path)) => {
             let s = p.s;
             p.gradient(z, r, radius, rgba(0.16, 0.17, 0.23, 1.0), rgba(0.06, 0.06, 0.09, 1.0), [0.0, 1.0]);
