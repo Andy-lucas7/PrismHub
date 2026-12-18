@@ -265,6 +265,16 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         // o fundo puxado para a esquerda e para baixo): a frente lisa e, ao lado, a lombada.
         if w > 0.01 {
             let rect = rect.scaled(hh.press.value);
+            // Sai da estante: na passagem para o foco a caixa se aproxima (cresce um pouco, sobe e
+            // projeta mais sombra) e assenta no tamanho de sempre ao chegar.
+            let swing = (std::f32::consts::PI * w.clamp(0.0, 1.0)).sin();
+            let grow = 1.0 + 0.07 * swing;
+            let rect = Rect::new(
+                rect.center()[0] - rect.w * grow * 0.5,
+                rect.bottom() - rect.h * grow - f.s(12.0) * swing,
+                rect.w * grow,
+                rect.h * grow,
+            );
             // Projeção oblíqua: a frente (lisa, retangular) sobe e vai para a direita; o fundo fica
             // à esquerda e embaixo. A lombada é o paralelogramo que liga os dois.
             let depth = f.s(64.0);
@@ -273,7 +283,7 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             let fh = rect.h - dy;
             // A frente tem o formato da capa de grade (2:3), e a lombada acompanha a altura dela.
             let fw = (fh * (2.0 / 3.0)).min(rect.w - dx);
-            p.shadow(z, rect, f.s(8.0), f.s(35.0), f.s(30.0), [0.0, 0.0, 0.0, 0.55 * w]);
+            p.shadow(z, Rect::new(rect.x, rect.y + f.s(30.0) * swing, rect.w, rect.h), f.s(8.0), f.s(35.0 + 25.0 * swing), f.s(30.0 + 20.0 * swing), [0.0, 0.0, 0.0, (0.55 + 0.15 * swing) * w]);
 
             // Cor base do jogo (da capa): o corpo da caixa entre a lombada e a capa.
             let base = super::cover_art(g).and_then(|c| prism_library::art::base_color(&c)).unwrap_or([0.12, 0.12, 0.16]);
@@ -326,6 +336,8 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             let f_half = [fw * 0.5, fh * 0.5];
             let f_xf = IDENTITY;
             let fr = f.s(5.0);
+            // A capa gira para a frente: começa de lado (borda direita mais longe) e abre até ficar reta.
+            p.begin_card(f_center, f_xf, 1.0, 0.85 * (1.0 - w).clamp(0.0, 1.0), f.s(1100.0));
             p.rect_xf(z, f_center, f_half, f_xf, fr, alpha([0.09, 0.09, 0.11, 1.0], w));
             let drawn = super::cover_art(g).is_some_and(|path| p.image_cover_xf(z, &path, f_center, f_half, f_xf, fr, [w; 4]));
             if !drawn {
@@ -335,6 +347,7 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             }
             // Fio claro no topo e à direita da frente (no lugar do anel, que escondia a lombada).
             p.stroke_xf(z + 1, f_center, f_half, f_xf, fr, f.s(1.5), 0.0, [1.0, 1.0, 1.0, 0.5 * w]);
+            p.end_card();
         }
     }
 }
