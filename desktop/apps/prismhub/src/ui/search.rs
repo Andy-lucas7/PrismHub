@@ -171,12 +171,15 @@ impl SearchView {
         let s = p.s;
         let (w, h) = (p.w(), p.h());
         let k = self.appear.value.clamp(0.0, 1.0);
-        p.scrim(z, k, 0.3);
+        p.scrim(z, k, 0.45);
         p.close_button(z + 30, Rect::new(w - 48.0 * s - 52.0 * s, 64.0 * s, 52.0 * s, 52.0 * s), ic::CLOSE);
         let cw = (980.0 * s).min(w - 96.0 * s);
         let x = (w - cw) * 0.5;
         let y0 = 64.0 * s - (1.0 - k) * 20.0 * s;
         let f = Rect::new(x, y0, cw, 68.0 * s);
+        // Placa escura de vidro atrás de tudo: texto legível sobre qualquer fundo.
+        p.glass_alpha(z, Rect::new(x - 28.0 * s, y0 - 22.0 * s, cw + 56.0 * s, h - y0 - 10.0 * s), 30.0 * s, 0.84);
+        p.glass(z + 1, f, 20.0 * s);
         p.icon(z + 3, "search.i", ic::SEARCH, 22.0 * s, TEXT2, f.x + 30.0 * s, f.y + f.h * 0.5);
         let inner = Rect::new(f.x, f.y, f.w, f.h);
         draw_field(p, z + 1, "search.f", Rect::new(inner.x + 0.0, inner.y, inner.w, inner.h), "", "", false);

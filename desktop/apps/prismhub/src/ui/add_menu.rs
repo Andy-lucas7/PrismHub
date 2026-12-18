@@ -534,7 +534,7 @@ impl AddMenuView {
             } else if i == self.item {
                 p.rect(z + 1, b, 18.0 * s, white(0.06));
             }
-            let dim = if it.available { 1.0 } else { 0.55 };
+            let dim = if it.available { 1.0 } else { 0.78 };
             let fg = if on { BLACK } else { white(dim) };
             let sub = if on { gray(0.0, 0.7) } else { [0.706 * dim, 0.706 * dim, 0.737 * dim, dim] };
             let ib = Rect::new(b.x + 14.0 * s, b.y + (row_h - 44.0 * s) * 0.5, 44.0 * s, 44.0 * s);
@@ -554,7 +554,7 @@ impl AddMenuView {
                 p.icon(z + 3, &format!("add.it.{slot}.i"), item_glyph(it), 20.0 * s, fg, ib.x + ib.w * 0.5, ib.y + ib.h * 0.5);
             }
             p.text(z + 3, &format!("add.it.{slot}.t"), &ellipsize(&it.label, 48), Txt::new(17.0 * s, 600, fg), ib.right() + 16.0 * s, b.y + 15.0 * s);
-            let detail = if it.available { it.detail.clone() } else { format!("{} · A para mostrar onde está", it.detail) };
+            let detail = it.detail.clone();
             p.text(z + 3, &format!("add.it.{slot}.d"), &ellipsize(&detail, 70), Txt::new(13.0 * s, 500, sub), ib.right() + 16.0 * s, b.y + 43.0 * s);
             if it.pending > 0 {
                 let label = format!("{} novos", it.pending);

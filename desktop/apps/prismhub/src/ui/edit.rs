@@ -285,8 +285,8 @@ impl EditView {
 
         // Arte atual do jogo no topo da coluna.
         // A imagem cede altura para as cinco opções caberem sempre dentro do painel.
-        let rows_h = OPTS.len() as f32 * 78.0 * s;
-        let pic_h = ((aside.w - 56.0 * s) * 9.0 / 16.0).min(aside.h - 28.0 * s - 96.0 * s - rows_h - 20.0 * s).max(96.0 * s);
+        let rows_h = OPTS.len() as f32 * 60.0 * s;
+        let pic_h = ((aside.w - 56.0 * s) * 9.0 / 16.0).min(aside.h - 28.0 * s - 96.0 * s - rows_h - 20.0 * s).max(60.0 * s);
         let pic = Rect::new(aside.x + 28.0 * s, aside.y + 28.0 * s, aside.w - 56.0 * s, pic_h);
         p.rect(z + 2, pic, 20.0 * s, white(0.06));
         draw_picture(p, z + 3, &game, pic, 20.0 * s);
@@ -298,7 +298,7 @@ impl EditView {
         match &self.page {
             Page::Menu { cur, confirm_hide } => {
                 let mut y = pic.bottom() + 96.0 * s;
-                let step = ((aside.bottom() - 20.0 * s - y) / OPTS.len() as f32).clamp(60.0 * s, 78.0 * s);
+                let step = ((aside.bottom() - 20.0 * s - y) / OPTS.len() as f32).clamp(52.0 * s, 78.0 * s);
                 for (i, (opt, glyph, label, detail)) in OPTS.iter().enumerate() {
                     let on = i == *cur;
                     let b = Rect::new(aside.x + 24.0 * s, y, aside.w - 48.0 * s, step - 6.0 * s);
