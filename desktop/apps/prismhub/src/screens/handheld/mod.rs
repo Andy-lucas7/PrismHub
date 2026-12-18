@@ -392,7 +392,7 @@ impl Handheld {
         if self.bar.is_some() {
             return self.bar_action(a, games);
         }
-        if self.style() == prefs::LibraryStyle::Grid && !self.list.is_empty() {
+        if self.style() == prefs::LibraryStyle::Gallery && !self.list.is_empty() {
             let cols = library::GRID_COLS;
             match a {
                 NavAction::Move(Direction::Up) if self.index >= cols => {

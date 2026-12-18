@@ -48,11 +48,22 @@ pub enum LibraryStyle {
     Carousel,
     Shelf,
     Orbit,
+    /// Fileira de capas planas (estilo novo do portátil).
+    Row,
+    /// Galeria de capas em linhas (estilo novo do portátil).
+    Gallery,
 }
 
 impl LibraryStyle {
-    pub const ALL: [LibraryStyle; 5] =
-        [LibraryStyle::Spotlight, LibraryStyle::Grid, LibraryStyle::Carousel, LibraryStyle::Shelf, LibraryStyle::Orbit];
+    pub const ALL: [LibraryStyle; 7] = [
+        LibraryStyle::Spotlight,
+        LibraryStyle::Grid,
+        LibraryStyle::Carousel,
+        LibraryStyle::Shelf,
+        LibraryStyle::Orbit,
+        LibraryStyle::Row,
+        LibraryStyle::Gallery,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             LibraryStyle::Spotlight => "Destaque",
@@ -60,10 +71,12 @@ impl LibraryStyle {
             LibraryStyle::Carousel => "Carrossel",
             LibraryStyle::Shelf => "Estante",
             LibraryStyle::Orbit => "Órbita",
+            LibraryStyle::Row => "Fileira",
+            LibraryStyle::Gallery => "Galeria",
         }
     }
     pub fn is_handheld(self) -> bool {
-        true
+        !matches!(self, LibraryStyle::Spotlight | LibraryStyle::Grid)
     }
     fn key(self) -> &'static str {
         match self {
@@ -72,6 +85,8 @@ impl LibraryStyle {
             LibraryStyle::Carousel => "carrossel",
             LibraryStyle::Shelf => "estante",
             LibraryStyle::Orbit => "orbita",
+            LibraryStyle::Row => "fileira",
+            LibraryStyle::Gallery => "galeria",
         }
     }
 }

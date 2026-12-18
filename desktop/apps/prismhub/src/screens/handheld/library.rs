@@ -88,9 +88,9 @@ pub(super) fn draw(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], scann
     match hh.style() {
         LibraryStyle::Shelf => shelf(hh, p, games, &f),
         LibraryStyle::Orbit => orbit(hh, p, games, &f),
-        LibraryStyle::Spotlight => spotlight(hh, p, games, &f),
-        LibraryStyle::Grid => grid(hh, p, games, &f),
-        LibraryStyle::Carousel => carousel(hh, p, games, &f),
+        LibraryStyle::Row => spotlight(hh, p, games, &f),
+        LibraryStyle::Gallery => grid(hh, p, games, &f),
+        _ => carousel(hh, p, games, &f),
     }
 }
 
