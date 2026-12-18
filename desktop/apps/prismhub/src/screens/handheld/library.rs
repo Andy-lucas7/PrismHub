@@ -209,7 +209,7 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             let c = rect.center();
             p.rect(z, rect, f.s(6.0), [0.05 * spine_op, 0.05 * spine_op, 0.06 * spine_op, spine_op]);
             if let Some(path) = wide_art(g) {
-                p.image_cover_xf(z, &path, c, [rect.h * 0.5, rect.w * 0.5], basis(1.0, 1.0, std::f32::consts::FRAC_PI_2), f.s(6.0), [spine_op; 4]);
+                p.image_cover_xf(z, &path, c, [rect.h * 0.5, rect.w * 0.5], basis(1.0, 1.0, -std::f32::consts::FRAC_PI_2), f.s(6.0), [spine_op; 4]);
             }
             p.gradient(z, rect, f.s(6.0), GradientKind::Linear, [1.0, 1.0, 1.0, 0.18 * spine_op], [0.0, 0.0, 0.0, 0.45 * spine_op], [1.0, 0.0]);
             let font = Font::new(DISPLAY, f.s(15.0), 800).caps(0.06);
