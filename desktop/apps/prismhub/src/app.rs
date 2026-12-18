@@ -518,7 +518,9 @@ impl App {
             return true;
         }
         if !self.handheld_pointer() {
-            return false;
+            let k = self.design_k();
+            self.tv.hover(x / k, y / k);
+            return true;
         }
         if let Some(c) = self.handheld.pointer_move(x, y, &self.games) {
             self.run_command(c);
@@ -1071,6 +1073,8 @@ impl App {
         // 1) Modo tela (Destaque) na cena, quando o portátil não está ativo.
         if !self.handheld.is_active() {
             let start = self.glass_layer.len() as u32;
+            self.tv.grid = self.handheld.prefs.console_style == crate::screens::handheld::prefs::LibraryStyle::Grid;
+            self.tv.legend_hidden = self.any_view_open();
             let mut p = Self::tv_painter(&mut self.canvas, &mut self.compositor, &mut self.text, &mut self.tv_text, &mut self.images, &mut self.glass_layer, &self.gpu, size);
             self.tv.draw(&mut p, &self.input, self.scanning);
             let end = self.glass_layer.len() as u32;

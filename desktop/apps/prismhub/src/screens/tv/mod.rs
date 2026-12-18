@@ -86,6 +86,11 @@ pub struct TvScreen {
     bg_prev: Option<PathBuf>,
     bg_cur: Option<PathBuf>,
     bg_fade: f32,
+    /// Estilo Grade (em vez de Destaque) e colunas da última grade desenhada.
+    pub grid: bool,
+    grid_cols: usize,
+    /// Uma tela por cima (Busca, Adicionar…): some a legenda do hub.
+    pub legend_hidden: bool,
 
     expand: Spring,
     section: usize,
@@ -127,6 +132,9 @@ impl TvScreen {
             bg_prev: None,
             bg_cur: None,
             bg_fade: 1.0,
+            grid: false,
+            grid_cols: 6,
+            legend_hidden: false,
             expand: Spring::expand(0.0).with_rest(0.002, 0.01),
             section: 0,
             store_pick: 0,
@@ -403,6 +411,16 @@ impl TvScreen {
         match a {
             Move(Direction::Left) if self.zone == Zone::Row => self.set_focus(self.i.saturating_sub(1)),
             Move(Direction::Right) if self.zone == Zone::Row => self.set_focus((self.i + 1).min(self.view.len().saturating_sub(1))),
+            Move(Direction::Down) if self.grid && self.zone == Zone::Row => {
+                let n = self.view.len();
+                let t = self.i + self.grid_cols;
+                if t < n {
+                    self.set_focus(t);
+                } else if self.i / self.grid_cols < (n.max(1) - 1) / self.grid_cols {
+                    self.set_focus(n - 1);
+                }
+            }
+            Move(Direction::Up) if self.grid && self.zone == Zone::Row && self.i >= self.grid_cols => self.set_focus(self.i - self.grid_cols),
             Move(Direction::Down) if self.zone == Zone::Row => {
                 self.zone = Zone::Buttons;
                 self.button = 0;
@@ -457,6 +475,33 @@ impl TvScreen {
     }
 
     /// Clique/toque em coordenadas de design.
+    /// Mouse passando por cima: o foco acompanha o item sob o ponteiro (só com o hub livre).
+    pub fn hover(&mut self, x: f32, y: f32) {
+        if self.expanded() || self.home.value > 0.05 {
+            return;
+        }
+        let hit = self.hits.iter().rev().find(|(r, _)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h).map(|h| h.1);
+        match hit {
+            Some(Hit::Tile(i)) if i != self.i || self.zone != Zone::Row => {
+                self.zone = Zone::Row;
+                self.set_focus(i);
+            }
+            Some(Hit::Play) if self.zone != Zone::Buttons || self.button != 0 => {
+                self.zone = Zone::Buttons;
+                self.button = 0;
+            }
+            Some(Hit::Fav) if self.zone != Zone::Buttons || self.button != 1 => {
+                self.zone = Zone::Buttons;
+                self.button = 1;
+            }
+            Some(Hit::More) if self.zone != Zone::Buttons || self.button != 2 => {
+                self.zone = Zone::Buttons;
+                self.button = 2;
+            }
+            _ => {}
+        }
+    }
+
     pub fn click(&mut self, x: f32, y: f32) {
         let hit = self.hits.iter().rev().find(|(r, _)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h).map(|h| h.1);
         match hit {
@@ -536,8 +581,14 @@ impl TvScreen {
         p.gradient(4, R::new(0.0, 0.0, w, h * 0.22), 0.0, [0.0, 0.0, 0.0, 0.6], clear, [0.0, 1.0]);
 
         self.draw_header(p, &clock);
-        self.draw_row(p);
-        if let Some(g) = &cur {
+        if self.grid {
+            p.rect(5, R::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.55]);
+            self.draw_grid(p);
+        } else {
+            self.draw_row(p);
+        }
+        if self.grid {
+        } else if let Some(g) = &cur {
             self.draw_info(p, g, input);
         } else if !scanning {
             p.text(30, "tv.empty", "Nenhum jogo encontrado", HEAD, 44.0, 700, 96.0, h - 300.0, Anchor::Start, white(1.0), 0.0);
@@ -596,6 +647,46 @@ impl TvScreen {
         }
         chip(p, 20, "tv.r1", "R1", x, mid, rgb(0xc9c9cf, 1.0));
         p.text(20, "tv.clock", clock, HEAD, 22.0, 600, w - 96.0, mid - 15.0, Anchor::End, rgb(0xe4e4ea, 1.0), 0.0);
+    }
+
+    /// Estilo Grade: capas verticais em colunas, a do foco com anel e o nome embaixo.
+    fn draw_grid(&mut self, p: &mut Painter) {
+        let (w, h) = (p.w, p.h);
+        let (tw, gap) = (170.0f32, 26.0f32);
+        let th = tw * 1.5;
+        let cols = (((w - 192.0 + gap) / (tw + gap)).floor() as usize).max(1);
+        self.grid_cols = cols;
+        let top = 140.0;
+        let rows_vis = (((h - top - 70.0 + gap) / (th + gap + 30.0)).floor() as usize).max(1);
+        let focus_row = self.i / cols;
+        let first = focus_row.saturating_sub(rows_vis - 1);
+        let total_w = cols as f32 * tw + (cols - 1) as f32 * gap;
+        let x0 = (w - total_w) * 0.5;
+        for (vi, &k) in self.view.iter().enumerate() {
+            let row = vi / cols;
+            if row < first || row >= first + rows_vis {
+                continue;
+            }
+            let r = R::new(x0 + (vi % cols) as f32 * (tw + gap), top + (row - first) as f32 * (th + gap + 30.0), tw, th);
+            let on = vi == self.i;
+            let g = &self.games[k];
+            if on {
+                p.shadow(30, R::new(r.x, r.y + 14.0, r.w, r.h), 18.0, 36.0, white(0.18));
+            }
+            let path = g.art.cover.clone().filter(|c| is_image(c)).or_else(|| tile_path(g));
+            let drew = path.map(|t| p.image_cover(31, &t, r, 18.0, if on { 1.0 } else { 0.8 }, (0.5, 0.2), None)).unwrap_or(false);
+            if !drew {
+                p.gradient(31, r, 18.0, [0.16, 0.17, 0.23, 1.0], [0.07, 0.07, 0.10, 1.0], [0.6, 0.8]);
+                let slot = self.tile_slots[k].clone();
+                p.text(32, &slot, &initials(&g.title), HEAD, 40.0, 700, r.x + r.w * 0.5, r.y + th * 0.5 - 24.0, Anchor::Center, white(0.85), 0.0);
+            }
+            if on {
+                p.stroke(33, R::new(r.x - 5.0, r.y - 5.0, r.w + 10.0, r.h + 10.0), 22.0, 3.0, white(1.0));
+                let name = crate::ui::paint::ellipsize(&g.title, 22);
+                p.text(34, "tv.grid.name", &name, HEAD, 18.0, 700, r.x + r.w * 0.5, r.y + th + 12.0, Anchor::Center, white(1.0), 0.0);
+            }
+            self.hits.push((r, Hit::Tile(vi)));
+        }
     }
 
     fn draw_row(&mut self, p: &mut Painter) {
@@ -728,6 +819,9 @@ impl TvScreen {
     }
 
     fn draw_legend(&mut self, p: &mut Painter, input: &InputRouter) {
+        if self.legend_hidden {
+            return;
+        }
         use NavAction::*;
         let items: [(NavAction, &str); 4] = if self.expanded() {
             [(Confirm, "Jogar"), (TabNext, "Seções"), (Back, "Recolher"), (Home, "Menu")]
