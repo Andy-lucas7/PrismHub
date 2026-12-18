@@ -372,6 +372,11 @@ impl TvScreen {
                     };
                 }
                 Confirm => self.home_activate(self.home_i),
+                // L1/R1 (ou Q/E): volume do Windows em passos de 5%.
+                TabPrev | TabNext => {
+                    self.vol = (self.vol + if a == TabNext { 0.05 } else { -0.05 }).clamp(0.0, 1.0);
+                    crate::overlay::sys::set_system_volume(self.vol);
+                }
                 _ => {}
             }
             return;
@@ -846,7 +851,7 @@ impl TvScreen {
         }
         // Volume do Windows, como o slider do protótipo.
         let vy = panel.y + 40.0 + 44.0 + 28.0 + 2.0 * (118.0 + 14.0) + 20.0;
-        p.text(z + 1, "tv.hm.vl", "Volume", BODY, 16.0, 600, panel.x + 40.0, vy + 2.0, Anchor::Start, [0.769, 0.769, 0.8, op], 0.0);
+        p.text(z + 1, "tv.hm.vl", "Volume  L1 R1", BODY, 16.0, 600, panel.x + 40.0, vy + 2.0, Anchor::Start, [0.769, 0.769, 0.8, op], 0.0);
         let track = R::new(panel.x + 150.0, vy + 4.0, panel.w - 150.0 - 110.0, 12.0);
         self.vol_track = track;
         p.rect(z + 1, R::new(track.x, track.y + 3.0, track.w, 6.0), 3.0, white(0.18 * op));

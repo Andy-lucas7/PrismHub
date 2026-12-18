@@ -137,6 +137,17 @@ impl<'a> Painter<'a> {
         let Some(img) = self.images.get(path, self.viewport, self.compositor, self.device, self.queue) else {
             return false;
         };
+        // Fundo de tela cheia com arte pequena ou quadrada (só o ícone do exe): em vez de esticar
+        // e pixelar, fica uma base escura com o ícone em tamanho moderado.
+        let ratio = img.w as f32 / (img.h.max(1) as f32);
+        if r.w > 1200.0 && r.h > 600.0 && clip.is_none() && (img.w < 800 || ratio < 1.3) {
+            self.rect(z, r, radius, [0.025, 0.025, 0.032, opacity]);
+            let side = (r.h * 0.4).min(img.w.max(img.h) as f32 * 1.5);
+            let ir = R::new(r.x + r.w * 0.66 - side * 0.5, r.y + r.h * 0.4 - side * 0.5, side, side / ratio.max(0.2));
+            let q = self.quad(ir).kind(QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).radius(side * 0.18 * self.k).color([1.0, 1.0, 1.0, opacity]);
+            self.push(z, img.id, q);
+            return true;
+        }
         let uv = Self::uv_cover((img.w as f32, img.h as f32), (r.w, r.h), focus);
         let mut q = self.quad(r).kind(QuadKind::Texture).uv(uv).radius(radius * self.k).color([1.0, 1.0, 1.0, opacity]);
         if let Some((c, cr)) = clip {

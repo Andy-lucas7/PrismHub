@@ -136,7 +136,15 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     }
     let hero = Rect::new(r.x, r.y, r.w, f.s(440.0).min(r.h));
     if let Some(path) = wide_art(g) {
-        p.image_cover(z, &path, hero, radius, op);
+        let small = p.image_entry(&path).is_some_and(|i| i.w < 800 || (i.w as f32 / i.h.max(1) as f32) < 1.3);
+        if small {
+            // Só o ícone do exe: base escura com o ícone em tamanho moderado, sem esticar.
+            p.rect(z, hero, radius, alpha([0.035, 0.035, 0.045, 1.0], op));
+            let side = hero.h * 0.5;
+            p.image_cover(z, &path, Rect::new(hero.center()[0] - side * 0.5, hero.y + hero.h * 0.2, side, side), side * 0.18, op);
+        } else {
+            p.image_cover(z, &path, hero, radius, op);
+        }
     }
     p.gradient(z, Rect::new(hero.x, hero.y, hero.w, hero.h + f.s(2.0)), radius, GradientKind::Linear, alpha([0.0235, 0.0235, 0.027, 1.0], op), [0.0235, 0.0235, 0.027, 0.0], [0.0, -1.0]);
 

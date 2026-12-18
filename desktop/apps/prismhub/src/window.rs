@@ -252,6 +252,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_KEYDOWN => {
             // Bit 30 de lparam = tecla já estava pressionada (auto-repetição do SO).
             let repeat = (lparam.0 >> 30) & 1 == 1;
+            if wparam.0 == 0x7A && !repeat {
+                toggle_fullscreen(hwnd); // F11: tela cheia sem borda
+                return LRESULT(0);
+            }
             with_app(|app| app.key_down(wparam.0 as u32, repeat));
             let _ = InvalidateRect(hwnd, None, false);
             LRESULT(0)
@@ -353,5 +357,38 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+
+thread_local! {
+    /// Estilo e posição antes da tela cheia (None = janela normal).
+    static WINDOWED: std::cell::Cell<Option<(isize, RECT)>> = const { std::cell::Cell::new(None) };
+}
+
+/// F11: alterna entre a janela e a tela cheia sem borda no monitor atual.
+fn toggle_fullscreen(hwnd: HWND) {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, GWL_STYLE, SWP_FRAMECHANGED, WS_VISIBLE};
+    unsafe {
+        match WINDOWED.get() {
+            Some((style, r)) => {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+                let _ = SetWindowPos(hwnd, HWND::default(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_FRAMECHANGED);
+                WINDOWED.set(None);
+            }
+            None => {
+                let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                let mut r = RECT::default();
+                let _ = GetWindowRect(hwnd, &mut r);
+                let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_VISIBLE.0 as isize) | 0);
+                    let m = mi.rcMonitor;
+                    let _ = SetWindowPos(hwnd, HWND::default(), m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_NOZORDER | SWP_FRAMECHANGED);
+                    WINDOWED.set(Some((style, r)));
+                }
+            }
+        }
     }
 }

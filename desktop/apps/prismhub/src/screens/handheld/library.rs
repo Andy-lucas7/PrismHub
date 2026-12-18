@@ -229,6 +229,7 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             let press = hh.press.value;
             let front = front.scaled(press);
             p.shadow(z, front, f.s(8.0), f.s(35.0), f.s(30.0), [0.0, 0.0, 0.0, 0.55 * w]);
+            p.rect(z, front, f.s(6.0), alpha([0.09, 0.09, 0.11, 1.0], w));
             let drawn = super::cover_art(g).is_some_and(|path| p.image_cover(z, &path, front, f.s(6.0), w));
             if !drawn {
                 placeholder(p, z, &format!("hh.c.{k}"), &g.title, front.center(), front.half(), IDENTITY, f.s(6.0), w, f.u);
