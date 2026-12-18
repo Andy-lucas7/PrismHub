@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use prism_engine::compositor::{BlendKind, Canvas, Compositor2D, GradientKind, QuadInstance, QuadKind, TextureId};
+use prism_engine::glass::{GlassBackdrop, GlassDraw, GlassLayer, GlassMode, GlassParams};
 use prism_engine::gpu::GpuContext;
 use prism_engine::images::ImageCache;
 use prism_engine::text::{TextAlignment, TextSpec, TextSystem};
@@ -126,7 +127,13 @@ pub struct Painter<'a> {
     pub viewport: (u32, u32),
     /// Escala de DPI (1 = 96 DPI).
     pub s: f32,
+    /// Vidro com blur real (Dual Kawase na GPU) sobre o que está atrás do painel. `None` onde o
+    /// fundo já é borrado (sobreposição) ou sem tela aberta.
+    pub glass: Option<(&'a mut GlassLayer, GlassBackdrop)>,
 }
+
+/// Blur dos painéis (px lógicos), como o `backdrop-filter: blur(28px)` do canvas.
+pub const PANEL_BLUR: f32 = 28.0;
 
 impl Painter<'_> {
     pub fn w(&self) -> f32 {
@@ -168,6 +175,34 @@ impl Painter<'_> {
     }
 
     pub fn glass_alpha(&mut self, z: u32, r: Rect, radius: f32, alpha: f32) {
+        let s = self.s;
+        if let Some((layer, backdrop)) = self.glass.as_mut() {
+            // Só blur, saturação 1,5 e o recorte arredondado: sem refração, brilho ou borda
+            // especular (nada de "luz de canto" imitando vidro).
+            let params = GlassParams {
+                blur_px: PANEL_BLUR * s,
+                refraction_px: 0.0,
+                bevel_px: 0.0,
+                radius_px: radius,
+                chroma_px: 0.0,
+                frost: 0.0,
+                noise: 0.0,
+                specular: 0.0,
+                border: 0.0,
+                saturation: 1.5,
+                ..GlassParams::default()
+            };
+            let id = layer.push(GlassDraw {
+                mode: GlassMode::Plate,
+                backdrop: *backdrop,
+                params,
+                center: [r.x + r.w * 0.5, r.y + r.h * 0.5],
+                half: [r.w * 0.5, r.h * 0.5],
+                basis: IDENTITY,
+                glyph: None,
+            });
+            self.canvas.push_marker(z, id);
+        }
         let fill = rgba(28.0 / 255.0, 28.0 / 255.0, 34.0 / 255.0, alpha);
         self.rect_border(z, r, radius, fill, 1.0 * self.s, white(0.14));
     }

@@ -4,11 +4,13 @@
 //! ou por Ctrl+Shift+H. Não há hook no DirectX: o fundo é o quadro do jogo capturado na hora da
 //! abertura, desfocado e escurecido, e cada ação usa o que o Windows oferece (foco da janela,
 //! Game Bar para clipes, atalhos do emulador, mixer de volume por app, plano de energia, rampa de
-//! gama). O que exigiria hook (contador de FPS, FSR, filtros) fica de fora.
+//! gama). FPS e frametime vêm do ETW (eventos de Present do DXGI), sem hook; FSR e filtros,
+//! que exigiriam hook, ficam de fora.
 //!
 //! Layout do canvas (1920×1080): coluna fixa à esquerda (540 px) com jogo, Retomar/Sair,
 //! captura, volume/brilho, as 4 seções com resumo e a legenda; à direita, o conteúdo da seção.
 
+pub mod fps;
 pub mod settings;
 pub mod sys;
 pub mod win;
@@ -87,6 +89,8 @@ pub struct Overlay {
     settings: OverlaySettings,
     probe: Probe,
     stats: Stats,
+    fps: fps::Fps,
+    frames: Option<fps::FrameStats>,
     sampled: Instant,
     game_vol: Option<f32>,
     sys_vol: f32,
@@ -127,6 +131,8 @@ impl Overlay {
             settings,
             probe: Probe::new(),
             stats: Stats::default(),
+            fps: fps::Fps::default(),
+            frames: None,
             sampled: Instant::now() - Duration::from_secs(5),
             game_vol: None,
             sys_vol: 0.5,
@@ -280,10 +286,21 @@ impl Overlay {
     /// Atualiza números e o lembrete de pausa. `true` = redesenhar.
     pub fn tick(&mut self, dt: f32) -> bool {
         let mut again = false;
-        if self.sampled.elapsed() >= Duration::from_secs(1) && (self.open || self.hud() != Hud::Off) {
+        let wanted = self.open || self.hud() != Hud::Off;
+        if self.sampled.elapsed() >= Duration::from_millis(500) && wanted {
             self.stats = self.probe.sample();
+            // FPS por ETW só enquanto alguém mostra (sessão parada não custa nada).
+            if let Some(pid) = self.fg.as_ref().map(|f| f.pid) {
+                if self.fps.error.is_none() && self.fps.start().is_ok() {
+                    self.fps.target(pid);
+                }
+            }
+            self.frames = self.fps.sample();
             self.sampled = Instant::now();
             again = true;
+        } else if !wanted && self.fps.running() {
+            self.fps.stop();
+            self.frames = None;
         }
         if self.open {
             again |= self.appear.step(dt) | self.toast.active();
@@ -888,7 +905,7 @@ impl Overlay {
             card.bottom() + 16.0 * s
         };
         let hud = self.settings.hud_for(id.as_deref());
-        y = row(p, self, ctls, "HUD durante o jogo", "ov.hud", y, &[(Ctl::HudMode(Hud::Off), "Desligado"), (Ctl::HudMode(Hud::Basic), "Básico"), (Ctl::HudMode(Hud::Full), "Completo")], Ctl::HudMode(hud), "Básico: CPU e GPU. Completo: com RAM e relógio. Contador de FPS pede hook no jogo e não entra.");
+        y = row(p, self, ctls, "HUD durante o jogo", "ov.hud", y, &[(Ctl::HudMode(Hud::Off), "Desligado"), (Ctl::HudMode(Hud::Basic), "Básico"), (Ctl::HudMode(Hud::Full), "Completo")], Ctl::HudMode(hud), "Básico: FPS, frametime, CPU e GPU. Completo: com o pior quadro, RAM e relógio.");
         let pw = self.settings.power_for(id.as_deref());
         y = row(p, self, ctls, "Energia", "ov.pw", y, &[(Ctl::PowerMode(Power::Quiet), "Silencioso"), (Ctl::PowerMode(Power::Balanced), "Equilibrado"), (Ctl::PowerMode(Power::Turbo), "Turbo")], Ctl::PowerMode(pw), "No PC de mesa o perfil troca o plano de energia do Windows.");
         if self.game.is_some() {
@@ -904,12 +921,19 @@ impl Overlay {
         let card = Rect::new(m.x, y, m.w, 120.0 * s);
         let iy = Self::card(p, s, "ov.live.cap", "Agora", card);
         let st = self.stats;
+        let fr = self.frames;
+        let fps_txt = match (fr, &self.fps.error) {
+            (Some(f), _) => format!("{:.0} · {:.1} ms", f.fps, f.frame_ms),
+            (None, Some(_)) => "precisa de admin".into(),
+            (None, None) => "—".into(),
+        };
         let cells = [
+            ("FPS", fps_txt),
             ("CPU", format!("{:.0}%", st.cpu)),
             ("GPU", st.gpu.map_or("—".into(), |g| format!("{g:.0}%"))),
-            ("RAM", format!("{:.1} de {:.0} GB", st.ram_used, st.ram_total)),
+            ("RAM", format!("{:.1}/{:.0} GB", st.ram_used, st.ram_total)),
         ];
-        let cw = (card.w - 40.0 * s) / 3.0;
+        let cw = (card.w - 40.0 * s) / 4.0;
         for (i, (l, v)) in cells.iter().enumerate() {
             let x = card.x + 20.0 * s + i as f32 * cw;
             p.text(21, &format!("ov.live.{i}.l"), l, Txt::new(13.0 * s, 600, TEXT2), x, iy);
@@ -1003,7 +1027,15 @@ impl Overlay {
             return;
         }
         let st = self.stats;
-        let mut parts = vec![format!("CPU {:.0}%", st.cpu)];
+        let mut parts = Vec::new();
+        if let Some(f) = self.frames {
+            parts.push(format!("{:.0} FPS", f.fps));
+            parts.push(format!("{:.1} ms", f.frame_ms));
+            if mode == Hud::Full {
+                parts.push(format!("pior {:.1} ms", f.worst_ms));
+            }
+        }
+        parts.push(format!("CPU {:.0}%", st.cpu));
         if let Some(g) = st.gpu {
             parts.push(format!("GPU {g:.0}%"));
         }

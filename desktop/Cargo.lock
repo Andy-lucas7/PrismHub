@@ -905,10 +905,12 @@ dependencies = [
 name = "prism-library"
 version = "0.1.0"
 dependencies = [
+ "image",
  "postcard",
  "quick-xml",
  "serde",
  "serde_json",
+ "windows",
  "winreg",
 ]
 
@@ -926,10 +928,13 @@ dependencies = [
 name = "prismhub"
 version = "0.1.0"
 dependencies = [
+ "image",
  "prism-engine",
  "prism-library",
  "prism-ui",
  "raw-window-handle",
+ "serde",
+ "serde_json",
  "wgpu",
  "windows",
 ]

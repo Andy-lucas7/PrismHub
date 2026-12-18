@@ -389,7 +389,7 @@ impl SetupView {
                 let fg = if on { BLACK } else { rgba(0.894, 0.894, 0.918, 1.0) };
                 p.text(z + 4, &format!("set.cat.{i}"), label, Txt::new(22.0 * s, 600, fg), b.x + 22.0 * s, b.y + 17.0 * s);
                 let d = match st {
-                    None => "Lojas, emuladores, à mão".to_string(),
+                    None => "Abrir".to_string(),
                     Some(Step::Art) if self.has_key => "SteamGridDB conectado".into(),
                     Some(Step::Art) if self.online_art => "Steam e Wikipedia".into(),
                     Some(Step::Art) => "Desligadas".into(),
@@ -409,7 +409,8 @@ impl SetupView {
         if self.mode == Mode::FirstRun && self.steps.len() > 1 {
             // Pontinhos do passo atual.
             for i in 0..self.steps.len() {
-                let r = Rect::new(96.0 * s + i as f32 * 22.0 * s, h - 64.0 * s, if i == self.at { 28.0 } else { 10.0 } * s, 10.0 * s);
+                // Pontinhos do passo, no alto (não disputam espaço com os botões).
+                let r = Rect::new(96.0 * s + i as f32 * 22.0 * s, 28.0 * s, if i == self.at { 28.0 } else { 10.0 } * s, 10.0 * s);
                 p.rect(z + 3, r, 5.0 * s, if i == self.at { white(1.0) } else { white(0.3) });
             }
         }
@@ -500,7 +501,7 @@ impl SetupView {
     fn draw_art(&self, p: &mut Painter, z: u32, r: Rect, ctls: &mut Vec<Ctl>) {
         let s = p.s;
         let first = self.mode == Mode::FirstRun;
-        let top = if first { r.y + (r.h - 640.0 * s).max(0.0) * 0.5 } else { r.y };
+        let top = if first { r.y + ((r.h - 640.0 * s) * 0.5).max(0.0) } else { r.y };
         let tw = r.w.min(980.0 * s);
         p.text(z, "setup.art.h", "Capas automáticas", Txt::new(if first { 52.0 } else { 48.0 } * s, 700, TEXT), r.x, top);
         p.text(
@@ -515,13 +516,13 @@ impl SetupView {
         let card = Rect::new(r.x, top + 176.0 * s, tw, 88.0 * s);
         p.glass(z, card, 28.0 * s);
         p.text(z + 1, "setup.art.sw.t", "Buscar capas na internet", Txt::new(22.0 * s, 600, TEXT), card.x + 28.0 * s, card.y + 16.0 * s);
-        p.text(z + 1, "setup.art.sw.d", "Só o nome do jogo é enviado, para a Steam, o SteamGridDB e a Wikipedia", Txt::new(16.0 * s, 500, TEXT2), card.x + 28.0 * s, card.y + 50.0 * s);
+        p.text(z + 1, "setup.art.sw.d", "Só o nome do jogo é enviado, para a Steam, o SteamGridDB e a Wikipedia", Txt::new(16.0 * s, 500, TEXT2).wrap(card.w - 160.0 * s), card.x + 28.0 * s, card.y + 50.0 * s);
         let i = ctls.len();
         ctls.push(Ctl::OnlineArt);
         p.switch(z + 1, card.right() - 100.0 * s, card.y + 28.0 * s, self.online_art, i == self.focus);
 
         // SteamGridDB.
-        let sg = Rect::new(r.x, card.bottom() + 18.0 * s, tw, 300.0 * s);
+        let sg = Rect::new(r.x, card.bottom() + 18.0 * s, tw, 280.0 * s);
         p.glass(z, sg, 28.0 * s);
         p.cap(z + 1, "setup.sg.cap", "SteamGridDB · opcional", sg.x + 28.0 * s, sg.y + 24.0 * s);
         let st = match (self.has_key, self.key_state) {
@@ -535,7 +536,7 @@ impl SetupView {
             let by = sg.y + 120.0 * s;
             self.button(p, z + 1, "setup.sg.rm", "Remover chave", Rect::new(sg.x + 28.0 * s, by, 200.0 * s, 52.0 * s), false, Ctl::RemoveKey, ctls);
         } else {
-            let f = Rect::new(sg.x + 28.0 * s, sg.y + 136.0 * s, sg.w - 56.0 * s, 56.0 * s);
+            let f = Rect::new(sg.x + 28.0 * s, sg.y + 124.0 * s, sg.w - 56.0 * s, 56.0 * s);
             let fi = ctls.len();
             ctls.push(Ctl::KeyField);
             p.rect_border(z + 1, f, 16.0 * s, white(0.06), 1.0 * s, white(0.14));
@@ -561,7 +562,7 @@ impl SetupView {
             self.button(p, z + 1, "setup.sg.ok", "Conectar", Rect::new(sg.x + 280.0 * s, by, 160.0 * s, 52.0 * s), !self.key.is_empty(), Ctl::Connect, ctls);
         }
         if first {
-            let by = sg.bottom() + 28.0 * s;
+            let by = sg.bottom() + 24.0 * s;
             let has = self.has_key;
             self.button(p, z, "setup.art.go", if has { "Concluir" } else { "Continuar" }, Rect::new(r.x, by, 200.0 * s, 52.0 * s), true, Ctl::Continue, ctls);
             if !has {

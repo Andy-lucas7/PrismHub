@@ -12,6 +12,7 @@ use std::time::Instant;
 use prism_engine::compositor::{
     BlendKind, Canvas, Compositor2D, GradientKind, QuadInstance, QuadKind, TextureId,
 };
+use prism_engine::glass::{GlassBackdrop, GlassLayer, GlassRenderer};
 use prism_engine::gpu::{FrameStatus, GpuContext, NativeHandles, WindowSurface};
 use prism_engine::images::ImageCache;
 use prism_engine::platform::windows::resolve_font_files;
@@ -70,6 +71,11 @@ enum Shown {
 pub struct App {
     // Ordem de queda: recursos da GPU antes do contexto.
     canvas: Canvas,
+    glass: GlassRenderer,
+    glass_layer: GlassLayer,
+    /// Id do backdrop composto (tudo abaixo do primeiro painel) no compositor.
+    backdrop_tex: Option<TextureId>,
+    frame_no: u64,
     compositor: Compositor2D,
     text: TextSystem,
     text_tex: HashMap<&'static str, (TextureId, u64)>,
@@ -156,8 +162,14 @@ impl App {
         let mut focus = FocusGraph::new();
         focus.configure_group(ROW_GROUP, GroupConfig { wrap: false, remember: true });
 
+        let glass = GlassRenderer::new(gpu.device(), surface.format());
+        let glass_layer = glass.create_layer(gpu.device());
         Ok(Self {
             canvas,
+            glass,
+            glass_layer,
+            backdrop_tex: None,
+            frame_no: 0,
             compositor,
             text,
             text_tex: HashMap::new(),
@@ -223,7 +235,7 @@ impl App {
                 return;
             }
             // Com texto, só setas, Enter, Esc e PgUp/PgDn navegam; letras e espaço viram texto.
-            if !matches!(vk, 0x0D | 0x1B | 0x21 | 0x22 | 0x25..=0x28) {
+            if !matches!(vk, 0x0D | 0x1B | 0x21 | 0x22 | 0x25..=0x28 | 0x5D) {
                 return;
             }
         } else if !self.overlay.open && !self.any_view_open() {
@@ -366,6 +378,9 @@ impl App {
         ov.last = Instant::now();
         self.input.reset();
         overlay::win::show_full(HWND(ov.hwnd as _), r);
+        // O WM_SIZE do SetWindowPos chega com o App emprestado e é ignorado: ajusta aqui.
+        let (w, h) = ((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32);
+        self.overlay_resize(w, h);
         if self.overlay.vibration() {
             if let Some(p) = &mut self.pads {
                 p.rumble(0x3000, 0x3000, 60);
@@ -390,8 +405,10 @@ impl App {
                 ov.shown = Shown::Hidden;
             }
             (_, Some(r)) => {
-                overlay::win::show_hud(HWND(ov.hwnd as _), r, self.overlay.hud_size(self.scale));
+                let size = self.overlay.hud_size(self.scale);
+                overlay::win::show_hud(HWND(ov.hwnd as _), r, size);
                 ov.shown = Shown::Hud;
+                self.overlay_resize(size.0.max(1) as u32, size.1.max(1) as u32);
             }
         }
         // O fundo capturado não serve para a próxima vez: libera a memória da GPU.
@@ -471,6 +488,7 @@ impl App {
                 gpu: &self.gpu,
                 viewport: (w, h),
                 s: self.scale,
+                glass: None,
             };
             if self.overlay.open {
                 self.overlay.draw(&mut p);
@@ -508,9 +526,22 @@ impl App {
         self.build_frame();
         let compositor = &self.compositor;
         let canvas = &self.canvas;
-        let status = self
-            .surface
-            .render_with(&self.gpu, |encoder, view| compositor.render(encoder, view, CLEAR, canvas));
+        let glass = &mut self.glass;
+        let layer = &mut self.glass_layer;
+        let token = self.frame_no;
+        let bt = self.backdrop_tex;
+        let gpu = &self.gpu;
+        let status = self.surface.render_with(gpu, |encoder, view| {
+            if !layer.is_empty() {
+                if let Some(b) = canvas.backdrop.as_ref() {
+                    // Tudo abaixo do primeiro painel vira o fundo; o vidro borra isso na GPU.
+                    compositor.render_before_first_marker(encoder, &b.view, CLEAR, canvas);
+                    glass.prepare(gpu.device(), gpu.queue(), encoder, layer, token, |id| (Some(id) == bt).then_some((&b.view, b.version)), |_| None);
+                }
+            }
+            let (glass, layer) = (&*glass, &*layer);
+            compositor.render_with(encoder, view, CLEAR, canvas, |pass, m| glass.draw(layer, pass, m));
+        });
         let retry = match status {
             FrameStatus::Presented => false,
             FrameStatus::Retry => true,
@@ -804,7 +835,30 @@ impl App {
         });
         self.draw_text("prismhub.legend", &legend, 15.0 * s, 500, [MARGIN_X * s, h - 56.0 * s], [0.63, 0.63, 0.67, 1.0], 30);
 
-        // Telas por cima do hub.
+        // Telas por cima do hub, com vidro de blur real sobre o hub.
+        self.glass.begin_build();
+        self.glass_layer.begin(self.size.0, self.size.1);
+        let views_open = self.any_view_open();
+        let backdrop = if views_open {
+            let fmt = self.surface.format();
+            if self.canvas.ensure_backdrop(self.gpu.device(), self.size, fmt) || self.backdrop_tex.is_none() {
+                if let Some(b) = self.canvas.backdrop.as_ref() {
+                    self.backdrop_tex = Some(self.compositor.bind_view(self.gpu.device(), self.backdrop_tex, &b.view));
+                }
+            }
+            self.frame_no = self.frame_no.wrapping_add(1);
+            self.backdrop_tex.map(|texture| GlassBackdrop {
+                texture,
+                size: self.size,
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
+                src_per_screen_px: 1.0,
+                content_hash: 0x6875_625f_6261_636b,
+                live: true,
+                opaque: true,
+            })
+        } else {
+            None
+        };
         {
             let mut p = Painter {
                 canvas: &mut self.canvas,
@@ -815,6 +869,7 @@ impl App {
                 gpu: &self.gpu,
                 viewport: self.size,
                 s,
+                glass: backdrop.map(|b| (&mut self.glass_layer, b)),
             };
             self.add.draw(&mut p, 100);
             self.search.draw(&mut p, 200);
@@ -822,6 +877,7 @@ impl App {
             self.setup.draw(&mut p, 400);
             self.toast.draw(&mut p, 500, w * 0.5, h - 96.0 * s);
         }
+        self.glass.flush(&mut self.glass_layer, self.gpu.device(), self.gpu.queue());
 
         self.canvas.flush(&self.compositor, self.gpu.device(), self.gpu.queue());
     }

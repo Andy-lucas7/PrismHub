@@ -76,7 +76,13 @@ impl LibraryService {
     pub fn start(waker: Waker) -> Self {
         let (tx, crx) = mpsc::channel::<Cmd>();
         let (rtx, rx) = mpsc::channel::<Reply>();
+        let self_tx = tx.clone();
         let _ = std::thread::Builder::new().name("prismhub-library".into()).spawn(move || {
+            // Trabalho longo (arte online) volta para a fila em pedaços, para menu e busca
+            // nunca esperarem a rede.
+            let again = move |c: Cmd| {
+                let _ = self_tx.send(c);
+            };
             let mut lib = Library::open(&Library::default_dir());
             let send = |r: Reply| {
                 let _ = rtx.send(r);
@@ -88,6 +94,7 @@ impl LibraryService {
                 batch.extend(crx.try_iter());
                 let last_search = batch.iter().rposition(|c| matches!(c, Cmd::Search { .. }));
                 let last_art = batch.iter().rposition(|c| matches!(c, Cmd::ArtSearch { .. }));
+                let last_fetch = batch.iter().rposition(|c| matches!(c, Cmd::FetchArt));
                 for (i, cmd) in batch.into_iter().enumerate() {
                     if matches!(cmd, Cmd::Search { .. }) && Some(i) != last_search {
                         continue;
@@ -95,7 +102,10 @@ impl LibraryService {
                     if matches!(cmd, Cmd::ArtSearch { .. }) && Some(i) != last_art {
                         continue;
                     }
-                    run(&mut lib, cmd, &send);
+                    if matches!(cmd, Cmd::FetchArt) && Some(i) != last_fetch {
+                        continue;
+                    }
+                    run(&mut lib, cmd, &send, &again);
                 }
             }
         });
@@ -115,7 +125,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-fn run(lib: &mut Library, cmd: Cmd, send: &impl Fn(Reply)) {
+fn run(lib: &mut Library, cmd: Cmd, send: &impl Fn(Reply), again: &impl Fn(Cmd)) {
     let games = |lib: &Library| Reply::Games { games: lib.games().to_vec(), scanning: false };
     match cmd {
         Cmd::Refresh => {
@@ -124,22 +134,24 @@ fn run(lib: &mut Library, cmd: Cmd, send: &impl Fn(Reply)) {
             eprintln!("[prismhub] biblioteca: {report:?}");
             send(games(lib));
             send(Reply::Sources(lib.source_stats()));
-            run(lib, Cmd::FetchArt, send);
+            again(Cmd::FetchArt);
         }
         Cmd::FetchArt => {
             // Ícones primeiro (disco, sem rede): todo jogo de PC ganha imagem na hora.
             if lib.fetch_icons() > 0 {
                 send(games(lib));
             }
-            // Arte online em lotes, para a grade ir se completando.
-            loop {
-                let pending = lib.art_missing().len();
-                if pending == 0 || lib.fetch_online_art(12) == 0 && lib.art_missing().len() >= pending {
-                    break;
+            // Arte online em lotes pequenos; o resto volta para a fila depois dos outros pedidos.
+            let pending = lib.art_missing().len();
+            if pending > 0 {
+                let got = lib.fetch_online_art(4);
+                if got > 0 {
+                    send(games(lib));
                 }
-                send(games(lib));
+                if lib.art_missing().len() < pending {
+                    again(Cmd::FetchArt);
+                }
             }
-            send(games(lib));
         }
         Cmd::ArtSearch { seq, query } => {
             let l: &Library = lib;
@@ -162,7 +174,7 @@ fn run(lib: &mut Library, cmd: Cmd, send: &impl Fn(Reply)) {
         }
         Cmd::ResetArt(id) => {
             lib.reset_art(&id);
-            run(lib, Cmd::FetchArt, send);
+            again(Cmd::FetchArt);
             send(Reply::Done("Arte automática de volta".into()));
         }
         Cmd::SetSgdbKey(key) => {
@@ -174,7 +186,7 @@ fn run(lib: &mut Library, cmd: Cmd, send: &impl Fn(Reply)) {
             }
             send(Reply::SgdbKey { ok, set });
             if ok && set {
-                run(lib, Cmd::FetchArt, send);
+                again(Cmd::FetchArt);
             }
         }
         Cmd::SetOnlineArt(on) => {
@@ -184,7 +196,7 @@ fn run(lib: &mut Library, cmd: Cmd, send: &impl Fn(Reply)) {
             let _ = lib.save();
             send(Reply::Config(lib.config().clone()));
             if on {
-                run(lib, Cmd::FetchArt, send);
+                again(Cmd::FetchArt);
             }
         }
         Cmd::Rename { id, title } => {

@@ -241,7 +241,10 @@ impl EditView {
         p.glass_alpha(z + 1, aside, 32.0 * s, 0.6);
 
         // Arte atual do jogo no topo da coluna.
-        let pic = Rect::new(aside.x + 28.0 * s, aside.y + 28.0 * s, aside.w - 56.0 * s, (aside.w - 56.0 * s) * 9.0 / 16.0);
+        // A imagem cede altura para as cinco opções caberem sempre dentro do painel.
+        let rows_h = OPTS.len() as f32 * 78.0 * s;
+        let pic_h = ((aside.w - 56.0 * s) * 9.0 / 16.0).min(aside.h - 28.0 * s - 96.0 * s - rows_h - 20.0 * s).max(96.0 * s);
+        let pic = Rect::new(aside.x + 28.0 * s, aside.y + 28.0 * s, aside.w - 56.0 * s, pic_h);
         p.rect(z + 2, pic, 20.0 * s, white(0.06));
         draw_picture(p, z + 3, &game, pic, 20.0 * s);
         p.text(z + 2, "edit.title", &ellipsize(&game.title, 34), Txt::new(24.0 * s, 700, TEXT), aside.x + 28.0 * s, pic.bottom() + 18.0 * s);
@@ -252,9 +255,10 @@ impl EditView {
         match &self.page {
             Page::Menu { cur, confirm_hide } => {
                 let mut y = pic.bottom() + 96.0 * s;
+                let step = ((aside.bottom() - 20.0 * s - y) / OPTS.len() as f32).clamp(60.0 * s, 78.0 * s);
                 for (i, (opt, glyph, label, detail)) in OPTS.iter().enumerate() {
                     let on = i == *cur;
-                    let b = Rect::new(aside.x + 24.0 * s, y, aside.w - 48.0 * s, 72.0 * s);
+                    let b = Rect::new(aside.x + 24.0 * s, y, aside.w - 48.0 * s, step - 6.0 * s);
                     p.rect(z + 2, b, 20.0 * s, if on { white(1.0) } else { white(0.06) });
                     let fg = if on { BLACK } else { TEXT };
                     p.icon(z + 3, &format!("edit.o.{i}.i"), *glyph, 20.0 * s, fg, b.x + 30.0 * s, b.y + b.h * 0.5);
@@ -263,9 +267,9 @@ impl EditView {
                     } else {
                         (*label, *detail)
                     };
-                    p.text(z + 3, &format!("edit.o.{i}.t"), l, Txt::new(18.0 * s, 600, fg), b.x + 58.0 * s, b.y + 13.0 * s);
-                    p.text(z + 3, &format!("edit.o.{i}.d"), d, Txt::new(13.0 * s, 500, if on { gray(0.0, 0.7) } else { white(0.7) }), b.x + 58.0 * s, b.y + 42.0 * s);
-                    y += 78.0 * s;
+                    p.text(z + 3, &format!("edit.o.{i}.t"), l, Txt::new(18.0 * s, 600, fg), b.x + 58.0 * s, b.y + b.h * 0.5 - 23.0 * s);
+                    p.text(z + 3, &format!("edit.o.{i}.d"), d, Txt::new(13.0 * s, 500, if on { gray(0.0, 0.7) } else { white(0.7) }), b.x + 58.0 * s, b.y + b.h * 0.5 + 6.0 * s);
+                    y += step;
                 }
             }
             Page::Art { query, results, cur, in_field, .. } => self.draw_art(p, z + 2, main, query, results.as_deref(), *cur, *in_field),
