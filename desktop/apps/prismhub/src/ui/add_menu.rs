@@ -41,6 +41,7 @@ pub struct AddMenuView {
     toast: Toast,
     appear: Spring,
     close_f: bool,
+    pf: crate::ui::paint::PageFade,
 }
 
 impl Default for AddMenuView {
@@ -116,6 +117,7 @@ impl AddMenuView {
             toast: Toast::default(),
             appear: Spring::expand(0.0),
             close_f: false,
+            pf: Default::default(),
         }
     }
 
@@ -454,6 +456,11 @@ impl AddMenuView {
     // ───────────────────────── Desenho ─────────────────────────
 
     pub fn draw(&mut self, p: &mut Painter, z: u32) {
+        self.draw_page(p, z);
+        crate::ui::paint::set_fade(1.0);
+    }
+
+    fn draw_page(&mut self, p: &mut Painter, z: u32) {
         if !self.open {
             return;
         }
@@ -463,6 +470,12 @@ impl AddMenuView {
         p.scrim(z, k, 0.3);
         crate::ui::paint::set_close_focus(self.close_f);
         p.close_button(z + 30, Rect::new(w - 48.0 * s - 52.0 * s, 48.0 * s, 52.0 * s, 52.0 * s), ic::CLOSE);
+        let key = match &self.page {
+            Page::Sections => 10 + self.sec as u32,
+            Page::Browse { .. } => 1,
+            Page::Uri { .. } => 2,
+        };
+        crate::ui::paint::set_fade(self.pf.level(key));
 
         let m = 48.0 * s;
         let col_w = (540.0 * s).min(w * 0.38);

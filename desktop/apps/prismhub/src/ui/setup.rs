@@ -139,6 +139,7 @@ pub struct SetupView {
     toast: Toast,
     appear: Spring,
     close_f: bool,
+    pf: crate::ui::paint::PageFade,
     /// Tempo desde que o passo abriu (entrada em sequência dos itens).
     t: f32,
     /// Onde desenhar o gato da primeira abertura: centro e altura em px.
@@ -178,6 +179,7 @@ impl SetupView {
             toast: Toast::default(),
             appear: Spring::expand(0.0),
             close_f: false,
+            pf: Default::default(),
             t: 0.0,
             badge: None,
         }
@@ -423,6 +425,11 @@ impl SetupView {
     }
 
     pub fn draw(&mut self, p: &mut Painter, z: u32) {
+        self.draw_page(p, z);
+        crate::ui::paint::set_fade(1.0);
+    }
+
+    fn draw_page(&mut self, p: &mut Painter, z: u32) {
         if !self.open {
             self.badge = None;
             return;
@@ -446,6 +453,7 @@ impl SetupView {
             p.scrim(z, k, 0.3);
             crate::ui::paint::set_close_focus(self.close_f);
             p.close_button(z + 30, Rect::new(w - 48.0 * real_s - 52.0 * real_s, 48.0 * real_s, 52.0 * real_s, 52.0 * real_s), ic::CLOSE);
+            crate::ui::paint::set_fade(self.pf.level(self.at as u32));
         }
         p.s = real_s * fit;
         let s = p.s;

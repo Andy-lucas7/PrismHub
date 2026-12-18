@@ -1067,6 +1067,8 @@ impl App {
                 }
             }
             Some(Command::Rescan) => self.svc.send(Cmd::Refresh),
+            Some(Command::Setup) => self.setup.open_settings(&self.svc),
+            Some(Command::Add) => self.add.open(&self.svc),
             Some(Command::Edit) => {
                 if let Some(g) = self.handheld.focused(&self.games).cloned() {
                     self.edit.open(g);

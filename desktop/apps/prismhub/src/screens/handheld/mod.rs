@@ -31,6 +31,10 @@ use settings::Settings;
 pub enum Command {
     Launch(usize),
     Rescan,
+    /// Abre a tela da chave do SteamGridDB e das pastas de jogos.
+    Setup,
+    /// Abre o menu de adicionar jogos.
+    Add,
     /// Editar o visual (capa, logo, ícone) do jogo em foco.
     Edit,
 }
@@ -364,6 +368,8 @@ impl Handheld {
                     self.sync_games(games);
                 }
                 settings::Outcome::Rescan => return Some(Command::Rescan),
+                settings::Outcome::Setup => return Some(Command::Setup),
+                settings::Outcome::Add => return Some(Command::Add),
                 settings::Outcome::PrefsChanged => {
                     self.prefs.save();
                     self.sync_games(games);
@@ -891,6 +897,8 @@ impl Handheld {
                 None
             }
             settings::Outcome::Rescan => Some(Command::Rescan),
+            settings::Outcome::Setup => Some(Command::Setup),
+            settings::Outcome::Add => Some(Command::Add),
             settings::Outcome::PrefsChanged => {
                 self.prefs.save();
                 self.sync_games(games);

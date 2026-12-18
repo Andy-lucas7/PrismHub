@@ -143,6 +143,47 @@ pub struct Painter<'a> {
 pub const HOT_BACK: u32 = 1;
 /// Anel de foco do botão de fechar (as telas cheias ligam antes de desenhar).
 pub static CLOSE_FOCUS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Opacidade global do conteúdo de uma página (1 = normal): as telas baixam e sobem ao trocar de página.
+static FADE_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+pub fn set_fade(f: f32) {
+    FADE_BITS.store(f.clamp(0.0, 1.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+fn fade() -> f32 {
+    f32::from_bits(FADE_BITS.load(std::sync::atomic::Ordering::Relaxed))
+}
+fn fa(mut c: [f32; 4]) -> [f32; 4] {
+    c[3] *= fade();
+    c
+}
+
+/// Entrada suave de página: ao mudar a chave, o conteúdo sobe de 0 a 1 em 0,22 s.
+#[derive(Default)]
+pub struct PageFade {
+    key: Option<u32>,
+    start: Option<std::time::Instant>,
+}
+
+impl PageFade {
+    pub fn level(&mut self, key: u32) -> f32 {
+        if self.key != Some(key) {
+            if self.key.is_some() {
+                self.start = Some(std::time::Instant::now());
+            }
+            self.key = Some(key);
+        }
+        match self.start {
+            Some(t) => {
+                let e = (t.elapsed().as_secs_f32() / 0.22).clamp(0.0, 1.0);
+                if e >= 1.0 {
+                    self.start = None;
+                }
+                e * e * (3.0 - 2.0 * e)
+            }
+            None => 1.0,
+        }
+    }
+}
+
 pub fn set_close_focus(on: bool) {
     CLOSE_FOCUS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
@@ -252,23 +293,23 @@ impl Painter<'_> {
     }
 
     pub fn rect(&mut self, z: u32, r: Rect, radius: f32, color: [f32; 4]) {
-        let q = Self::quad(r).radius(radius).color(color);
+        let q = Self::quad(r).radius(radius).color(fa(color));
         self.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
     }
 
     pub fn rect_border(&mut self, z: u32, r: Rect, radius: f32, color: [f32; 4], bw: f32, bcolor: [f32; 4]) {
-        let q = Self::quad(r).radius(radius).color(color).border(bw, bcolor);
+        let q = Self::quad(r).radius(radius).color(fa(color)).border(bw, fa(bcolor));
         self.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
     }
 
     pub fn gradient(&mut self, z: u32, r: Rect, radius: f32, from: [f32; 4], to: [f32; 4], dir: [f32; 2]) {
-        let q = Self::quad(r).radius(radius).color(from).gradient(GradientKind::Linear, to, dir);
+        let q = Self::quad(r).radius(radius).color(fa(from)).gradient(GradientKind::Linear, fa(to), dir);
         self.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
     }
 
     #[allow(dead_code)]
     pub fn shadow(&mut self, z: u32, r: Rect, radius: f32, alpha: f32, blur: f32) {
-        let q = Self::quad(r).radius(radius).color([0.0, 0.0, 0.0, alpha]).shadow(blur);
+        let q = Self::quad(r).radius(radius).color([0.0, 0.0, 0.0, alpha * fade()]).shadow(blur);
         self.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
     }
 
@@ -281,11 +322,14 @@ impl Painter<'_> {
 
     pub fn glass_alpha(&mut self, z: u32, r: Rect, radius: f32, alpha: f32) {
         let s = self.s;
+        if fade() < 0.02 {
+            return;
+        }
         if let Some((layer, backdrop)) = self.glass.as_mut() {
             // Só blur, saturação 1,5 e o recorte arredondado: sem refração, brilho ou borda
             // especular (nada de "luz de canto" imitando vidro).
             let params = GlassParams {
-                blur_px: PANEL_BLUR * s,
+                blur_px: PANEL_BLUR * s * fade(),
                 refraction_px: 0.0,
                 bevel_px: 0.0,
                 radius_px: radius,
@@ -314,7 +358,7 @@ impl Painter<'_> {
 
     /// Textura inteira em `r` com tinta `tint` (pré-multiplicada).
     pub fn texture(&mut self, z: u32, id: TextureId, r: Rect, uv: [f32; 4], tint: [f32; 4], radius: f32) {
-        let q = Self::quad(r).kind(QuadKind::Texture).uv(uv).color(tint).radius(radius);
+        let q = Self::quad(r).kind(QuadKind::Texture).uv(uv).color(tint.map(|c| c * fade())).radius(radius);
         self.canvas.push(z, BlendKind::Normal, id, q);
     }
 
@@ -408,7 +452,7 @@ impl Painter<'_> {
         let half = [layout.quad_width * 0.5, layout.quad_height * 0.5];
         let q = QuadInstance::new([x0 + half[0], y + half[1]], half, IDENTITY, 1.0)
             .kind(QuadKind::Mask)
-            .color(st.color)
+            .color(fa(st.color))
             .uv([0.0, 0.0, layout.uv_max[0], layout.uv_max[1]]);
         self.canvas.push(z, BlendKind::Normal, id, q);
         (layout.width, layout.height)

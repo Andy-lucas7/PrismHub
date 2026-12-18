@@ -49,6 +49,7 @@ pub struct EditView {
     appear: Spring,
     seq: u64,
     close_f: bool,
+    pf: crate::ui::paint::PageFade,
 }
 
 impl Default for EditView {
@@ -59,7 +60,7 @@ impl Default for EditView {
 
 impl EditView {
     pub fn new() -> Self {
-        Self { open: false, game: None, page: Page::Menu { cur: 0, confirm_hide: false }, toast: Toast::default(), appear: Spring::expand(0.0), seq: 0, close_f: false }
+        Self { open: false, game: None, page: Page::Menu { cur: 0, confirm_hide: false }, toast: Toast::default(), appear: Spring::expand(0.0), seq: 0, close_f: false, pf: Default::default() }
     }
 
     pub fn is_open(&self) -> bool {
@@ -290,6 +291,11 @@ impl EditView {
     // ───────────────────────── Desenho ─────────────────────────
 
     pub fn draw(&mut self, p: &mut Painter, z: u32) {
+        self.draw_page(p, z);
+        crate::ui::paint::set_fade(1.0);
+    }
+
+    fn draw_page(&mut self, p: &mut Painter, z: u32) {
         if !self.open {
             return;
         }
@@ -300,6 +306,12 @@ impl EditView {
         p.scrim(z, k, 0.3);
         crate::ui::paint::set_close_focus(self.close_f);
         p.close_button(z + 30, Rect::new(w - 48.0 * s - 52.0 * s, 48.0 * s, 52.0 * s, 52.0 * s), ic::CLOSE);
+        let key = match &self.page {
+            Page::Menu { .. } => 0,
+            Page::Art { .. } => 1,
+            _ => 2,
+        };
+        crate::ui::paint::set_fade(self.pf.level(key));
         let m = 48.0 * s;
         let col_w = (440.0 * s).min(w * 0.34);
         let aside = Rect::new(m, m, col_w, h - 2.0 * m);

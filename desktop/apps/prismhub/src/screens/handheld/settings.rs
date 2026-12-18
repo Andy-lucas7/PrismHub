@@ -24,6 +24,8 @@ pub enum Outcome {
     Stay,
     Close,
     Rescan,
+    Setup,
+    Add,
     PrefsChanged,
 }
 
@@ -135,6 +137,8 @@ impl Settings {
                     Row::Toggle { id: "auto_art", title: "Arte automática", desc: "SteamGridDB e Steam, com cache local".into(), on: prefs.auto_art },
                     Row::Info { title: "Jogos encontrados", value: format!("{}", games.len()) },
                     Row::Info { title: "Fontes de jogos", value: sources },
+                    Row::Action { id: "add", title: "Adicionar jogos", desc: "Executável, ROM, pasta, loja, emulador ou endereço".into(), button: "Adicionar" },
+                    Row::Action { id: "setup", title: "Chave do SteamGridDB e pastas", desc: "Capas e logos online, teste da chave e pastas de jogos".into(), button: "Abrir" },
                     Row::Action { id: "rescan", title: "Procurar jogos de novo", desc: "Lê lojas, emuladores e pastas agora".into(), button: "Procurar" },
                 ]
             }
@@ -146,6 +150,9 @@ impl Settings {
                 Row::Info { title: "Trocar aba", value: "LB/RB ou Q/E".into() },
                 Row::Info { title: "Favoritar", value: "Y ou F".into() },
                 Row::Info { title: "Painel rápido / configurações", value: "Home ou H · Start ou C".into() },
+                Row::Info { title: "Editar o visual / buscar", value: "E ou X · Ctrl+F ou F3".into() },
+                Row::Info { title: "Adicionar jogos", value: "Ctrl+N ou Insert".into() },
+                Row::Info { title: "Ajuda", value: "F1".into() },
             ],
             3 => {
                 let mut v = Vec::new();
@@ -283,8 +290,11 @@ impl Settings {
                 match cur {
                     Row::Toggle { id, on, .. } => return self.apply_toggle(id, !on, prefs),
                     Row::Action { id, .. } => {
-                        if id == "rescan" {
-                            return Outcome::Rescan;
+                        match id {
+                            "rescan" => return Outcome::Rescan,
+                            "setup" => return Outcome::Setup,
+                            "add" => return Outcome::Add,
+                            _ => {}
                         }
                         if let Some(page) = id.strip_prefix("open:") {
                             controls::open_windows_settings(page);
