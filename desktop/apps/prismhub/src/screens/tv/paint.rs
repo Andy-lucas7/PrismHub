@@ -141,11 +141,15 @@ impl<'a> Painter<'a> {
         // e pixelar, fica uma base escura com o ícone em tamanho moderado.
         let ratio = img.w as f32 / (img.h.max(1) as f32);
         if r.w > 1200.0 && r.h > 600.0 && clip.is_none() && (img.w < 800 || ratio < 1.3) {
-            self.rect(z, r, radius, [0.025, 0.025, 0.032, opacity]);
-            let side = (r.h * 0.4).min(img.w.max(img.h) as f32 * 1.5);
-            let ir = R::new(r.x + r.w * 0.66 - side * 0.5, r.y + r.h * 0.4 - side * 0.5, side, side / ratio.max(0.2));
-            let q = self.quad(ir).kind(QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).radius(side * 0.18 * self.k).color([1.0, 1.0, 1.0, opacity]);
-            self.push(z, img.id, q);
+            let (tid, iw, ih) = (img.id, img.w as f32, img.h as f32);
+            // Arte pequena ou vertical: o fundo é a própria arte desfocada (cobrindo a tela) e a
+            // imagem nítida fica num cartão no lado direito, sem esticar nem pixelar.
+            self.glass(z, r, radius, Some(path), [0.0, 0.0, 0.0, 0.25], opacity, false);
+            let h = r.h * 0.36;
+            let w = (h * (iw / ih.max(1.0))).clamp(h * 0.6, h * 1.5);
+            let ir = R::new(r.x + r.w * 0.72 - w * 0.5, r.y + r.h * 0.56 - h * 0.5, w, h);
+            let q = self.quad(ir).kind(QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).radius(h * 0.07 * self.k).color([1.0, 1.0, 1.0, opacity]);
+            self.push(z + 1, tid, q);
             return true;
         }
         let uv = Self::uv_cover((img.w as f32, img.h as f32), (r.w, r.h), focus);

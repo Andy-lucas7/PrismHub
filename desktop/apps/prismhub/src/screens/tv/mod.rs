@@ -492,6 +492,8 @@ impl TvScreen {
 
         // Fundo: arte do jogo em foco (troca com fade de 650 ms, curva "decelerate").
         p.rect(0, R::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 1.0]);
+        // Sem arte nenhuma: um degradê suave em vez de tela preta.
+        p.gradient(0, R::new(0.0, 0.0, w, h), 0.0, [0.16, 0.17, 0.30, 1.0], [0.03, 0.03, 0.06, 1.0], [0.7, 0.9]);
         let fade = Ease::Decelerate.curve().ease(self.bg_fade);
         if fade < 1.0 {
             if let Some(prev) = self.bg_prev.clone() {
@@ -509,8 +511,8 @@ impl TvScreen {
         }
         // Escurecimento do canvas: esquerda, base e topo.
         let clear = [0.0, 0.0, 0.0, 0.0];
-        p.gradient(4, R::new(0.0, 0.0, w * 0.38, h), 0.0, [0.0, 0.0, 0.0, 0.88], [0.0, 0.0, 0.0, 0.5], [1.0, 0.0]);
-        p.gradient(4, R::new(w * 0.38, 0.0, w * 0.30, h), 0.0, [0.0, 0.0, 0.0, 0.5], clear, [1.0, 0.0]);
+        // Um degradê só (dois retângulos vizinhos deixavam uma linha fina na emenda).
+        p.gradient(4, R::new(0.0, 0.0, w * 0.68, h), 0.0, [0.0, 0.0, 0.0, 0.86], [0.0, 0.0, 0.0, 0.0], [1.0, 0.0]);
         p.gradient(4, R::new(0.0, h * 0.58, w, h * 0.42), 0.0, [0.0, 0.0, 0.0, 0.35], [0.0, 0.0, 0.0, 0.95], [0.0, 1.0]);
         p.gradient(4, R::new(0.0, h * 0.40, w, h * 0.18), 0.0, clear, [0.0, 0.0, 0.0, 0.35], [0.0, 1.0]);
         p.gradient(4, R::new(0.0, 0.0, w, h * 0.22), 0.0, [0.0, 0.0, 0.0, 0.6], clear, [0.0, 1.0]);
@@ -643,7 +645,8 @@ impl TvScreen {
             Some(r) => r.x + r.w,
             None => {
                 let size = if g.title.chars().count() > 28 { 56.0 } else { 72.0 };
-                let (tw, th) = p.measure("tv.bigtitle", &g.title, HEAD, size, 800, Anchor::Start, 900.0);
+                let (_, th) = p.measure("tv.bigtitle", &g.title, HEAD, size, 800, Anchor::Start, 900.0);
+                let (tw, _) = p.measure("tv.bigtitle1", &g.title, HEAD, size, 800, Anchor::Start, 0.0);
                 p.text(40, "tv.bigtitle", &g.title, HEAD, size, 800, 96.0, logo_box.y + logo_box.h - th, Anchor::Start, white(1.0), 900.0);
                 96.0 + tw
             }
