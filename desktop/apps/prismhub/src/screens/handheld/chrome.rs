@@ -92,21 +92,16 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
     let z = 280;
     let bar = Rect::new(f.s(20.0), f.h - f.s(16.0 + 76.0), f.w - f.s(40.0), f.s(76.0));
     p.hit(z, bar, Hit::Block);
-    p.glass(z - 10, bar, bar.h * 0.5, GlassLook::chrome(f.u));
     let cy = bar.center()[1];
 
-    // Direita: favorito, detalhes, Jogar.
-    let play = Rect::new(bar.right() - f.s(12.0) - f.s(150.0), cy - f.s(26.0), f.s(150.0), f.s(52.0));
-    let play = play.scaled(if hh.sheet_t.value < 0.05 { hh.press.value.max(0.94) } else { 1.0 });
-    p.rect(z, play, play.h * 0.5, WHITE);
-    p.text_centered(z + 1, "hh.play", "▶  Jogar", Font::new(DISPLAY, f.s(19.0), 700), play.center(), [0.0, 0.0, 0.0, 1.0]);
+    // Direita: favorito, detalhes (sem pílula por trás e sem botão Jogar: Enter ou clique no card jogam).
+    let play = Rect::new(bar.right() - f.s(12.0), cy - f.s(26.0), 0.0, f.s(52.0));
     let more = Rect::new(play.x - f.s(10.0 + 52.0), cy - f.s(26.0), f.s(52.0), f.s(52.0));
     p.panel(z, more, more.h * 0.5, [1.0, 1.0, 1.0, 0.08], f.s(1.0), [1.0, 1.0, 1.0, 0.22]);
     for i in -1..=1 {
         let c = more.center();
         p.rect(z + 1, Rect::new(c[0] + i as f32 * f.s(7.0) - f.s(2.2), c[1] - f.s(2.2), f.s(4.4), f.s(4.4)), f.s(2.2), WHITE);
     }
-    p.hit(z + 1, play, Hit::Play);
     p.hit(z + 1, more, Hit::More);
     let fav_on = hh.prefs.favorites.contains(&g.id);
     let fav = Rect::new(more.x - f.s(10.0 + 52.0), cy - f.s(26.0), f.s(52.0), f.s(52.0));

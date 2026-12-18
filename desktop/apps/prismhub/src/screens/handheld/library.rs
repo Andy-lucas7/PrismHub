@@ -203,17 +203,16 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     let pos = hh.pos.value;
     let weight = |k: usize| (1.0 - (k as f32 - pos).abs()).max(0.0);
     let width = |k: usize| 64.0 + 353.0 * weight(k);
-    let row_x = 640.0 - 208.0 - 74.0 * pos;
+    let row_x = 640.0 - 208.0 - 82.0 * pos;
     let floor = 84.0 + 586.0;
     // Prateleira.
-    p.rect(20, Rect::new(0.0, f.y(floor), f.w, f.s(2.0).max(1.0)), 0.0, [1.0, 1.0, 1.0, 0.22]);
 
     // Só a faixa que cabe na janela: as lombadas têm 74 px, então ±(meia tela / 74) + margem.
-    let reach = (f.w / f.u * 0.5) / 74.0 + 3.0;
+    let reach = (f.w / f.u * 0.5) / 82.0 + 3.0;
     let range = visible(hh, reach);
     let mut x = 0.0;
     for k in 0..range.start {
-        x += width(k) + 10.0;
+        x += width(k) + 18.0;
     }
     for k in range {
         let g = &games[hh.list[k]];
@@ -221,7 +220,7 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         let bw = width(k);
         let bh = lerp(560.0 * SPINE_H[k % 10], 560.0, w);
         let left = row_x + x;
-        x += bw + 10.0;
+        x += bw + 18.0;
         let rect = f.rect(left, floor - bh, bw, bh);
         if rect.right() < -f.s(50.0) || rect.x > f.w + f.s(50.0) {
             continue;
