@@ -34,6 +34,7 @@ use crate::screens::tv::paint::{Painter as TvPainter, TextBindings};
 use crate::screens::tv::{TvRequest, TvScreen};
 use crate::system::StatusMonitor;
 use crate::ui::add_menu::{self, AddMenuView};
+use crate::ui::consoles_view::{self, ConsolesView};
 use crate::ui::edit::{self, EditView};
 use crate::ui::paint::{Painter as UiPainter, TextTex};
 use crate::ui::search::{self, SearchView};
@@ -143,6 +144,7 @@ pub struct App {
     cat: CatLayer,
     add: AddMenuView,
     search: SearchView,
+    consoles: ConsolesView,
     edit: EditView,
     setup: SetupView,
     toast: Toast,
@@ -276,6 +278,7 @@ impl App {
             cat: CatLayer::new(assets),
             add: AddMenuView::new(),
             search: SearchView::new(),
+            consoles: ConsolesView::new(),
             edit: EditView::new(),
             setup,
             toast: Toast::default(),
@@ -321,7 +324,7 @@ impl App {
     }
 
     fn any_view_open(&self) -> bool {
-        self.setup.is_open() || self.edit.is_open() || self.search.is_open() || self.add.is_open()
+        self.setup.is_open() || self.edit.is_open() || self.search.is_open() || self.add.is_open() || self.consoles.is_open()
     }
 
     /// Algo cobre o hub (a entrada, o tutorial, uma tela, as configurações)?
@@ -349,6 +352,7 @@ impl App {
             match vk {
                 0x2D => return self.add.open(&self.svc), // Insert
                 0x72 => return self.search.open(),       // F3
+                0x73 => return self.consoles.open(&self.games), // F4: Consoles
                 0x70 => return self.cat.open_tutorial(), // F1
                 _ => {}
             }
@@ -475,6 +479,10 @@ impl App {
             self.edit.click(id, act, &edit::Ctx { svc, hwnd });
         } else if self.search.is_open() {
             if let search::Out::Launch(g) = self.search.click(id, act) {
+                let _ = self.launch_game(&g);
+            }
+        } else if self.consoles.is_open() {
+            if let consoles_view::Out::Launch(g) = self.consoles.click(id, act) {
                 let _ = self.launch_game(&g);
             }
         } else if self.add.is_open() {
@@ -774,7 +782,7 @@ impl App {
         if !self.overlay.open {
             moving |= self.handle_input(dt);
         }
-        let views = self.add.step(dt) | self.search.animating(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.toast.active();
+        let views = self.add.step(dt) | self.search.animating(dt) | self.consoles.animating(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.toast.active();
         moving |= views | self.handheld.step(dt) | self.handheld.tick_style(dt);
         let (cat_moving, cat_out) = self.cat.update(dt, self.tv.splash_alpha());
         moving |= cat_moving | crate::ui::mark::animating();
@@ -857,6 +865,7 @@ impl App {
                 self.overlay.set_games(&self.games);
                 self.handheld.sync_games(&self.games);
                 self.tv.set_games(self.games.clone());
+                self.consoles.set_games(&self.games);
             }
             if let Reply::Done(m) = &r {
                 if !self.any_view_open() {
@@ -932,6 +941,7 @@ impl App {
                 TvRequest::Edit(g) => self.edit.open(g),
                 TvRequest::Search => self.search.open(),
                 TvRequest::Style => self.handheld.cycle_style(),
+                TvRequest::Consoles => self.consoles.open(&self.games),
                 TvRequest::Library => self.setup.open_settings(&self.svc),
             }
         }
@@ -960,6 +970,18 @@ impl App {
                 return true;
             }
             if let search::Out::Launch(g) = self.search.nav(a) {
+                let _ = self.launch_game(&g);
+            }
+            return true;
+        }
+        if self.consoles.is_open() {
+            if a == NavAction::Options {
+                if let Some(g) = self.consoles.focused().cloned() {
+                    self.edit.open(g);
+                    return true;
+                }
+            }
+            if let consoles_view::Out::Launch(g) = self.consoles.nav(a) {
                 let _ = self.launch_game(&g);
             }
             return true;
@@ -1128,6 +1150,7 @@ impl App {
             }
             self.add.draw(&mut p, VIEWS_Z + 100);
             self.search.draw(&mut p, VIEWS_Z + 200);
+            self.consoles.draw(&mut p, VIEWS_Z + 250);
             self.edit.draw(&mut p, VIEWS_Z + 300);
             self.setup.draw(&mut p, VIEWS_Z + 400);
             let badge = self.setup.badge();

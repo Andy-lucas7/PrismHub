@@ -28,6 +28,8 @@ pub enum TvRequest {
     Search,
     /// Próximo estilo da biblioteca (com transição).
     Style,
+    /// Seção Consoles.
+    Consoles,
     /// Biblioteca: fontes de jogos, pastas e contas (a tela de primeira abertura).
     Library,
 }
@@ -60,7 +62,7 @@ enum Hit {
 }
 
 const SECTIONS: [&str; 5] = ["Visão geral", "Conquistas", "Saves", "Controle", "Opções de início"];
-const HOME_ITEMS: [&str; 6] = ["Voltar ao jogo", "Biblioteca", "Configurações", "Capturas", "Área de trabalho", "Energia"];
+const HOME_ITEMS: [&str; 6] = ["Voltar ao jogo", "Biblioteca", "Configurações", "Capturas", "Área de trabalho", "Consoles"];
 /// Alcance do puxão das luzes (fração da grade).
 const LIGHT_RANGE: f32 = 0.48;
 const SPLASH_SECS: f32 = 2.6;
@@ -287,7 +289,10 @@ impl TvScreen {
                 self.requests.push(TvRequest::Settings);
             }
             3 => self.say("Capturas: Win + Alt + PrtScn"),
-            _ => self.say("Energia chega na próxima versão"),
+            _ => {
+                self.home.set_target(0.0);
+                self.requests.push(TvRequest::Consoles);
+            }
         }
     }
 

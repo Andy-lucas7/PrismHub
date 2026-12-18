@@ -6,6 +6,7 @@ pub mod add_menu;
 pub mod star;
 pub mod mark;
 pub mod consoles;
+pub mod consoles_view;
 pub mod dialogs;
 pub mod edit;
 pub mod paint;
