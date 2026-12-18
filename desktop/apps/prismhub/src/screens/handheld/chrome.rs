@@ -122,21 +122,43 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
     let edit = Rect::new(fav.x - f.s(10.0 + 52.0), cy - f.s(26.0), f.s(52.0), f.s(52.0));
     p.panel(z, edit, edit.h * 0.5, [1.0, 1.0, 1.0, 0.08], f.s(1.0), [1.0, 1.0, 1.0, 0.22]);
     p.hit(z + 1, edit, Hit::Edit);
-    p.text_centered(z + 1, "hh.edit", "✎", Font::new("Segoe UI Symbol", f.s(22.0), 400), edit.center(), WHITE);
+    if let Some(&t) = crate::ui::star::PENCIL.get() {
+        let h = f.s(11.0);
+        let q = QuadInstance::new(edit.center(), [h, h], [1.0, 0.0, 0.0, 1.0], 1.0).kind(QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([1.0; 4]);
+        p.quad(z + 1, t, q);
+    }
 
     // Esquerda: nome e a etiqueta de plataforma · loja.
     let name_x = bar.x + f.s(26.0);
     let chip_text = if g.platform.key() == "pc" { g.source.label().to_string() } else { format!("{} · {}", g.platform.label(), g.source.label()) }.to_uppercase();
     let chip_font = Font::new(BODY, f.s(11.0), 600).caps(0.14);
     let cl = p.measure("hh.chip", &chip_text, chip_font, 0.0);
-    let max_name = (edit.x - name_x - f.s(24.0) - cl.width - f.s(14.0 + 12.0)).max(f.s(80.0));
+    let console_logo = if g.platform.key() == "pc" { None } else { crate::ui::consoles::logo(g.platform.key()) };
+    let store_icon = if g.platform.key() == "pc" { crate::ui::consoles::store_icon(g.source.key()) } else { None };
+    let badge_w = if console_logo.is_some() { f.s(64.0) } else if store_icon.is_some() { f.s(30.0) } else { cl.width + f.s(14.0) };
+    let max_name = (edit.x - name_x - f.s(24.0) - badge_w - f.s(14.0 + 12.0)).max(f.s(80.0));
     let nf = Font::new(DISPLAY, f.s(24.0), 700);
     let nl = p.measure("hh.name", &g.title, nf, 0.0);
     let (nw, nh) = p.text_ellipsis(z, "hh.name", &g.title, nf, max_name, [name_x, cy - nl.height * 0.5], WHITE);
     let _ = nh;
-    let chip = Rect::new(name_x + nw.min(max_name) + f.s(12.0), cy - cl.height * 0.5 - f.s(4.0), cl.width + f.s(14.0), cl.height + f.s(8.0));
-    p.stroke(z, chip, f.s(6.0), f.s(1.0), [1.0, 1.0, 1.0, 0.3]);
-    p.text(z + 1, "hh.chip", &chip_text, chip_font, [chip.x + f.s(7.0), chip.y + f.s(4.0)], [0.77, 0.77, 0.8, 1.0]);
+    let bx = name_x + nw.min(max_name) + f.s(12.0);
+    if let Some(l) = console_logo {
+        // Emulado: só o logo do console, uma vez.
+        if let Some(img) = p.image_entry(&l) {
+            let box_h = f.s(26.0);
+            let ar = img.w as f32 / (img.h as f32).max(1.0);
+            let (w, h) = ((box_h * ar).min(badge_w), box_h.min(badge_w / ar));
+            p.image_cover(z, &l, Rect::new(bx, cy - h * 0.5, w, h), 0.0, 1.0);
+        }
+    } else if let Some(ic) = store_icon {
+        let sq = Rect::new(bx, cy - f.s(15.0), f.s(30.0), f.s(30.0));
+        p.stroke(z, sq, f.s(7.0), f.s(1.0), [1.0, 1.0, 1.0, 0.3]);
+        p.image_cover(z, &ic, Rect::new(sq.x + f.s(5.0), sq.y + f.s(5.0), f.s(20.0), f.s(20.0)), f.s(4.0), 1.0);
+    } else {
+        let chip = Rect::new(bx, cy - cl.height * 0.5 - f.s(4.0), cl.width + f.s(14.0), cl.height + f.s(8.0));
+        p.stroke(z, chip, f.s(6.0), f.s(1.0), [1.0, 1.0, 1.0, 0.3]);
+        p.text(z + 1, "hh.chip", &chip_text, chip_font, [chip.x + f.s(7.0), chip.y + f.s(4.0)], [0.77, 0.77, 0.8, 1.0]);
+    }
 }
 
 // ───────────────────────── Folha do jogo ─────────────────────────

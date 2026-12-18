@@ -219,6 +219,7 @@ impl App {
         setup.open_first_run_if_needed();
 
         crate::ui::star::init(&mut compositor, gpu.device(), gpu.queue());
+        crate::ui::star::init_pencil(&mut compositor, gpu.device(), gpu.queue());
         let assets = prism_cat::CatAssets::new(&mut compositor, gpu.device(), gpu.queue());
         if assets.is_none() {
             eprintln!("[prismhub] texturas do gato recusadas pela GPU");
@@ -334,6 +335,7 @@ impl App {
 
     /// Tecla pressionada (código virtual do Windows); `repeat` = auto-repetição do SO.
     pub fn key_down(&mut self, vk: u32, repeat: bool) {
+        crate::ui::mark::nudge(matches!(vk, 0x25..=0x28 | 0x09 | 0x0D));
         if self.wants_text() {
             if vk == 0x08 {
                 let ctrl = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) } < 0;
@@ -506,6 +508,7 @@ impl App {
     }
 
     pub fn pointer_move(&mut self, x: f32, y: f32) -> bool {
+        crate::ui::mark::nudge(false);
         if self.cat.intro_active() || self.cat.tutorial_active() {
             return false;
         }
@@ -773,7 +776,7 @@ impl App {
         let views = self.add.step(dt) | self.search.animating(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.toast.active();
         moving |= views | self.handheld.step(dt);
         let (cat_moving, cat_out) = self.cat.update(dt, self.tv.splash_alpha());
-        moving |= cat_moving;
+        moving |= cat_moving | crate::ui::mark::animating();
         if cat_out == CatOut::Entered {
             self.input.reset();
         }
@@ -886,6 +889,9 @@ impl App {
                 Some(t) => self.cat.pull((t.x - 0.5) * 2.0, (t.y - 0.5) * 2.0),
                 None => self.cat.pull(sx, sy),
             }
+        }
+        if !actions.is_empty() {
+            crate::ui::mark::nudge(true);
         }
         let mut tv_actions = Vec::new();
         for a in actions.iter().copied() {

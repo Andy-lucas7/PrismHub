@@ -285,6 +285,24 @@ impl Cat {
         Xf::lerp(self.look_from, self.look_to, EASE_SPRING.y(p))
     }
 
+    /// Pose parada do gato de marca (corpo fixo, sem brilho): só o olhar atual e a piscada
+    /// (`blink` 1 = olhos abertos, perto de 0 = fechados).
+    pub fn mark_pose(&self, blink: f32) -> CatPose {
+        let eyes = Affine::IDENTITY.then_local(self.current_look().about(ORIGIN_EYES));
+        let b = blink.clamp(0.05, 1.0);
+        CatPose {
+            body: Affine::IDENTITY,
+            eye_left: eyes.then_local(Xf::s(1.0, b).about(EYE_L)),
+            eye_right: eyes.then_local(Xf::s(1.0, b).about(EYE_R)),
+            eyes,
+            eye_right_opacity: 1.0,
+            wink_opacity: 0.0,
+            glow_opacity: 0.0,
+            halo_opacity: 0.0,
+            opacity: 1.0,
+        }
+    }
+
     /// Pose deste instante.
     pub fn pose(&self) -> CatPose {
         if self.reduced_motion {

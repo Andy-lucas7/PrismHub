@@ -63,3 +63,41 @@ pub fn init(c: &mut Compositor2D, device: &wgpu::Device, queue: &wgpu::Queue) {
         let _ = STARS.set((a, b));
     }
 }
+
+/// Lápis de editar (textura única, branca).
+pub static PENCIL: OnceLock<TextureId> = OnceLock::new();
+
+fn pencil_polys() -> Vec<Vec<[f32; 2]>> {
+    let rot = |pts: &[[f32; 2]]| -> Vec<[f32; 2]> {
+        let (s, c) = (std::f32::consts::FRAC_PI_4.sin(), std::f32::consts::FRAC_PI_4.cos());
+        pts.iter().map(|p| [64.0 + (p[0] * c - p[1] * s) * 1.05, 64.0 + (p[0] * s + p[1] * c) * 1.05]).collect()
+    };
+    vec![
+        // corpo (com um vão do borracha) e ponta
+        rot(&[[-11.0, -50.0], [11.0, -50.0], [11.0, -40.0], [-11.0, -40.0]]),
+        rot(&[[-11.0, -34.0], [11.0, -34.0], [11.0, 24.0], [-11.0, 24.0]]),
+        rot(&[[-11.0, 30.0], [11.0, 30.0], [0.0, 56.0]]),
+    ]
+}
+
+pub fn init_pencil(c: &mut Compositor2D, device: &wgpu::Device, queue: &wgpu::Queue) {
+    let polys = pencil_polys();
+    let mut px = vec![0u8; N * N * 4];
+    for y in 0..N {
+        for x in 0..N {
+            let mut hit = 0;
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let p = [x as f32 + (sx as f32 + 0.5) / 4.0, y as f32 + (sy as f32 + 0.5) / 4.0];
+                    hit += polys.iter().any(|poly| inside(p, poly)) as u32;
+                }
+            }
+            let a = (hit * 255 / 16) as u8;
+            let i = (y * N + x) * 4;
+            px[i..i + 4].copy_from_slice(&[a, a, a, a]);
+        }
+    }
+    if let Some(t) = c.create_texture_rgba_mipped(device, queue, N as u32, N as u32, &px) {
+        let _ = PENCIL.set(t);
+    }
+}

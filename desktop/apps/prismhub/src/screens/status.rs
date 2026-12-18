@@ -128,10 +128,7 @@ fn wifi_fan(p: &mut Painter<'_>, z: u32, r: Rect, u: f32, color_of: impl Fn(usiz
 pub fn cat_mark(p: &mut Painter<'_>, z: u32, center: [f32; 2], size: f32, color: [f32; 4]) {
     // O gato de verdade (a mesma silhueta do app Android), nítido, sem brilho nem halo.
     if let Some(a) = crate::screens::tv::MARK.get() {
-        let mut pose = prism_cat::Cat::new(prism_cat::CatMode::Hero).pose();
-        pose.glow_opacity = 0.0;
-        pose.halo_opacity = 0.0;
-        pose.opacity = color[3];
+        let pose = crate::ui::mark::pose(color[3]);
         let place = prism_cat::CatPlacement::centered(center, size);
         if z >= super::handheld::paint::FRONT_Z {
             a.draw(p.front, z, place, &pose);

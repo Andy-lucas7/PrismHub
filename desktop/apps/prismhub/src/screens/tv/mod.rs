@@ -655,8 +655,21 @@ impl TvScreen {
         let plat = if g.platform.key() == "pc" { "PC".to_string() } else { short_platform(g.platform.label()) };
         let tag = if g.platform.key() == "pc" { store_name(g).to_string() } else { format!("{} · {}", plat, store_name(g)) }.to_uppercase();
         let tag_x = (right + 28.0).min(96.0 + 1000.0);
-        let (tw, _) = p.text(41, "tv.tag", &tag, BODY, 13.0, 600, tag_x + 12.0, logo_box.y + logo_box.h - 10.0 - 26.0, Anchor::Start, white(1.0), 0.0);
-        p.stroke(41, R::new(tag_x, logo_box.y + logo_box.h - 10.0 - 32.0, tw + 24.0, 32.0), 8.0, 1.5, white(0.55));
+        let base_y = logo_box.y + logo_box.h - 10.0;
+        let console_logo = if g.platform.key() == "pc" { None } else { crate::ui::consoles::logo(g.platform.key()) };
+        let store_icon = if g.platform.key() == "pc" { crate::ui::consoles::store_icon(g.source.key()) } else { None };
+        if let Some(l) = console_logo {
+            // Emulado: só o logo do console, uma vez.
+            p.image_contain_lb(41, &l, R::new(tag_x, base_y - 40.0, 150.0, 40.0), 1.0);
+        } else if let Some(ic) = store_icon {
+            // Loja: quadrado com borda e o ícone do iniciador.
+            let sq = R::new(tag_x, base_y - 40.0, 40.0, 40.0);
+            p.stroke(41, sq, 9.0, 1.5, white(0.55));
+            p.image_cover(41, &ic, R::new(sq.x + 7.0, sq.y + 7.0, 26.0, 26.0), 5.0, 1.0, (0.5, 0.5), None);
+        } else {
+            let (tw, _) = p.text(41, "tv.tag", &tag, BODY, 13.0, 600, tag_x + 12.0, base_y - 26.0, Anchor::Start, white(1.0), 0.0);
+            p.stroke(41, R::new(tag_x, base_y - 32.0, tw + 24.0, 32.0), 8.0, 1.5, white(0.55));
+        }
         if fav {
             let r = R::new(96.0, logo_box.y - 24.0 - 34.0, 136.0, 34.0);
             p.glass(41, r, 9.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, false);
@@ -1053,10 +1066,7 @@ fn draw_mark(p: &mut Painter, z: u32, r: R, op: f32) {
     let k = p.k;
     let c = [(r.x + r.w * 0.5) * k, (r.y + r.h * 0.5) * k];
     if let Some(a) = MARK.get() {
-        let mut pose = prism_cat::Cat::new(prism_cat::CatMode::Hero).pose();
-        pose.glow_opacity = 0.0;
-        pose.halo_opacity = 0.0;
-        pose.opacity = op;
+        let pose = crate::ui::mark::pose(op);
         a.draw(p.canvas, z, prism_cat::CatPlacement::centered(c, r.h * k * 0.95), &pose);
         return;
     }
