@@ -675,9 +675,7 @@ impl TvScreen {
             p.glass(41, r, 9.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, false);
             p.text(42, "tv.favchip", "★  FAVORITO", SYM, 13.0, 600, r.x + 12.0, r.y + 8.0, Anchor::Start, white(1.0), 0.0);
         }
-        // Linha de dados reais do jogo.
-        let meta = meta_line(g);
-        p.text(40, "tv.meta", &meta, BODY, 21.0, 400, 96.0, meta_y, Anchor::Start, rgb(0xd0d0d6, 1.0), 1000.0);
+        // Sem linha de tamanho/origem aqui: a etiqueta ao lado do título já diz de onde vem.
 
         // Jogar · ★ · ⋯
         let focus_btn = if self.zone == Zone::Buttons { Some(self.button) } else { None };
