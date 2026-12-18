@@ -134,6 +134,10 @@ fn placeholder(p: &mut Painter<'_>, z: u32, slot: &str, title: &str, center: [f3
 /// Como no Android: escurecido embaixo e, sobre ele, a logo do jogo (ou o nome, sem logo).
 #[allow(clippy::too_many_arguments)]
 fn card_label(p: &mut Painter<'_>, z: u32, slot: &str, g: &Game, center: [f32; 2], half: [f32; 2], xf: [f32; 4], radius: f32, op: f32, u: f32) {
+    // Capa com o logo já impresso (a da Steam): nada por cima. Só a capa limpa leva logo ou nome.
+    if !g.art.cover.as_deref().is_some_and(prism_library::art::cover_is_clean) {
+        return;
+    }
     p.gradient_xf(z, center, half, xf, radius, GradientKind::Linear, [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.62 * op], [0.0, 1.0]);
     let logo = g.art.logo.as_deref().filter(|l| super::is_image(l));
     let at = |local: [f32; 2]| [center[0] + xf[0] * local[0] + xf[2] * local[1], center[1] + xf[1] * local[0] + xf[3] * local[1]];
@@ -253,42 +257,38 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         // o fundo puxado para a esquerda e para baixo): a frente lisa e, ao lado, a lombada.
         if w > 0.01 {
             let rect = rect.scaled(hh.press.value);
-            let th = 0.46 * w;
-            let slope = 0.045 * w;
+            // Projeção oblíqua: a frente (lisa, retangular) sobe e vai para a direita; o fundo fica
+            // à esquerda e embaixo. A lombada é o paralelogramo que liga os dois.
             let depth = f.s(64.0);
-            let sw = (f.s(46.0) * w).min(rect.w * 0.5);
-            let fw = rect.w - sw;
-            let cy = rect.center()[1];
-            let dist = f.s(1500.0);
+            let dx = (f.s(58.0) * w).min(rect.w * 0.5);
+            let dy = f.s(22.0) * w;
+            let fw = rect.w - dx;
+            let fh = rect.h - dy;
             p.shadow(z, rect, f.s(8.0), f.s(35.0), f.s(30.0), [0.0, 0.0, 0.0, 0.55 * w]);
 
-            // Lombada (lado esquerdo, mais longe): tamanho natural no plano dela, encurtada pela base.
-            let (sa, sb) = (sw / depth, -slope * sw / depth);
-            let sx = rect.x + sw * 0.5;
-            let sc_y = cy + slope * (fw * 0.5 + sw * 0.5);
-            let s_center = [sx, sc_y];
-            let s_half = [depth * 0.5, rect.h * 0.5];
+            let (sa, sb) = (dx / depth, -dy / depth);
+            let s_center = [rect.x + dx * 0.5, rect.y + fh * 0.5 + dy * 0.5];
+            let s_half = [depth * 0.5, fh * 0.5];
             let s_xf = [sa, sb, 0.0, 1.0];
-            p.begin_card(s_center, s_xf, 1.0, -th, dist);
-            let rr = f.s(5.0);
+            let rr = f.s(8.0);
             p.rect_xf(z, s_center, s_half, s_xf, rr, alpha([0.05, 0.05, 0.06, 1.0], w));
             let rot_xf = [0.0, -1.0, sa, sb];
             if let Some(path) = wide_art(g) {
-                p.image_cover_xf(z, &path, s_center, [rect.h * 0.5, depth * 0.5], rot_xf, rr, [w; 4]);
+                p.image_cover_xf(z, &path, s_center, [fh * 0.5, depth * 0.5], rot_xf, rr, [w; 4]);
             }
-            p.gradient_xf(z, s_center, s_half, s_xf, rr, GradientKind::Linear, [0.0, 0.0, 0.0, 0.5 * w], [0.0, 0.0, 0.0, 0.2 * w], [1.0, 0.0]);
+            p.gradient_xf(z, s_center, s_half, s_xf, rr, GradientKind::Linear, [0.0, 0.0, 0.0, 0.55 * w], [0.0, 0.0, 0.0, 0.15 * w], [1.0, 0.0]);
             // Ícone do console no alto (nada para jogo do Windows, loja ou o que for).
-            let mut top = rect.h * 0.5;
+            let mut top = fh * 0.5;
             if g.platform.key() != "pc" {
                 if let Some(ic) = crate::ui::consoles::logo(g.platform.key()) {
                     let ih = f.s(22.0);
-                    let at = [s_center[0], s_center[1] - rect.h * 0.5 + f.s(16.0) + ih * 0.5];
+                    let at = [s_center[0], s_center[1] - fh * 0.5 + f.s(16.0) + ih * 0.5];
                     p.image_contain_xf(z + 1, &ic, at, [depth * 0.4, ih * 0.5], s_xf, [w; 4]);
-                    top = rect.h * 0.5 - f.s(16.0) - ih - f.s(8.0);
+                    top = fh * 0.5 - f.s(16.0) - ih - f.s(8.0);
                 }
             }
             // Nome ou logo deitado, lendo de baixo para cima, no espaço que sobra.
-            let bottom = rect.h * 0.5 - f.s(16.0);
+            let bottom = fh * 0.5 - f.s(16.0);
             let max_len = (top + bottom).max(10.0) - f.s(16.0);
             let mid = (top - bottom) * 0.5;
             let l_center = [s_center[0], s_center[1] + mid];
@@ -303,14 +303,12 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
                     p.text_at_center_xf(z + 1, &slot, &g.title, font, l_center, [rot_xf[0] * kf, rot_xf[1] * kf, rot_xf[2] * kf, rot_xf[3] * kf], [w; 4]);
                 }
             }
-            p.end_card();
 
-            // Frente: lisa e quadrada, bordas de leve arredondadas, inclinada para cima à direita.
-            let f_center = [rect.x + sw + fw * 0.5, cy];
-            let f_half = [fw * 0.5, rect.h * 0.5];
-            let f_xf = [1.0, -slope, 0.0, 1.0];
-            p.begin_card(f_center, f_xf, 1.0, -th, dist);
-            let fr = f.s(6.0);
+            // Frente: lisa e quadrada, bordas de leve arredondadas.
+            let f_center = [rect.x + dx + fw * 0.5, rect.y + fh * 0.5];
+            let f_half = [fw * 0.5, fh * 0.5];
+            let f_xf = IDENTITY;
+            let fr = f.s(5.0);
             p.rect_xf(z, f_center, f_half, f_xf, fr, alpha([0.09, 0.09, 0.11, 1.0], w));
             let drawn = super::cover_art(g).is_some_and(|path| p.image_cover_xf(z, &path, f_center, f_half, f_xf, fr, [w; 4]));
             if !drawn {
@@ -318,11 +316,8 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             } else {
                 card_label(p, z, &format!("hh.l.{k}"), g, f_center, f_half, f_xf, fr, w, f.u * 0.8);
             }
-            if w > 0.5 {
-                let ring_a = (w - 0.5) * 2.0;
-                p.stroke_xf(z + 1, f_center, f_half, f_xf, fr, f.s(3.0), f.s(5.5), [1.0, 1.0, 1.0, ring_a]);
-            }
-            p.end_card();
+            // Fio claro no topo e à direita da frente (no lugar do anel, que escondia a lombada).
+            p.stroke_xf(z + 1, f_center, f_half, f_xf, fr, f.s(1.5), 0.0, [1.0, 1.0, 1.0, 0.5 * w]);
         }
     }
 }

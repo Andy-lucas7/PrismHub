@@ -222,6 +222,12 @@ fn first_saved(urls: &[String], dir: &Path, stem: &str, ok: impl Fn(&Img) -> boo
     urls.iter().find_map(|u| fetch_img(u).filter(|i| ok(i)).and_then(|i| save(&i, dir, stem)))
 }
 
+/// A capa salva é limpa (sem logo impresso)? Como o marcador `gridHasLogo` do Android, ao contrário:
+/// um arquivo `.clean` ao lado da capa diz que o logo do jogo deve ser posto por cima.
+pub fn cover_is_clean(cover: &Path) -> bool {
+    cover.with_extension("clean").exists()
+}
+
 fn stem(kind: &str, id: &str) -> String {
     format!("{kind}_{:016x}", fnv(id.as_bytes()))
 }
@@ -254,14 +260,32 @@ pub fn fetch_auto(g: &Game, need: Need, dir: &Path, sgdb_key: Option<&str>) -> (
 
     // Ordem: Steam (busca pública da loja + CDN) → SteamGridDB (com chave) → Wikipedia.
     if need.cover {
-        if let Some(s) = &steam {
-            art.cover = first_saved(&s.portrait, dir, &stem("cover", id), portrait);
+        let mark = |cover: &Option<PathBuf>, clean: bool| {
+            if let Some(c) = cover {
+                let m = c.with_extension("clean");
+                if clean {
+                    let _ = std::fs::write(&m, "1");
+                } else {
+                    let _ = std::fs::remove_file(&m);
+                }
+            }
+        };
+        // Como no Android: primeiro a capa limpa do SteamGridDB (o logo vai por cima), depois a
+        // da Steam (logo impresso), depois as capas do SteamGridDB com logo.
+        if let Some((sid, k)) = sgdb {
+            art.cover = first_saved(&online::sgdb_assets("grids_clean", sid, k), dir, &stem("cover", id), portrait);
+            mark(&art.cover, true);
+        }
+        if art.cover.is_none() {
+            if let Some(s) = &steam {
+                art.cover = first_saved(&s.portrait, dir, &stem("cover", id), portrait);
+                mark(&art.cover, false);
+            }
         }
         if art.cover.is_none() {
             if let Some((sid, k)) = sgdb {
-                let mut urls = online::sgdb_assets("grids_clean", sid, k);
-                urls.extend(online::sgdb_assets("grids", sid, k));
-                art.cover = first_saved(&urls, dir, &stem("cover", id), portrait);
+                art.cover = first_saved(&online::sgdb_assets("grids", sid, k), dir, &stem("cover", id), portrait);
+                mark(&art.cover, false);
             }
         }
     }
