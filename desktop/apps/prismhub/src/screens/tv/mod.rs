@@ -88,6 +88,7 @@ pub struct TvScreen {
     tile_f: Vec<Spring>,
     label_w: Vec<f32>,
     row_scroll: Spring,
+    grid_scroll: Spring,
     bg_prev: Option<PathBuf>,
     bg_cur: Option<PathBuf>,
     bg_fade: f32,
@@ -134,6 +135,7 @@ impl TvScreen {
             tile_f: Vec::new(),
             label_w: Vec::new(),
             row_scroll: Spring::carousel(0.0).with_rest(0.3, 1.0),
+            grid_scroll: Spring::carousel(0.0).with_rest(0.002, 0.01),
             bg_prev: None,
             bg_cur: None,
             bg_fade: 1.0,
@@ -338,6 +340,7 @@ impl TvScreen {
             moving |= f.step(dt);
         }
         moving |= self.row_scroll.step(dt);
+        moving |= self.grid_scroll.step(dt);
         moving |= self.expand.step(dt);
         moving |= self.home.step(dt);
         moving |= self.splash_op.step(dt);
@@ -681,32 +684,45 @@ impl TvScreen {
         let rows_vis = (((h - top - 70.0 + gap) / (th + gap + 30.0)).floor() as usize).max(1);
         let focus_row = self.i / cols;
         let first = focus_row.saturating_sub(rows_vis - 1);
+        self.grid_scroll.set_target(first as f32);
+        let sc = self.grid_scroll.value;
         let total_w = cols as f32 * tw + (cols - 1) as f32 * gap;
         let x0 = (w - total_w) * 0.5;
         for (vi, &k) in self.view.iter().enumerate() {
             let row = vi / cols;
-            if row < first || row >= first + rows_vis {
+            let rel = row as f32 - sc;
+            if rel < -1.0 || rel > rows_vis as f32 {
                 continue;
             }
-            let r = R::new(x0 + (vi % cols) as f32 * (tw + gap), top + (row - first) as f32 * (th + gap + 30.0), tw, th);
-            let on = vi == self.i;
+            // Some e aparece nas bordas enquanto rola, sem corte seco.
+            let edge = (1.0 + rel).clamp(0.0, 1.0).min((rows_vis as f32 - rel).clamp(0.0, 1.0));
+            if edge < 0.01 {
+                continue;
+            }
+            let fc = self.tile_f[k].value.clamp(0.0, 1.0);
+            let base = R::new(x0 + (vi % cols) as f32 * (tw + gap), top + rel * (th + gap + 30.0), tw, th);
+            let z = 1.0 + 0.07 * fc;
+            let r = R::new(base.x - base.w * (z - 1.0) * 0.5, base.y - base.h * (z - 1.0) * 0.5, base.w * z, base.h * z);
             let g = &self.games[k];
-            if on {
-                p.shadow(30, R::new(r.x, r.y + 14.0, r.w, r.h), 18.0, 36.0, white(0.18));
+            if fc > 0.01 {
+                p.shadow(30, R::new(r.x, r.y + 14.0, r.w, r.h), 18.0, 36.0, white(0.18 * fc * edge));
             }
+            let op = (0.8 + 0.2 * fc) * edge;
             let path = g.art.cover.clone().filter(|c| is_image(c)).or_else(|| tile_path(g));
-            let drew = path.map(|t| p.image_cover(31, &t, r, 18.0, if on { 1.0 } else { 0.8 }, (0.5, 0.2), None)).unwrap_or(false);
+            let drew = path.map(|t| p.image_cover(31, &t, r, 18.0, op, (0.5, 0.2), None)).unwrap_or(false);
             if !drew {
-                p.gradient(31, r, 18.0, [0.16, 0.17, 0.23, 1.0], [0.07, 0.07, 0.10, 1.0], [0.6, 0.8]);
+                p.gradient(31, r, 18.0, [0.16 * edge, 0.17 * edge, 0.23 * edge, 1.0], [0.07, 0.07, 0.10, 1.0], [0.6, 0.8]);
                 let slot = self.tile_slots[k].clone();
-                p.text(32, &slot, &initials(&g.title), HEAD, 40.0, 700, r.x + r.w * 0.5, r.y + th * 0.5 - 24.0, Anchor::Center, white(0.85), 0.0);
+                p.text(32, &slot, &initials(&g.title), HEAD, 40.0, 700, r.x + r.w * 0.5, r.y + th * 0.5 - 24.0, Anchor::Center, white(0.85 * edge), 0.0);
             }
-            if on {
-                p.stroke(33, R::new(r.x - 5.0, r.y - 5.0, r.w + 10.0, r.h + 10.0), 22.0, 3.0, white(1.0));
+            if fc > 0.01 {
+                p.stroke(33, R::new(r.x - 5.0, r.y - 5.0, r.w + 10.0, r.h + 10.0), 22.0, 3.0, white(fc * edge));
                 let name = crate::ui::paint::ellipsize(&g.title, 22);
-                p.text(34, "tv.grid.name", &name, HEAD, 18.0, 700, r.x + r.w * 0.5, r.y + th + 12.0, Anchor::Center, white(1.0), 0.0);
+                p.text(34, "tv.grid.name", &name, HEAD, 18.0, 700, r.x + r.w * 0.5, r.y + th + 12.0, Anchor::Center, white(fc * edge), 0.0);
             }
-            self.hits.push((r, Hit::Tile(vi)));
+            if edge > 0.5 {
+                self.hits.push((base, Hit::Tile(vi)));
+            }
         }
     }
 
