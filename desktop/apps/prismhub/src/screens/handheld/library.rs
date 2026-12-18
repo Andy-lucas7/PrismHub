@@ -202,8 +202,8 @@ const SPINE_H: [f32; 10] = [0.86, 0.82, 0.9, 0.84, 0.88, 0.81, 0.89, 0.83, 0.87,
 fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     let pos = hh.pos.value;
     let weight = |k: usize| (1.0 - (k as f32 - pos).abs()).max(0.0);
-    let width = |k: usize| 64.0 + 322.0 * weight(k);
-    let row_x = 640.0 - 193.0 - 74.0 * pos;
+    let width = |k: usize| 64.0 + 353.0 * weight(k);
+    let row_x = 640.0 - 208.0 - 74.0 * pos;
     let floor = 84.0 + 586.0;
     // Prateleira.
     p.rect(20, Rect::new(0.0, f.y(floor), f.w, f.s(2.0).max(1.0)), 0.0, [1.0, 1.0, 1.0, 0.22]);
@@ -262,12 +262,13 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             let depth = f.s(64.0);
             let dx = (f.s(58.0) * w).min(rect.w * 0.5);
             let dy = f.s(22.0) * w;
-            let fw = rect.w - dx;
             let fh = rect.h - dy;
+            // A frente tem o formato da capa de grade (2:3), e a lombada acompanha a altura dela.
+            let fw = (fh * (2.0 / 3.0)).min(rect.w - dx);
             p.shadow(z, rect, f.s(8.0), f.s(35.0), f.s(30.0), [0.0, 0.0, 0.0, 0.55 * w]);
 
             let (sa, sb) = (dx / depth, -dy / depth);
-            let s_center = [rect.x + dx * 0.5, rect.y + fh * 0.5 + dy * 0.5];
+            let s_center = [rect.right() - fw - dx * 0.5, rect.y + fh * 0.5 + dy * 0.5];
             let s_half = [depth * 0.5, fh * 0.5];
             let s_xf = [sa, sb, 0.0, 1.0];
             let rr = f.s(8.0);
@@ -295,7 +296,7 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             if let Some(l) = g.art.logo.as_deref().filter(|l| super::is_image(l)) {
                 p.image_contain_xf(z + 1, l, l_center, [max_len * 0.5, (depth - f.s(14.0)).max(8.0) * 0.5], rot_xf, [w; 4]);
             } else {
-                let font = Font::new(DISPLAY, f.s(15.0), 800).caps(0.06);
+                let font = Font::new(DISPLAY, f.s(22.0), 800).caps(0.04);
                 let slot = format!("hh.s.{k}");
                 let l = p.measure(&slot, &g.title, font, 0.0);
                 if l.width > 0.0 {
@@ -305,7 +306,7 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             }
 
             // Frente: lisa e quadrada, bordas de leve arredondadas.
-            let f_center = [rect.x + dx + fw * 0.5, rect.y + fh * 0.5];
+            let f_center = [rect.right() - fw * 0.5, rect.y + fh * 0.5];
             let f_half = [fw * 0.5, fh * 0.5];
             let f_xf = IDENTITY;
             let fr = f.s(5.0);
