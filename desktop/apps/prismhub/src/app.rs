@@ -1,29 +1,55 @@
-//! Estado do hub: GPU + compositor (prism-engine), biblioteca (prism-library),
-//! entrada (prism-ui) e a tela atual (modo tela, `screens::tv`).
+//! Estado do hub: GPU + compositor (prism-engine), biblioteca (prism-library), entrada
+//! (prism-ui) e as telas.
+//!
+//! Dois palcos por quadro:
+//! 1. **Cena** (`canvas`, renderizada numa textura): o modo tela (Destaque) ou o modo portátil.
+//!    O vidro da cena borra a arte do jogo.
+//! 2. **Frente** (`front`, na janela): a cena como um quad de tela cheia e, por cima, o que tem
+//!    vidro sobre ela (configurações, adicionar, busca, edição, primeira abertura), o gato
+//!    (entrada, splash, tutorial). O vidro da frente borra a cena já pronta deste quadro.
+//!
+//! A sobreposição (por cima do jogo) tem janela e superfície próprias, pré-criadas e escondidas.
 
-use std::sync::{mpsc, Arc};
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use prism_engine::compositor::{Canvas, Compositor2D};
-use prism_engine::glass::{GlassLayer, GlassRenderer};
+use prism_engine::compositor::{BlendKind, Canvas, Compositor2D, QuadInstance, QuadKind, TextureId};
+use prism_engine::glass::{hash_str, GlassBackdrop, GlassLayer, GlassRenderer};
 use prism_engine::gpu::{FrameStatus, GpuContext, NativeHandles, WindowSurface};
 use prism_engine::images::ImageCache;
 use prism_engine::platform::windows::resolve_font_files;
 use prism_engine::text::TextSystem;
 use prism_library::{Game, Library};
 use prism_ui::input::{InputRouter, Key, NavAction};
+use windows::Win32::Foundation::HWND;
 
 use crate::launch;
+use crate::overlay::{self, Overlay};
 use crate::saber::SaberHum;
-use crate::screens::tv::paint::{Painter, TextBindings};
+use crate::screens::cat::{CatLayer, CatOut};
+use crate::screens::handheld::paint::{Painter as HhPainter, Rect as HitRect};
+use crate::screens::handheld::{Command, Handheld, Hit};
+use crate::screens::tv::paint::{Painter as TvPainter, TextBindings};
 use crate::screens::tv::{TvRequest, TvScreen};
+use crate::system::StatusMonitor;
+use crate::ui::add_menu::{self, AddMenuView};
+use crate::ui::edit::{self, EditView};
+use crate::ui::paint::{Painter as UiPainter, TextTex};
+use crate::ui::search::{self, SearchView};
+use crate::ui::service::{Cmd, LibraryService, Reply};
+use crate::ui::setup::{self, SetupView};
+use crate::ui::Toast;
 
 /// Fundo da janela.
 const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 /// Tamanho do design do modo tela.
 const DESIGN: (f32, f32) = (1920.0, 1080.0);
+/// As telas por cima (adicionar, busca…) ficam acima das configurações do modo portátil.
+const VIEWS_Z: u32 = 1000;
 
-/// Outfit (títulos) e Inter (corpo) por peso, como no canvas.
+/// Outfit (títulos) e Inter (corpo) por peso, como no canvas. Instâncias estáticas: o motor de
+/// texto não aplica o eixo `wght` de fontes variáveis.
 const FONTS: [&[u8]; 10] = [
     include_bytes!("../assets/fonts/outfit-300.ttf"),
     include_bytes!("../assets/fonts/outfit-400.ttf"),
@@ -40,24 +66,68 @@ const FONTS: [&[u8]; 10] = [
 /// Acorda o laço da janela (InvalidateRect) a partir de qualquer thread.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
+/// Janela da sobreposição com superfície e canvas próprios (pré-criados, escondidos).
+struct OverlayWindow {
+    hwnd: isize,
+    canvas: Canvas,
+    surface: WindowSurface,
+    size: (u32, u32),
+    last: Instant,
+    shown: Shown,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    Hidden,
+    Hud,
+    Full,
+}
+
+struct Scene {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    id: TextureId,
+    size: (u32, u32),
+}
+
 pub struct App {
     // Ordem de queda: recursos da GPU antes do contexto.
     canvas: Canvas,
+    front: Canvas,
+    scene: Option<Scene>,
+    back_markers: Vec<u32>,
+    front_markers: Vec<u32>,
+    /// Áreas clicáveis do modo portátil no último quadro.
+    hits: Vec<(u32, HitRect, Hit)>,
+    glass_layer: GlassLayer,
+    glass: GlassRenderer,
     compositor: Compositor2D,
     text: TextSystem,
-    bindings: TextBindings,
+    tv_text: TextBindings,
+    hh_text: std::collections::HashMap<String, (TextureId, u64)>,
+    ui_text: TextTex,
     images: ImageCache,
-    glass: GlassRenderer,
-    glass_layer: GlassLayer,
-    frame_token: u64,
+    ov: Option<OverlayWindow>,
     surface: WindowSurface,
     gpu: GpuContext,
     size: (u32, u32),
     scale: f32,
+    frame_token: u64,
 
+    games: Vec<Game>,
     scanning: bool,
-    library_rx: Option<mpsc::Receiver<Vec<Game>>>,
+    svc: LibraryService,
+    hwnd: isize,
+
     tv: TvScreen,
+    handheld: Handheld,
+    cat: CatLayer,
+    add: AddMenuView,
+    search: SearchView,
+    edit: EditView,
+    setup: SetupView,
+    toast: Toast,
+    overlay: Overlay,
     quit: bool,
 
     input: InputRouter,
@@ -68,36 +138,69 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(handles: NativeHandles, width: u32, height: u32, scale: f32, waker: Waker) -> Result<Self, String> {
+    pub fn new(
+        handles: NativeHandles,
+        hwnd: isize,
+        overlay_handles: Option<(isize, NativeHandles)>,
+        width: u32,
+        height: u32,
+        scale: f32,
+        waker: Waker,
+    ) -> Result<Self, String> {
         let (gpu, surface) = GpuContext::new(handles, width.max(1), height.max(1)).map_err(|e| e.to_string())?;
         eprintln!("[prismhub] adapter: {}", gpu.adapter_name());
-        let compositor = Compositor2D::new(gpu.device(), gpu.queue(), surface.format());
+        let mut compositor = Compositor2D::new(gpu.device(), gpu.queue(), surface.format());
         let canvas = compositor.create_canvas(gpu.device());
+        let front = compositor.create_canvas(gpu.device());
+        let glass = GlassRenderer::new(gpu.device(), surface.format());
+        let glass_layer = glass.create_layer(gpu.device());
         let mut text = TextSystem::new(gpu.device(), gpu.queue());
         text.set_font_resolver(Box::new(|family: &str| resolve_font_files(family)));
-        // Fontes do canvas (Outfit nos títulos, Inter no corpo), embutidas no executável.
-        // Instâncias estáticas por peso (o motor de texto não aplica o eixo `wght` de fontes variáveis).
         for data in FONTS {
             text.register_font_data(data.to_vec());
         }
-        let glass = GlassRenderer::new(gpu.device(), surface.format());
-        let glass_layer = glass.create_layer(gpu.device());
 
         let image_waker = Arc::clone(&waker);
         prism_engine::images::set_image_waker(Arc::new(move || image_waker()));
 
-        // Primeiro quadro vem do snapshot (na hora); a varredura roda numa thread.
-        let dir = Library::default_dir();
-        let games = Library::open(&dir).games().to_vec();
-        let (tx, rx) = mpsc::channel();
-        let scan_waker = Arc::clone(&waker);
-        let _ = std::thread::Builder::new().name("prismhub-library".into()).spawn(move || {
-            let mut lib = Library::open(&dir);
-            let report = lib.refresh();
-            eprintln!("[prismhub] biblioteca: {report:?}");
-            let _ = tx.send(lib.games().to_vec());
-            scan_waker();
+        // Primeiro quadro vem do snapshot (na hora); a varredura e a arte rodam no serviço.
+        let games = Library::open(&Library::default_dir()).games().to_vec();
+        crate::ui::dialogs::com_init();
+        let svc = LibraryService::start(Arc::clone(&waker));
+        svc.send(Cmd::Refresh);
+
+        let status_waker = Arc::clone(&waker);
+        let monitor = StatusMonitor::start(Duration::from_secs(3), Arc::new(move || status_waker()));
+        let mut handheld = Handheld::new(monitor, gpu.adapter_name());
+        handheld.sync_games(&games);
+
+        let mut overlay = Overlay::new();
+        overlay.set_games(&games);
+        overlay.restore_gamma();
+        let ov = overlay_handles.and_then(|(h, nh)| {
+            let (w, hgt) = (640, 360);
+            match gpu.create_surface(nh, w, hgt) {
+                Ok(surface) => Some(OverlayWindow {
+                    hwnd: h,
+                    canvas: compositor.create_canvas(gpu.device()),
+                    surface,
+                    size: (w, hgt),
+                    last: Instant::now(),
+                    shown: Shown::Hidden,
+                }),
+                Err(e) => {
+                    eprintln!("[prismhub] sobreposição indisponível: {e}");
+                    None
+                }
+            }
         });
+        let mut setup = SetupView::new();
+        setup.open_first_run_if_needed();
+
+        let assets = prism_cat::CatAssets::new(&mut compositor, gpu.device(), gpu.queue());
+        if assets.is_none() {
+            eprintln!("[prismhub] texturas do gato recusadas pela GPU");
+        }
 
         let mut input = InputRouter::new();
         let pads = prism_ui::sdl::SdlGamepads::new()
@@ -112,20 +215,38 @@ impl App {
 
         Ok(Self {
             canvas,
+            front,
+            scene: None,
+            back_markers: Vec::new(),
+            front_markers: Vec::new(),
+            hits: Vec::new(),
+            glass_layer,
+            glass,
             compositor,
             text,
-            bindings: TextBindings::default(),
+            tv_text: TextBindings::default(),
+            hh_text: std::collections::HashMap::new(),
+            ui_text: TextTex::new(),
             images: ImageCache::new(),
-            glass,
-            glass_layer,
-            frame_token: 0,
+            ov,
             surface,
             gpu,
             size: (width, height),
             scale,
+            frame_token: 0,
+            tv: TvScreen::new(games.clone(), true),
+            games,
             scanning: true,
-            library_rx: Some(rx),
-            tv: TvScreen::new(games, true),
+            svc,
+            hwnd,
+            handheld,
+            cat: CatLayer::new(assets),
+            add: AddMenuView::new(),
+            search: SearchView::new(),
+            edit: EditView::new(),
+            setup,
+            toast: Toast::default(),
+            overlay,
             quit: false,
             input,
             pads,
@@ -146,13 +267,63 @@ impl App {
         }
     }
 
-    /// `true` quando a tela pediu para sair (Home › Área de trabalho).
-    pub fn wants_quit(&self) -> bool {
-        self.quit
+    /// `true` uma vez quando a tela pediu para ir à área de trabalho (Home › Área de trabalho):
+    /// a janela se esconde e o hub fica na bandeja.
+    pub fn wants_quit(&mut self) -> bool {
+        std::mem::take(&mut self.quit)
+    }
+
+    fn design_k(&self) -> f32 {
+        let (w, h) = (self.size.0.max(1) as f32, self.size.1.max(1) as f32);
+        (w / DESIGN.0).min(h / DESIGN.1)
+    }
+
+    // ───────────────────────── Entrada ─────────────────────────
+
+    /// Alguma tela quer o teclado como texto (busca, endereço, nota, chave).
+    fn wants_text(&self) -> bool {
+        self.overlay.wants_text()
+            || (!self.overlay.open
+                && (self.setup.wants_text() || self.edit.wants_text() || self.search.wants_text() || self.add.wants_text()))
+    }
+
+    fn any_view_open(&self) -> bool {
+        self.setup.is_open() || self.edit.is_open() || self.search.is_open() || self.add.is_open()
+    }
+
+    /// Algo cobre o hub (a entrada, o tutorial, uma tela, as configurações)?
+    fn covered(&self) -> bool {
+        self.covered_by_views() || self.handheld.settings_open()
+    }
+
+    fn covered_by_views(&self) -> bool {
+        self.cat.intro_active() || self.cat.tutorial_active() || self.any_view_open()
     }
 
     /// Tecla pressionada (código virtual do Windows); `repeat` = auto-repetição do SO.
     pub fn key_down(&mut self, vk: u32, repeat: bool) {
+        if self.wants_text() {
+            if vk == 0x08 {
+                let ctrl = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) } < 0;
+                self.backspace(ctrl);
+                return;
+            }
+            // Com texto, só setas, Enter, Esc e PgUp/PgDn navegam; letras e espaço viram texto.
+            if !matches!(vk, 0x0D | 0x1B | 0x21 | 0x22 | 0x25..=0x28 | 0x5D) {
+                return;
+            }
+        } else if !repeat && !self.overlay.open && !self.covered_by_views() {
+            match vk {
+                0x2D => return self.add.open(&self.svc), // Insert
+                0x72 => return self.search.open(),       // F3
+                0x70 => return self.cat.open_tutorial(), // F1
+                _ => {}
+            }
+            let hh = self.handheld.is_active() || self.handheld.settings_open();
+            if (hh || vk == 0x43) && self.handheld.raw_key(vk) {
+                return; // H (painel rápido do portátil) e C (configurações em qualquer modo)
+            }
+        }
         if let Some(k) = Key::from_vk(vk) {
             self.input.key_down(k, repeat);
         }
@@ -164,20 +335,139 @@ impl App {
         }
     }
 
-    /// Roda do mouse em "dentes" (WM_MOUSEWHEEL / 120).
-    pub fn wheel(&mut self, notches: f32, horizontal: bool) {
+    /// Caractere digitado (WM_CHAR). Ctrl+N abre o menu de adicionar, Ctrl+F a busca.
+    pub fn char_in(&mut self, c: char) {
+        let svc = &self.svc;
+        if self.overlay.open {
+            let h = self.ov.as_ref().map_or(self.hwnd, |o| o.hwnd);
+            self.overlay.char_in(c, h);
+            return;
+        }
+        if self.cat.intro_active() || self.cat.tutorial_active() {
+            return;
+        }
+        match c {
+            '\u{0E}' if !self.any_view_open() => return self.add.open(svc),
+            '\u{06}' if !self.wants_text() => return self.search.open(),
+            '\u{08}' | '\r' | '\u{1B}' | '\t' => return,
+            _ => {}
+        }
+        if c.is_control() && c != '\u{16}' {
+            return;
+        }
+        if self.setup.is_open() {
+            self.setup.char_in(c, &setup::Ctx { svc, hwnd: self.hwnd });
+        } else if self.edit.is_open() {
+            self.edit.char_in(c, &edit::Ctx { svc, hwnd: self.hwnd });
+        } else if self.search.is_open() {
+            self.search.char_in(c, self.hwnd, svc);
+        } else if self.add.is_open() {
+            self.add.char_in(c, &add_menu::Ctx { svc, hwnd: self.hwnd });
+        }
+    }
+
+    fn backspace(&mut self, word: bool) {
+        if self.overlay.open {
+            self.overlay.backspace(word);
+        } else if self.setup.is_open() {
+            self.setup.backspace(word);
+        } else if self.edit.is_open() {
+            self.edit.backspace(word);
+        } else if self.search.is_open() {
+            self.search.backspace(word, &self.svc);
+        } else if self.add.is_open() {
+            self.add.backspace(word);
+        }
+    }
+
+    /// O hub ou a sobreposição estão na frente.
+    fn we_are_foreground(&self) -> bool {
+        let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize;
+        fg == self.hwnd || self.ov.as_ref().is_some_and(|o| o.hwnd == fg)
+    }
+
+    /// Lê os controles (SDL3). `true` = algo chegou e a tela deve redesenhar.
+    ///
+    /// Com um jogo na frente, o hub não reage ao controle (o A do jogo não pode abrir outro
+    /// jogo): só o Guide passa, e abre a sobreposição.
+    pub fn poll_gamepads(&mut self) -> bool {
+        if let Some(p) = &mut self.pads {
+            p.pump(&mut self.input);
+        }
+        if !self.overlay.open && !self.we_are_foreground() {
+            let mut acts = std::mem::take(&mut self.actions);
+            self.input.poll(0.016, &mut acts);
+            let guide = acts.contains(&NavAction::Home);
+            acts.clear();
+            self.actions = acts;
+            if guide {
+                self.input.reset();
+                self.open_overlay();
+                return true;
+            }
+            return false;
+        }
+        self.input.wants_tick()
+    }
+
+    fn handheld_pointer(&self) -> bool {
+        self.handheld.is_active() || self.handheld.settings_open()
+    }
+
+    /// Mouse/toque em px da janela. `true` = redesenhar.
+    pub fn pointer_down(&mut self, x: f32, y: f32) -> bool {
+        self.input.pointer_moved();
+        if self.cat.click() {
+            return true;
+        }
+        if self.any_view_open() {
+            return false;
+        }
+        if self.handheld_pointer() {
+            if let Some(c) = self.handheld.pointer_down(x, y, &self.hits, &self.games) {
+                self.run_command(c);
+            }
+            return true;
+        }
+        let k = self.design_k();
+        self.tv.click(x / k, y / k);
+        true
+    }
+
+    pub fn pointer_move(&mut self, x: f32, y: f32) -> bool {
+        if !self.handheld_pointer() || self.covered_by_views() {
+            return false;
+        }
+        if let Some(c) = self.handheld.pointer_move(x, y, &self.games) {
+            self.run_command(c);
+        }
+        true
+    }
+
+    pub fn pointer_up(&mut self, x: f32, y: f32) -> bool {
+        if !self.handheld_pointer() || self.covered_by_views() {
+            return false;
+        }
+        if let Some(c) = self.handheld.pointer_up(x, y, &self.games) {
+            self.run_command(c);
+        }
+        true
+    }
+
+    /// Roda do mouse em "dentes" (+ = para cima / esquerda).
+    pub fn wheel(&mut self, notches: f32, horizontal: bool) -> bool {
+        if self.handheld_pointer() && !self.covered_by_views() {
+            if let Some(c) = self.handheld.wheel(notches, &self.games) {
+                self.run_command(c);
+            }
+            return true;
+        }
         if horizontal {
             self.input.hwheel(notches);
         } else {
             self.input.wheel(notches);
         }
-    }
-
-    /// Clique em pixels da área cliente.
-    pub fn click(&mut self, x: f32, y: f32) {
-        self.input.pointer_moved();
-        let k = self.design_k();
-        self.tv.click(x / k, y / k);
+        true
     }
 
     /// Janela perdeu o foco: solta teclas presas.
@@ -190,18 +480,171 @@ impl App {
         self.tv.resumed();
     }
 
-    /// Lê os controles (SDL3). `true` = algo chegou e a tela deve redesenhar.
-    pub fn poll_gamepads(&mut self) -> bool {
-        if let Some(p) = &mut self.pads {
-            p.pump(&mut self.input);
+    // ───────────────────────── Sobreposição ─────────────────────────
+
+    pub fn toggle_overlay(&mut self) {
+        if self.overlay.open {
+            self.close_overlay();
+        } else {
+            self.open_overlay();
         }
-        self.input.wants_tick()
     }
 
-    fn design_k(&self) -> f32 {
-        let (w, h) = (self.size.0.max(1) as f32, self.size.1.max(1) as f32);
-        (w / DESIGN.0).min(h / DESIGN.1)
+    fn open_overlay(&mut self) {
+        let Some(ov) = &mut self.ov else { return };
+        let t = Instant::now();
+        let own = [self.hwnd, ov.hwnd];
+        // Esconde o HUD antes da captura para ele não sair no fundo.
+        if ov.shown == Shown::Hud {
+            overlay::win::hide(HWND(ov.hwnd as _));
+        }
+        let fg = self.overlay.open(&own);
+        if let Some(old) = self.overlay.take_backdrop_texture() {
+            self.compositor.release_texture(old);
+        }
+        if let Some(f) = self.overlay.backdrop_frame() {
+            let px = f.rgba.clone();
+            let (w, h) = (f.w, f.h);
+            if let Some(id) = self.compositor.create_texture_rgba(self.gpu.device(), self.gpu.queue(), w, h, &px) {
+                self.overlay.set_backdrop_texture(id);
+            }
+        }
+        let r = match &fg {
+            Some(f) => overlay::sys::monitor_rect(f.hwnd),
+            None => overlay::sys::monitor_rect(self.hwnd),
+        };
+        ov.shown = Shown::Full;
+        ov.last = Instant::now();
+        self.input.reset();
+        overlay::win::show_full(HWND(ov.hwnd as _), r);
+        // O WM_SIZE do SetWindowPos chega com o App emprestado e é ignorado: ajusta aqui.
+        let (w, h) = ((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32);
+        self.overlay_resize(w, h);
+        if self.overlay.vibration() {
+            if let Some(p) = &mut self.pads {
+                p.rumble(0x3000, 0x3000, 60);
+            }
+        }
+        eprintln!("[prismhub] sobreposição pronta em {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
     }
+
+    pub fn close_overlay(&mut self) {
+        self.overlay.close();
+        self.after_overlay_closed();
+    }
+
+    /// Esconde a janela, ou a deixa como HUD se ele estiver ligado.
+    fn after_overlay_closed(&mut self) {
+        let Some(ov) = &mut self.ov else { return };
+        self.input.reset();
+        let hud = self.overlay.hud();
+        match (hud, self.overlay.monitor_of_game()) {
+            (overlay::settings::Hud::Off, _) | (_, None) => {
+                overlay::win::hide(HWND(ov.hwnd as _));
+                ov.shown = Shown::Hidden;
+            }
+            (_, Some(r)) => {
+                let size = self.overlay.hud_size(self.scale);
+                overlay::win::show_hud(HWND(ov.hwnd as _), r, size);
+                ov.shown = Shown::Hud;
+                self.overlay_resize(size.0.max(1) as u32, size.1.max(1) as u32);
+            }
+        }
+        // O fundo capturado não serve para a próxima vez: libera a memória da GPU.
+        if let Some(old) = self.overlay.take_backdrop_texture() {
+            self.compositor.release_texture(old);
+        }
+    }
+
+    pub fn overlay_resize(&mut self, w: u32, h: u32) {
+        if let Some(ov) = &mut self.ov {
+            if w > 0 && h > 0 && (w, h) != ov.size {
+                ov.size = (w, h);
+                ov.surface.resize(w, h);
+            }
+        }
+    }
+
+    fn handle_overlay_out(&mut self, out: overlay::Out) {
+        match out {
+            overlay::Out::None => {
+                if !self.overlay.open {
+                    self.after_overlay_closed();
+                }
+            }
+            overlay::Out::ShowHub => {
+                self.after_overlay_closed();
+                self.show_hub();
+            }
+            overlay::Out::Launch(g) => {
+                self.after_overlay_closed();
+                // O jogo atual recebeu WM_CLOSE; dá um instante para ele salvar e fechar.
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(1500));
+                    if let Err(e) = launch::launch(&g) {
+                        eprintln!("[prismhub] trocar de jogo: {e}");
+                    }
+                });
+            }
+        }
+    }
+
+    pub fn show_hub(&self) {
+        use windows::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, ShowWindow, SW_RESTORE};
+        unsafe {
+            let _ = ShowWindow(HWND(self.hwnd as _), SW_RESTORE);
+            let _ = SetForegroundWindow(HWND(self.hwnd as _));
+        }
+    }
+
+    /// Desenha a janela da sobreposição (aberta ou como HUD). `true` = outro quadro logo.
+    pub fn render_overlay(&mut self) -> bool {
+        let Some(ovw) = &mut self.ov else { return false };
+        if ovw.shown == Shown::Hidden {
+            return false;
+        }
+        let now = Instant::now();
+        let dt = now.duration_since(ovw.last).as_secs_f32().min(0.1);
+        ovw.last = now;
+        self.poll_library();
+        if self.overlay.open {
+            self.handle_input(dt);
+        }
+        let moving = self.overlay.tick(dt);
+        let Some(ovw) = &mut self.ov else { return false };
+        if ovw.shown == Shown::Hidden {
+            return false;
+        }
+        let (w, h) = ovw.size;
+        ovw.canvas.begin(w, h);
+        {
+            let mut p = UiPainter {
+                canvas: &mut ovw.canvas,
+                compositor: &mut self.compositor,
+                text: &mut self.text,
+                text_tex: &mut self.ui_text,
+                images: &mut self.images,
+                gpu: &self.gpu,
+                viewport: (w, h),
+                s: self.scale,
+                glass: None,
+            };
+            if self.overlay.open {
+                self.overlay.draw(&mut p);
+            } else {
+                let s = self.scale;
+                self.overlay.draw_hud_box(&mut p, s, w as f32, 0.0, false);
+            }
+        }
+        ovw.canvas.flush(&self.compositor, self.gpu.device(), self.gpu.queue());
+        let compositor = &self.compositor;
+        let canvas = &ovw.canvas;
+        let status = ovw.surface.render_with(&self.gpu, |encoder, view| compositor.render(encoder, view, [0.0, 0.0, 0.0, 1.0], canvas));
+        let open = self.overlay.open;
+        (open && (moving || self.input.wants_tick() || self.images.take_completed())) || status == FrameStatus::Retry
+    }
+
+    // ───────────────────────── Quadro ─────────────────────────
 
     /// Desenha e apresenta um quadro. `true` = pedir outro quadro logo (animação ou swapchain).
     pub fn render(&mut self) -> bool {
@@ -214,48 +657,59 @@ impl App {
         self.last_frame = now;
 
         self.poll_library();
-        let mut actions = std::mem::take(&mut self.actions);
-        self.input.poll(dt, &mut actions);
-        let moving = self.tv.update(dt, &actions, &self.input);
-        if let Some(s) = &self.saber {
-            let (gain, vowel, pitch) = self.tv.saber();
-            s.update(gain, vowel, pitch);
+        let mut moving = false;
+        if !self.overlay.open {
+            moving |= self.handle_input(dt);
         }
-        self.actions = actions;
-        for req in self.tv.take_requests() {
-            match req {
-                TvRequest::Launch(g) => {
-                    if let Err(e) = launch::launch(&g) {
-                        eprintln!("[prismhub] não abriu {}: {e}", g.title);
-                    }
-                    self.input.reset();
-                }
-                TvRequest::Quit => self.quit = true,
-            }
+        let views = self.add.step(dt) | self.search.animating(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.toast.active();
+        moving |= views | self.handheld.step(dt);
+        let (cat_moving, cat_out) = self.cat.update(dt, self.tv.splash_alpha());
+        moving |= cat_moving;
+        if cat_out == CatOut::Entered {
+            self.input.reset();
+        }
+        let free = !self.any_view_open() && !self.handheld.settings_open();
+        self.cat.maybe_start_tutorial(free);
+        if let Some(s) = &self.saber {
+            let (gain, vowel, pitch) = if self.cat.intro_active() { (0.0, 0.0, 0.0) } else { self.tv.saber() };
+            s.update(gain, vowel, pitch);
         }
 
         self.build_frame();
         self.frame_token = self.frame_token.wrapping_add(1);
-        let token = self.frame_token;
+        let Some(scene) = self.scene.as_ref() else { return true };
         let compositor = &self.compositor;
         let canvas = &self.canvas;
+        let front = &self.front;
         let glass = &mut self.glass;
         let layer = &mut self.glass_layer;
-        let gpu = &self.gpu;
-        let status = self.surface.render_with(gpu, |encoder, view| {
-            if !layer.is_empty() {
-                glass.prepare(
-                    gpu.device(),
-                    gpu.queue(),
-                    encoder,
-                    layer,
-                    token,
-                    |id| compositor.texture_view(id).map(|v| (v, compositor.texture_version(id))),
-                    |_| None,
-                );
+        let device = self.gpu.device();
+        let queue = self.gpu.queue();
+        let token = self.frame_token;
+        let (back_markers, front_markers) = (&self.back_markers, &self.front_markers);
+        let scene_view = &scene.view;
+        let scene_id = scene.id;
+        let scene_version = compositor.texture_version(scene_id);
+        let status = self.surface.render_with(&self.gpu, |encoder, view| {
+            let backdrop = |id: TextureId| {
+                if id == scene_id {
+                    Some((scene_view, scene_version))
+                } else {
+                    compositor.texture_view(id).map(|v| (v, compositor.texture_version(id)))
+                }
+            };
+            // 1) Cena numa textura; o vidro dela usa a arte do jogo.
+            glass.begin_prepare();
+            glass.prepare_markers(device, queue, encoder, layer, back_markers, token, backdrop, |_| None);
+            {
+                let (g, l) = (&*glass, &*layer);
+                compositor.render_with(encoder, scene_view, CLEAR, canvas, |pass, marker| g.draw(l, pass, marker));
             }
-            let (glass, layer) = (&*glass, &*layer);
-            compositor.render_with(encoder, view, CLEAR, canvas, |pass, marker| glass.draw(layer, pass, marker));
+            // 2) Frente: a cena composta e o vidro que borra a cena já pronta deste quadro.
+            glass.prepare_markers(device, queue, encoder, layer, front_markers, token, backdrop, |_| None);
+            glass.finish_prepare();
+            let (g, l) = (&*glass, &*layer);
+            compositor.render_with(encoder, view, CLEAR, front, |pass, marker| g.draw(l, pass, marker));
         });
         let retry = match status {
             FrameStatus::Presented => false,
@@ -265,43 +719,280 @@ impl App {
                 false
             }
         };
-        let images = self.images.take_completed();
-        retry || moving || self.input.wants_tick() || images
+        retry || moving || self.input.wants_tick() || self.images.take_completed()
     }
 
     fn poll_library(&mut self) {
-        let Some(rx) = &self.library_rx else { return };
-        if let Ok(games) = rx.try_recv() {
-            self.scanning = false;
-            self.library_rx = None;
-            self.tv.set_games(games);
+        while let Some(r) = self.svc.try_recv() {
+            if let Reply::Games { games, scanning } = &r {
+                self.games = games.clone();
+                self.scanning = *scanning;
+                self.overlay.set_games(&self.games);
+                self.handheld.sync_games(&self.games);
+                self.tv.set_games(self.games.clone());
+            }
+            if let Reply::Done(m) = &r {
+                if !self.any_view_open() {
+                    self.toast.show(m.clone());
+                }
+            }
+            self.add.on_reply(&r);
+            self.search.on_reply(&r, &self.svc);
+            self.edit.on_reply(&r);
+            self.setup.on_reply(&r);
+        }
+    }
+
+    fn launch_game(&mut self, g: &Game) -> Result<(), String> {
+        self.overlay.launched(g);
+        let r = launch::launch(g).map_err(|e| e.to_string());
+        match &r {
+            Ok(()) => self.input.reset(),
+            Err(e) => self.toast.show(format!("Não abriu: {e}")),
+        }
+        r
+    }
+
+    /// Lê a entrada e reparte entre as camadas (a de cima fica com a ação). `true` = mexeu.
+    fn handle_input(&mut self, dt: f32) -> bool {
+        let mut actions = std::mem::take(&mut self.actions);
+        self.input.poll(dt, &mut actions);
+        // A entrada do Android: o analógico/dedo puxa as luzes.
+        if self.cat.intro_active() {
+            let (sx, sy) = self.input.stick_raw();
+            match self.input.touch_point() {
+                Some(t) => self.cat.pull((t.x - 0.5) * 2.0, (t.y - 0.5) * 2.0),
+                None => self.cat.pull(sx, sy),
+            }
+        }
+        let mut tv_actions = Vec::new();
+        for a in actions.iter().copied() {
+            // A sobreposição aberta fica com tudo.
+            if self.overlay.open {
+                let out = self.overlay.nav(a);
+                self.handle_overlay_out(out);
+                continue;
+            }
+            if self.cat.action(a).0 {
+                continue;
+            }
+            let svc = &self.svc;
+            let hwnd = self.hwnd;
+            if self.setup.is_open() {
+                if self.setup.nav(a, &setup::Ctx { svc, hwnd }) == setup::Out::OpenAdd {
+                    self.add.open(svc);
+                }
+                continue;
+            }
+            if self.edit.is_open() {
+                self.edit.nav(a, &edit::Ctx { svc, hwnd });
+                continue;
+            }
+            if self.search.is_open() {
+                if a == NavAction::Options {
+                    if let Some(g) = self.search.focused().cloned() {
+                        self.edit.open(g);
+                    }
+                    continue;
+                }
+                if let search::Out::Launch(g) = self.search.nav(a) {
+                    let _ = self.launch_game(&g);
+                }
+                continue;
+            }
+            if self.add.is_open() {
+                self.add.nav(a, &add_menu::Ctx { svc, hwnd });
+                continue;
+            }
+            if self.handheld.is_active() || self.handheld.settings_open() {
+                if let Some(cmd) = self.handheld.action(a, &self.games) {
+                    self.run_command(cmd);
+                }
+                continue;
+            }
+            tv_actions.push(a);
+        }
+        self.actions = actions;
+
+        // Modo tela (Destaque): também anima sem ação.
+        if self.handheld.is_active() {
+            return false;
+        }
+        let tv_in: &[NavAction] = if self.covered() { &[] } else { &tv_actions };
+        let moving = self.tv.update(dt, tv_in, &self.input);
+        for req in self.tv.take_requests() {
+            match req {
+                TvRequest::Launch(g) => {
+                    let _ = self.launch_game(&g);
+                }
+                TvRequest::Quit => self.quit = true,
+                TvRequest::Settings => self.handheld.open_settings(),
+                TvRequest::Edit(g) => self.edit.open(g),
+                TvRequest::Search => self.search.open(),
+                TvRequest::Library => self.setup.open_settings(&self.svc),
+            }
+        }
+        moving
+    }
+
+    fn run_command(&mut self, cmd: Command) {
+        match self.handheld.resolve(cmd, &self.games) {
+            Some(Command::Launch(i)) => {
+                if let Some(g) = self.games.get(i).cloned() {
+                    let r = self.launch_game(&g);
+                    self.handheld.launch_result(r);
+                }
+            }
+            Some(Command::Rescan) => self.svc.send(Cmd::Refresh),
+            None => {}
+        }
+    }
+
+    /// Textura da cena no tamanho da janela (recriada só quando o tamanho muda).
+    fn ensure_scene(&mut self) {
+        let size = (self.size.0.max(1), self.size.1.max(1));
+        if self.scene.as_ref().is_some_and(|s| s.size == size) {
+            return;
+        }
+        let device = self.gpu.device();
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("prismhub_scene"),
+            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.surface.format(),
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let id = self.compositor.bind_view(device, self.scene.as_ref().map(|s| s.id), &view);
+        self.scene = Some(Scene { _texture: texture, view, id, size });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn tv_painter<'a>(
+        canvas: &'a mut Canvas,
+        compositor: &'a mut Compositor2D,
+        text: &'a mut TextSystem,
+        bindings: &'a mut TextBindings,
+        images: &'a mut ImageCache,
+        glass: &'a mut GlassLayer,
+        gpu: &'a GpuContext,
+        size: (u32, u32),
+    ) -> TvPainter<'a> {
+        let k = (size.0.max(1) as f32 / DESIGN.0).min(size.1.max(1) as f32 / DESIGN.1);
+        TvPainter {
+            canvas,
+            compositor,
+            text,
+            bindings,
+            images,
+            glass,
+            device: gpu.device(),
+            queue: gpu.queue(),
+            k,
+            w: size.0 as f32 / k,
+            h: size.1 as f32 / k,
+            viewport: size,
         }
     }
 
     fn build_frame(&mut self) {
-        let k = self.design_k();
-        let (w, h) = (self.size.0 as f32 / k, self.size.1 as f32 / k);
-        self.canvas.begin(self.size.0, self.size.1);
+        self.ensure_scene();
+        let size = self.size;
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        self.canvas.begin(size.0, size.1);
+        self.front.begin(size.0, size.1);
+        self.back_markers.clear();
+        self.front_markers.clear();
+        self.hits.clear();
         self.glass.begin_build();
-        self.glass_layer.begin(self.size.0, self.size.1);
+        self.glass_layer.begin(size.0, size.1);
+        let scene_backdrop = self.scene.as_ref().map(|s| GlassBackdrop {
+            texture: s.id,
+            size,
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
+            src_per_screen_px: 1.0,
+            content_hash: hash_str("prismhub.scene"),
+            live: true,
+            opaque: true,
+        });
+
+        // 1) Modo tela (Destaque) na cena, quando o portátil não está ativo.
+        if !self.handheld.is_active() {
+            let start = self.glass_layer.len() as u32;
+            let mut p = Self::tv_painter(&mut self.canvas, &mut self.compositor, &mut self.text, &mut self.tv_text, &mut self.images, &mut self.glass_layer, &self.gpu, size);
+            self.tv.draw(&mut p, &self.input, self.scanning);
+            let end = self.glass_layer.len() as u32;
+            self.back_markers.extend(start..end);
+        }
+
+        // 2) Modo portátil (ou só as configurações por cima do modo tela).
         {
-            let mut p = Painter {
+            let mut p = HhPainter {
                 canvas: &mut self.canvas,
+                front: &mut self.front,
+                scene: scene_backdrop,
+                back_markers: &mut self.back_markers,
+                front_markers: &mut self.front_markers,
+                persp: None,
+                hits: &mut self.hits,
                 compositor: &mut self.compositor,
                 text: &mut self.text,
-                bindings: &mut self.bindings,
+                text_tex: &mut self.hh_text,
                 images: &mut self.images,
                 glass: &mut self.glass_layer,
                 device: self.gpu.device(),
                 queue: self.gpu.queue(),
-                k,
-                w,
-                h,
-                viewport: self.size,
+                viewport: size,
+                backdrop: None,
             };
-            self.tv.draw(&mut p, &self.input, self.scanning);
+            self.handheld.draw(&mut p, &self.games, self.scanning, self.scale);
         }
-        self.canvas.flush(&self.compositor, self.gpu.device(), self.gpu.queue());
-        self.glass.flush(&mut self.glass_layer, self.gpu.device(), self.gpu.queue());
+
+        // 3) Telas por cima (adicionar, busca, edição, primeira abertura) com vidro sobre a cena.
+        {
+            let start = self.glass_layer.len() as u32;
+            let s = self.scale;
+            let mut p = UiPainter {
+                canvas: &mut self.front,
+                compositor: &mut self.compositor,
+                text: &mut self.text,
+                text_tex: &mut self.ui_text,
+                images: &mut self.images,
+                gpu: &self.gpu,
+                viewport: size,
+                s,
+                glass: scene_backdrop.map(|b| (&mut self.glass_layer, b)),
+            };
+            self.add.draw(&mut p, VIEWS_Z + 100);
+            self.search.draw(&mut p, VIEWS_Z + 200);
+            self.edit.draw(&mut p, VIEWS_Z + 300);
+            self.setup.draw(&mut p, VIEWS_Z + 400);
+            self.toast.draw(&mut p, VIEWS_Z + 500, w * 0.5, h - 96.0 * s);
+            drop(p);
+            let end = self.glass_layer.len() as u32;
+            self.front_markers.extend(start..end);
+        }
+
+        // 4) O gato: entrada, splash e tutorial, acima de tudo.
+        {
+            let scene_id = self.scene.as_ref().map(|s| s.id);
+            let splash = self.tv.splash_alpha();
+            let mut p = Self::tv_painter(&mut self.front, &mut self.compositor, &mut self.text, &mut self.tv_text, &mut self.images, &mut self.glass_layer, &self.gpu, size);
+            self.cat.draw(&mut p, scene_id, splash);
+        }
+
+        // A cena entra no palco da frente como um quad de tela cheia, por baixo de tudo.
+        if let Some(scene) = &self.scene {
+            let q = QuadInstance::new([w * 0.5, h * 0.5], [w * 0.5, h * 0.5], IDENTITY, 1.0).kind(QuadKind::Opaque);
+            self.front.push(0, BlendKind::Normal, scene.id, q);
+        }
+        let (device, queue) = (self.gpu.device(), self.gpu.queue());
+        self.text.flush(device, queue);
+        self.canvas.flush(&self.compositor, device, queue);
+        self.front.flush(&self.compositor, device, queue);
+        self.glass.flush(&mut self.glass_layer, device, queue);
     }
 }

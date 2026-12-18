@@ -5,6 +5,8 @@
 //! prism-scan --sug      mostra também as sugestões e os descartados com nota
 //! prism-scan --menu     mostra o menu de adicionar
 //! prism-scan --find X   busca
+//! prism-scan --art      extrai ícones dos exe e busca arte online para os jogos sem arte
+//! prism-scan --artsearch X   busca manual de arte (Steam / SteamGridDB)
 //! prism-scan --data D   pasta do snapshot (padrão: %LOCALAPPDATA%\PrismHub)
 
 use prism_library::{Launch, Library};
@@ -27,6 +29,22 @@ fn main() {
     );
     for (k, n, ms) in lib.source_stats() {
         println!("  {k:<22} {n:>4} jogos  {ms:>8.1} ms");
+    }
+    if has("--art") {
+        let t = Instant::now();
+        let n = lib.fetch_icons();
+        println!("ícones: {n} novos em {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+        let t = Instant::now();
+        let missing = lib.art_missing().len();
+        let n = lib.fetch_online_art(64);
+        println!("arte online: {n} de {missing} jogos sem arte, {:.1} s", t.elapsed().as_secs_f64());
+    }
+    if let Some(q) = val("--artsearch") {
+        let t = Instant::now();
+        for m in lib.art_search(&q) {
+            println!("  {} steam={:?} sgdb={:?} thumb={:?}", m.name, m.steam_appid, m.sgdb_id, lib.art_thumb(&m).map(|p| p.display().to_string()));
+        }
+        println!("busca de arte: {:.1} s", t.elapsed().as_secs_f64());
     }
     println!();
     for g in lib.games() {

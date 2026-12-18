@@ -259,6 +259,32 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Texto em px (sem a escala do design), para quem desenha o quad por conta própria (ex.: o
+    /// título da entrada com degradê). Devolve a textura e o layout.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_px(&mut self, slot: &str, s: &str, font: &str, size_px: f32, weight: u16, spacing_em: f32) -> Option<(TextureId, prism_engine::text::TextLayout)> {
+        if s.is_empty() {
+            return None;
+        }
+        let mut spec = Self::spec(s, font, size_px, weight, Anchor::Center, 0.0);
+        spec.letter_spacing_em = spacing_em;
+        let layout = self.text.update(self.device, slot, &spec);
+        self.text.flush(self.device, self.queue);
+        if layout.empty {
+            return None;
+        }
+        let view = self.text.texture_view(slot)?;
+        let id = match self.bindings.map.get(slot).copied() {
+            Some((id, gen)) if gen == layout.tex_gen => id,
+            existing => {
+                let id = self.compositor.bind_view(self.device, existing.map(|(id, _)| id), view);
+                self.bindings.map.insert(slot.to_string(), (id, layout.tex_gen));
+                id
+            }
+        };
+        Some((id, layout))
+    }
+
     /// Texto numa linha (ou quebrado em `max_w` > 0). `x` é o ponto de ancoragem; `y` o topo.
     /// Devolve (largura, altura) em unidades de design.
     #[allow(clippy::too_many_arguments)]

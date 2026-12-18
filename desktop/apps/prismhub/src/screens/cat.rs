@@ -1,0 +1,299 @@
+//! O gato no hub: a entrada (igual à do Android), o gato da splash ao abrir um jogo e o
+//! tutorial de 4 passos na primeira vez. Tudo desenhado no palco da frente, por cima das telas.
+
+use std::path::PathBuf;
+
+use prism_cat::intro::{PHRASES, REVEAL_STOPS};
+use prism_cat::{title_font_px, Cat, CatAssets, CatMode, CatPlacement, HeroIntro, Tutorial, TutorialTarget};
+use prism_engine::compositor::{GradientKind, QuadInstance, QuadKind, TextureId};
+use prism_ui::input::NavAction;
+
+use super::tv::paint::{Anchor, Painter, R};
+
+const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+/// Camada do gato: acima de tudo (telas do hub < 2000).
+pub const CAT_Z: u32 = 4000;
+const TITLE_FONT: &str = "Outfit";
+
+/// O que a camada pede ao app.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CatOut {
+    None,
+    /// A entrada terminou: o hub está na tela.
+    Entered,
+}
+
+pub struct CatLayer {
+    assets: Option<CatAssets>,
+    intro: Option<HeroIntro>,
+    loading: Cat,
+    guide: Cat,
+    tutorial: Option<Tutorial>,
+    /// O tutorial começa quando a entrada e a primeira abertura terminam.
+    tutorial_pending: bool,
+    t: f32,
+}
+
+impl CatLayer {
+    pub fn new(assets: Option<CatAssets>) -> Self {
+        // O som é gerado numa thread (alguns ms) e toca junto com a entrada.
+        let _ = std::thread::Builder::new().name("prismhub-intro-sound".into()).spawn(|| {
+            prism_cat::sound::intro_wav();
+            prism_cat::sound::play_intro();
+        });
+        let intro = assets.as_ref().map(|_| HeroIntro::new());
+        Self {
+            assets,
+            intro,
+            loading: Cat::new(CatMode::Loading),
+            guide: Cat::new(CatMode::Guide),
+            tutorial: None,
+            tutorial_pending: !tutorial_done_path().is_some_and(|p| p.exists()),
+            t: 0.0,
+        }
+    }
+
+    /// A entrada está na tela (fica com toda a entrada).
+    pub fn intro_active(&self) -> bool {
+        self.intro.is_some()
+    }
+
+    pub fn tutorial_active(&self) -> bool {
+        self.tutorial.is_some()
+    }
+
+    /// Abre o tutorial (F1 ou na primeira vez, quando nada mais está aberto).
+    pub fn open_tutorial(&mut self) {
+        if self.assets.is_some() && self.tutorial.is_none() {
+            self.tutorial = Some(Tutorial::new());
+            self.guide = Cat::new(CatMode::Guide);
+        }
+    }
+
+    /// Primeira vez: abre o tutorial assim que o hub estiver livre.
+    pub fn maybe_start_tutorial(&mut self, hub_free: bool) {
+        if self.tutorial_pending && hub_free && self.intro.is_none() && self.tutorial.is_none() {
+            self.tutorial_pending = false;
+            self.open_tutorial();
+        }
+    }
+
+    /// Ação do controle/teclado. `true` = a camada usou a ação.
+    pub fn action(&mut self, a: NavAction) -> (bool, CatOut) {
+        if let Some(hero) = &mut self.intro {
+            if !hero.settled() {
+                // Qualquer botão pula a entrada (como no Android).
+                hero.skip();
+                prism_cat::sound::stop();
+            } else if matches!(a, NavAction::Confirm | NavAction::Back | NavAction::Start) {
+                hero.enter();
+            }
+            return (true, CatOut::None);
+        }
+        if let Some(tut) = &mut self.tutorial {
+            match a {
+                NavAction::Confirm | NavAction::Move(prism_ui::Direction::Right) => tut.next(&mut self.guide),
+                NavAction::Back | NavAction::Move(prism_ui::Direction::Left) => tut.back(&mut self.guide),
+                _ => {}
+            }
+            if tut.is_done() {
+                self.tutorial = None;
+                if let Some(p) = tutorial_done_path() {
+                    if let Some(dir) = p.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    let _ = std::fs::write(p, b"1");
+                }
+            }
+            return (true, CatOut::None);
+        }
+        (false, CatOut::None)
+    }
+
+    /// Analógico/dedo puxando as luzes da entrada (−1..1).
+    pub fn pull(&mut self, x: f32, y: f32) {
+        if let Some(h) = &mut self.intro {
+            h.pull_lights(x, y);
+        }
+    }
+
+    /// Clique na entrada: no gato ele pula; fora, entra (ou pula a animação).
+    pub fn click(&mut self) -> bool {
+        if self.intro.is_some() {
+            self.action(NavAction::Confirm);
+            return true;
+        }
+        if self.tutorial.is_some() {
+            self.action(NavAction::Confirm);
+            return true;
+        }
+        false
+    }
+
+    /// Avança o tempo. `(movendo, saída)`.
+    pub fn update(&mut self, dt: f32, splash_alpha: f32) -> (bool, CatOut) {
+        self.t += dt;
+        let mut out = CatOut::None;
+        let mut moving = false;
+        if let Some(h) = &mut self.intro {
+            h.update(dt);
+            moving = true;
+            if h.entered() {
+                self.intro = None;
+                prism_cat::sound::stop();
+                out = CatOut::Entered;
+            }
+        }
+        if splash_alpha > 0.001 {
+            self.loading.update(dt);
+            moving = true;
+        }
+        if let Some(tut) = &self.tutorial {
+            let target = tutorial_target_design(tut.target());
+            let place = guide_place(1080);
+            let aim = target.map(|p| place.to_units(p));
+            tut.aim(&mut self.guide, aim);
+            self.guide.update(dt);
+            moving = true;
+        }
+        (moving, out)
+    }
+
+    /// Desenha por cima do hub. `scene` = textura do hub (para o portal da entrada revelar).
+    pub fn draw(&mut self, p: &mut Painter, scene: Option<TextureId>, splash_alpha: f32) {
+        let Some(assets) = self.assets.as_ref() else { return };
+        let vp = p.viewport;
+        let (vw, vh) = (vp.0 as f32, vp.1 as f32);
+
+        if let Some(hero) = &self.intro {
+            let font_px = title_font_px(vp.1);
+            let title = p.text_px("cat.title", "PrismHub", TITLE_FONT, font_px, 200, -0.012);
+            let tsize = title.map_or([font_px * 4.0, font_px], |(_, l)| [l.width, l.height]);
+            let frame = hero.frame(vp, tsize);
+            // Fundo preto da entrada; o portal abre um círculo com o hub por baixo.
+            let full = QuadInstance::new([vw * 0.5, vh * 0.5], [vw * 0.5, vh * 0.5], IDENTITY, 1.0).color([0.0, 0.0, 0.0, 1.0]);
+            p.push(CAT_Z, TextureId::WHITE, full);
+            let fade = frame.portal.map_or(1.0, |r| (1.0 - r / (vw.hypot(vh) * 0.5)).clamp(0.0, 1.0));
+            if let (Some(r), Some(scene)) = (frame.portal, scene) {
+                let c = frame.portal_center;
+                let uv = [(c[0] - r) / vw, (c[1] - r) / vh, (c[0] + r) / vw, (c[1] + r) / vh];
+                let q = QuadInstance::new(c, [r, r], IDENTITY, 1.0).kind(QuadKind::Texture).uv(uv).radius(r).color([1.0; 4]);
+                p.push(CAT_Z + 1, scene, q);
+            }
+            if fade > 0.01 {
+                hero.draw(p.canvas, assets, CAT_Z + 2, vp, &frame);
+                let tl = frame.title;
+                if let Some((id, l)) = title {
+                    if tl.opacity > 0.0 {
+                        let (qw, qh) = (l.quad_width * tl.scale, l.quad_height * tl.scale);
+                        let c = [tl.left + qw * 0.5, tl.top + qh * 0.5];
+                        let mid = (tl.reveal_x[0] + tl.reveal_x[1]) * 0.5;
+                        let tint = if mid > l.width * 1.05 { REVEAL_STOPS[0].1 } else { REVEAL_STOPS[2].1 };
+                        let a = tl.opacity * fade;
+                        let q = QuadInstance::new(c, [qw * 0.5, qh * 0.5], IDENTITY, 1.0)
+                            .kind(QuadKind::Mask)
+                            .color([1.0, 1.0, 1.0, a])
+                            .gradient(GradientKind::Linear, [tint[0], tint[1], tint[2], a], [1.0, 0.0])
+                            .uv([0.0, 0.0, l.uv_max[0], l.uv_max[1]]);
+                        p.push(CAT_Z + 8, id, q);
+                    }
+                }
+                let tg = frame.tagline;
+                if tg.opacity > 0.0 {
+                    let (quote, who) = PHRASES[tg.current % PHRASES.len()];
+                    let a = tg.opacity * fade;
+                    if let Some((id, l)) = p.text_px("cat.quote", &format!("\u{201C}{quote}\u{201D}"), TITLE_FONT, font_px * 0.3, 300, 0.0) {
+                        p.push(CAT_Z + 8, id, mask_quad(tg.center, &l, [1.0, 1.0, 1.0, 0.9 * a]));
+                    }
+                    if let Some((id, l)) = p.text_px("cat.who", &format!("\u{2014} {who}"), "Inter", font_px * 0.2, 500, 0.16) {
+                        p.push(CAT_Z + 8, id, mask_quad([tg.center[0], tg.center[1] + font_px * 0.5], &l, [1.0, 1.0, 1.0, 0.6 * a]));
+                    }
+                }
+                let cta = frame.cta;
+                if cta.opacity > 0.0 {
+                    let a = cta.opacity * fade;
+                    let s = vh / 1080.0;
+                    let pill = QuadInstance::new(cta.center, [190.0 * s, 34.0 * s], IDENTITY, 1.0).radius(34.0 * s).color([1.0, 1.0, 1.0, a]);
+                    p.push(CAT_Z + 8, TextureId::WHITE, pill);
+                    if let Some((id, l)) = p.text_px("cat.cta", "Entrar no PrismHub", TITLE_FONT, 26.0 * s, 700, 0.0) {
+                        p.push(CAT_Z + 9, id, mask_quad(cta.center, &l, [0.0, 0.0, 0.0, a]));
+                    }
+                    if cta.skip_hint_opacity > 0.0 {
+                        if let Some((id, l)) = p.text_px("cat.skip", "Qualquer botão pula", "Inter", 14.0 * s, 500, 0.0) {
+                            p.push(CAT_Z + 8, id, mask_quad([vw * 0.5, vh - 48.0 * s], &l, [1.0, 1.0, 1.0, 0.5 * cta.skip_hint_opacity * fade]));
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        // Gato da splash (ao abrir um jogo): acima do nome, junto da grade de luzes.
+        if splash_alpha > 0.001 {
+            let k = p.k;
+            let place = CatPlacement::loading([p.w * 0.5 * k, 330.0 * k], vp.1);
+            let mut pose = self.loading.pose();
+            pose.opacity *= splash_alpha;
+            assets.draw(p.canvas, CAT_Z, place, &pose);
+        }
+
+        // Tutorial: cartão de vidro escuro embaixo, o gato guia ao lado e o destaque.
+        if let Some(tut) = &self.tutorial {
+            let k = p.k;
+            let card = R::new(p.w * 0.5 - 380.0, 760.0, 760.0, 220.0);
+            p.rect(CAT_Z, R::new(0.0, 0.0, p.w, p.h), 0.0, [0.0, 0.0, 0.0, 0.45]);
+            if let Some(t) = tutorial_target_rect(tut.target(), p.w) {
+                p.stroke(CAT_Z + 1, t, 22.0, 3.0, [1.0, 1.0, 1.0, 0.95]);
+            }
+            p.rect(CAT_Z + 1, card, 28.0, [0.07, 0.07, 0.086, 0.94]);
+            p.stroke(CAT_Z + 2, card, 28.0, 1.0, [1.0, 1.0, 1.0, 0.14]);
+            p.text(CAT_Z + 2, "cat.tut.count", &tut.counter(), "Inter", 15.0, 600, card.x + 36.0, card.y + 30.0, Anchor::Start, [1.0, 1.0, 1.0, 0.55], 0.0);
+            p.text(CAT_Z + 2, "cat.tut.text", tut.text(), TITLE_FONT, 26.0, 500, card.x + 36.0, card.y + 62.0, Anchor::Start, [1.0; 4], card.w - 72.0);
+            // Botões: voltar/pular (contorno) e próximo (branco).
+            let next = R::new(card.x + card.w - 36.0 - 170.0, card.y + card.h - 36.0 - 52.0, 170.0, 52.0);
+            let back = R::new(next.x - 16.0 - 150.0, next.y, 150.0, 52.0);
+            p.rect(CAT_Z + 2, next, 26.0, [1.0; 4]);
+            p.text(CAT_Z + 3, "cat.tut.next", tut.next_label(), TITLE_FONT, 19.0, 700, next.x + next.w * 0.5, next.y + 14.0, Anchor::Center, [0.0, 0.0, 0.0, 1.0], 0.0);
+            p.stroke(CAT_Z + 2, back, 26.0, 1.0, [1.0, 1.0, 1.0, 0.4]);
+            p.text(CAT_Z + 3, "cat.tut.back", tut.back_label(), TITLE_FONT, 19.0, 600, back.x + back.w * 0.5, back.y + 14.0, Anchor::Center, [1.0; 4], 0.0);
+            let place = guide_place_px(k);
+            assets.draw(p.canvas, CAT_Z + 3, place, &self.guide.pose());
+        }
+    }
+}
+
+fn mask_quad(center: [f32; 2], l: &prism_engine::text::TextLayout, color: [f32; 4]) -> QuadInstance {
+    QuadInstance::new(center, [l.quad_width * 0.5, l.quad_height * 0.5], IDENTITY, 1.0)
+        .kind(QuadKind::Mask)
+        .color(color)
+        .uv([0.0, 0.0, l.uv_max[0], l.uv_max[1]])
+}
+
+/// Gato guia à esquerda do cartão (design 1920×1080).
+fn guide_place(vh: u32) -> CatPlacement {
+    CatPlacement::guide([520.0, 860.0], vh)
+}
+
+fn guide_place_px(k: f32) -> CatPlacement {
+    CatPlacement::centered([520.0 * k, 860.0 * k], 250.0 * k)
+}
+
+/// Onde fica cada coisa do modo tela (design 1920×1080), para o destaque do tutorial.
+fn tutorial_target_rect(t: TutorialTarget, w: f32) -> Option<R> {
+    match t {
+        TutorialTarget::None => None,
+        TutorialTarget::GameRow => Some(R::new(80.0, 138.0, w - 160.0, 160.0)),
+        TutorialTarget::PlatformTabs => Some(R::new(150.0, 44.0, 520.0, 64.0)),
+        TutorialTarget::PlayButtons => Some(R::new(84.0, 848.0, 380.0, 92.0)),
+        TutorialTarget::QuickMenu => Some(R::new(72.0, 40.0, 72.0, 72.0)),
+    }
+}
+
+fn tutorial_target_design(t: TutorialTarget) -> Option<[f32; 2]> {
+    tutorial_target_rect(t, 1920.0).map(|r| [r.x + r.w * 0.5, r.y + r.h * 0.5])
+}
+
+/// Marca de "tutorial visto" em %LOCALAPPDATA%\PrismHub.
+fn tutorial_done_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("PrismHub").join("tutorial.done"))
+}

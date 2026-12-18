@@ -30,7 +30,7 @@ pub fn launch(game: &Game) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn shell_open(target: &str) -> Result<(), String> {
+pub fn shell_open(target: &str) -> Result<(), String> {
     use windows::core::{w, HSTRING};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Shell::ShellExecuteW;
@@ -46,6 +46,6 @@ fn shell_open(target: &str) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn shell_open(target: &str) -> Result<(), String> {
+pub fn shell_open(target: &str) -> Result<(), String> {
     Command::new("xdg-open").arg(target).spawn().map(|_| ()).map_err(|e| e.to_string())
 }

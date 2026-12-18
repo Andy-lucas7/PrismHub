@@ -20,6 +20,14 @@ use paint::{rgb, white, Anchor, Painter, BODY_FONT as BODY, HEAD_FONT as HEAD, S
 pub enum TvRequest {
     Launch(Game),
     Quit,
+    /// Configurações (as do modo portátil, que abrem por cima de qualquer modo).
+    Settings,
+    /// Editar o jogo em foco.
+    Edit(Game),
+    /// Busca global.
+    Search,
+    /// Biblioteca: fontes de jogos, pastas e contas (a tela de primeira abertura).
+    Library,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -245,13 +253,28 @@ impl TvScreen {
 
     fn home_activate(&mut self, k: usize) {
         match k {
-            1 => self.home.set_target(0.0),
+            1 => {
+                self.home.set_target(0.0);
+                self.requests.push(TvRequest::Library);
+            }
             4 => self.requests.push(TvRequest::Quit),
             0 if self.last_launched.is_none() => self.say("Nenhum jogo aberto"),
             0 => self.home.set_target(0.0),
-            2 => self.say("Configurações chegam na próxima versão"),
+            2 => {
+                self.home.set_target(0.0);
+                self.requests.push(TvRequest::Settings);
+            }
             3 => self.say("Capturas: Win + Alt + PrtScn"),
             _ => self.say("Energia chega na próxima versão"),
+        }
+    }
+
+    /// Opacidade da splash (0 = fora), para o gato aparecer junto da grade de luzes.
+    pub fn splash_alpha(&self) -> f32 {
+        if self.splash.is_some() {
+            self.splash_op.value.clamp(0.0, 1.0)
+        } else {
+            0.0
         }
     }
 
@@ -392,7 +415,13 @@ impl TvScreen {
                 _ => self.launch(),
             },
             Favorite => self.expand.set_target(1.0),
-            Options => self.toggle_fav(),
+            Options => {
+                if let Some(g) = self.focused().cloned() {
+                    self.requests.push(TvRequest::Edit(g));
+                }
+            }
+            Start => self.requests.push(TvRequest::Settings),
+            Help => self.requests.push(TvRequest::Search),
             Back => self.zone = Zone::Row,
             _ => {}
         }
@@ -644,7 +673,7 @@ impl TvScreen {
         let items: [(NavAction, &str); 4] = if self.expanded() {
             [(Confirm, "Jogar"), (TabNext, "Seções"), (Back, "Recolher"), (Home, "Menu")]
         } else {
-            [(Confirm, "Jogar"), (Favorite, "Detalhes"), (Options, "Favoritar"), (Home, "Menu")]
+            [(Confirm, "Jogar"), (Favorite, "Detalhes"), (Options, "Editar"), (Home, "Menu")]
         };
         // Da direita para a esquerda, como no canvas.
         let mut x = p.w - 96.0;

@@ -1,0 +1,390 @@
+//! Desenho imediato para as telas novas (menu de adicionar, busca, sobreposição).
+//!
+//! `Painter` empresta o canvas, o compositor e o texto do `App` só durante o quadro. Cores em
+//! RGBA com alpha **pré-multiplicado** (use [`rgba`], [`white`], [`gray`]). Tamanhos já em px
+//! físicos: quem chama multiplica pela escala (`p.s`).
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::OnceLock;
+
+use prism_engine::compositor::{BlendKind, Canvas, Compositor2D, GradientKind, QuadInstance, QuadKind, TextureId};
+use prism_engine::glass::{GlassBackdrop, GlassDraw, GlassLayer, GlassMode, GlassParams};
+use prism_engine::gpu::GpuContext;
+use prism_engine::images::ImageCache;
+use prism_engine::text::{TextAlignment, TextSpec, TextSystem};
+pub use prism_ui::Rect;
+
+const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+pub const FONT: &str = "Segoe UI";
+
+/// Textura de cada slot de texto (por nome do slot).
+pub type TextTex = HashMap<String, (TextureId, u64)>;
+
+pub fn rgba(r: f32, g: f32, b: f32, a: f32) -> [f32; 4] {
+    [r * a, g * a, b * a, a]
+}
+pub fn white(a: f32) -> [f32; 4] {
+    [a, a, a, a]
+}
+pub fn gray(v: f32, a: f32) -> [f32; 4] {
+    [v * a, v * a, v * a, a]
+}
+/// Cinzas do canvas: texto secundário (#b4b4bc), terciário (#8e8e96).
+pub const TEXT: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+pub const TEXT2: [f32; 4] = [0.706, 0.706, 0.737, 1.0];
+pub const TEXT3: [f32; 4] = [0.557, 0.557, 0.588, 1.0];
+pub const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+/// Fonte de ícones do Windows 11 (cai para a do Windows 10).
+pub fn icon_font() -> &'static str {
+    static F: OnceLock<&'static str> = OnceLock::new();
+    F.get_or_init(|| {
+        if prism_engine::platform::windows::resolve_font_files("Segoe Fluent Icons").is_empty() {
+            "Segoe MDL2 Assets"
+        } else {
+            "Segoe Fluent Icons"
+        }
+    })
+}
+
+/// Códigos dos ícones (mesmos nas duas fontes).
+pub mod ic {
+    pub const PLAY: char = '\u{E768}';
+    pub const POWER: char = '\u{E7E8}';
+    pub const CAMERA: char = '\u{E722}';
+    pub const CLIP: char = '\u{E714}';
+    pub const RECORD: char = '\u{E7C8}';
+    pub const GAME: char = '\u{E7FC}';
+    pub const SPEED: char = '\u{EC4A}';
+    pub const PAD: char = '\u{E967}';
+    pub const SETTINGS: char = '\u{E713}';
+    pub const VOLUME: char = '\u{E767}';
+    pub const BRIGHT: char = '\u{E706}';
+    pub const SEARCH: char = '\u{E721}';
+    pub const ADD: char = '\u{E710}';
+    pub const FOLDER: char = '\u{E8B7}';
+    pub const STORE: char = '\u{E719}';
+    pub const LIGHTBULB: char = '\u{EA80}';
+    pub const LINK: char = '\u{E71B}';
+    pub const APP: char = '\u{ECAA}';
+    pub const DISC: char = '\u{E958}';
+    pub const CHECK_OFF: char = '\u{E739}';
+    pub const CHECK_ON: char = '\u{E73A}';
+    pub const ACCEPT: char = '\u{E73E}';
+    pub const SAVE: char = '\u{E74E}';
+    pub const FAST: char = '\u{EB9D}';
+    pub const EDIT: char = '\u{E70F}';
+    pub const GLOBE: char = '\u{E774}';
+    pub const CLOCK: char = '\u{E823}';
+    pub const HOME: char = '\u{E80F}';
+    pub const WARN: char = '\u{E7BA}';
+    pub const BACK: char = '\u{E72B}';
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Start,
+    Center,
+    End,
+}
+
+/// Estilo de um texto. `max_w` > 0 quebra linhas nessa largura.
+#[derive(Clone, Copy, Debug)]
+pub struct Txt {
+    pub size: f32,
+    pub weight: u16,
+    pub color: [f32; 4],
+    pub max_w: f32,
+    pub align: Align,
+    pub icon: bool,
+}
+
+impl Txt {
+    pub fn new(size: f32, weight: u16, color: [f32; 4]) -> Self {
+        Self { size, weight, color, max_w: 0.0, align: Align::Start, icon: false }
+    }
+    pub fn icon(size: f32, color: [f32; 4]) -> Self {
+        Self { size, weight: 400, color, max_w: 0.0, align: Align::Start, icon: true }
+    }
+    pub fn wrap(mut self, w: f32) -> Self {
+        self.max_w = w;
+        self
+    }
+    pub fn align(mut self, a: Align) -> Self {
+        self.align = a;
+        self
+    }
+}
+
+pub struct Painter<'a> {
+    pub canvas: &'a mut Canvas,
+    pub compositor: &'a mut Compositor2D,
+    pub text: &'a mut TextSystem,
+    pub text_tex: &'a mut TextTex,
+    pub images: &'a mut ImageCache,
+    pub gpu: &'a GpuContext,
+    pub viewport: (u32, u32),
+    /// Escala de DPI (1 = 96 DPI).
+    pub s: f32,
+    /// Vidro com blur real (Dual Kawase na GPU) sobre o que está atrás do painel. `None` onde o
+    /// fundo já é borrado (sobreposição) ou sem tela aberta.
+    pub glass: Option<(&'a mut GlassLayer, GlassBackdrop)>,
+}
+
+/// Blur dos painéis (px lógicos), como o `backdrop-filter: blur(28px)` do canvas.
+pub const PANEL_BLUR: f32 = 28.0;
+
+impl Painter<'_> {
+    pub fn w(&self) -> f32 {
+        self.viewport.0 as f32
+    }
+    pub fn h(&self) -> f32 {
+        self.viewport.1 as f32
+    }
+
+    fn quad(r: Rect) -> QuadInstance {
+        QuadInstance::new([r.x + r.w * 0.5, r.y + r.h * 0.5], [r.w * 0.5, r.h * 0.5], IDENTITY, 1.0)
+    }
+
+    pub fn rect(&mut self, z: u32, r: Rect, radius: f32, color: [f32; 4]) {
+        let q = Self::quad(r).radius(radius).color(color);
+        self.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
+    }
+
+    pub fn rect_border(&mut self, z: u32, r: Rect, radius: f32, color: [f32; 4], bw: f32, bcolor: [f32; 4]) {
+        let q = Self::quad(r).radius(radius).color(color).border(bw, bcolor);
+        self.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
+    }
+
+    pub fn gradient(&mut self, z: u32, r: Rect, radius: f32, from: [f32; 4], to: [f32; 4], dir: [f32; 2]) {
+        let q = Self::quad(r).radius(radius).color(from).gradient(GradientKind::Linear, to, dir);
+        self.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
+    }
+
+    #[allow(dead_code)]
+    pub fn shadow(&mut self, z: u32, r: Rect, radius: f32, alpha: f32, blur: f32) {
+        let q = Self::quad(r).radius(radius).color([0.0, 0.0, 0.0, alpha]).shadow(blur);
+        self.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
+    }
+
+    /// Painel de vidro do canvas: rgba(28,28,34,.42) com borda branca a 14%. Sobre o fundo
+    /// desfocado da sobreposição ele lê como vidro; no hub, como cartão escuro.
+    pub fn glass(&mut self, z: u32, r: Rect, radius: f32) {
+        self.glass_alpha(z, r, radius, 0.42);
+    }
+
+    pub fn glass_alpha(&mut self, z: u32, r: Rect, radius: f32, alpha: f32) {
+        let s = self.s;
+        if let Some((layer, backdrop)) = self.glass.as_mut() {
+            // Só blur, saturação 1,5 e o recorte arredondado: sem refração, brilho ou borda
+            // especular (nada de "luz de canto" imitando vidro).
+            let params = GlassParams {
+                blur_px: PANEL_BLUR * s,
+                refraction_px: 0.0,
+                bevel_px: 0.0,
+                radius_px: radius,
+                chroma_px: 0.0,
+                frost: 0.0,
+                noise: 0.0,
+                specular: 0.0,
+                border: 0.0,
+                saturation: 1.5,
+                ..GlassParams::default()
+            };
+            let id = layer.push(GlassDraw {
+                mode: GlassMode::Plate,
+                backdrop: *backdrop,
+                params,
+                center: [r.x + r.w * 0.5, r.y + r.h * 0.5],
+                half: [r.w * 0.5, r.h * 0.5],
+                basis: IDENTITY,
+                glyph: None,
+            });
+            self.canvas.push_marker(z, id);
+        }
+        let fill = rgba(28.0 / 255.0, 28.0 / 255.0, 34.0 / 255.0, alpha);
+        self.rect_border(z, r, radius, fill, 1.0 * self.s, white(0.14));
+    }
+
+    /// Textura inteira em `r` com tinta `tint` (pré-multiplicada).
+    pub fn texture(&mut self, z: u32, id: TextureId, r: Rect, uv: [f32; 4], tint: [f32; 4], radius: f32) {
+        let q = Self::quad(r).kind(QuadKind::Texture).uv(uv).color(tint).radius(radius);
+        self.canvas.push(z, BlendKind::Normal, id, q);
+    }
+
+    /// Imagem do disco cortada ao centro para cobrir `r`. `false` enquanto decodifica ou se falhou.
+    pub fn image_cover(&mut self, z: u32, path: &Path, r: Rect, radius: f32, dim: f32) -> bool {
+        let Some(img) = self.images.get(path, self.viewport, self.compositor, self.gpu.device(), self.gpu.queue()) else {
+            return false;
+        };
+        let (iw, ih) = (img.w as f32, img.h.max(1) as f32);
+        let ra = r.w / r.h.max(1.0);
+        let ia = iw / ih;
+        let uv = if ia > ra {
+            let u = ra / ia;
+            [(1.0 - u) * 0.5, 0.0, (1.0 + u) * 0.5, 1.0]
+        } else {
+            let v = ia / ra;
+            [0.0, (1.0 - v) * 0.5, 1.0, (1.0 + v) * 0.5]
+        };
+        self.texture(z, img.id, r, uv, [dim, dim, dim, 1.0], radius);
+        true
+    }
+
+    /// Rasteriza (se mudou) e devolve a textura e o layout do slot.
+    fn prepare(&mut self, slot: &str, text: &str, st: Txt, spacing_em: f32) -> Option<(TextureId, prism_engine::text::TextLayout)> {
+        let device = self.gpu.device();
+        let queue = self.gpu.queue();
+        let layout = self.text.update(
+            device,
+            slot,
+            &TextSpec {
+                text,
+                font_id: if st.icon { icon_font() } else { FONT },
+                size_px: st.size,
+                weight: st.weight,
+                line_spacing: 0.0,
+                letter_spacing_em: spacing_em,
+                align: TextAlignment::Start,
+                max_width_px: st.max_w,
+                stretch: 1.0,
+                stem_compensation: 0.0,
+            },
+        );
+        self.text.flush(device, queue);
+        if layout.empty {
+            return None;
+        }
+        let view = self.text.texture_view(slot)?;
+        let id = match self.text_tex.get(slot).copied() {
+            Some((id, gen)) if gen == layout.tex_gen => id,
+            existing => {
+                let id = self.compositor.bind_view(device, existing.map(|(id, _)| id), view);
+                self.text_tex.insert(slot.to_string(), (id, layout.tex_gen));
+                id
+            }
+        };
+        Some((id, layout))
+    }
+
+    /// Tamanho (largura, altura) que o texto terá, sem desenhar.
+    pub fn measure(&mut self, slot: &str, text: &str, st: Txt) -> (f32, f32) {
+        self.prepare(slot, text, st, 0.0).map_or((0.0, 0.0), |(_, l)| (l.width, l.height))
+    }
+
+    /// Texto com o canto superior esquerdo (ou direito / centro, conforme `align`) em `(x, y)`.
+    /// Devolve (largura, altura) da caixa do texto.
+    pub fn text(&mut self, z: u32, slot: &str, text: &str, st: Txt, x: f32, y: f32) -> (f32, f32) {
+        self.text_spaced(z, slot, text, st, 0.0, x, y)
+    }
+
+    /// Como `text`, com espaçamento entre letras (em).
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_spaced(&mut self, z: u32, slot: &str, text: &str, st: Txt, spacing_em: f32, x: f32, y: f32) -> (f32, f32) {
+        let Some((id, layout)) = self.prepare(slot, text, st, spacing_em) else { return (0.0, 0.0) };
+        let x0 = match st.align {
+            Align::Start => x,
+            Align::Center => x - layout.width * 0.5,
+            Align::End => x - layout.width,
+        };
+        let half = [layout.quad_width * 0.5, layout.quad_height * 0.5];
+        let q = QuadInstance::new([x0 + half[0], y + half[1]], half, IDENTITY, 1.0)
+            .kind(QuadKind::Mask)
+            .color(st.color)
+            .uv([0.0, 0.0, layout.uv_max[0], layout.uv_max[1]]);
+        self.canvas.push(z, BlendKind::Normal, id, q);
+        (layout.width, layout.height)
+    }
+
+    /// Ícone (um caractere da fonte de ícones) centrado em `(cx, cy)`.
+    pub fn icon(&mut self, z: u32, slot: &str, glyph: char, size: f32, color: [f32; 4], cx: f32, cy: f32) {
+        let mut buf = [0u8; 4];
+        let s = glyph.encode_utf8(&mut buf);
+        let st = Txt::icon(size, color).align(Align::Center);
+        // A caixa da fonte de ícones é quadrada: centraliza na vertical pelo tamanho.
+        self.text(z, slot, s, st, cx, cy - size * 0.5);
+    }
+
+    /// Rótulo de seção do canvas ("cap"): 12px, 600, maiúsculas, espaçado, cinza.
+    pub fn cap(&mut self, z: u32, slot: &str, text: &str, x: f32, y: f32) -> f32 {
+        let st = Txt::new(12.0 * self.s, 600, TEXT2);
+        self.text_spaced(z, slot, &text.to_uppercase(), st, 0.14, x, y).0
+    }
+
+    /// Botão-pílula: fundo branco quando `on` (texto preto), vidro quando não.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pill(&mut self, z: u32, slot: &str, label: &str, glyph: Option<char>, r: Rect, on: bool, focus: bool, size: f32) {
+        let s = self.s;
+        let radius = r.h.min(56.0 * s) * 0.5;
+        if on {
+            self.rect(z, r, radius, white(1.0));
+        } else {
+            self.glass(z, r, radius);
+        }
+        if focus {
+            self.focus_ring(z + 1, r, radius);
+        }
+        let fg = if on { BLACK } else { TEXT };
+        let st = Txt::new(size, 600, fg);
+        // Mede para centralizar ícone + texto juntos.
+        let icon_w = if glyph.is_some() { size * 1.1 + 8.0 * s } else { 0.0 };
+        let (tw, th) = self.measure(slot, label, st);
+        let x0 = r.x + (r.w - tw - icon_w) * 0.5;
+        let ty = r.y + (r.h - th) * 0.5;
+        if let Some(g) = glyph {
+            let islot = format!("{slot}.i");
+            self.icon(z + 2, &islot, g, size * 1.1, fg, x0 + size * 0.55, r.y + r.h * 0.5);
+        }
+        self.text(z + 2, slot, label, st, x0 + icon_w, ty);
+    }
+
+    /// Anel de foco branco (3px) em volta de `r`.
+    pub fn focus_ring(&mut self, z: u32, r: Rect, radius: f32) {
+        let s = self.s;
+        let g = 4.0 * s;
+        let rr = Rect::new(r.x - g, r.y - g, r.w + 2.0 * g, r.h + 2.0 * g);
+        let q = Self::quad(rr).radius(radius + g).color([0.0; 4]).border(3.0 * s, white(1.0));
+        self.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
+    }
+
+    /// Interruptor do canvas: trilho 60×32, bolinha 24.
+    pub fn switch(&mut self, z: u32, x: f32, y: f32, on: bool, focus: bool) -> Rect {
+        let s = self.s;
+        let r = Rect::new(x, y, 60.0 * s, 32.0 * s);
+        self.rect(z, r, 16.0 * s, if on { white(1.0) } else { white(0.18) });
+        let kx = if on { x + 32.0 * s } else { x + 4.0 * s };
+        let k = Rect::new(kx, y + 4.0 * s, 24.0 * s, 24.0 * s);
+        self.rect(z + 1, k, 12.0 * s, if on { BLACK } else { white(1.0) });
+        if focus {
+            self.focus_ring(z + 2, r, 16.0 * s);
+        }
+        r
+    }
+
+    /// Barra de volume/brilho: trilho fino com preenchimento branco e bolinha.
+    pub fn slider(&mut self, z: u32, r: Rect, value: f32, focus: bool) {
+        let s = self.s;
+        let v = value.clamp(0.0, 1.0);
+        let track = Rect::new(r.x, r.y + r.h * 0.5 - 3.0 * s, r.w, 6.0 * s);
+        self.rect(z, track, 3.0 * s, white(0.18));
+        self.rect(z + 1, Rect::new(track.x, track.y, track.w * v, track.h), 3.0 * s, white(1.0));
+        let kr = if focus { 11.0 } else { 9.0 } * s;
+        let k = Rect::new(r.x + r.w * v - kr, r.y + r.h * 0.5 - kr, kr * 2.0, kr * 2.0);
+        self.rect(z + 2, k, kr, white(1.0));
+        if focus {
+            self.focus_ring(z + 3, Rect::new(r.x - 8.0 * s, r.y - 4.0 * s, r.w + 16.0 * s, r.h + 8.0 * s), 12.0 * s);
+        }
+    }
+}
+
+/// Encurta `s` para no máximo `n` caracteres (com reticências).
+pub fn ellipsize(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        let mut t: String = s.chars().take(n.saturating_sub(1)).collect();
+        t.push('…');
+        t
+    }
+}

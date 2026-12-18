@@ -7,13 +7,18 @@
 mod app;
 #[cfg(windows)]
 mod launch;
+#[cfg(windows)]
 mod saber;
 #[cfg(windows)]
 mod screens;
 #[cfg(windows)]
-mod screens;
-#[cfg(windows)]
 mod system;
+#[cfg(windows)]
+mod overlay;
+#[cfg(windows)]
+mod tray;
+#[cfg(windows)]
+mod ui;
 #[cfg(windows)]
 mod window;
 

@@ -23,8 +23,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CS_VREDRAW, CW_USEDEFAULT, HMENU, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW,
     WINDOW_EX_STYLE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_PAINT, WM_SIZE, WM_TIMER, SetTimer,
     WM_MOUSEWHEEL, WM_MOUSEHWHEEL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETFOCUS, DestroyWindow,
-    WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+    WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WM_CHAR, WM_HOTKEY,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT};
 
 use crate::app::App;
 use prism_engine::gpu::NativeHandles;
@@ -56,7 +57,7 @@ thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
 }
 
-fn with_app(f: impl FnOnce(&mut App)) {
+pub(crate) fn with_app(f: impl FnOnce(&mut App)) {
     APP.with(|cell| {
         // `try_borrow_mut`: mensagens reentrantes (ex.: `SetWindowPos` dentro do handler) não
         // podem dar pânico; elas só são ignoradas e o quadro seguinte corrige.
@@ -69,6 +70,19 @@ fn with_app(f: impl FnOnce(&mut App)) {
 }
 
 const INPUT_TIMER: usize = 1;
+/// Ctrl+Shift+H abre e fecha a sobreposição de qualquer lugar.
+const OVERLAY_HOTKEY: i32 = 1;
+
+/// Pede quadro ao hub e, se aberta, à sobreposição.
+fn invalidate_all(hub: HWND) {
+    unsafe {
+        let _ = InvalidateRect(hub, None, false);
+        let ov = crate::overlay::win::HWND_OVERLAY.load(std::sync::atomic::Ordering::Relaxed);
+        if ov != 0 {
+            let _ = InvalidateRect(HWND(ov as _), None, false);
+        }
+    }
+}
 
 /// Cria a janela, sobe a GPU e roda o laço até a janela fechar.
 pub fn run() -> Result<(), WindowError> {
@@ -85,6 +99,8 @@ pub fn run() -> Result<(), WindowError> {
             lpfnWndProc: Some(wndproc),
             hInstance: hinstance,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hIcon: crate::tray::load_icon(hinstance, crate::tray::APP_ICON, 0),
+            hIconSm: crate::tray::load_icon(hinstance, crate::tray::APP_ICON, 16),
             hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
             lpszClassName: CLASS_NAME,
             ..Default::default()
@@ -136,13 +152,16 @@ pub fn run() -> Result<(), WindowError> {
         let handles = native_handles(hwnd, hinstance)?;
         // HWND não é Send: guarda o valor cru; InvalidateRect pode vir de qualquer thread.
         let raw = hwnd.0 as isize;
-        let waker: crate::app::Waker = std::sync::Arc::new(move || {
-            let _ = InvalidateRect(HWND(raw as _), None, false);
-        });
-        let app = App::new(handles, width, height, scale, waker).map_err(WindowError::Gpu)?;
+        let waker: crate::app::Waker = std::sync::Arc::new(move || invalidate_all(HWND(raw as _)));
+        // Sobreposição pré-aquecida: janela e superfície criadas agora, escondidas.
+        let overlay = crate::overlay::win::create(hinstance)
+            .and_then(|h| native_handles(h, hinstance).ok().map(|nh| (h.0 as isize, nh)));
+        let app = App::new(handles, raw, overlay, width, height, scale, waker).map_err(WindowError::Gpu)?;
+        let _ = RegisterHotKey(hwnd, OVERLAY_HOTKEY, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 0x48);
         // Controles (SDL3) não acordam o laço Win32: consulta a cada ~16 ms, barato sem eventos.
         let _ = SetTimer(hwnd, INPUT_TIMER, 16, None);
         APP.with(|cell| *cell.borrow_mut() = Some(app));
+        crate::tray::add(hwnd, hinstance);
 
         let _ = ShowWindow(hwnd, SW_SHOW);
 
@@ -221,7 +240,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             });
             let _ = ValidateRect(hwnd, None);
             if quit {
-                let _ = DestroyWindow(hwnd);
+                // "Área de trabalho": o hub vai para a bandeja (o gato continua lá).
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::SW_HIDE);
                 return LRESULT(0);
             }
             if again {
@@ -278,6 +298,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             with_app(|app| app.key_up(wparam.0 as u32));
             LRESULT(0)
         }
+        WM_CHAR => {
+            if let Some(c) = char::from_u32(wparam.0 as u32) {
+                with_app(|app| app.char_in(c));
+            }
+            let _ = InvalidateRect(hwnd, None, false);
+            LRESULT(0)
+        }
+        WM_HOTKEY if wparam.0 as i32 == OVERLAY_HOTKEY => {
+            with_app(|app| app.toggle_overlay());
+            invalidate_all(hwnd);
+            LRESULT(0)
+        }
         WM_KILLFOCUS => {
             with_app(|app| app.focus_lost());
             LRESULT(0)
@@ -286,11 +318,32 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let mut again = false;
             with_app(|app| again = app.poll_gamepads());
             if again {
-                let _ = InvalidateRect(hwnd, None, false);
+                invalidate_all(hwnd);
+            }
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_CLOSE => {
+            // Fechar esconde: o PrismHub fica na bandeja (Sair pelo menu do ícone).
+            let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::SW_HIDE);
+            LRESULT(0)
+        }
+        crate::tray::WM_TRAY => {
+            let ev = (lparam.0 & 0xFFFF) as u32;
+            match ev {
+                0x0202 | 0x0203 => with_app(|app| app.show_hub()), // WM_LBUTTONUP / DBLCLK
+                0x0205 => match crate::tray::menu(hwnd) {          // WM_RBUTTONUP
+                    crate::tray::CMD_OPEN => with_app(|app| app.show_hub()),
+                    crate::tray::CMD_QUIT => {
+                        let _ = DestroyWindow(hwnd);
+                    }
+                    _ => {}
+                },
+                _ => {}
             }
             LRESULT(0)
         }
         WM_DESTROY => {
+            crate::tray::remove(hwnd);
             APP.with(|cell| {
                 if let Ok(mut slot) = cell.try_borrow_mut() {
                     slot.take();

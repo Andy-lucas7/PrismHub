@@ -18,6 +18,7 @@
 //! # let _ = (first_frame, report, hits, menu);
 //! ```
 
+pub mod art;
 pub mod config;
 pub mod emu;
 pub mod hubs;
@@ -31,8 +32,9 @@ pub mod store;
 pub mod text;
 pub mod util;
 
+pub use art::{ArtKind, ArtMatch};
 pub use config::{Config, RomDir};
 pub use hubs::Hub;
 pub use library::{Library, ScanReport};
 pub use menu::{AddMenu, BrowseTarget, Candidate, MenuAction, MenuItem, MenuSection, SectionKind};
-pub use model::{Art, Game, GameId, Launch, Platform, SourceKind};
+pub use model::{Art, Game, GameId, Launch, Picture, Platform, SourceKind};

@@ -4,7 +4,7 @@
 use crate::config::{Config, RomDir};
 use crate::hubs::Hub;
 use crate::menu::{self, AddMenu, BrowseTarget, Candidate};
-use crate::model::{Game, Launch, Platform, SourceKind};
+use crate::model::{Art, Game, GameId, Launch, Platform, SourceKind};
 use crate::search;
 use crate::sources::{self, loose, Source};
 use crate::store::{self, Snapshot, SourceSnap};
@@ -201,6 +201,16 @@ impl Library {
             .cloned()
             .collect();
         self.view = merge(&mut all);
+        if !self.snap.art.is_empty() {
+            let by_id: HashMap<&str, &crate::art::ArtEntry> = self.snap.art.iter().map(|e| (e.id.as_str(), e)).collect();
+            for g in &mut self.view {
+                let e = by_id.get(g.id.as_str()).or_else(|| g.also_in.iter().find_map(|a| by_id.get(a.as_str())));
+                if let Some(e) = e {
+                    let e = (*e).clone();
+                    crate::art::apply(g, &e);
+                }
+            }
+        }
         self.view.sort_by(|a, b| crate::text::fold(&a.title).cmp(&crate::text::fold(&b.title)));
         self.idx = self.view.iter().map(search::index).collect();
     }
@@ -369,6 +379,183 @@ impl Library {
             self.snap.manual.push(g);
         }
         self.rebuild();
+        let _ = self.save();
+    }
+
+    // ---------- arte ----------
+
+    /// Pasta da arte baixada e dos ícones extraídos.
+    pub fn art_dir(&self) -> PathBuf {
+        self.path.parent().map(|d| d.join("art")).unwrap_or_else(|| PathBuf::from("art"))
+    }
+
+    fn art_entry(&mut self, id: &str) -> &mut crate::art::ArtEntry {
+        if let Some(i) = self.snap.art.iter().position(|e| e.id == id) {
+            return &mut self.snap.art[i];
+        }
+        self.snap.art.push(crate::art::ArtEntry { id: id.to_string(), ..Default::default() });
+        self.snap.art.last_mut().expect("acabou de entrar")
+    }
+
+    /// Ícone de cada exe em 256 px (PNG em cache) para os jogos sem ícone utilizável. É a reserva
+    /// imediata, sem rede: todo jogo de PC tem uma imagem antes da capa online chegar.
+    /// Devolve quantos ícones novos entraram.
+    pub fn fetch_icons(&mut self) -> usize {
+        let dir = self.art_dir();
+        let jobs: Vec<(String, PathBuf)> = self
+            .view
+            .iter()
+            .filter(|g| !g.art.icon.as_ref().is_some_and(|p| crate::art::is_image(p) && p.is_file()))
+            .filter_map(|g| {
+                let from_art = g.art.icon.clone().filter(|p| {
+                    let e = fsx::ext_lower(p);
+                    (e == "exe" || e == "ico") && p.is_file()
+                });
+                let exe = from_art.or_else(|| match &g.launch {
+                    Launch::Exe { path, .. } if fsx::ext_lower(path) == "exe" => Some(path.clone()),
+                    _ => None,
+                })?;
+                Some((g.id.clone(), exe))
+            })
+            .collect();
+        if jobs.is_empty() {
+            return 0;
+        }
+        let found = crate::par::map(jobs, |(id, exe)| crate::art::icon::exe_icon(&exe, &dir).map(|p| (id, p)));
+        let mut n = 0;
+        for (id, png) in found.into_iter().flatten().flatten() {
+            self.art_entry(&id).auto.icon = Some(png);
+            n += 1;
+        }
+        if n > 0 {
+            self.rebuild();
+            let _ = self.save();
+        }
+        n
+    }
+
+    /// Jogos que ainda precisam de arte online (sem capa nem fundo, ou sem logo), fora os que
+    /// já foram buscados ou que falharam há menos de 24 h.
+    pub fn art_missing(&self) -> Vec<GameId> {
+        let now = crate::art::now_secs();
+        self.view
+            .iter()
+            .filter(|g| {
+                let need = crate::art::Need::of(&g.art);
+                (need.cover || need.hero) && !matches!(g.platform, Platform::Other(_))
+            })
+            .filter(|g| match self.snap.art.iter().find(|e| e.id == g.id).map(|e| e.online) {
+                Some(crate::art::OnlineState::Done) => false,
+                Some(crate::art::OnlineState::Miss(t)) => now.saturating_sub(t) > crate::art::MISS_RETRY_SECS,
+                _ => true,
+            })
+            .map(|g| g.id.clone())
+            .collect()
+    }
+
+    /// Busca capa, fundo e logo online para até `budget` jogos sem arte (em paralelo).
+    /// Devolve quantos ganharam alguma imagem. Respeita `Config::online_art`.
+    pub fn fetch_online_art(&mut self, budget: usize) -> usize {
+        if !self.snap.config.online_art {
+            return 0;
+        }
+        let ids: Vec<GameId> = self.art_missing().into_iter().take(budget).collect();
+        let jobs: Vec<(Game, crate::art::Need)> = ids.iter().filter_map(|id| self.game(id).map(|g| (g.clone(), crate::art::Need::of(&g.art)))).collect();
+        if jobs.is_empty() {
+            return 0;
+        }
+        let dir = self.art_dir();
+        let key = self.snap.config.steamgriddb_key.clone();
+        let results = crate::par::map(jobs, |(g, need)| {
+            let (art, online) = crate::art::fetch_auto(&g, need, &dir, key.as_deref());
+            (g.id, art, online)
+        });
+        let mut n = 0;
+        for (id, art, online) in results.into_iter().flatten() {
+            let found = art.cover.is_some() || art.hero.is_some() || art.wide.is_some() || art.logo.is_some();
+            if !found && !online {
+                continue; // sem rede: tenta de novo na próxima
+            }
+            let e = self.art_entry(&id);
+            for (d, s) in [(&mut e.auto.cover, art.cover), (&mut e.auto.hero, art.hero), (&mut e.auto.wide, art.wide), (&mut e.auto.logo, art.logo)] {
+                if s.is_some() {
+                    *d = s;
+                }
+            }
+            e.online = if found { crate::art::OnlineState::Done } else { crate::art::OnlineState::Miss(crate::art::now_secs()) };
+            n += usize::from(found);
+        }
+        self.rebuild();
+        let _ = self.save();
+        n
+    }
+
+    /// Busca manual de arte ("qual jogo é este?"): Steam e, com chave, SteamGridDB.
+    pub fn art_search(&self, query: &str) -> Vec<crate::art::ArtMatch> {
+        crate::art::online::search(query, self.snap.config.steamgriddb_key.as_deref())
+    }
+
+    /// Miniatura de um resultado da busca de arte, no disco.
+    pub fn art_thumb(&self, m: &crate::art::ArtMatch) -> Option<PathBuf> {
+        m.thumb_url.as_deref().and_then(|u| crate::art::thumb(u, &self.art_dir()))
+    }
+
+    /// Aplica o resultado escolhido como arte do usuário (a automática nunca troca).
+    /// `false` se nada pôde ser baixado.
+    pub fn apply_art(&mut self, id: &str, m: &crate::art::ArtMatch) -> bool {
+        let dir = self.art_dir();
+        let art = crate::art::fetch_match(m, id, &dir, self.snap.config.steamgriddb_key.as_deref());
+        let any = art.cover.is_some() || art.hero.is_some() || art.wide.is_some() || art.logo.is_some() || art.icon.is_some();
+        if any {
+            let e = self.art_entry(id);
+            e.user = art;
+            e.online = crate::art::OnlineState::Done;
+            self.rebuild();
+            let _ = self.save();
+        }
+        any
+    }
+
+    /// Troca uma imagem por um arquivo escolhido à mão (copiado para a pasta de arte).
+    pub fn set_art_file(&mut self, id: &str, kind: crate::art::ArtKind, file: &Path) -> bool {
+        let dir = self.art_dir();
+        let ext = fsx::ext_lower(file);
+        let name = format!("user_{:?}_{:016x}_{}.{ext}", kind, crate::art::fnv(id.as_bytes()), crate::art::now_secs()).to_lowercase();
+        let out = dir.join(name);
+        if std::fs::create_dir_all(&dir).is_err() || std::fs::copy(file, &out).is_err() {
+            return false;
+        }
+        let e = self.art_entry(id);
+        let slot = match kind {
+            crate::art::ArtKind::Cover => &mut e.user.cover,
+            crate::art::ArtKind::Hero => &mut e.user.hero,
+            crate::art::ArtKind::Logo => &mut e.user.logo,
+            crate::art::ArtKind::Icon => &mut e.user.icon,
+        };
+        *slot = Some(out);
+        self.rebuild();
+        let _ = self.save();
+        true
+    }
+
+    /// Volta para a arte automática (apaga as escolhas do usuário deste jogo).
+    pub fn reset_art(&mut self, id: &str) {
+        if let Some(e) = self.snap.art.iter_mut().find(|e| e.id == id) {
+            e.user = Art::default();
+            e.online = crate::art::OnlineState::Never;
+        }
+        self.rebuild();
+        let _ = self.save();
+    }
+
+    /// Chave do SteamGridDB (vazia = sem). Jogos que falharam são tentados de novo com ela.
+    pub fn set_steamgriddb_key(&mut self, key: Option<String>) {
+        self.snap.config.steamgriddb_key = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+        for e in &mut self.snap.art {
+            if matches!(e.online, crate::art::OnlineState::Miss(_)) {
+                e.online = crate::art::OnlineState::Never;
+            }
+        }
         let _ = self.save();
     }
 
