@@ -73,6 +73,10 @@ pub struct Handheld {
     quick: bool,
     /// Foco (seta/joystick) no botão do gato do cabeçalho.
     pub(crate) cat_focus: bool,
+    /// Foco no topo: 0 = gato, 1..=n = abas, n+1 = botão de estilo.
+    hf: Option<usize>,
+    /// Foco na barra de baixo: 0 = editar, 1 = favorito, 2 = mais.
+    bar: Option<usize>,
     quick_t: Spring,
     quick_focus: usize,
     volume: Option<f32>,
@@ -179,6 +183,8 @@ impl Handheld {
             section: 0,
             quick: false,
             cat_focus: false,
+            hf: None,
+            bar: None,
             quick_t: Spring::expand(0.0),
             quick_focus: 0,
             volume: None,
@@ -363,26 +369,24 @@ impl Handheld {
         if self.sheet {
             return self.sheet_action(a);
         }
-        if self.cat_focus {
-            match a {
-                NavAction::Confirm | NavAction::Options => {
-                    self.cat_focus = false;
-                    self.set_quick(true);
-                }
-                NavAction::Move(Direction::Up) => {}
-                _ => {
-                    self.cat_focus = false;
-                    crate::ui::mark::focus_left();
-                    if !matches!(a, NavAction::Move(_) | NavAction::Back) {
-                        return self.action(a, games);
-                    }
-                }
-            }
-            return None;
+        if self.hf.is_some() {
+            return self.header_action(a, games);
         }
-        if a == NavAction::Move(Direction::Up) && !self.list.is_empty() {
-            self.cat_focus = true;
-            return None;
+        if self.bar.is_some() {
+            return self.bar_action(a, games);
+        }
+        if !self.list.is_empty() {
+            match a {
+                NavAction::Move(Direction::Up) => {
+                    self.set_header_focus(Some(if self.tabs.len() > 1 { 1 + self.tab } else { 0 }));
+                    return None;
+                }
+                NavAction::Move(Direction::Down) => {
+                    self.bar = Some(0);
+                    return None;
+                }
+                _ => {}
+            }
         }
         match a {
             NavAction::Move(Direction::Left) => self.step_focus(-1),
@@ -396,7 +400,12 @@ impl Handheld {
                 self.refilter(games);
                 self.tab_x.set_target(self.tab as f32);
             }
-            NavAction::Confirm | NavAction::Options if !self.list.is_empty() => {
+            NavAction::Confirm if !self.list.is_empty() => {
+                self.press.snap(0.96);
+                self.press.set_target(1.0);
+                return Some(Command::Launch(usize::MAX));
+            }
+            NavAction::Options if !self.list.is_empty() => {
                 self.press.snap(0.96);
                 self.press.set_target(1.0);
                 self.open_sheet();
@@ -405,6 +414,65 @@ impl Handheld {
             NavAction::Home if self.prefs.home_opens_quick => self.set_quick(true),
             NavAction::Start => self.open_settings(),
             _ => {}
+        }
+        None
+    }
+
+    fn set_header_focus(&mut self, f: Option<usize>) {
+        if self.cat_focus && f != Some(0) {
+            crate::ui::mark::focus_left();
+        }
+        self.hf = f;
+        self.cat_focus = f == Some(0);
+    }
+
+    /// Setas no topo: gato, abas e botão de estilo.
+    fn header_action(&mut self, a: NavAction, games: &[Game]) -> Option<Command> {
+        let Some(i) = self.hf else { return None };
+        let last = self.tabs.len() + 1;
+        match a {
+            NavAction::Move(Direction::Left) => self.set_header_focus(Some(i.saturating_sub(1))),
+            NavAction::Move(Direction::Right) => self.set_header_focus(Some((i + 1).min(last))),
+            NavAction::Move(Direction::Down) | NavAction::Back => self.set_header_focus(None),
+            NavAction::Move(Direction::Up) => {}
+            NavAction::Confirm | NavAction::Options => {
+                if i == 0 {
+                    self.set_header_focus(None);
+                    self.set_quick(true);
+                } else if i == last {
+                    self.cycle_style();
+                } else if i - 1 != self.tab && i - 1 < self.tabs.len() {
+                    self.tab = i - 1;
+                    self.index = 0;
+                    self.refilter(games);
+                    self.tab_x.set_target(self.tab as f32);
+                }
+            }
+            _ => {
+                self.set_header_focus(None);
+                return self.action(a, games);
+            }
+        }
+        None
+    }
+
+    /// Setas na barra de baixo: editar, favorito e mais.
+    fn bar_action(&mut self, a: NavAction, games: &[Game]) -> Option<Command> {
+        let Some(i) = self.bar else { return None };
+        match a {
+            NavAction::Move(Direction::Left) => self.bar = Some(i.saturating_sub(1)),
+            NavAction::Move(Direction::Right) => self.bar = Some((i + 1).min(2)),
+            NavAction::Move(Direction::Up) | NavAction::Back => self.bar = None,
+            NavAction::Move(Direction::Down) => {}
+            NavAction::Confirm | NavAction::Options => match i {
+                0 => return Some(Command::Edit),
+                1 => self.toggle_favorite(games),
+                _ => self.open_sheet(),
+            },
+            _ => {
+                self.bar = None;
+                return self.action(a, games);
+            }
         }
         None
     }
@@ -710,7 +778,7 @@ impl Handheld {
             Hit::Block => None,
             Hit::Card(k) => {
                 if k == self.index {
-                    self.open_sheet();
+                    return Some(Command::Launch(usize::MAX));
                 } else {
                     self.index = k.min(self.list.len().saturating_sub(1));
                     self.pos.set_target(self.index as f32);
@@ -932,7 +1000,26 @@ impl Handheld {
                 s.draw(p, &self.prefs, &self.dev, games, t, scale);
             }
         }
+        self.draw_focus(p);
         self.draw_hover(p);
+    }
+
+    /// Anel de foco do teclado e do controle nos botões do topo e da barra de baixo.
+    fn draw_focus(&self, p: &mut Painter<'_>) {
+        if self.sheet || self.quick || self.settings_open() {
+            return;
+        }
+        let want = if let Some(i) = self.hf {
+            if i == 0 { return } else if i == self.tabs.len() + 1 { Hit::StyleCycle } else { Hit::Tab(i - 1) }
+        } else if let Some(i) = self.bar {
+            [Hit::Edit, Hit::Fav, Hit::More][i.min(2)]
+        } else {
+            return;
+        };
+        let Some((z, r, _)) = p.hits.iter().filter(|(_, _, h)| *h == want).max_by_key(|(z, _, _)| *z).copied() else { return };
+        let u = (p.size().1 / 800.0).max(0.5);
+        let radius = if r.w < r.h * 3.5 { r.h.min(r.w) * 0.5 } else { 14.0 * u };
+        p.stroke(z + 3, r.outset(3.0 * u), radius + 3.0 * u, 2.5 * u, [1.0, 1.0, 1.0, 1.0]);
     }
 
     /// Destaque de hover do mouse: o botão sob o ponteiro ganha um véu claro e um contorno.
