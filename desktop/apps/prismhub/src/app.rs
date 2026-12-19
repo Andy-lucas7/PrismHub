@@ -162,6 +162,8 @@ pub struct App {
     tv_drag: Option<TvDrag>,
     /// Inércia depois de soltar (unidades do desenho por segundo).
     tv_fling: (f32, f32),
+    /// O último apertar veio do dedo (toque), não do mouse.
+    touch_down: bool,
     edit: EditView,
     setup: SetupView,
     toast: Toast,
@@ -299,6 +301,7 @@ impl App {
             portal: None,
             tv_drag: None,
             tv_fling: (0.0, 0.0),
+            touch_down: false,
             edit: EditView::new(),
             setup,
             toast: Toast::default(),
@@ -526,6 +529,13 @@ impl App {
     }
 
     /// Mouse/toque em px da janela. `true` = redesenhar.
+    /// Como `pointer_down`, sabendo se veio do dedo: no Destaque e na Grade só o dedo arrasta;
+    /// o mouse clica na hora e rola só pela roda.
+    pub fn pointer_down_from(&mut self, x: f32, y: f32, touch: bool) -> bool {
+        self.touch_down = touch;
+        self.pointer_down(x, y)
+    }
+
     pub fn pointer_down(&mut self, x: f32, y: f32) -> bool {
         self.input.pointer_moved();
         if self.cat.intro_active() || self.cat.tutorial_active() {
@@ -544,8 +554,13 @@ impl App {
             }
             return true;
         }
-        // Destaque/Grade: o toque vira clique só se não arrastar (o soltar decide).
         self.tv_fling = (0.0, 0.0);
+        if !self.touch_down {
+            let k = self.tv_k();
+            self.tv.click(x / k, y / k);
+            return true;
+        }
+        // Dedo no Destaque/Grade: vira clique só se não arrastar (o soltar decide).
         self.tv_drag = Some(TvDrag { start: (x, y), last: (x, y), at: Instant::now(), moved: false, vel: (0.0, 0.0) });
         true
     }

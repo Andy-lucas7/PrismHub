@@ -278,7 +278,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             match msg {
                 WM_LBUTTONDOWN => {
                     let _ = SetCapture(hwnd);
-                    with_app(|app| redraw = app.pointer_down(x, y));
+                    // Toque de dedo vem com a assinatura 0xFF5157xx: só ele arrasta a fileira/Grade.
+                    let extra = windows::Win32::UI::WindowsAndMessaging::GetMessageExtraInfo().0 as usize;
+                    let touch = extra & 0xFFFF_FF00 == 0xFF51_5700;
+                    with_app(|app| redraw = app.pointer_down_from(x, y, touch));
                 }
                 WM_MOUSEMOVE => {
                     // MK_LBUTTON: sem botão apertado, mover o mouse nunca arrasta a fileira.

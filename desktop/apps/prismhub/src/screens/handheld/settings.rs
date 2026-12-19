@@ -9,7 +9,7 @@ use prism_ui::motion::Spring;
 use prism_ui::Direction;
 
 use super::paint::{alpha, lerp, Font, GlassLook, Painter, Rect, BODY, DISPLAY};
-use super::{cover_art, wide_art, Family, Hit, LibraryStyle, Prefs};
+use super::{cover_art, wide_art, Hit, LibraryStyle, Prefs};
 use crate::screens::status::cat_mark;
 use crate::system::controls;
 use crate::system::device::DeviceInfo;

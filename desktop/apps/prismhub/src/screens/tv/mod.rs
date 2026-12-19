@@ -4,6 +4,7 @@
 //! de vidro e splash com a grade de luzes ao abrir um jogo.
 
 pub mod paint;
+pub mod sections;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
