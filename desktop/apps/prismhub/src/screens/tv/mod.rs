@@ -95,7 +95,9 @@ pub struct TvScreen {
     hl: [f32; 4],
     hl_a: f32,
     hl_z: u32,
-    hl_target: Option<(R, u32)>,
+    hl_target: Option<(R, u32, Hit)>,
+    /// Botão que o destaque mostra agora.
+    hl_hit: Option<Hit>,
 
     tile_f: Vec<Spring>,
     label_w: Vec<f32>,
@@ -152,6 +154,7 @@ impl TvScreen {
             hl_a: 0.0,
             hl_z: 0,
             hl_target: None,
+            hl_hit: None,
             tile_f: Vec::new(),
             label_w: Vec::new(),
             row_scroll: Spring::carousel(0.0).with_rest(0.3, 1.0),
@@ -297,22 +300,24 @@ impl TvScreen {
         let k = 1.0 - (-dt * 20.0).exp();
         let before = (self.hl, self.hl_a);
         match self.hl_target {
-            Some((r, z)) => {
+            Some((r, z, hit)) => {
                 let t = [r.x, r.y, r.w, r.h];
-                if self.hl_a < 0.05 {
-                    self.hl = t;
-                } else {
-                    for i in 0..4 {
-                        self.hl[i] += (t[i] - self.hl[i]) * k;
-                        if (t[i] - self.hl[i]).abs() < 0.05 {
-                            self.hl[i] = t[i];
-                        }
+                let same = self.hl_hit == Some(hit);
+                if !same && self.hl_a > 0.02 {
+                    // Outro botão: apaga aqui primeiro, na mesma velocidade em que acende lá.
+                    self.hl_a -= self.hl_a * k;
+                    if self.hl_a <= 0.02 {
+                        self.hl_a = 0.0;
                     }
-                }
-                self.hl_z = z;
-                self.hl_a += (1.0 - self.hl_a) * k;
-                if self.hl_a > 0.995 {
-                    self.hl_a = 1.0;
+                } else {
+                    // A posição só vale aqui: o mesmo botão movendo (rolagem) acompanha sem fade.
+                    self.hl = t;
+                    self.hl_z = z;
+                    self.hl_hit = Some(hit);
+                    self.hl_a += (1.0 - self.hl_a) * k;
+                    if self.hl_a > 0.995 {
+                        self.hl_a = 1.0;
+                    }
                 }
             }
             None => {
@@ -751,7 +756,7 @@ impl TvScreen {
     }
 
     /// Alvo do destaque: o botão com o foco do teclado/controle ou, sem ele, o botão sob o mouse.
-    fn highlight_target(&self) -> Option<(R, u32)> {
+    fn highlight_target(&self) -> Option<(R, u32, Hit)> {
         if self.splash_up() || self.home_open() || self.home.value > 0.05 {
             return None;
         }
@@ -779,7 +784,7 @@ impl TvScreen {
             _ => 22,
         };
         if let Some(h) = keyboard.filter(|_| !self.mouse_led) {
-            return find(h).map(|r| (r, z(h)));
+            return find(h).map(|r| (r, z(h), h));
         }
         if !self.mouse_led {
             return None;
@@ -791,11 +796,11 @@ impl TvScreen {
         } else {
             matches!(h, Hit::Play | Hit::Fav | Hit::More | Hit::Tab(_) | Hit::Style | Hit::HomeLogo)
         };
-        button.then(|| (r, z(h)))
+        button.then(|| (r, z(h), h))
     }
 
-    /// Destaque único e animado: o mesmo anel branco do foco de antes, agora deslizando de um
-    /// botão para o outro e surgindo/sumindo suave (teclado, controle e mouse).
+    /// Destaque único e animado: o mesmo anel branco do foco de antes. Ao trocar de botão ele
+    /// apaga no atual e acende no próximo, com a mesma velocidade (teclado, controle e mouse).
     fn draw_highlight(&mut self, p: &mut Painter) {
         self.hl_target = self.highlight_target();
         if self.hl_a < 0.02 {
