@@ -36,9 +36,8 @@ pub enum TvRequest {
 enum Zone {
     Row,
     Buttons,
-    Logo,
-    /// Botão de estilo no topo, à direita das abas.
-    Style,
+    /// Linha do topo: gato (0), abas (1..=n) e botão de estilo (n + 1), em `hf`.
+    Header,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -84,6 +83,19 @@ pub struct TvScreen {
     i: usize,
     zone: Zone,
     button: usize,
+    /// Foco na linha do topo (ver `Zone::Header`).
+    hf: usize,
+    /// Foco na página do jogo: 0 = seções, 1 = Jogar, 2 = loja, 3 = Recolher.
+    pf: usize,
+    /// Ponteiro (coordenadas de design) para o destaque de hover.
+    hover_pt: Option<(f32, f32)>,
+    /// O mouse mexeu depois da última tecla/botão: o destaque segue ele.
+    mouse_led: bool,
+    /// Destaque animado: retângulo atual, opacidade, camada e alvo do último quadro.
+    hl: [f32; 4],
+    hl_a: f32,
+    hl_z: u32,
+    hl_target: Option<(R, u32)>,
 
     tile_f: Vec<Spring>,
     label_w: Vec<f32>,
@@ -132,6 +144,14 @@ impl TvScreen {
             i: 0,
             zone: Zone::Row,
             button: 0,
+            hf: 0,
+            pf: 0,
+            hover_pt: None,
+            mouse_led: false,
+            hl: [0.0; 4],
+            hl_a: 0.0,
+            hl_z: 0,
+            hl_target: None,
             tile_f: Vec::new(),
             label_w: Vec::new(),
             row_scroll: Spring::carousel(0.0).with_rest(0.3, 1.0),
@@ -240,6 +260,71 @@ impl TvScreen {
         self.store_pick = 0;
     }
 
+    fn select_tab(&mut self, t: usize) {
+        if t >= self.tabs.len() || t == self.tab {
+            return;
+        }
+        self.tab = t;
+        self.i = 0;
+        self.rebuild_view();
+        self.bg_prev = self.bg_cur.take();
+        self.bg_cur = self.focused().and_then(hero_path);
+        self.bg_fade = 0.0;
+    }
+
+    /// Foco na linha do topo; sair do gato faz ele piscar (como no portátil).
+    fn set_header(&mut self, f: Option<usize>) {
+        if self.zone == Zone::Header && self.hf == 0 && f != Some(0) {
+            crate::ui::mark::focus_left();
+        }
+        match f {
+            Some(i) => {
+                self.zone = Zone::Header;
+                self.hf = i;
+            }
+            None => self.zone = Zone::Row,
+        }
+    }
+
+    fn open_home(&mut self) {
+        self.home_i = 1;
+        self.vol = crate::overlay::sys::system_volume().unwrap_or(self.vol);
+        self.home.set_target(1.0);
+    }
+
+    /// Anda o destaque animado até o alvo do último quadro. `true` = ainda mexendo.
+    fn step_highlight(&mut self, dt: f32) -> bool {
+        let k = 1.0 - (-dt * 20.0).exp();
+        let before = (self.hl, self.hl_a);
+        match self.hl_target {
+            Some((r, z)) => {
+                let t = [r.x, r.y, r.w, r.h];
+                if self.hl_a < 0.05 {
+                    self.hl = t;
+                } else {
+                    for i in 0..4 {
+                        self.hl[i] += (t[i] - self.hl[i]) * k;
+                        if (t[i] - self.hl[i]).abs() < 0.05 {
+                            self.hl[i] = t[i];
+                        }
+                    }
+                }
+                self.hl_z = z;
+                self.hl_a += (1.0 - self.hl_a) * k;
+                if self.hl_a > 0.995 {
+                    self.hl_a = 1.0;
+                }
+            }
+            None => {
+                self.hl_a -= self.hl_a * k;
+                if self.hl_a < 0.005 {
+                    self.hl_a = 0.0;
+                }
+            }
+        }
+        before != (self.hl, self.hl_a)
+    }
+
     fn launch(&mut self) {
         let Some(g) = self.focused().cloned() else { return };
         let plat = if g.platform.key() == "pc" { "PC".to_string() } else { g.platform.label().to_string() };
@@ -320,6 +405,7 @@ impl TvScreen {
     pub fn update(&mut self, dt: f32, actions: &[NavAction], input: &InputRouter) -> bool {
         self.time += dt;
         for &a in actions {
+            self.mouse_led = false;
             self.act(a);
         }
 
@@ -350,6 +436,7 @@ impl TvScreen {
         moving |= self.home.step(dt);
         moving |= self.splash_op.step(dt);
         moving |= self.light.0.step(dt) | self.light.1.step(dt);
+        moving |= self.step_highlight(dt);
         if self.bg_fade < 1.0 {
             self.bg_fade = (self.bg_fade + dt / 0.65).min(1.0);
             moving = true;
@@ -410,14 +497,47 @@ impl TvScreen {
         }
         if self.expanded() {
             match a {
-                Back | Favorite => self.expand.set_target(0.0),
-                Confirm => self.launch(),
+                Back | Favorite => self.collapse(),
                 TabPrev => self.section = (self.section + SECTIONS.len() - 1) % SECTIONS.len(),
                 TabNext => self.section = (self.section + 1) % SECTIONS.len(),
-                Move(Direction::Left) => self.section = self.section.saturating_sub(1),
-                Move(Direction::Right) => self.section = (self.section + 1).min(SECTIONS.len() - 1),
+                // Seções embaixo; Jogar e loja no meio; Recolher no alto.
+                Move(Direction::Left) if self.pf == 0 => self.section = self.section.saturating_sub(1),
+                Move(Direction::Right) if self.pf == 0 => self.section = (self.section + 1).min(SECTIONS.len() - 1),
+                Move(Direction::Left) if self.pf == 2 => self.pf = 1,
+                Move(Direction::Right) if self.pf == 1 => self.pf = 2,
+                Move(Direction::Up) => self.pf = match self.pf { 0 => 1, 1 | 2 => 3, p => p },
+                Move(Direction::Down) => self.pf = match self.pf { 3 => 1, 1 | 2 => 0, p => p },
+                Confirm => match self.pf {
+                    2 => self.store_pick += 1,
+                    3 => self.collapse(),
+                    _ => self.launch(),
+                },
                 Options => self.toggle_fav(),
                 _ => {}
+            }
+            return;
+        }
+        if self.zone == Zone::Header {
+            let last = self.tabs.len() + 1;
+            match a {
+                Move(Direction::Left) => self.set_header(Some(self.hf.saturating_sub(1))),
+                Move(Direction::Right) => self.set_header(Some((self.hf + 1).min(last))),
+                Move(Direction::Down) | Back => self.set_header(None),
+                Move(Direction::Up) => {}
+                Confirm => {
+                    if self.hf == 0 {
+                        self.set_header(None);
+                        self.open_home();
+                    } else if self.hf == last {
+                        self.requests.push(TvRequest::Style);
+                    } else {
+                        self.select_tab(self.hf - 1);
+                    }
+                }
+                _ => {
+                    self.set_header(None);
+                    self.act(a);
+                }
             }
             return;
         }
@@ -434,47 +554,31 @@ impl TvScreen {
                 }
             }
             Move(Direction::Up) if self.grid && self.zone == Zone::Row && self.i >= self.grid_cols => self.set_focus(self.i - self.grid_cols),
-            Move(Direction::Down) if self.zone == Zone::Row => {
+            // A Grade não tem a barra Jogar/★/⋯: embaixo da última linha não há para onde ir.
+            Move(Direction::Down) if self.grid => {}
+            Move(Direction::Down) if self.zone == Zone::Row && !self.view.is_empty() => {
                 self.zone = Zone::Buttons;
                 self.button = 0;
             }
+            Move(Direction::Down) if self.zone == Zone::Row => {}
             Move(Direction::Up) if self.zone == Zone::Buttons => self.zone = Zone::Row,
-            Move(Direction::Up) if self.zone == Zone::Row => self.zone = Zone::Logo,
-            Move(Direction::Right) if self.zone == Zone::Logo => self.zone = Zone::Style,
-            Move(Direction::Left) if self.zone == Zone::Style => self.zone = Zone::Logo,
-            Move(Direction::Down) if self.zone == Zone::Style => self.zone = Zone::Row,
-            Confirm if self.zone == Zone::Style => self.requests.push(TvRequest::Style),
-            Move(_) if self.zone == Zone::Style => {}
-            Move(Direction::Down) if self.zone == Zone::Logo => {
-                self.zone = Zone::Row;
-                crate::ui::mark::focus_left();
+            Move(Direction::Up) if self.zone == Zone::Row => {
+                self.set_header(Some(if self.tabs.len() > 1 { 1 + self.tab } else { 0 }));
             }
-            Confirm if self.zone == Zone::Logo => {
-                self.zone = Zone::Row;
-                self.home_i = 1;
-                self.vol = crate::overlay::sys::system_volume().unwrap_or(self.vol);
-                self.home.set_target(1.0);
-            }
-            Move(_) if self.zone == Zone::Logo => {}
             Move(Direction::Left) => self.button = self.button.saturating_sub(1),
             Move(Direction::Right) => self.button = (self.button + 1).min(2),
             PagePrev => self.set_focus(self.i.saturating_sub(6)),
             PageNext => self.set_focus((self.i + 6).min(self.view.len().saturating_sub(1))),
             TabPrev | TabNext if self.tabs.len() > 1 => {
                 let n = self.tabs.len();
-                self.tab = if a == TabNext { (self.tab + 1) % n } else { (self.tab + n - 1) % n };
-                self.i = 0;
-                self.rebuild_view();
-                self.bg_prev = self.bg_cur.take();
-                self.bg_cur = self.focused().and_then(hero_path);
-                self.bg_fade = 0.0;
+                self.select_tab(if a == TabNext { (self.tab + 1) % n } else { (self.tab + n - 1) % n });
             }
             Confirm => match (self.zone, self.button) {
                 (Zone::Buttons, 1) => self.toggle_fav(),
-                (Zone::Buttons, 2) => self.expand.set_target(1.0),
+                (Zone::Buttons, 2) => self.expand_page(),
                 _ => self.launch(),
             },
-            Favorite => self.expand.set_target(1.0),
+            Favorite => self.expand_page(),
             Options => {
                 if let Some(g) = self.focused().cloned() {
                     self.requests.push(TvRequest::Edit(g));
@@ -482,19 +586,33 @@ impl TvScreen {
             }
             Start => self.requests.push(TvRequest::Settings),
             Help => self.requests.push(TvRequest::Search),
-            Back => {
-                if self.zone == Zone::Logo {
-                    crate::ui::mark::focus_left();
-                }
-                self.zone = Zone::Row;
-            }
+            Back => self.zone = Zone::Row,
             _ => {}
         }
+    }
+
+    fn expand_page(&mut self) {
+        self.pf = 0;
+        self.expand.set_target(1.0);
+    }
+
+    fn collapse(&mut self) {
+        self.pf = 0;
+        self.expand.set_target(0.0);
     }
 
     /// Clique/toque em coordenadas de design.
     /// Mouse passando por cima: o foco acompanha o item sob o ponteiro (só com o hub livre).
     pub fn hover(&mut self, x: f32, y: f32) {
+        // Mexer o mouse devolve o destaque a ele (o foco do teclado no topo e na página some).
+        if self.hover_pt.is_none_or(|(hx, hy)| (hx - x).abs() + (hy - y).abs() > 3.0) {
+            if self.zone == Zone::Header {
+                self.set_header(None);
+            }
+            self.pf = 0;
+            self.mouse_led = true;
+        }
+        self.hover_pt = Some((x, y));
         if self.expanded() || self.home.value > 0.05 {
             return;
         }
@@ -525,30 +643,22 @@ impl TvScreen {
         match hit {
             Some(Hit::Tile(i)) => {
                 if i == self.i {
-                    self.expand.set_target(1.0);
+                    self.expand_page();
                 } else {
                     self.zone = Zone::Row;
                     self.set_focus(i);
                 }
             }
-            Some(Hit::Tab(t)) => {
-                self.tab = t;
-                self.i = 0;
-                self.rebuild_view();
-                self.bg_cur = self.focused().and_then(hero_path);
-            }
+            Some(Hit::Tab(t)) => self.select_tab(t),
             Some(Hit::Play) => self.launch(),
             Some(Hit::Fav) => self.toggle_fav(),
-            Some(Hit::More) => self.expand.set_target(1.0),
-            Some(Hit::Collapse) => self.expand.set_target(0.0),
+            Some(Hit::More) => self.expand_page(),
+            Some(Hit::Collapse) => self.collapse(),
             Some(Hit::Store) => self.store_pick += 1,
             Some(Hit::Section(s)) => self.section = s,
             Some(Hit::Style) => self.requests.push(TvRequest::Style),
-            Some(Hit::HomeLogo) => {
-                self.home_i = 1;
-                self.vol = crate::overlay::sys::system_volume().unwrap_or(self.vol);
-                self.home.set_target(1.0);
-            }
+            Some(Hit::HomeLogo) if !self.home_open() => self.open_home(),
+            Some(Hit::HomeLogo) => {}
             Some(Hit::HomeItem(k)) => {
                 self.home_i = k;
                 self.home_activate(k);
@@ -633,10 +743,68 @@ impl TvScreen {
             p.glass(90, r, 28.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.74], a, false);
             p.text(91, "tv.status", &msg, BODY, 20.0, 500, w * 0.5, h - 135.0, Anchor::Center, white(a), 0.0);
         }
+        self.draw_highlight(p);
         let so = self.splash_op.value.clamp(0.0, 1.0);
         if so > 0.002 {
             self.draw_splash(p, so);
         }
+    }
+
+    /// Alvo do destaque: o botão com o foco do teclado/controle ou, sem ele, o botão sob o mouse.
+    fn highlight_target(&self) -> Option<(R, u32)> {
+        if self.splash_up() || self.home_open() || self.home.value > 0.05 {
+            return None;
+        }
+        let find = |want: Hit| self.hits.iter().rev().find(|(_, h)| *h == want).map(|(r, _)| *r);
+        let page = self.expanded();
+        let keyboard = if page {
+            match self.pf {
+                1 => Some(Hit::Play),
+                2 => Some(Hit::Store),
+                3 => Some(Hit::Collapse),
+                _ => None,
+            }
+        } else {
+            match self.zone {
+                Zone::Header if self.hf == 0 => Some(Hit::HomeLogo),
+                Zone::Header if self.hf > self.tabs.len() => Some(Hit::Style),
+                Zone::Header => Some(Hit::Tab(self.hf - 1)),
+                Zone::Buttons if !self.grid => Some([Hit::Play, Hit::Fav, Hit::More][self.button.min(2)]),
+                _ => None,
+            }
+        };
+        let z = |h: Hit| match h {
+            Hit::Play | Hit::Store | Hit::Collapse | Hit::Section(_) if page => 110,
+            Hit::Play | Hit::Fav | Hit::More => 42,
+            _ => 22,
+        };
+        if let Some(h) = keyboard.filter(|_| !self.mouse_led) {
+            return find(h).map(|r| (r, z(h)));
+        }
+        if !self.mouse_led {
+            return None;
+        }
+        let (x, y) = self.hover_pt?;
+        let (r, h) = *self.hits.iter().rev().find(|(r, _)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)?;
+        let button = if page {
+            matches!(h, Hit::Play | Hit::Store | Hit::Collapse | Hit::Section(_))
+        } else {
+            matches!(h, Hit::Play | Hit::Fav | Hit::More | Hit::Tab(_) | Hit::Style | Hit::HomeLogo)
+        };
+        button.then(|| (r, z(h)))
+    }
+
+    /// Destaque único e animado: o mesmo anel branco do foco de antes, agora deslizando de um
+    /// botão para o outro e surgindo/sumindo suave (teclado, controle e mouse).
+    fn draw_highlight(&mut self, p: &mut Painter) {
+        self.hl_target = self.highlight_target();
+        if self.hl_a < 0.02 {
+            return;
+        }
+        let o = 6.0;
+        let r = R::new(self.hl[0] - o, self.hl[1] - o, self.hl[2] + 2.0 * o, self.hl[3] + 2.0 * o);
+        let radius = if r.w < r.h * 3.5 { r.h.min(r.w) * 0.5 } else { 14.0 };
+        p.stroke(self.hl_z, r, radius, 3.0, white(self.hl_a));
     }
 
     fn draw_header(&mut self, p: &mut Painter, clock: &str) {
@@ -645,9 +813,6 @@ impl TvScreen {
         let logo = R::new(96.0, 44.0, 56.0, 56.0);
         draw_mark(p, 20, R::new(104.0, 52.0, 40.0, 40.0), 1.0);
         self.hits.push((logo, Hit::HomeLogo));
-        if self.zone == Zone::Logo {
-            p.stroke(21, logo, 28.0, 2.5, white(1.0));
-        }
 
         let mut x = 96.0 + 56.0 + 44.0;
         let mid = 72.0;
@@ -670,9 +835,6 @@ impl TvScreen {
         p.rect(20, sb, 22.0, white(0.14));
         for (dx, dy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
             p.rect(21, R::new(sb.x + 22.0 + dx * 6.0 - 4.0, sb.y + 22.0 + dy * 6.0 - 4.0, 8.0, 8.0), 2.5, white(1.0));
-        }
-        if self.zone == Zone::Style {
-            p.stroke(22, sb, 22.0, 2.5, white(1.0));
         }
         self.hits.push((sb, Hit::Style));
         p.text(20, "tv.clock", clock, HEAD, 22.0, 600, w - 96.0, mid - 15.0, Anchor::End, rgb(0xe4e4ea, 1.0), 0.0);
@@ -848,17 +1010,13 @@ impl TvScreen {
         // Sem linha de tamanho/origem aqui: a etiqueta ao lado do título já diz de onde vem.
 
         // Jogar · ★ · ⋯
-        let focus_btn = if self.zone == Zone::Buttons { Some(self.button) } else { None };
         let play = R::new(96.0, buttons_y, 196.0, 66.0);
         p.rect(40, play, 33.0, white(1.0));
-        if focus_btn == Some(0) {
-            p.stroke(41, R::new(play.x - 6.0, play.y - 6.0, play.w + 12.0, play.h + 12.0), 39.0, 3.0, white(1.0));
-        }
         play_icon(p, 41, play.x + 46.0, play.y + 24.0, 18.0, [0.0, 0.0, 0.0, 1.0]);
         p.text(41, "tv.play", "Jogar", HEAD, 24.0, 700, play.x + 78.0, play.y + 16.0, Anchor::Start, [0.0, 0.0, 0.0, 1.0], 0.0);
         self.hits.push((play, Hit::Play));
         let favr = R::new(play.x + play.w + 16.0, buttons_y, 66.0, 66.0);
-        p.glass(40, favr, 33.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, focus_btn == Some(1));
+        p.glass(40, favr, 33.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, false);
         let star_c = if fav { rgb(0xffd76a, 1.0) } else { white(1.0) };
         if let Some(&(full, line)) = crate::ui::star::STARS.get() {
             let sz = 30.0;
@@ -869,7 +1027,7 @@ impl TvScreen {
         }
         self.hits.push((favr, Hit::Fav));
         let more = R::new(favr.x + 66.0 + 16.0, buttons_y, 66.0, 66.0);
-        p.glass(40, more, 33.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, focus_btn == Some(2));
+        p.glass(40, more, 33.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, false);
         p.text(41, "tv.more", "⋯", SYM, 28.0, 700, more.x + 33.0, more.y + 13.0, Anchor::Center, white(1.0), 0.0);
         self.hits.push((more, Hit::More));
         let _ = input;
@@ -1103,13 +1261,13 @@ fn is_image(p: &Path) -> bool {
 /// Arte de fundo: hero, senão a larga, senão a capa.
 fn hero_path(g: &Game) -> Option<PathBuf> {
     let a = &g.art;
-    [&a.hero, &a.wide, &a.cover].into_iter().flatten().find(|p| is_image(p)).cloned()
+    [&a.hero, &a.wide, &a.cover].into_iter().flatten().find(|p| is_image(p)).cloned().or_else(|| crate::ui::procedural::wide(g))
 }
 
 /// Ícone quadrado da fileira: capa (recortada no alto), senão ícone, senão a larga.
 fn tile_path(g: &Game) -> Option<PathBuf> {
     let a = &g.art;
-    [&a.cover, &a.icon, &a.wide, &a.hero].into_iter().flatten().find(|p| is_image(p)).cloned()
+    [&a.cover, &a.icon, &a.wide, &a.hero].into_iter().flatten().find(|p| is_image(p)).cloned().or_else(|| crate::ui::procedural::cover(g))
 }
 
 fn initials(title: &str) -> String {

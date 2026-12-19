@@ -1115,7 +1115,7 @@ impl Handheld {
     /// Arte de fundo do jogo em foco (hero, larga ou capa).
     fn background_art(g: &Game) -> Option<PathBuf> {
         let a = &g.art;
-        [&a.hero, &a.wide, &a.cover].into_iter().flatten().find(|p| is_image(p)).cloned()
+        [&a.hero, &a.wide, &a.cover].into_iter().flatten().find(|p| is_image(p)).cloned().or_else(|| crate::ui::procedural::wide(g))
     }
 }
 
@@ -1148,11 +1148,11 @@ pub(crate) fn is_image(p: &std::path::Path) -> bool {
 /// Capa vertical (ou o que houver) para os cards.
 pub(crate) fn cover_art(g: &Game) -> Option<PathBuf> {
     let a = &g.art;
-    [&a.cover, &a.wide, &a.hero, &a.icon].into_iter().flatten().find(|p| is_image(p)).cloned()
+    [&a.cover, &a.wide, &a.hero, &a.icon].into_iter().flatten().find(|p| is_image(p)).cloned().or_else(|| crate::ui::procedural::cover(g))
 }
 
 /// Arte larga para a Órbita e a folha.
 pub(crate) fn wide_art(g: &Game) -> Option<PathBuf> {
     let a = &g.art;
-    [&a.hero, &a.wide, &a.cover].into_iter().flatten().find(|p| is_image(p)).cloned()
+    [&a.hero, &a.wide, &a.cover].into_iter().flatten().find(|p| is_image(p)).cloned().or_else(|| crate::ui::procedural::wide(g))
 }

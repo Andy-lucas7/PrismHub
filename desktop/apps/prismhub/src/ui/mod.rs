@@ -9,6 +9,7 @@ pub mod consoles;
 pub mod dialogs;
 pub mod edit;
 pub mod paint;
+pub mod procedural;
 pub mod search;
 pub mod service;
 pub mod setup;

@@ -142,7 +142,8 @@ fn placeholder(p: &mut Painter<'_>, z: u32, slot: &str, title: &str, center: [f3
 pub(crate) fn logo_overlay(g: &Game) -> bool {
     match g.art.cover.as_deref().filter(|c| super::is_image(c)) {
         Some(c) => prism_library::art::cover_is_clean(c),
-        None => g.art.hero.as_deref().is_some_and(super::is_image),
+        // Arte procedural do console: sem nome na imagem, então o nome entra por cima.
+        None => g.art.hero.as_deref().is_some_and(super::is_image) || crate::ui::procedural::applies(g),
     }
 }
 

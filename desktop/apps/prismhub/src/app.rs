@@ -329,6 +329,12 @@ impl App {
         (w / DESIGN.0).min(h / DESIGN.1)
     }
 
+    /// Escala do Destaque e da Grade originais: a do desenho vezes a escala da interface
+    /// escolhida nas configurações (100% = o mesmo de antes).
+    fn tv_k(&self) -> f32 {
+        self.design_k() * self.handheld.prefs.ui_scale.clamp(0.5, 2.0)
+    }
+
     // ───────────────────────── Entrada ─────────────────────────
 
     /// Alguma tela quer o teclado como texto (busca, endereço, nota, chave).
@@ -519,7 +525,7 @@ impl App {
             }
             return true;
         }
-        let k = self.design_k();
+        let k = self.tv_k();
         self.tv.click(x / k, y / k);
         true
     }
@@ -536,7 +542,7 @@ impl App {
             return true;
         }
         if !self.handheld_pointer() {
-            let k = self.design_k();
+            let k = self.tv_k();
             self.tv.hover(x / k, y / k);
             return true;
         }
@@ -927,9 +933,9 @@ impl App {
             return self.launch_now(g);
         }
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
-        let k = self.design_k();
+        let k = self.tv_k();
         let from = self.tv.focused_rect().map(|(x, y, rw, rh)| (x * k, y * k, rw * k, rh * k)).unwrap_or((w * 0.38, h * 0.3, w * 0.24, h * 0.4));
-        let art = g.art.hero.clone().or_else(|| g.art.wide.clone()).or_else(|| g.art.cover.clone());
+        let art = g.art.hero.clone().or_else(|| g.art.wide.clone()).or_else(|| g.art.cover.clone()).or_else(|| crate::ui::procedural::wide(g));
         prism_cat::sound::play(self.handheld.prefs.sound, prism_cat::sound::Sfx::Enter);
         self.portal = Some(Portal { game: g.clone(), art, from, t: 0.0, launched: false, fade: 0.0 });
         Ok(())
@@ -1121,8 +1127,9 @@ impl App {
         glass: &'a mut GlassLayer,
         gpu: &'a GpuContext,
         size: (u32, u32),
+        zoom: f32,
     ) -> TvPainter<'a> {
-        let k = (size.0.max(1) as f32 / DESIGN.0).min(size.1.max(1) as f32 / DESIGN.1);
+        let k = (size.0.max(1) as f32 / DESIGN.0).min(size.1.max(1) as f32 / DESIGN.1) * zoom;
         TvPainter {
             canvas,
             compositor,
@@ -1165,7 +1172,8 @@ impl App {
             let start = self.glass_layer.len() as u32;
             self.tv.grid = self.handheld.style() == crate::screens::handheld::prefs::LibraryStyle::Grid;
             self.tv.legend_hidden = self.any_view_open();
-            let mut p = Self::tv_painter(&mut self.canvas, &mut self.compositor, &mut self.text, &mut self.tv_text, &mut self.images, &mut self.glass_layer, &self.gpu, size);
+            let zoom = self.handheld.prefs.ui_scale.clamp(0.5, 2.0);
+            let mut p = Self::tv_painter(&mut self.canvas, &mut self.compositor, &mut self.text, &mut self.tv_text, &mut self.images, &mut self.glass_layer, &self.gpu, size, zoom);
             self.tv.draw(&mut p, &self.input, self.scanning);
             let end = self.glass_layer.len() as u32;
             self.back_markers.extend(start..end);
@@ -1250,7 +1258,7 @@ impl App {
         {
             let scene_id = self.scene.as_ref().map(|s| s.id);
             let splash = if self.handheld.is_active() { 0.0 } else { self.tv.splash_alpha() };
-            let mut p = Self::tv_painter(&mut self.front, &mut self.compositor, &mut self.text, &mut self.tv_text, &mut self.images, &mut self.glass_layer, &self.gpu, size);
+            let mut p = Self::tv_painter(&mut self.front, &mut self.compositor, &mut self.text, &mut self.tv_text, &mut self.images, &mut self.glass_layer, &self.gpu, size, 1.0);
             self.cat.draw(&mut p, scene_id, splash);
         }
 
