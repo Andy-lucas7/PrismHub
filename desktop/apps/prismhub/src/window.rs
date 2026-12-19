@@ -295,6 +295,45 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
+        // Toque longo (o Windows o entrega como botão direito) e botão direito do mouse.
+        windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONUP => {
+            let (x, y) = (f32::from(lparam.0 as u16 as i16), f32::from((lparam.0 >> 16) as u16 as i16));
+            let mut redraw = false;
+            with_app(|app| redraw = app.pointer_secondary(x, y));
+            if redraw {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        // Pinça (gesto de zoom do Windows): muda o tamanho da interface.
+        0x0119 => {
+            use windows::Win32::UI::Input::Touch::{CloseGestureInfoHandle, GetGestureInfo, GESTUREINFO, HGESTUREINFO};
+            let h = HGESTUREINFO(lparam.0 as _);
+            let mut gi = GESTUREINFO { cbSize: std::mem::size_of::<GESTUREINFO>() as u32, ..Default::default() };
+            if GetGestureInfo(h, &mut gi).is_ok() && gi.dwID == 3 {
+                // GID_ZOOM: ullArguments = distância entre os dedos; GF_BEGIN (1) zera a base.
+                let dist = gi.ullArguments as f32;
+                let mut redraw = false;
+                PINCH.with(|c| {
+                    if gi.dwFlags & 1 != 0 || c.get() <= 0.0 {
+                        c.set(dist);
+                    } else if dist > 0.0 {
+                        let f = dist / c.get();
+                        // Só muda depois de um movimento claro (±12%); a base anda junto.
+                        if !(0.88..=1.12).contains(&f) {
+                            with_app(|app| redraw = app.pinch(f));
+                            c.set(dist);
+                        }
+                    }
+                });
+                let _ = CloseGestureInfoHandle(h);
+                if redraw {
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             // HIWORD de wparam = delta com sinal (120 por dente).
             let delta = f32::from((wparam.0 >> 16) as u16 as i16) / 120.0;
@@ -372,6 +411,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
 }
 
+
+thread_local! {
+    /// Distância entre os dedos na última etapa da pinça.
+    static PINCH: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+}
 
 thread_local! {
     /// Estilo e posição antes da tela cheia (None = janela normal).

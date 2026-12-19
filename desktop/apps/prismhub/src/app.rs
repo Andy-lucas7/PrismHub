@@ -158,6 +158,10 @@ pub struct App {
     add: AddMenuView,
     search: SearchView,
     portal: Option<Portal>,
+    /// Arrasto do dedo/mouse no Destaque e na Grade: (início, último ponto, já arrastou, velocidade).
+    tv_drag: Option<TvDrag>,
+    /// Inércia depois de soltar (unidades do desenho por segundo).
+    tv_fling: (f32, f32),
     edit: EditView,
     setup: SetupView,
     toast: Toast,
@@ -293,6 +297,8 @@ impl App {
             add: AddMenuView::new(),
             search: SearchView::new(),
             portal: None,
+            tv_drag: None,
+            tv_fling: (0.0, 0.0),
             edit: EditView::new(),
             setup,
             toast: Toast::default(),
@@ -538,8 +544,43 @@ impl App {
             }
             return true;
         }
+        // Destaque/Grade: o toque vira clique só se não arrastar (o soltar decide).
+        self.tv_fling = (0.0, 0.0);
+        self.tv_drag = Some(TvDrag { start: (x, y), last: (x, y), at: Instant::now(), moved: false, vel: (0.0, 0.0) });
+        true
+    }
+
+    /// Toque longo (o Windows o entrega como botão direito) ou botão direito do mouse.
+    pub fn pointer_secondary(&mut self, x: f32, y: f32) -> bool {
+        if self.covered() || self.overlay.open {
+            return false;
+        }
+        self.tv_drag = None;
+        if self.handheld_pointer() {
+            // Portátil: editar o visual do jogo em foco, como a tecla E.
+            if let Some(g) = self.handheld.focused(&self.games).cloned() {
+                self.edit.open(g);
+            }
+            return true;
+        }
         let k = self.tv_k();
-        self.tv.click(x / k, y / k);
+        self.tv.long_press(x / k, y / k);
+        true
+    }
+
+    /// Pinça com dois dedos: muda o tamanho da interface (80% a 120%).
+    pub fn pinch(&mut self, factor: f32) -> bool {
+        if self.covered() || self.overlay.open || !factor.is_finite() {
+            return false;
+        }
+        let cur = self.handheld.prefs.ui_scale;
+        let want = ((cur * factor) * 10.0).round() / 10.0;
+        let want = want.clamp(0.8, 1.2);
+        if (want - cur).abs() > 0.001 {
+            self.handheld.prefs.ui_scale = want;
+            self.handheld.prefs.save();
+            self.toast.show(&format!("Interface em {}%", (want * 100.0).round()));
+        }
         true
     }
 
@@ -560,6 +601,24 @@ impl App {
         }
         if !self.handheld_pointer() {
             let k = self.tv_k();
+            if !held {
+                self.tv_drag = None;
+            }
+            if let Some(d) = &mut self.tv_drag {
+                let (dx, dy) = (x - d.last.0, y - d.last.1);
+                if !d.moved && ((x - d.start.0).abs() + (y - d.start.1).abs()) > 14.0 {
+                    d.moved = true;
+                }
+                let dt = d.at.elapsed().as_secs_f32().max(0.001);
+                d.at = Instant::now();
+                d.last = (x, y);
+                if d.moved {
+                    // Velocidade suavizada para a inércia (px/s → desenho/s).
+                    d.vel = (d.vel.0 * 0.6 + 0.4 * dx / k / dt, d.vel.1 * 0.6 + 0.4 * dy / k / dt);
+                    self.tv.drag(dx / k, dy / k);
+                }
+                return true;
+            }
             self.tv.hover(x / k, y / k);
             return true;
         }
@@ -570,6 +629,23 @@ impl App {
     }
 
     pub fn pointer_up(&mut self, x: f32, y: f32) -> bool {
+        if let Some(d) = self.tv_drag.take() {
+            if self.handheld_pointer() || self.covered_by_views() {
+                return false;
+            }
+            let k = self.tv_k();
+            if d.moved {
+                // Soltou rápido: a fileira continua andando e freia sozinha.
+                let fresh = d.at.elapsed().as_secs_f32() < 0.08;
+                self.tv_fling = if fresh { d.vel } else { (0.0, 0.0) };
+                if !fresh {
+                    self.tv.drag_end();
+                }
+            } else {
+                self.tv.click(x / k, y / k);
+            }
+            return true;
+        }
         if !self.handheld_pointer() || self.covered_by_views() {
             return false;
         }
@@ -817,6 +893,16 @@ impl App {
 
         self.poll_library();
         let mut moving = false;
+        if self.tv_fling.0.abs() + self.tv_fling.1.abs() > 60.0 {
+            let (vx, vy) = self.tv_fling;
+            self.tv.drag(vx * dt, vy * dt);
+            let f = (-4.5 * dt).exp();
+            self.tv_fling = (vx * f, vy * f);
+            moving = true;
+        } else if self.tv_fling != (0.0, 0.0) {
+            self.tv_fling = (0.0, 0.0);
+            self.tv.drag_end();
+        }
         if !self.overlay.open {
             moving |= self.handle_input(dt);
         }
@@ -1388,4 +1474,13 @@ fn run_stages<'v, B>(
     }
     let (g, l) = (&*glass, &*layer);
     compositor.render_range_with(encoder, view, clear.take(), canvas, start..total, |pass, m| g.draw(l, pass, m));
+}
+
+/// Arrasto em andamento no Destaque e na Grade (px da janela).
+struct TvDrag {
+    start: (f32, f32),
+    last: (f32, f32),
+    at: Instant,
+    moved: bool,
+    vel: (f32, f32),
 }
