@@ -47,6 +47,7 @@ pub struct EditView {
     page: Page,
     toast: Toast,
     appear: Spring,
+    out: crate::ui::paint::FadeOut,
     seq: u64,
     close_f: bool,
     pf: crate::ui::paint::PageFade,
@@ -60,17 +61,27 @@ impl Default for EditView {
 
 impl EditView {
     pub fn new() -> Self {
-        Self { open: false, game: None, page: Page::Menu { cur: 0, confirm_hide: false }, toast: Toast::default(), appear: Spring::expand(0.0), seq: 0, close_f: false, pf: Default::default() }
+        Self { open: false, game: None, page: Page::Menu { cur: 0, confirm_hide: false }, toast: Toast::default(), appear: Spring::expand(0.0), out: Default::default(), seq: 0, close_f: false, pf: Default::default() }
     }
 
     pub fn is_open(&self) -> bool {
         self.open
     }
 
+    /// Foco atual, para o som de mover.
+    pub fn focus_key(&self) -> u64 {
+        match &self.page {
+            Page::Menu { cur, .. } => super::focus_hash(&[0, *cur]),
+            Page::Art { cur, in_field, .. } => super::focus_hash(&[1, *cur, usize::from(*in_field)]),
+            Page::Rename { .. } => super::focus_hash(&[2]),
+        }
+    }
+
     pub fn open(&mut self, game: Game) {
         self.game = Some(game);
         self.page = Page::Menu { cur: 0, confirm_hide: false };
         self.open = true;
+        self.out.cancel();
         self.appear.snap(0.0);
         self.appear.set_target(1.0);
     }
@@ -80,7 +91,11 @@ impl EditView {
     }
 
     pub fn animating(&mut self, dt: f32) -> bool {
-        self.open && (self.appear.step(dt) | self.toast.active())
+        if self.open {
+            self.appear.step(dt) | self.toast.active()
+        } else {
+            self.out.step(dt)
+        }
     }
 
     pub fn on_reply(&mut self, r: &Reply) {
@@ -189,6 +204,7 @@ impl EditView {
         }
         let Some(game) = self.game.clone() else {
             self.open = false;
+            self.out.start();
             return;
         };
         if self.close_f {
@@ -196,6 +212,7 @@ impl EditView {
                 NavAction::Confirm | NavAction::Back => {
                     self.close_f = false;
                     self.open = false;
+                    self.out.start();
                 }
                 NavAction::Move(Direction::Down) => self.close_f = false,
                 _ => {}
@@ -213,7 +230,10 @@ impl EditView {
         }
         match &mut self.page {
             Page::Menu { cur, confirm_hide } => match a {
-                NavAction::Back => self.open = false,
+                NavAction::Back => {
+                    self.open = false;
+                    self.out.start();
+                }
                 NavAction::Move(Direction::Up) => {
                     *cur = cur.saturating_sub(1);
                     *confirm_hide = false;
@@ -244,6 +264,7 @@ impl EditView {
                         if *confirm_hide {
                             cx.svc.send(Cmd::Hide(game.id.clone()));
                             self.open = false;
+                            self.out.start();
                         } else {
                             *confirm_hide = true;
                         }
@@ -296,14 +317,15 @@ impl EditView {
     }
 
     fn draw_page(&mut self, p: &mut Painter, z: u32) {
-        if !self.open {
+        if !self.open && !self.out.active() {
             return;
         }
         let Some(game) = self.game.clone() else { return };
         let s = p.s;
         let (w, h) = (p.w(), p.h());
-        let k = self.appear.value.clamp(0.0, 1.0);
+        let k = if self.open { self.appear.value.clamp(0.0, 1.0) } else { self.out.level() };
         p.scrim(z, k, 0.3);
+        crate::ui::paint::set_fade(k);
         crate::ui::paint::set_close_focus(self.close_f);
         p.close_button(z + 30, Rect::new(w - 48.0 * s - 52.0 * s, 48.0 * s, 52.0 * s, 52.0 * s), ic::CLOSE);
         let key = match &self.page {
@@ -311,7 +333,7 @@ impl EditView {
             Page::Art { .. } => 1,
             _ => 2,
         };
-        crate::ui::paint::set_fade(self.pf.level(key));
+        crate::ui::paint::set_fade(self.pf.level(key) * k);
         let m = 48.0 * s;
         let col_w = (440.0 * s).min(w * 0.34);
         let aside = Rect::new(m, m, col_w, h - 2.0 * m);

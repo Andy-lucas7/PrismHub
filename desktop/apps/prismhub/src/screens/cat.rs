@@ -41,12 +41,11 @@ impl CatLayer {
     pub fn new(assets: Option<CatAssets>) -> Self {
         // O som é gerado numa thread (alguns ms) e toca junto com a entrada.
         let _ = std::thread::Builder::new().name("prismhub-intro-sound".into()).spawn(|| {
-            let theme = crate::screens::handheld::prefs::Prefs::load().sound;
-            if theme != prism_cat::sound::Theme::Off {
-                prism_cat::sound::intro_wav();
-                prism_cat::sound::play_intro();
+            let prefs = crate::screens::handheld::prefs::Prefs::load();
+            if prefs.sounds_on && prefs.sound != prism_cat::sound::Theme::Off {
+                prism_cat::sound::play_intro_gain(prefs.sound_volume * 1.5);
             }
-            prism_cat::sound::prepare(theme);
+            crate::sfx::prepare(prefs.sound);
         });
         let intro = assets.as_ref().map(|_| HeroIntro::new());
         Self {

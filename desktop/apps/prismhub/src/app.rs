@@ -27,6 +27,7 @@ use windows::Win32::Foundation::HWND;
 use crate::launch;
 use crate::overlay::{self, Overlay};
 use crate::saber::SaberHum;
+use crate::sfx;
 use crate::screens::cat::{CatLayer, CatOut};
 use crate::screens::handheld::paint::{Painter as HhPainter, Rect as HitRect};
 use crate::screens::handheld::{Command, Handheld, Hit};
@@ -169,10 +170,15 @@ pub struct App {
     toast: Toast,
     overlay: Overlay,
     quit: bool,
+    /// A sobreposição fechou e a janela some aos poucos (fade) antes de ser escondida.
+    ov_closing: bool,
 
     input: InputRouter,
     pads: Option<prism_ui::sdl::SdlGamepads>,
     saber: Option<SaberHum>,
+    /// Mixer dos sons da interface (o stream de áudio fica vivo enquanto o app roda).
+    _sfx: Option<sfx::Engine>,
+    snd: SoundTrack,
     actions: Vec<NavAction>,
     last_frame: Instant,
 }
@@ -260,6 +266,12 @@ impl App {
             .as_ref()
             .and_then(|p| p.audio().and_then(|a| SaberHum::new(&a)).map_err(|e| eprintln!("[prismhub] sem áudio: {e}")).ok());
 
+        let sfx_engine = pads
+            .as_ref()
+            .and_then(|p| p.audio().and_then(|a| sfx::Engine::new(&a)).map_err(|e| eprintln!("[prismhub] sons da interface: {e}")).ok());
+        sfx::configure(handheld.prefs.sound, handheld.prefs.sound_volume, handheld.prefs.sounds_on);
+        sfx::prepare(handheld.prefs.sound);
+
         Ok(Self {
             canvas,
             front,
@@ -307,9 +319,12 @@ impl App {
             toast: Toast::default(),
             overlay,
             quit: false,
+            ov_closing: false,
             input,
             pads,
             saber,
+            _sfx: sfx_engine,
+            snd: SoundTrack::default(),
             actions: Vec::with_capacity(16),
             last_frame: Instant::now(),
         })
@@ -511,6 +526,15 @@ impl App {
 
     /// Entrega o clique (ou o passar do mouse, `act = false`) à tela aberta de cima.
     fn view_click(&mut self, id: u32, act: bool) {
+        if act {
+            sfx::intent(prism_cat::sound::Sfx::Select);
+        } else if self.snd.hover_ui != Some(id) {
+            // Passou para outro botão: um "mover" (o mesmo botão em seguida não repete).
+            sfx::intent(prism_cat::sound::Sfx::Move);
+        }
+        if !act {
+            self.snd.hover_ui = Some(id);
+        }
         let svc = &self.svc;
         let hwnd = self.hwnd;
         if self.setup.is_open() {
@@ -539,6 +563,9 @@ impl App {
     pub fn pointer_down(&mut self, x: f32, y: f32) -> bool {
         self.input.pointer_moved();
         if self.cat.intro_active() || self.cat.tutorial_active() {
+            if self.cat.tutorial_active() {
+                sfx::intent(prism_cat::sound::Sfx::Select);
+            }
             let k = self.design_k();
             return self.cat.click(x / k, y / k, self.size.0 as f32 / k);
         }
@@ -609,15 +636,24 @@ impl App {
             return false;
         }
         if self.any_view_open() {
-            if let Some(id) = self.hot_at(x, y) {
-                self.view_click(id, false);
+            match self.hot_at(x, y) {
+                Some(id) => self.view_click(id, false),
+                None => self.snd.hover_ui = None,
             }
             return true;
         }
+        self.snd.hover_ui = None;
         if !self.handheld_pointer() {
             let k = self.tv_k();
             if !held {
                 self.tv_drag = None;
+            }
+            if self.tv_drag.is_none() {
+                let key = self.tv.hover_key(x / k, y / k);
+                if key.is_some() && key != self.snd.hover_tv {
+                    sfx::intent(prism_cat::sound::Sfx::Move);
+                }
+                self.snd.hover_tv = key;
             }
             if let Some(d) = &mut self.tv_drag {
                 let (dx, dy) = (x - d.last.0, y - d.last.1);
@@ -636,6 +672,19 @@ impl App {
             }
             self.tv.hover(x / k, y / k);
             return true;
+        }
+        if !held {
+            let hit = self
+                .hits
+                .iter()
+                .filter(|(_, r, _)| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)
+                .max_by_key(|(z, _, _)| *z)
+                .map(|(_, _, h)| *h)
+                .filter(|h| !matches!(h, Hit::Block | Hit::QuickSlider(..) | Hit::SetSlider(..)));
+            if hit.is_some() && hit != self.snd.hover_hh {
+                sfx::intent(prism_cat::sound::Sfx::Move);
+            }
+            self.snd.hover_hh = hit;
         }
         if let Some(c) = self.handheld.pointer_move(x, y, &self.games) {
             self.run_command(c);
@@ -738,6 +787,7 @@ impl App {
         };
         ov.shown = Shown::Full;
         ov.last = Instant::now();
+        self.ov_closing = false;
         self.input.reset();
         overlay::win::show_full(HWND(ov.hwnd as _), r);
         // O WM_SIZE do SetWindowPos chega com o App emprestado e é ignorado: ajusta aqui.
@@ -758,6 +808,15 @@ impl App {
 
     /// Esconde a janela, ou a deixa como HUD se ele estiver ligado.
     fn after_overlay_closed(&mut self) {
+        // Fechou com fade: a janela fica até sumir (render_overlay chama de novo no fim).
+        if self.overlay.fading() && self.ov.is_some() {
+            self.ov_closing = true;
+            if let Some(ov) = &self.ov {
+                overlay::win::invalidate(HWND(ov.hwnd as _));
+            }
+            return;
+        }
+        self.ov_closing = false;
         let Some(ov) = &mut self.ov else { return };
         self.input.reset();
         let hud = self.overlay.hud();
@@ -823,6 +882,12 @@ impl App {
             .filter(|(_, r, _)| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)
             .max_by_key(|(z, _, _)| *z)
             .map(|(_, r, id)| (*r, *id));
+        match hit {
+            Some(_) if down && !drag => sfx::intent(prism_cat::sound::Sfx::Select),
+            Some((_, id)) if !down && self.snd.hover_ov != Some(id) => sfx::intent(prism_cat::sound::Sfx::Move),
+            _ => {}
+        }
+        self.snd.hover_ov = if down { self.snd.hover_ov } else { hit.map(|(_, id)| id) };
         if let Some((r, id)) = hit {
             let out = self.overlay.click(id, r, x, down, drag);
             self.handle_overlay_out(out);
@@ -850,12 +915,18 @@ impl App {
         self.poll_library();
         if self.overlay.open {
             self.handle_input(dt);
+            self.sound_tick();
         }
         let moving = self.overlay.tick(dt);
+        if self.ov_closing && !self.overlay.fading() {
+            self.after_overlay_closed();
+            return false;
+        }
         let Some(ovw) = &mut self.ov else { return false };
         if ovw.shown == Shown::Hidden {
             return false;
         }
+        let full = self.overlay.open || self.ov_closing;
         let (w, h) = ovw.size;
         ovw.canvas.begin(w, h);
         {
@@ -874,8 +945,10 @@ impl App {
                 flat_tint: None,
             };
             self.overlay.zoom = self.handheld.prefs.ui_scale;
-            if self.overlay.open {
+            if full {
+                crate::ui::paint::set_fade(self.overlay.alpha());
                 self.overlay.draw(&mut p);
+                crate::ui::paint::set_fade(1.0);
                 self.ov_hot = std::mem::take(&mut p.hot);
             } else {
                 let s = self.scale;
@@ -886,7 +959,7 @@ impl App {
         let compositor = &self.compositor;
         let canvas = &ovw.canvas;
         let status = ovw.surface.render_with(&self.gpu, |encoder, view| compositor.render(encoder, view, [0.0, 0.0, 0.0, 1.0], canvas));
-        let open = self.overlay.open;
+        let open = full;
         (open && (moving || self.input.wants_tick() || self.images.take_completed())) || status == FrameStatus::Retry
     }
 
@@ -922,6 +995,7 @@ impl App {
         if !self.overlay.open {
             moving |= self.handle_input(dt);
         }
+        self.sound_tick();
         let views = self.add.step(dt) | self.search.animating(dt) | self.step_portal(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.toast.active();
         moving |= views | self.handheld.step(dt) | self.handheld.tick_style(dt);
         let (cat_moving, cat_out) = self.cat.update(dt, if self.handheld.is_active() { 0.0 } else { self.tv.splash_alpha() });
@@ -1018,30 +1092,78 @@ impl App {
         }
     }
 
-    /// Sons da interface (o tema vem das configurações): o mais marcante da rodada vence.
+    /// Pedidos de som das ações de teclado e controle. Mover soa quando o foco muda de fato
+    /// (`sound_tick`); aqui ficam confirmar, voltar, abas e favoritar.
     fn play_sounds(&mut self, actions: &[NavAction]) {
         use prism_cat::sound::Sfx;
-        let theme = self.handheld.prefs.sound;
-        if theme == prism_cat::sound::Theme::Off || self.cat.intro_active() {
-            return;
-        }
-        let mut pick: Option<Sfx> = None;
         for a in actions {
             let s = match a {
-                NavAction::Move(_) | NavAction::PagePrev | NavAction::PageNext => Sfx::Move,
                 NavAction::Confirm => Sfx::Select,
                 NavAction::Back => Sfx::Back,
                 NavAction::TabPrev | NavAction::TabNext => Sfx::Section,
-                NavAction::Start | NavAction::Help | NavAction::Options | NavAction::Favorite => Sfx::Open,
+                NavAction::Favorite => Sfx::Layout,
+                NavAction::Start | NavAction::Help | NavAction::Options | NavAction::Home => Sfx::Open,
                 _ => continue,
             };
-            if pick.map_or(true, |p| p == Sfx::Move) {
-                pick = Some(s);
+            sfx::intent(s);
+        }
+    }
+
+    /// Fecha o quadro dos sons: foco que andou vira "mover", tela que abriu ou fechou vira
+    /// "abrir" ou "voltar", e só o pedido mais marcante toca. A entrada e o portal têm som próprio.
+    fn sound_tick(&mut self) {
+        use prism_cat::sound::Sfx;
+        let p = &self.handheld.prefs;
+        sfx::configure(p.sound, p.sound_volume, p.sounds_on);
+        if self.cat.intro_active() {
+            sfx::clear_intents();
+            self.snd.focus = None;
+            self.snd.layers = None;
+            return;
+        }
+        let mut layers = u32::from(self.overlay.open)
+            | u32::from(self.setup.is_open()) << 1
+            | u32::from(self.edit.is_open()) << 2
+            | u32::from(self.search.is_open()) << 3
+            | u32::from(self.add.is_open()) << 4
+            | u32::from(self.cat.tutorial_active()) << 5;
+        layers |= u32::from(self.handheld.layer_bits()) << 8 | u32::from(self.tv.layer_bits()) << 16;
+        if let Some(old) = self.snd.layers {
+            let rose = layers & !old;
+            let fell = old & !layers;
+            if rose != 0 {
+                sfx::intent(Sfx::Open);
+            } else if fell != 0 {
+                sfx::intent(Sfx::Back);
             }
         }
-        if let Some(s) = pick {
-            prism_cat::sound::play(theme, s);
+        self.snd.layers = Some(layers);
+
+        let key = if self.overlay.open {
+            (1, 0, self.overlay.focus_key())
+        } else if self.setup.is_open() {
+            (2, 0, self.setup.focus_key())
+        } else if self.edit.is_open() {
+            (3, 0, self.edit.focus_key())
+        } else if self.search.is_open() {
+            (4, 0, self.search.focus_key())
+        } else if self.add.is_open() {
+            (5, 0, self.add.focus_key())
+        } else if self.handheld.is_active() || self.handheld.settings_open() {
+            let (l, k) = self.handheld.focus_key();
+            (6, l, k)
+        } else {
+            let (l, k) = self.tv.focus_key();
+            (7, l, k)
+        };
+        if let Some(old) = self.snd.focus {
+            // Mesma camada e outro foco: o foco andou.
+            if old.0 == key.0 && old.1 == key.1 && old.2 != key.2 {
+                sfx::intent(Sfx::Move);
+            }
         }
+        self.snd.focus = Some(key);
+        sfx::flush();
     }
 
     fn launch_game(&mut self, g: &Game) -> Result<(), String> {
@@ -1056,7 +1178,7 @@ impl App {
         let k = self.tv_k();
         let from = self.tv.focused_rect().map(|(x, y, rw, rh)| (x * k, y * k, rw * k, rh * k)).unwrap_or((w * 0.38, h * 0.3, w * 0.24, h * 0.4));
         let art = g.art.hero.clone().or_else(|| g.art.wide.clone()).or_else(|| g.art.cover.clone()).or_else(|| crate::ui::procedural::wide(g));
-        prism_cat::sound::play(self.handheld.prefs.sound, prism_cat::sound::Sfx::Enter);
+        sfx::intent(prism_cat::sound::Sfx::Enter);
         self.portal = Some(Portal { game: g.clone(), art, from, t: 0.0, launched: false, fade: 0.0 });
         Ok(())
     }
@@ -1490,6 +1612,18 @@ fn run_stages<'v, B>(
     }
     let (g, l) = (&*glass, &*layer);
     compositor.render_range_with(encoder, view, clear.take(), canvas, start..total, |pass, m| g.draw(l, pass, m));
+}
+
+/// O que o app lembra para decidir os sons: onde estava o foco, quais telas estavam abertas e
+/// o que o mouse tocava. Só muda de valor quando algo muda, então hover contínuo soa uma vez.
+#[derive(Default)]
+struct SoundTrack {
+    focus: Option<(u8, u8, u64)>,
+    layers: Option<u32>,
+    hover_tv: Option<u64>,
+    hover_hh: Option<Hit>,
+    hover_ui: Option<u32>,
+    hover_ov: Option<u32>,
 }
 
 /// Arrasto em andamento no Destaque e na Grade (px da janela).

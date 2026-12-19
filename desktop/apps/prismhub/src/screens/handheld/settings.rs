@@ -104,11 +104,13 @@ impl Settings {
                 },
                 Row::Choice {
                     id: "sound",
-                    title: "Sons da interface",
+                    title: "Tema dos sons",
                     options: prism_cat::sound::Theme::ALL.iter().map(|t| t.label().to_string()).collect(),
                     sel: prism_cat::sound::Theme::ALL.iter().position(|t| *t == prefs.sound).unwrap_or(1),
                     note: prefs.sound.note().to_string(),
                 },
+                Row::Toggle { id: "ui_sounds", title: "Sons ligados", desc: "Desligue para deixar a interface sem nenhum som".into(), on: prefs.sounds_on },
+                Row::Slider { id: "sfx_volume", title: "Volume dos sons", value: prefs.sound_volume },
                 {
                     let list = style_list(prefs, dev);
                     let cur = prefs.wanted(auto_handheld(dev));
@@ -272,16 +274,18 @@ impl Settings {
                     Row::Choice { id, options, sel, .. } => {
                         let next = (sel as i32 + d).clamp(0, options.len() as i32 - 1) as usize;
                         if next != sel {
+                            crate::sfx::intent(prism_cat::sound::Sfx::Layout);
                             return self.apply_choice(id, next, prefs, status, dev);
                         }
                     }
                     Row::Styles { sel, list } => {
                         let next = (sel as i32 + d).clamp(0, list.len() as i32 - 1) as usize;
                         if next != sel {
+                            crate::sfx::intent(prism_cat::sound::Sfx::Layout);
                             return self.apply_style(next, prefs, dev);
                         }
                     }
-                    Row::Slider { id, value, .. } => self.apply_slider(id, value + d as f32 * 0.05),
+                    Row::Slider { id, value, .. } => return self.apply_slider(id, value + d as f32 * 0.05, prefs),
                     _ if dir == Direction::Left => self.in_nav = true,
                     _ => {}
                 }
@@ -345,7 +349,7 @@ impl Settings {
                 self.in_nav = false;
                 self.row = r;
                 if let Some(Row::Slider { id, .. }) = self.rows(prefs, dev, games).get(r) {
-                    self.apply_slider(id, (x - tx) / tw.max(1.0));
+                    return self.apply_slider(id, (x - tx) / tw.max(1.0), prefs);
                 }
                 Outcome::Stay
             }
@@ -373,6 +377,11 @@ impl Settings {
         self
     }
 
+    /// Foco atual (categoria, linha e se está no trilho): base do som de mover.
+    pub fn focus_key(&self) -> (usize, usize, bool, bool) {
+        (self.cat, self.row, self.in_nav, self.close_f)
+    }
+
     fn set_cat(&mut self, cat: usize) {
         self.cat = cat;
         self.row = 0;
@@ -387,8 +396,8 @@ impl Settings {
             }
             "sound" => {
                 prefs.sound = prism_cat::sound::Theme::ALL[sel.min(4)];
-                prism_cat::sound::prepare(prefs.sound);
-                prism_cat::sound::play(prefs.sound, prism_cat::sound::Sfx::Select);
+                crate::sfx::configure(prefs.sound, prefs.sound_volume, prefs.sounds_on);
+                crate::sfx::preview(prefs.sound);
                 Outcome::PrefsChanged
             }
             "power" => {
@@ -416,6 +425,13 @@ impl Settings {
             "home_quick" => prefs.home_opens_quick = on,
             "swap_ab" => prefs.swap_confirm = on,
             "fullscreen" => prefs.fullscreen = on,
+            "ui_sounds" => {
+                prefs.sounds_on = on;
+                crate::sfx::configure(prefs.sound, prefs.sound_volume, on);
+                if on {
+                    crate::sfx::preview(prefs.sound);
+                }
+            }
             "autostart" => {
                 if controls::set_autostart(on) {
                     self.autostart = on;
@@ -427,9 +443,18 @@ impl Settings {
         Outcome::PrefsChanged
     }
 
-    fn apply_slider(&mut self, id: &str, v: f32) {
+    fn apply_slider(&mut self, id: &str, v: f32, prefs: &mut Prefs) -> Outcome {
         let v = v.clamp(0.0, 1.0);
         match id {
+            "sfx_volume" => {
+                let v = (v * 20.0).round() / 20.0;
+                if (v - prefs.sound_volume).abs() > 0.001 {
+                    prefs.sound_volume = v;
+                    crate::sfx::configure(prefs.sound, v, prefs.sounds_on);
+                    crate::sfx::preview(prefs.sound);
+                    return Outcome::PrefsChanged;
+                }
+            }
             "volume" => {
                 if controls::set_volume(v) {
                     self.volume = Some(v);
@@ -442,6 +467,7 @@ impl Settings {
             }
             _ => {}
         }
+        Outcome::Stay
     }
 
     pub fn step(&mut self, dt: f32, reduced: bool) -> bool {

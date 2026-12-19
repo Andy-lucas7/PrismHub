@@ -184,6 +184,45 @@ impl PageFade {
     }
 }
 
+/// Saída suave de uma tela: ao fechar, o conteúdo some em 0,16 s antes de a tela parar de desenhar.
+#[derive(Default)]
+pub struct FadeOut {
+    left: f32,
+}
+
+impl FadeOut {
+    const SECS: f32 = 0.16;
+
+    pub fn start(&mut self) {
+        if self.left <= 0.0 {
+            self.left = Self::SECS;
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        self.left = 0.0;
+    }
+
+    pub fn active(&self) -> bool {
+        self.left > 0.0
+    }
+
+    /// Anda o tempo. `true` = ainda sumindo (pede outro quadro).
+    pub fn step(&mut self, dt: f32) -> bool {
+        if self.left <= 0.0 {
+            return false;
+        }
+        self.left = (self.left - dt).max(0.0);
+        true
+    }
+
+    /// 1 → 0 com curva suave.
+    pub fn level(&self) -> f32 {
+        let e = (self.left / Self::SECS).clamp(0.0, 1.0);
+        e * e * (3.0 - 2.0 * e)
+    }
+}
+
 pub fn set_close_focus(on: bool) {
     CLOSE_FOCUS.store(on, std::sync::atomic::Ordering::Relaxed);
 }

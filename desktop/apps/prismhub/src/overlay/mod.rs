@@ -76,6 +76,8 @@ pub enum Out {
 
 pub struct Overlay {
     pub open: bool,
+    /// Fechou e a janela ainda some aos poucos (o app só a esconde depois).
+    closing: bool,
     fg: Option<Foreground>,
     game: Option<Game>,
     emu: Option<EmuKeys>,
@@ -122,6 +124,7 @@ impl Overlay {
         let settings = OverlaySettings::load();
         Self {
             open: false,
+            closing: false,
             fg: None,
             game: None,
             emu: None,
@@ -163,6 +166,21 @@ impl Overlay {
     /// O hub abriu um jogo: entra nos recentes (para "Trocar de jogo").
     pub fn launched(&mut self, g: &Game) {
         self.settings.push_recent(&g.id);
+    }
+
+    /// Ainda sumindo depois de fechar (a janela fica até o fade acabar).
+    pub fn fading(&self) -> bool {
+        self.closing
+    }
+
+    /// Opacidade da janela (0 a 1), pelo mesmo movimento de abrir.
+    pub fn alpha(&self) -> f32 {
+        self.appear.value.clamp(0.0, 1.0)
+    }
+
+    /// Foco atual, para o som de mover.
+    pub fn focus_key(&self) -> u64 {
+        crate::ui::focus_hash(&[self.section, self.zone, self.focus[0], self.focus[1], usize::from(self.confirm_exit), usize::from(self.confirm_switch.is_some())])
     }
 
     pub fn wants_text(&self) -> bool {
@@ -220,6 +238,7 @@ impl Overlay {
         self.game_vol = self.fg.as_ref().and_then(|f| sys::app_volume(f.pid));
         self.sys_vol = sys::system_volume().unwrap_or(0.5);
         self.open = true;
+        self.closing = false;
         self.section = 0;
         self.zone = 0;
         self.focus = [0, 0];
@@ -239,6 +258,8 @@ impl Overlay {
             return;
         }
         self.open = false;
+        self.closing = true;
+        self.appear.set_target(0.0);
         self.editing_notes = false;
         self.save_notes();
         if let Some(f) = &self.fg {
@@ -307,6 +328,12 @@ impl Overlay {
         } else if !wanted && self.fps.running() {
             self.fps.stop();
             self.frames = None;
+        }
+        if self.closing {
+            again |= self.appear.step(dt);
+            if self.appear.value < 0.02 {
+                self.closing = false;
+            }
         }
         if self.open {
             again |= self.appear.step(dt) | self.toast.active();

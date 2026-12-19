@@ -102,6 +102,10 @@ pub struct Prefs {
     pub style: Option<LibraryStyle>,
     /// Tema dos sons da interface.
     pub sound: prism_cat::sound::Theme,
+    /// Sons da interface ligados (desligado = sem som algum, o tema fica guardado).
+    pub sounds_on: bool,
+    /// Volume dos sons da interface, de 0 a 1.
+    pub sound_volume: f32,
     /// Escala do tamanho dos itens, fontes e menus (1,0 = normal).
     pub ui_scale: f32,
     /// Uma biblioteca só, sem abas de plataforma.
@@ -129,6 +133,8 @@ impl Default for Prefs {
             handheld_style: LibraryStyle::Carousel,
             style: None,
             sound: prism_cat::sound::Theme::Modern,
+            sounds_on: true,
+            sound_volume: 0.66,
             ui_scale: 1.0,
             all_together: false,
             background_media: true,
@@ -179,6 +185,12 @@ impl Prefs {
                         p.sound = t;
                     }
                 }
+                "sons_ligados" => p.sounds_on = on,
+                "volume_sons" => {
+                    if let Ok(x) = v.parse::<f32>() {
+                        p.sound_volume = x.clamp(0.0, 1.0);
+                    }
+                }
                 "escala" => {
                     if let Ok(x) = v.parse::<f32>() {
                         p.ui_scale = x.clamp(0.7, 1.5);
@@ -216,10 +228,12 @@ impl Prefs {
     pub fn save(&self) {
         let b = |v: bool| if v { "1" } else { "0" };
         let mut out = format!(
-            "familia={}\nescala={}\nsom={}\nestilo={}\nestilo_tela={}\nestilo_portatil={}\ntudo_junto={}\nmusica_trailer={}\narte_automatica={}\nmovimento_reduzido={}\nhome_painel={}\ntrocar_a_b={}\ntela_cheia={}\n",
+            "familia={}\nescala={}\nsom={}\nsons_ligados={}\nvolume_sons={}\nestilo={}\nestilo_tela={}\nestilo_portatil={}\ntudo_junto={}\nmusica_trailer={}\narte_automatica={}\nmovimento_reduzido={}\nhome_painel={}\ntrocar_a_b={}\ntela_cheia={}\n",
             self.family.key(),
             self.ui_scale,
             self.sound.key(),
+            b(self.sounds_on),
+            self.sound_volume,
             self.style.map_or("auto", |s| s.key()),
             self.console_style.key(),
             self.handheld_style.key(),

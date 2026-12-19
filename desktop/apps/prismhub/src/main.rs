@@ -10,6 +10,8 @@ mod launch;
 #[cfg(windows)]
 mod saber;
 #[cfg(windows)]
+mod sfx;
+#[cfg(windows)]
 mod screens;
 #[cfg(windows)]
 mod system;

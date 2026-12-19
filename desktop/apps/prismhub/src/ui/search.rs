@@ -38,6 +38,7 @@ pub struct SearchView {
     cur: usize,
     top: usize,
     appear: Spring,
+    out: crate::ui::paint::FadeOut,
     close_f: bool,
 }
 
@@ -49,11 +50,16 @@ impl Default for SearchView {
 
 impl SearchView {
     pub fn new() -> Self {
-        Self { open: false, query: TextField::new(80), seq: 0, hits: Vec::new(), waiting: false, cur: 0, top: 0, appear: Spring::expand(0.0), close_f: false }
+        Self { open: false, query: TextField::new(80), seq: 0, hits: Vec::new(), waiting: false, cur: 0, top: 0, appear: Spring::expand(0.0), out: Default::default(), close_f: false }
     }
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// Foco atual, para o som de mover.
+    pub fn focus_key(&self) -> u64 {
+        super::focus_hash(&[self.cur])
     }
 
     /// A busca sempre recebe o teclado enquanto aberta.
@@ -63,6 +69,7 @@ impl SearchView {
 
     pub fn open(&mut self) {
         self.open = true;
+        self.out.cancel();
         self.appear.snap(0.0);
         self.appear.set_target(1.0);
         self.cur = 0;
@@ -70,7 +77,11 @@ impl SearchView {
     }
 
     pub fn animating(&mut self, dt: f32) -> bool {
-        self.open && self.appear.step(dt)
+        if self.open {
+            self.appear.step(dt)
+        } else {
+            self.out.step(dt)
+        }
     }
 
     fn changed(&mut self, svc: &LibraryService) {
@@ -126,6 +137,7 @@ impl SearchView {
                 NavAction::Confirm | NavAction::Back => {
                     self.close_f = false;
                     self.open = false;
+                    self.out.start();
                     return Out::Closed;
                 }
                 NavAction::Move(Direction::Down) => self.close_f = false,
@@ -140,6 +152,7 @@ impl SearchView {
         match a {
             NavAction::Back => {
                 self.open = false;
+                self.out.start();
                 return Out::Closed;
             }
             NavAction::Move(Direction::Up) => self.cur = self.cur.saturating_sub(1),
@@ -149,6 +162,7 @@ impl SearchView {
             NavAction::Confirm => {
                 if let Some((g, _)) = self.hits.get(self.cur) {
                     self.open = false;
+                    self.out.start();
                     return Out::Launch(g.clone());
                 }
             }
@@ -182,13 +196,14 @@ impl SearchView {
     }
 
     pub fn draw(&mut self, p: &mut Painter, z: u32) {
-        if !self.open {
+        if !self.open && !self.out.active() {
             return;
         }
         let s = p.s;
         let (w, h) = (p.w(), p.h());
-        let k = self.appear.value.clamp(0.0, 1.0);
+        let k = if self.open { self.appear.value.clamp(0.0, 1.0) } else { self.out.level() };
         p.scrim(z, k, 0.45);
+        crate::ui::paint::set_fade(k);
         crate::ui::paint::set_close_focus(self.close_f);
         p.close_button(z + 30, Rect::new(w - 48.0 * s - 52.0 * s, 64.0 * s, 52.0 * s, 52.0 * s), ic::CLOSE);
         let cw = (980.0 * s).min(w - 96.0 * s);

@@ -101,6 +101,13 @@ pub fn show_hud(hwnd: HWND, r: RECT, size: (i32, i32)) {
     }
 }
 
+/// Pede um quadro da janela (o fade de fechar roda sobre quadros pedidos).
+pub fn invalidate(hwnd: HWND) {
+    unsafe {
+        let _ = InvalidateRect(hwnd, None, false);
+    }
+}
+
 pub fn hide(hwnd: HWND) {
     unsafe {
         let _ = KillTimer(hwnd, HUD_TIMER);

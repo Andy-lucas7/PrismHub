@@ -41,7 +41,7 @@ enum Zone {
     Header,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 enum Hit {
     Tile(usize),
     Tab(usize),
@@ -367,6 +367,33 @@ impl TvScreen {
     /// Retângulo (px do desenho) do jogo em foco, para o portal de lançamento.
     pub fn focused_rect(&self) -> Option<(f32, f32, f32, f32)> {
         self.hits.iter().rev().find(|(_, h)| matches!(h, Hit::Tile(i) if *i == self.i)).map(|(r, _)| (r.x, r.y, r.w, r.h))
+    }
+
+    /// Quem tem o foco agora (muda quando o foco anda, por qualquer entrada): base do som de mover.
+    /// O primeiro número diz qual camada manda; trocar de camada não conta como mover.
+    pub fn focus_key(&self) -> (u8, u64) {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.i, self.tab, std::mem::discriminant(&self.zone), self.hf, self.button, self.pf, self.section, self.home_i).hash(&mut h);
+        let layer = if self.home_open() { 2 } else if self.expanded() { 3 } else { 4 };
+        (layer, h.finish())
+    }
+
+    /// O que está sob o mouse (design): muda de valor ao passar de um botão a outro, para o som.
+    pub fn hover_key(&self, x: f32, y: f32) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let hit = self.hits.iter().rev().find(|(r, _)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h).map(|h| h.1)?;
+        if matches!(hit, Hit::HomeVol | Hit::HomeScrim) {
+            return None;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        hit.hash(&mut h);
+        Some(h.finish())
+    }
+
+    /// Camadas abertas (bits): a página do jogo e o Home.
+    pub fn layer_bits(&self) -> u8 {
+        u8::from(self.expanded()) | u8::from(self.home_open()) << 1
     }
 
     fn expanded(&self) -> bool {
@@ -738,6 +765,16 @@ impl TvScreen {
 
     pub fn click(&mut self, x: f32, y: f32) {
         let hit = self.hits.iter().rev().find(|(r, _)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h).map(|h| h.1);
+        {
+            use prism_cat::sound::Sfx;
+            match hit {
+                None | Some(Hit::HomeVol) => {}
+                Some(Hit::Tab(_) | Hit::Section(_)) => crate::sfx::intent(Sfx::Section),
+                Some(Hit::Fav | Hit::Style) => crate::sfx::intent(Sfx::Layout),
+                Some(Hit::Collapse | Hit::HomeScrim | Hit::CancelSplash) => crate::sfx::intent(Sfx::Back),
+                Some(_) => crate::sfx::intent(Sfx::Select),
+            }
+        }
         match hit {
             Some(Hit::Tile(i)) => {
                 if i == self.i {

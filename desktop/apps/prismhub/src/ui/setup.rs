@@ -138,6 +138,7 @@ pub struct SetupView {
     ctls: Vec<Ctl>,
     toast: Toast,
     appear: Spring,
+    out: crate::ui::paint::FadeOut,
     close_f: bool,
     pf: crate::ui::paint::PageFade,
     /// Tempo desde que o passo abriu (entrada em sequência dos itens).
@@ -178,6 +179,7 @@ impl SetupView {
             ctls: Vec::new(),
             toast: Toast::default(),
             appear: Spring::expand(0.0),
+            out: Default::default(),
             close_f: false,
             pf: Default::default(),
             t: 0.0,
@@ -187,6 +189,11 @@ impl SetupView {
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// Foco atual, para o som de mover.
+    pub fn focus_key(&self) -> u64 {
+        super::focus_hash(&[self.at, self.focus])
     }
 
     /// Abre a primeira abertura se ainda há passos não vistos. `true` = abriu.
@@ -212,6 +219,7 @@ impl SetupView {
 
     fn start(&mut self) {
         self.open = true;
+        self.out.cancel();
         self.at = 0;
         self.focus = 0;
         self.appear.snap(0.0);
@@ -235,7 +243,7 @@ impl SetupView {
 
     pub fn animating(&mut self, dt: f32) -> bool {
         if !self.open {
-            return false;
+            return self.out.step(dt);
         }
         self.t += dt;
         self.appear.step(dt) | self.toast.active() | (self.t < 2.2) | (self.mode == Mode::FirstRun) | (self.scanning && self.step() == Some(Step::Scan))
@@ -327,6 +335,7 @@ impl SetupView {
             self.t = 0.0;
             if self.at >= self.steps.len() {
                 self.open = false;
+                self.out.start();
             }
         }
     }
@@ -357,6 +366,7 @@ impl SetupView {
             NavAction::Back => {
                 if self.mode == Mode::Settings {
                     self.open = false;
+                    self.out.start();
                 } else {
                     self.finish_step(); // pular
                 }
@@ -396,6 +406,7 @@ impl SetupView {
                     Ctl::Cat(i) => match settings_cats().get(i) {
                         Some((_, None)) => {
                             self.open = false;
+                            self.out.start();
                             return Out::OpenAdd;
                         }
                         Some((_, Some(st))) => {
@@ -432,14 +443,16 @@ impl SetupView {
     fn draw_page(&mut self, p: &mut Painter, z: u32) {
         if !self.open {
             self.badge = None;
-            return;
+            if !self.out.active() {
+                return;
+            }
         }
         let real_s = p.s;
         let (w, h) = (p.w(), p.h());
         // Em janelas baixas o conteúdo inteiro encolhe para caber.
         let need = if self.mode == Mode::Settings { 800.0 } else { 820.0 };
         let fit = (h / (need * real_s)).clamp(0.55, 1.0);
-        let k = self.appear.value.clamp(0.0, 1.0);
+        let k = if self.open { self.appear.value.clamp(0.0, 1.0) } else { self.out.level() };
         let first = self.mode == Mode::FirstRun;
         // Na primeira abertura o fundo é preto: os cartões não desfocam o hub que está por baixo.
         let saved_glass = if first { p.glass.take() } else { None };
@@ -451,9 +464,10 @@ impl SetupView {
             p.rect(z, glow, glow.h * 0.5, white(0.045 * k));
         } else {
             p.scrim(z, k, 0.3);
+            crate::ui::paint::set_fade(k);
             crate::ui::paint::set_close_focus(self.close_f);
             p.close_button(z + 30, Rect::new(w - 48.0 * real_s - 52.0 * real_s, 48.0 * real_s, 52.0 * real_s, 52.0 * real_s), ic::CLOSE);
-            crate::ui::paint::set_fade(self.pf.level(self.at as u32));
+            crate::ui::paint::set_fade(self.pf.level(self.at as u32) * k);
         }
         p.s = real_s * fit;
         let s = p.s;

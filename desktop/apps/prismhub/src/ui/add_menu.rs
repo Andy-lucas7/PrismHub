@@ -40,6 +40,7 @@ pub struct AddMenuView {
     page: Page,
     toast: Toast,
     appear: Spring,
+    out: crate::ui::paint::FadeOut,
     close_f: bool,
     pf: crate::ui::paint::PageFade,
 }
@@ -116,6 +117,7 @@ impl AddMenuView {
             page: Page::Sections,
             toast: Toast::default(),
             appear: Spring::expand(0.0),
+            out: Default::default(),
             close_f: false,
             pf: Default::default(),
         }
@@ -125,6 +127,15 @@ impl AddMenuView {
         self.open
     }
 
+    /// Foco atual, para o som de mover.
+    pub fn focus_key(&self) -> u64 {
+        match &self.page {
+            Page::Sections => super::focus_hash(&[0, self.sec, self.item, usize::from(self.right), self.top]),
+            Page::Browse { cur, .. } => super::focus_hash(&[1, *cur]),
+            Page::Uri { field, .. } => super::focus_hash(&[2, *field]),
+        }
+    }
+
     /// Página com campo de texto: a janela manda os caracteres para cá.
     pub fn wants_text(&self) -> bool {
         self.open && matches!(self.page, Page::Uri { .. })
@@ -132,6 +143,7 @@ impl AddMenuView {
 
     pub fn open(&mut self, svc: &LibraryService) {
         self.open = true;
+        self.out.cancel();
         self.page = Page::Sections;
         self.right = false;
         self.appear.snap(0.0);
@@ -140,13 +152,20 @@ impl AddMenuView {
     }
 
     pub fn close(&mut self) {
+        if self.open {
+            self.out.start();
+        }
         self.open = false;
         self.page = Page::Sections;
     }
 
     /// Animação em curso (pede outro quadro).
     pub fn step(&mut self, dt: f32) -> bool {
-        self.open && (self.appear.step(dt) | self.toast.active())
+        if self.open {
+            self.appear.step(dt) | self.toast.active()
+        } else {
+            self.out.step(dt)
+        }
     }
 
     pub fn on_reply(&mut self, r: &Reply) {
@@ -461,13 +480,14 @@ impl AddMenuView {
     }
 
     fn draw_page(&mut self, p: &mut Painter, z: u32) {
-        if !self.open {
+        if !self.open && !self.out.active() {
             return;
         }
         let s = p.s;
         let (w, h) = (p.w(), p.h());
-        let k = self.appear.value.clamp(0.0, 1.0);
+        let k = if self.open { self.appear.value.clamp(0.0, 1.0) } else { self.out.level() };
         p.scrim(z, k, 0.3);
+        crate::ui::paint::set_fade(k);
         crate::ui::paint::set_close_focus(self.close_f);
         p.close_button(z + 30, Rect::new(w - 48.0 * s - 52.0 * s, 48.0 * s, 52.0 * s, 52.0 * s), ic::CLOSE);
         let key = match &self.page {
@@ -475,7 +495,7 @@ impl AddMenuView {
             Page::Browse { .. } => 1,
             Page::Uri { .. } => 2,
         };
-        crate::ui::paint::set_fade(self.pf.level(key));
+        crate::ui::paint::set_fade(self.pf.level(key) * k);
 
         let m = 48.0 * s;
         let col_w = (540.0 * s).min(w * 0.38);

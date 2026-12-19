@@ -296,6 +296,24 @@ pub fn play_intro() -> bool {
     }
 }
 
+/// Toca a intro com um ganho (volume dos sons das configurações). Gera o WAV escalado e o deixa
+/// vivo até o fim do programa (ele toca de forma assíncrona). `gain <= 0` não toca.
+#[cfg(windows)]
+pub fn play_intro_gain(gain: f32) -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
+    if gain <= 0.0 {
+        return false;
+    }
+    if (gain - 1.0).abs() < 0.02 {
+        return play_intro();
+    }
+    let scaled: Vec<f32> = intro_samples().iter().map(|s| (s * gain).clamp(-1.0, 1.0)).collect();
+    let wav: &'static [u8] = Box::leak(to_wav(&scaled).into_boxed_slice());
+    // SAFETY: o WAV é 'static (vazado de propósito), vivo enquanto o som toca.
+    unsafe { PlaySoundW(PCWSTR(wav.as_ptr().cast()), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT).as_bool() }
+}
+
 /// Corta o som (ao pular a entrada ou entrar no hub).
 #[cfg(windows)]
 pub fn stop() {

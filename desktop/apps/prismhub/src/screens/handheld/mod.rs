@@ -272,7 +272,7 @@ impl Handheld {
         let i = all.iter().position(|s| *s == cur).map_or(0, |i| (i + 1) % all.len());
         self.prefs.style = Some(all[i]);
         self.prefs.save();
-        prism_cat::sound::play(self.prefs.sound, prism_cat::sound::Sfx::Layout);
+        crate::sfx::intent(prism_cat::sound::Sfx::Layout);
     }
 
     /// Anda a transição entre estilos: escurece, troca e clareia. Devolve `true` se mexeu.
@@ -296,6 +296,32 @@ impl Handheld {
     /// O modo portátil é o que aparece agora? (Carrossel, Estante e Órbita; os outros são o modo tela.)
     pub fn is_active(&self) -> bool {
         self.style().is_handheld()
+    }
+
+    /// Quem tem o foco agora (muda quando o foco anda, por qualquer entrada): base do som de mover.
+    /// O primeiro número diz qual camada manda; trocar de camada não conta como mover.
+    pub fn focus_key(&self) -> (u8, u64) {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let layer = if let Some(s) = &self.settings {
+            s.focus_key().hash(&mut h);
+            1u8
+        } else if self.quick {
+            self.quick_focus.hash(&mut h);
+            2
+        } else if self.sheet {
+            (self.sheet_focus, self.section).hash(&mut h);
+            3
+        } else {
+            (self.tab, self.index, self.hf, self.bar, self.cat_focus).hash(&mut h);
+            4
+        };
+        (layer, h.finish())
+    }
+
+    /// Camadas abertas por cima da biblioteca (bits): abrir toca "abrir", fechar toca "voltar".
+    pub fn layer_bits(&self) -> u8 {
+        u8::from(self.settings.is_some()) | u8::from(self.quick) << 1 | u8::from(self.sheet) << 2
     }
 
     /// As configurações estão abertas (por cima de qualquer modo).
@@ -855,6 +881,15 @@ impl Handheld {
     }
 
     fn click(&mut self, hit: Hit, x: f32, games: &[Game]) -> Option<Command> {
+        use prism_cat::sound::Sfx;
+        match hit {
+            // Sem som próprio: cobre o fundo, ou é arrasto/foco (o foco já soa quando muda).
+            Hit::Block | Hit::Card(_) | Hit::QuickSlider(..) | Hit::SetSlider(..) => {}
+            Hit::Tab(_) | Hit::SetCat(_) | Hit::Section(_) => crate::sfx::intent(Sfx::Section),
+            Hit::Fav | Hit::StyleCycle => crate::sfx::intent(Sfx::Layout),
+            Hit::SheetBack | Hit::SetClose | Hit::QuickScrim => crate::sfx::intent(Sfx::Back),
+            _ => crate::sfx::intent(Sfx::Select),
+        }
         if self.launching.is_some() {
             return None;
         }
