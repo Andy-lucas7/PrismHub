@@ -109,6 +109,8 @@ pub struct TvScreen {
     /// Estilo Grade (em vez de Destaque) e colunas da última grade desenhada.
     pub grid: bool,
     grid_cols: usize,
+    /// Foco veio do hover na Grade: a grade não rola para acompanhá-lo.
+    grid_pin: bool,
     /// Uma tela por cima (Busca, Adicionar…): some a legenda do hub.
     pub legend_hidden: bool,
 
@@ -159,6 +161,7 @@ impl TvScreen {
             label_w: Vec::new(),
             row_scroll: Spring::carousel(0.0).with_rest(0.3, 1.0),
             grid_scroll: Spring::carousel(0.0).with_rest(0.002, 0.01),
+            grid_pin: false,
             bg_prev: None,
             bg_cur: None,
             bg_fade: 1.0,
@@ -253,6 +256,7 @@ impl TvScreen {
         if i == self.i || i >= self.view.len() {
             return;
         }
+        self.grid_pin = false;
         self.i = i;
         let next = self.focused().and_then(hero_path);
         if next != self.bg_cur {
@@ -623,8 +627,13 @@ impl TvScreen {
         }
         let hit = self.hits.iter().rev().find(|(r, _)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h).map(|h| h.1);
         match hit {
-            // Passar o mouse por um jogo não muda o foco: isso rolava a fileira sozinha.
-            // A fileira só anda por roda, arrasto, setas, controle ou clique.
+            // Grade: o hover marca o jogo, sem rolar. Destaque: hover nunca muda o foco,
+            // pois isso rolava a fileira sozinha.
+            Some(Hit::Tile(i)) if self.grid && (i != self.i || self.zone != Zone::Row) => {
+                self.zone = Zone::Row;
+                self.set_focus(i);
+                self.grid_pin = true;
+            }
             Some(Hit::Play) if self.zone != Zone::Buttons || self.button != 0 => {
                 self.zone = Zone::Buttons;
                 self.button = 0;
@@ -854,7 +863,9 @@ impl TvScreen {
         let rows_vis = (((h - top - 70.0 + gap) / (th + gap + 30.0)).floor() as usize).max(1);
         let focus_row = self.i / cols;
         let first = focus_row.saturating_sub(rows_vis - 1);
-        self.grid_scroll.set_target(first as f32);
+        if !self.grid_pin {
+            self.grid_scroll.set_target(first as f32);
+        }
         let sc = self.grid_scroll.value;
         let total_w = cols as f32 * tw + (cols - 1) as f32 * gap;
         let x0 = (w - total_w) * 0.5;
