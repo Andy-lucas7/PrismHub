@@ -58,7 +58,17 @@ pub struct ImageCache {
     pending: HashMap<String, mpsc::Receiver<Option<DecodedImage>>>,
     /// Alguma decodificação terminou desde o último `take_completed`.
     completed: Arc<AtomicBool>,
+    /// Contador de pedidos e o último pedido de cada imagem (para soltar as mais antigas).
+    tick: u64,
+    last_use: HashMap<String, u64>,
+    /// Bytes de textura vivos (RGBA + mips ≈ 4/3).
+    bytes: u64,
 }
+
+/// Teto de memória de imagens na GPU/RAM: acima disso as menos usadas recentemente saem.
+const BUDGET_BYTES: u64 = 640 * 1024 * 1024;
+/// Nada pedido nos últimos pedidos (≈ vários quadros) é solto: ainda pode estar na tela.
+const KEEP_RECENT: u64 = 6000;
 
 impl ImageCache {
     pub fn new() -> Self {
@@ -74,8 +84,13 @@ impl ImageCache {
         queue: &wgpu::Queue,
     ) -> Option<ImageEntry> {
         let key = path.to_string_lossy();
+        self.tick += 1;
         if let Some(entry) = self.loaded.get(&*key) {
-            return Some(*entry);
+            let e = *entry;
+            if let Some(t) = self.last_use.get_mut(&*key) {
+                *t = self.tick;
+            }
+            return Some(e);
         }
         if self.failed.contains(&*key) {
             return None;
@@ -99,13 +114,34 @@ impl ImageCache {
         });
         match entry {
             Some(entry) => {
+                self.bytes += entry.w as u64 * entry.h as u64 * 16 / 3;
+                self.last_use.insert(key.clone(), self.tick);
                 self.loaded.insert(key, entry);
+                self.evict(compositor);
                 Some(entry)
             }
             None => {
                 eprintln!("[images] imagem não carregou: {}", path.display());
                 self.failed.insert(key);
                 None
+            }
+        }
+    }
+
+    /// Solta as imagens mais antigas enquanto passar do teto (as da tela agora ficam).
+    fn evict(&mut self, compositor: &mut Compositor2D) {
+        while self.bytes > BUDGET_BYTES {
+            let oldest = self
+                .last_use
+                .iter()
+                .filter(|(_, t)| self.tick.saturating_sub(**t) > KEEP_RECENT)
+                .min_by_key(|(_, t)| **t)
+                .map(|(k, _)| k.clone());
+            let Some(k) = oldest else { break };
+            self.last_use.remove(&k);
+            if let Some(e) = self.loaded.remove(&k) {
+                self.bytes = self.bytes.saturating_sub(e.w as u64 * e.h as u64 * 16 / 3);
+                compositor.release_texture(e.id);
             }
         }
     }
