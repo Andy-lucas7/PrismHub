@@ -102,6 +102,8 @@ pub struct Overlay {
     toast: Toast,
     history: Vec<String>,
     appear: Spring,
+    /// Escala da interface (Configurações), aplicada sobre o ajuste à altura da tela.
+    pub zoom: f32,
     opened_at: Instant,
     break_warned: bool,
     games: Vec<Game>,
@@ -146,6 +148,7 @@ impl Overlay {
             toast: Toast::default(),
             history: Vec::new(),
             appear: Spring::expand(0.0),
+            zoom: 1.0,
             opened_at: Instant::now(),
             break_warned: false,
             games: Vec::new(),
@@ -653,7 +656,7 @@ impl Overlay {
     // ───────────────────────── Desenho ─────────────────────────
 
     pub fn draw(&mut self, p: &mut Painter) {
-        let s = p.s * (p.h() / (1080.0 * p.s)).clamp(0.6, 1.6);
+        let s = p.s * (p.h() / (1080.0 * p.s)).clamp(0.6, 1.6) * self.zoom.clamp(0.5, 2.0);
         let (w, h) = (p.w(), p.h());
         let k = self.appear.value.clamp(0.0, 1.0);
         // Fundo: o jogo desfocado e escurecido, com o degradê da esquerda.

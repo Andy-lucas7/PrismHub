@@ -64,7 +64,7 @@ pub struct Settings {
     brightness_rx: Option<std::sync::mpsc::Receiver<Option<u8>>>,
     brightness_ctl: Option<controls::Brightness>,
     autostart: bool,
-    nav_y: Spring,
+    nav_y: super::PillFade,
     scroll: Spring,
     press: Spring,
 }
@@ -86,7 +86,7 @@ impl Settings {
             brightness_rx: Some(rx),
             brightness_ctl: None,
             autostart: controls::autostart_enabled(),
-            nav_y: Spring::tactile(0.0).with_rest(0.002, 0.01),
+            nav_y: super::PillFade::new(0),
             scroll: Spring::carousel(0.0).with_rest(0.5, 1.0),
             press: Spring::tactile(1.0),
         }
@@ -369,7 +369,7 @@ impl Settings {
     /// Abre já numa categoria (Home › Biblioteca abre aqui, em "Biblioteca").
     pub fn with_cat(mut self, cat: usize) -> Self {
         self.set_cat(cat.min(CATS.len() - 1));
-        self.nav_y.snap(self.cat as f32);
+        self.nav_y.snap(self.cat);
         self
     }
 
@@ -453,8 +453,8 @@ impl Settings {
                 moving = true;
             }
         }
-        self.nav_y.set_target(self.cat as f32);
-        for s in [&mut self.nav_y, &mut self.scroll, &mut self.press] {
+        self.nav_y.go(self.cat);
+        for s in [&mut self.nav_y.t, &mut self.scroll, &mut self.press] {
             if reduced {
                 s.snap(s.target);
             } else {
@@ -469,7 +469,7 @@ impl Settings {
             return;
         }
         let (w, h) = p.size();
-        let u = (w / 1920.0).min(h / 1080.0).max(0.1);
+        let u = (w / 1920.0).min(h / 1080.0).max(0.1) * prefs.ui_scale.clamp(0.5, 2.0);
         let s = |v: f32| v * u;
         let z = 1000;
         // Fundo: escurece o que estiver atrás e, se houver arte, o vidro a borra.
@@ -499,14 +499,19 @@ impl Settings {
         cat_mark(p, zc + 3, [nav.x + s(24.0 + 14.0 + 20.0), nav.y + s(36.0 + 20.0)], s(40.0), alpha(WHITE, t));
         p.text(zc + 3, "set.title", "Configurações", Font::new(DISPLAY, s(30.0), 700), [nav.x + s(24.0 + 14.0 + 66.0), nav.y + s(36.0 + 2.0)], alpha(WHITE, t));
         let list_y = nav.y + s(36.0 + 40.0 + 28.0);
-        let sel = Rect::new(nav.x + s(24.0), list_y + self.nav_y.value * s(70.0), nav.w - s(48.0), s(64.0));
+        let (sel_x, sel_w) = (nav.x + s(24.0), nav.w - s(48.0));
         // Um foco só: com o foco nas linhas, a categoria escolhida fica só marcada (vidro claro),
-        // e o branco cheio vai para onde o foco está.
-        p.rect(zc + 3, sel, s(20.0), alpha(WHITE, if self.in_nav { t } else { 0.14 * t }));
+        // e o branco cheio vai para onde o foco está. Troca com fade, sem deslizar.
+        for (i, a) in self.nav_y.parts() {
+            if a > 0.01 {
+                let sel = Rect::new(sel_x, list_y + i as f32 * s(70.0), sel_w, s(64.0));
+                p.rect(zc + 3, sel, s(20.0), alpha(WHITE, a * if self.in_nav { t } else { 0.14 * t }));
+            }
+        }
         for (i, name) in CATS.iter().enumerate() {
-            let r = Rect::new(sel.x, list_y + i as f32 * s(70.0), sel.w, s(64.0));
+            let r = Rect::new(sel_x, list_y + i as f32 * s(70.0), sel_w, s(64.0));
             p.hit(zc + 4, r, Hit::SetCat(i));
-            let on = (self.nav_y.value - i as f32).abs() < 0.5;
+            let on = self.nav_y.cur == i;
             let fg = if on && self.in_nav { [0.0, 0.0, 0.0, t] } else if on { [1.0, 1.0, 1.0, t] } else { [0.894, 0.894, 0.918, t] };
             let nf = Font::new(DISPLAY, s(22.0), 600);
             let l = p.measure(&format!("set.cat.{i}"), name, nf, 0.0);

@@ -16,6 +16,37 @@ use std::time::{Duration, Instant};
 use prism_library::{Game, Platform};
 use prism_ui::input::NavAction;
 use prism_ui::motion::Spring;
+
+/// Pílula de seleção que troca com fade: apaga na anterior e acende na nova, sem deslizar.
+pub(super) struct PillFade {
+    pub prev: usize,
+    pub cur: usize,
+    pub t: Spring,
+}
+
+impl PillFade {
+    pub fn new(i: usize) -> Self {
+        Self { prev: i, cur: i, t: Spring::tactile(1.0).with_rest(0.002, 0.01) }
+    }
+    pub fn go(&mut self, i: usize) {
+        if i != self.cur {
+            self.prev = self.cur;
+            self.cur = i;
+            self.t.snap(0.0);
+            self.t.set_target(1.0);
+        }
+    }
+    pub fn snap(&mut self, i: usize) {
+        self.prev = i;
+        self.cur = i;
+        self.t.snap(1.0);
+    }
+    /// (índice, opacidade) das duas pílulas: a que apaga e a que acende.
+    pub fn parts(&self) -> [(usize, f32); 2] {
+        let a = self.t.value.clamp(0.0, 1.0);
+        [(self.prev, 1.0 - a), (self.cur, a)]
+    }
+}
 use prism_ui::Direction;
 
 use crate::system::controls;
@@ -58,7 +89,7 @@ pub struct Handheld {
     list: Vec<usize>,
     index: usize,
     pos: Spring,
-    tab_x: Spring,
+    tab_x: PillFade,
     press: Spring,
     fav_pop: Spring,
 
@@ -181,7 +212,7 @@ impl Handheld {
             list: Vec::new(),
             index: 0,
             pos: Spring::carousel(0.0).with_rest(0.002, 0.01),
-            tab_x: Spring::tactile(0.0).with_rest(0.002, 0.01),
+            tab_x: PillFade::new(0),
             press: Spring::tactile(1.0),
             fav_pop: Spring::tactile(1.0),
             bg_cur: None,
@@ -436,7 +467,7 @@ impl Handheld {
                 self.tab = if a == NavAction::TabNext { (self.tab + 1) % n } else { (self.tab + n - 1) % n };
                 self.index = 0;
                 self.refilter(games);
-                self.tab_x.set_target(self.tab as f32);
+                self.tab_x.go(self.tab);
             }
             NavAction::Confirm if !self.list.is_empty() => {
                 self.press.snap(0.96);
@@ -483,7 +514,7 @@ impl Handheld {
                     self.tab = i - 1;
                     self.index = 0;
                     self.refilter(games);
-                    self.tab_x.set_target(self.tab as f32);
+                    self.tab_x.go(self.tab);
                 }
             }
             _ => {
@@ -845,7 +876,7 @@ impl Handheld {
                     self.tab = i;
                     self.index = 0;
                     self.refilter(games);
-                    self.tab_x.set_target(i as f32);
+                    self.tab_x.go(i);
                 }
                 None
             }
@@ -1007,7 +1038,7 @@ impl Handheld {
         let rm = self.prefs.reduced_motion;
         for s in [
             &mut self.pos,
-            &mut self.tab_x,
+            &mut self.tab_x.t,
             &mut self.press,
             &mut self.fav_pop,
             &mut self.bg_t,

@@ -57,16 +57,18 @@ fn header(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     }
     let rail = Rect::new(left + f.s(62.0), top + f.s(2.0), x - (left + f.s(62.0)) + f.s(2.0), f.s(52.0));
     p.glass(z - 10, rail, rail.h * 0.5, GlassLook::chrome(f.u));
-    let tx = hh.tab_x.value.clamp(0.0, (spans.len().max(1) - 1) as f32);
-    let (i0, fr) = (tx.floor() as usize, tx.fract());
-    if let (Some(a), b) = (spans.get(i0), spans.get(i0 + 1).or(spans.get(i0))) {
-        let b = b.unwrap_or(a);
-        let sel = Rect::new(lerp(a.0, b.0, fr), rail.y + f.s(4.0), lerp(a.1, b.1, fr), f.s(44.0));
-        p.rect(z, sel, sel.h * 0.5, WHITE);
+    let tx = hh.tab_x.cur.min(spans.len().max(1) - 1);
+    for (i, a) in hh.tab_x.parts() {
+        if let Some(&(sx, w)) = spans.get(i) {
+            if a > 0.01 {
+                let sel = Rect::new(sx, rail.y + f.s(4.0), w, f.s(44.0));
+                p.rect(z, sel, sel.h * 0.5, alpha(WHITE, a));
+            }
+        }
     }
     for (i, (label, _)) in hh.tabs.clone().iter().enumerate() {
         let (sx, w) = spans[i];
-        let on = (tx - i as f32).abs() < 0.5;
+        let on = tx == i;
         let r = Rect::new(sx, rail.y + f.s(4.0), w, f.s(44.0));
         p.text_centered(z + 1, &format!("hh.tab.{i}"), label, font, r.center(), if on { [0.0, 0.0, 0.0, 1.0] } else { MUTED });
         p.hit(z, r, Hit::Tab(i));

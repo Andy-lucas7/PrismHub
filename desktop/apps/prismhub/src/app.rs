@@ -873,6 +873,7 @@ impl App {
                 last: None,
                 flat_tint: None,
             };
+            self.overlay.zoom = self.handheld.prefs.ui_scale;
             if self.overlay.open {
                 self.overlay.draw(&mut p);
                 self.ov_hot = std::mem::take(&mut p.hot);
