@@ -464,7 +464,7 @@ impl SetupView {
             let nav = Rect::new(m, m, (420.0 * s).min(w * 0.32), h - 2.0 * m);
             p.glass(z + 1, nav, 34.0 * s);
             p.icon(z + 2, "set.logo", ic::GAME, 26.0 * s, TEXT, nav.x + 38.0 * s, nav.y + 46.0 * s);
-            p.text(z + 2, "set.h", "Biblioteca", Txt::new(30.0 * s, 700, TEXT), nav.x + 70.0 * s, nav.y + 28.0 * s);
+            p.text(z + 2, "set.h", "Arte e pastas", Txt::new(30.0 * s, 700, TEXT), nav.x + 70.0 * s, nav.y + 28.0 * s);
             let cur = self.step();
             for (i, (label, st)) in settings_cats().iter().enumerate() {
                 let on = st.is_some() && *st == cur;

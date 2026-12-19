@@ -51,6 +51,8 @@ enum Hit {
     Style,
     Store,
     Section(usize),
+    /// Painel de uma seção da página com ação (abrir pasta, página da loja, configuração).
+    Panel(usize),
     HomeLogo,
     HomeItem(usize),
     HomeScrim,
@@ -136,6 +138,10 @@ pub struct TvScreen {
     tile_slots: Vec<String>,
     requests: Vec<TvRequest>,
     last_launched: Option<String>,
+    /// Arrasto do dedo/mouse ainda não convertido em passos (unidades do desenho).
+    drag_acc: f32,
+    /// Painéis da seção aberta, calculados uma vez por jogo e seção (lê o disco).
+    sec_cache: Option<(GameId, usize, Vec<sections::Panel>)>,
 }
 
 impl TvScreen {
@@ -167,6 +173,8 @@ impl TvScreen {
             bg_fade: 1.0,
             grid: false,
             grid_cols: 6,
+            drag_acc: 0.0,
+            sec_cache: None,
             legend_hidden: false,
             expand: Spring::expand(0.0).with_rest(0.002, 0.01),
             section: 0,
@@ -519,6 +527,13 @@ impl TvScreen {
                 Confirm => match self.pf {
                     2 => self.store_pick += 1,
                     3 => self.collapse(),
+                    0 if self.section != 0 => {
+                        let first = self.sec_cache.as_ref().and_then(|(_, _, v)| v.iter().position(|p| p.open.is_some()));
+                        match first {
+                            Some(k) => self.open_panel(k),
+                            None => self.launch(),
+                        }
+                    }
                     _ => self.launch(),
                 },
                 Options => self.toggle_fav(),
@@ -600,6 +615,76 @@ impl TvScreen {
         }
     }
 
+    /// Arrasto com o dedo ou o mouse (unidades do desenho): a fileira anda um jogo a cada
+    /// passo; na Grade, o arrasto vertical anda uma linha. Inércia vem do app (`fling`).
+    pub fn drag(&mut self, dx: f32, dy: f32) -> bool {
+        if self.expanded() || self.home.value > 0.05 || self.view.is_empty() {
+            return false;
+        }
+        let (d, step, by) = if self.grid { (-dy, 300.0, self.grid_cols.max(1)) } else { (-dx, 124.0, 1) };
+        self.drag_acc += d;
+        let mut moved = false;
+        while self.drag_acc.abs() >= step {
+            let fwd = self.drag_acc > 0.0;
+            self.drag_acc -= if fwd { step } else { -step };
+            let last = self.view.len() - 1;
+            let t = if fwd { (self.i + by).min(last) } else { self.i.saturating_sub(by) };
+            if t == self.i {
+                self.drag_acc = 0.0;
+                break;
+            }
+            self.zone = Zone::Row;
+            self.set_focus(t);
+            moved = true;
+        }
+        moved
+    }
+
+    /// Fim do arrasto: zera o resto para o próximo começar limpo.
+    pub fn drag_end(&mut self) {
+        self.drag_acc = 0.0;
+    }
+
+    /// Toque longo (ou botão direito): abre a página do jogo sob o ponteiro.
+    pub fn long_press(&mut self, x: f32, y: f32) {
+        if self.home_open() || self.expanded() {
+            return;
+        }
+        let hit = self.hits.iter().rev().find(|(r, _)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h).map(|h| h.1);
+        if let Some(Hit::Tile(i)) = hit {
+            self.zone = Zone::Row;
+            self.set_focus(i);
+            self.expand_page();
+        }
+    }
+
+    /// Painéis da seção aberta do jogo em foco (cacheados: alguns leem o disco).
+    fn section_panels(&mut self) -> Vec<sections::Panel> {
+        let Some(g) = self.focused() else { return Vec::new() };
+        let id = g.id.clone();
+        if let Some((cid, sec, v)) = &self.sec_cache {
+            if *cid == id && *sec == self.section {
+                return v.clone();
+            }
+        }
+        let v = if self.section == 0 { overview_panels(g).into_iter().map(|(c, v, n, b)| sections::Panel { cap: c, value: v, note: n, big: b, open: None }).collect() } else { sections::panels(g, self.section) };
+        self.sec_cache = Some((id, self.section, v.clone()));
+        v
+    }
+
+    /// Abre o alvo de um painel (pasta, página da loja, configuração do controle).
+    fn open_panel(&mut self, k: usize) {
+        let target = self.sec_cache.as_ref().and_then(|(_, _, v)| v.get(k)).and_then(|p| p.open.clone());
+        match target {
+            Some(t) => {
+                if let Err(e) = crate::launch::shell_open(&t) {
+                    self.say(&format!("Não abriu: {e}"));
+                }
+            }
+            None => {}
+        }
+    }
+
     fn expand_page(&mut self) {
         self.pf = 0;
         self.expand.set_target(1.0);
@@ -668,6 +753,7 @@ impl TvScreen {
             Some(Hit::Collapse) => self.collapse(),
             Some(Hit::Store) => self.store_pick += 1,
             Some(Hit::Section(s)) => self.section = s,
+            Some(Hit::Panel(k)) => self.open_panel(k),
             Some(Hit::Style) => self.requests.push(TvRequest::Style),
             Some(Hit::HomeLogo) if !self.home_open() => self.open_home(),
             Some(Hit::HomeLogo) => {}
@@ -1157,10 +1243,15 @@ impl TvScreen {
         let top = oy + 676.0;
         let pw = (r.w - 144.0 - 22.0 * 3.0) / 4.0;
         let ph = (r.h - 676.0 - 40.0).clamp(120.0, 230.0);
-        let panels = if self.section == 0 { overview_panels(g) } else { soon_panels(self.section) };
-        for (k, (cap, value, note, big)) in panels.iter().enumerate() {
+        let panels = self.section_panels();
+        for (k, sections::Panel { cap, value, note, big, open }) in panels.iter().enumerate() {
             let pr = R::new(ox + 72.0 + k as f32 * (pw + 22.0), top, pw, ph);
             p.glass(z, pr, 22.0, None, [0.11, 0.11, 0.13, 0.42], a, false);
+            if open.is_some() {
+                // Painel com ação: seta no canto e clicável (Enter abre o primeiro).
+                p.text(z + 1, &format!("tv.pg.o{k}"), "↗", SYM, 20.0, 600, pr.x + pw - 28.0, pr.y + 24.0, Anchor::End, white(0.8 * a), 0.0);
+                self.hits.push((pr, Hit::Panel(k)));
+            }
             p.text(z + 1, &format!("tv.pg.k{k}"), &cap.to_uppercase(), BODY, 13.0, 600, pr.x + 28.0, pr.y + 28.0, Anchor::Start, [0.706, 0.706, 0.737, a], 0.0);
             let vs = if *big { 56.0 } else { 34.0 };
             p.text(z + 1, &format!("tv.pg.v{k}"), value, HEAD, vs, 700, pr.x + 28.0, pr.y + ph * 0.5 - vs * 0.6, Anchor::Start, white(a), pw - 56.0);
@@ -1373,15 +1464,6 @@ fn overview_panels(g: &Game) -> Vec<Panel> {
     ]
 }
 
-fn soon_panels(section: usize) -> Vec<Panel> {
-    let (cap, note) = match section {
-        1 => ("Conquistas", "Steam, RetroAchievements e outras, quando a conta for ligada"),
-        2 => ("Saves", "Backup automático entra numa próxima versão"),
-        3 => ("Controle", "Layout por jogo entra numa próxima versão"),
-        _ => ("Opções de início", "Argumentos e loja preferida entram numa próxima versão"),
-    };
-    vec![(cap.into(), "Em breve".into(), note.into(), false)]
-}
 
 /// Largura aproximada de um texto (para posicionar antes de desenhar).
 fn measure(s: &str, size: f32) -> (f32, f32) {

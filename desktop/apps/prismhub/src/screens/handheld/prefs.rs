@@ -114,6 +114,10 @@ pub struct Prefs {
     pub reduced_motion: bool,
     /// Guide/Home abre o painel rápido (desligado: só a tecla H).
     pub home_opens_quick: bool,
+    /// Controle: o botão da direita confirma e o de baixo volta (layout Nintendo).
+    pub swap_confirm: bool,
+    /// Janela em tela cheia sem borda ao abrir (F11 alterna e a escolha fica salva).
+    pub fullscreen: bool,
     pub favorites: BTreeSet<String>,
 }
 
@@ -131,6 +135,8 @@ impl Default for Prefs {
             auto_art: true,
             reduced_motion: false,
             home_opens_quick: true,
+            swap_confirm: false,
+            fullscreen: true,
             favorites: BTreeSet::new(),
         }
     }
@@ -183,6 +189,8 @@ impl Prefs {
                 "arte_automatica" => p.auto_art = on,
                 "movimento_reduzido" => p.reduced_motion = on,
                 "home_painel" => p.home_opens_quick = on,
+                "trocar_a_b" => p.swap_confirm = on,
+                "tela_cheia" => p.fullscreen = on,
                 "favorito" => {
                     p.favorites.insert(v.to_string());
                 }
@@ -208,7 +216,7 @@ impl Prefs {
     pub fn save(&self) {
         let b = |v: bool| if v { "1" } else { "0" };
         let mut out = format!(
-            "familia={}\nescala={}\nsom={}\nestilo={}\nestilo_tela={}\nestilo_portatil={}\ntudo_junto={}\nmusica_trailer={}\narte_automatica={}\nmovimento_reduzido={}\nhome_painel={}\n",
+            "familia={}\nescala={}\nsom={}\nestilo={}\nestilo_tela={}\nestilo_portatil={}\ntudo_junto={}\nmusica_trailer={}\narte_automatica={}\nmovimento_reduzido={}\nhome_painel={}\ntrocar_a_b={}\ntela_cheia={}\n",
             self.family.key(),
             self.ui_scale,
             self.sound.key(),
@@ -220,6 +228,8 @@ impl Prefs {
             b(self.auto_art),
             b(self.reduced_motion),
             b(self.home_opens_quick),
+            b(self.swap_confirm),
+            b(self.fullscreen),
         );
         for f in &self.favorites {
             out.push_str("favorito=");

@@ -234,10 +234,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_PAINT => {
             let mut again = false;
             let mut quit = false;
+            let mut full = None;
             with_app(|app| {
                 again = app.render();
                 quit = app.wants_quit();
+                full = Some(app.wants_fullscreen());
             });
+            // A escolha das configurações vale na hora (e F11 a atualiza).
+            if let Some(f) = full {
+                if f != WINDOWED.get().is_some() {
+                    toggle_fullscreen(hwnd);
+                }
+            }
             let _ = ValidateRect(hwnd, None);
             if quit {
                 // "Área de trabalho": o hub vai para a bandeja (o gato continua lá).
@@ -254,6 +262,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let repeat = (lparam.0 >> 30) & 1 == 1;
             if wparam.0 == 0x7A && !repeat {
                 toggle_fullscreen(hwnd); // F11: tela cheia sem borda
+                let on = WINDOWED.get().is_some();
+                with_app(|app| app.set_fullscreen_pref(on));
+                let _ = InvalidateRect(hwnd, None, false);
                 return LRESULT(0);
             }
             with_app(|app| app.key_down(wparam.0 as u32, repeat));

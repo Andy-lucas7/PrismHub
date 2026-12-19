@@ -273,8 +273,13 @@ impl Handheld {
     }
 
     pub fn open_settings(&mut self) {
+        self.open_settings_at(0);
+    }
+
+    /// Abre as configurações numa categoria (1 = Biblioteca).
+    pub fn open_settings_at(&mut self, cat: usize) {
         if self.settings.is_none() {
-            self.settings = Some(Settings::new(&self.gpu_name));
+            self.settings = Some(Settings::new(&self.gpu_name).with_cat(cat));
             self.settings_t.set_target(1.0);
         }
     }

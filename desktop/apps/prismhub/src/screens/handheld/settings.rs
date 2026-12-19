@@ -144,9 +144,11 @@ impl Settings {
             }
             2 => vec![
                 Row::Toggle { id: "home_quick", title: "Botão Home abre o painel rápido", desc: "Guide no Xbox, PS no DualSense, Home no Switch".into(), on: prefs.home_opens_quick },
+                Row::Toggle { id: "swap_ab", title: "Confirmar com o botão da direita", desc: "Troca A e B (B no Xbox, ○ no PlayStation, A no Switch confirma)".into(), on: prefs.swap_confirm },
+                Row::Toggle { id: "fullscreen", title: "Tela cheia ao abrir", desc: "Sem borda e por cima da barra de tarefas · F11 alterna".into(), on: prefs.fullscreen },
                 Row::Info { title: "Navegar", value: "Direcional ou setas".into() },
-                Row::Info { title: "Abrir / jogar", value: "A ou Enter".into() },
-                Row::Info { title: "Voltar", value: "B ou Esc".into() },
+                Row::Info { title: "Abrir / jogar", value: if prefs.swap_confirm { "B ou Enter" } else { "A ou Enter" }.into() },
+                Row::Info { title: "Voltar", value: if prefs.swap_confirm { "A ou Esc" } else { "B ou Esc" }.into() },
                 Row::Info { title: "Trocar aba", value: "LB/RB ou Q/E".into() },
                 Row::Info { title: "Favoritar", value: "Y ou F".into() },
                 Row::Info { title: "Painel rápido / configurações", value: "Home ou H · Start ou C".into() },
@@ -364,6 +366,13 @@ impl Settings {
         out
     }
 
+    /// Abre já numa categoria (Home › Biblioteca abre aqui, em "Biblioteca").
+    pub fn with_cat(mut self, cat: usize) -> Self {
+        self.set_cat(cat.min(CATS.len() - 1));
+        self.nav_y.snap(self.cat as f32);
+        self
+    }
+
     fn set_cat(&mut self, cat: usize) {
         self.cat = cat;
         self.row = 0;
@@ -405,6 +414,8 @@ impl Settings {
             "all_together" => prefs.all_together = on,
             "auto_art" => prefs.auto_art = on,
             "home_quick" => prefs.home_opens_quick = on,
+            "swap_ab" => prefs.swap_confirm = on,
+            "fullscreen" => prefs.fullscreen = on,
             "autostart" => {
                 if controls::set_autostart(on) {
                     self.autostart = on;
@@ -486,18 +497,17 @@ impl Settings {
         let nav = Rect::new(ox + s(48.0), s(48.0), s(420.0), h - s(96.0));
         p.glass(zc, nav, s(34.0), GlassLook { veil: 0.68, tint: [0.055, 0.055, 0.07, 1.0], ..GlassLook::chrome(u) }.with_opacity(t));
         cat_mark(p, zc + 3, [nav.x + s(24.0 + 14.0 + 20.0), nav.y + s(36.0 + 20.0)], s(40.0), alpha(WHITE, t));
-        p.text(zc + 3, "set.title", "Configurações", Font::new(DISPLAY, s(30.0), 700), [nav.x + s(24.0 + 14.0 + 54.0), nav.y + s(36.0 + 2.0)], alpha(WHITE, t));
+        p.text(zc + 3, "set.title", "Configurações", Font::new(DISPLAY, s(30.0), 700), [nav.x + s(24.0 + 14.0 + 66.0), nav.y + s(36.0 + 2.0)], alpha(WHITE, t));
         let list_y = nav.y + s(36.0 + 40.0 + 28.0);
         let sel = Rect::new(nav.x + s(24.0), list_y + self.nav_y.value * s(70.0), nav.w - s(48.0), s(64.0));
-        p.rect(zc + 3, sel, s(20.0), alpha(WHITE, t));
-        if self.in_nav {
-            p.stroke(zc + 4, sel.outset(s(5.0)), s(25.0), s(3.0), alpha(WHITE, t * 0.9));
-        }
+        // Um foco só: com o foco nas linhas, a categoria escolhida fica só marcada (vidro claro),
+        // e o branco cheio vai para onde o foco está.
+        p.rect(zc + 3, sel, s(20.0), alpha(WHITE, if self.in_nav { t } else { 0.14 * t }));
         for (i, name) in CATS.iter().enumerate() {
             let r = Rect::new(sel.x, list_y + i as f32 * s(70.0), sel.w, s(64.0));
             p.hit(zc + 4, r, Hit::SetCat(i));
             let on = (self.nav_y.value - i as f32).abs() < 0.5;
-            let fg = if on { [0.0, 0.0, 0.0, t] } else { [0.894, 0.894, 0.918, t] };
+            let fg = if on && self.in_nav { [0.0, 0.0, 0.0, t] } else if on { [1.0, 1.0, 1.0, t] } else { [0.894, 0.894, 0.918, t] };
             let nf = Font::new(DISPLAY, s(22.0), 600);
             let l = p.measure(&format!("set.cat.{i}"), name, nf, 0.0);
             p.text(zc + 4, &format!("set.cat.{i}"), name, nf, [r.x + s(22.0), r.center()[1] - l.height * 0.5], fg);

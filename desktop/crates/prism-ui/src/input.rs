@@ -306,6 +306,8 @@ pub struct InputRouter {
     touch: Option<TouchTrack>,
     /// Raw left stick (x right, y down), for effects that follow it (light easter egg).
     stick_raw: (f32, f32),
+    /// Remap: the right face button confirms and the bottom one goes back.
+    swap_confirm: bool,
 }
 
 impl Default for InputRouter {
@@ -327,6 +329,7 @@ impl InputRouter {
             wheel_acc: 0.0,
             touch: None,
             stick_raw: (0.0, 0.0),
+            swap_confirm: false,
         }
     }
 
@@ -349,7 +352,14 @@ impl InputRouter {
     /// Glyph for `a` matching the last device used (controller family or keyboard).
     pub fn glyph(&self, a: NavAction) -> &'static str {
         match self.last_source {
-            InputSource::Gamepad => self.pad_kind.glyph(a),
+            InputSource::Gamepad => {
+                let a = match (self.swap_confirm, a) {
+                    (true, NavAction::Confirm) => NavAction::Back,
+                    (true, NavAction::Back) => NavAction::Confirm,
+                    _ => a,
+                };
+                self.pad_kind.glyph(a)
+            }
             _ => InputSource::key_glyph(a),
         }
     }
@@ -448,11 +458,30 @@ impl InputRouter {
 
     pub fn pad_down(&mut self, b: PadButton) {
         self.last_source = InputSource::Gamepad;
+        let b = self.remap(b);
         self.press_action(b.action());
     }
 
     pub fn pad_up(&mut self, b: PadButton) {
+        let b = self.remap(b);
         self.release_action(b.action());
+    }
+
+    /// Swap confirm/back between the bottom and right face buttons (user remap).
+    pub fn set_swap_confirm(&mut self, on: bool) {
+        self.swap_confirm = on;
+    }
+
+    pub fn swap_confirm(&self) -> bool {
+        self.swap_confirm
+    }
+
+    fn remap(&self, b: PadButton) -> PadButton {
+        match (self.swap_confirm, b) {
+            (true, PadButton::South) => PadButton::East,
+            (true, PadButton::East) => PadButton::South,
+            _ => b,
+        }
     }
 
     /// Left stick, axes in -1..=1 (y down positive).
@@ -583,6 +612,15 @@ mod tests {
         assert_eq!(out, vec![NavAction::Move(Direction::Right); 2]);
         r.touch_up();
         assert!(!r.wants_tick());
+    }
+
+    #[test]
+    fn swapped_confirm_follows_remap() {
+        let mut r = InputRouter::new();
+        r.set_swap_confirm(true);
+        r.pad_down(PadButton::East);
+        assert_eq!(r.glyph(NavAction::Confirm), "B");
+        assert_eq!(r.glyph(NavAction::Back), "A");
     }
 
     #[test]

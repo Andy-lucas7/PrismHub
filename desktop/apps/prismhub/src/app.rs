@@ -324,6 +324,19 @@ impl App {
         std::mem::take(&mut self.quit)
     }
 
+    /// Tela cheia escolhida nas configurações (a janela aplica quando muda).
+    pub fn wants_fullscreen(&self) -> bool {
+        self.handheld.prefs.fullscreen
+    }
+
+    /// F11 mudou a tela cheia: guarda a escolha para a próxima abertura.
+    pub fn set_fullscreen_pref(&mut self, on: bool) {
+        if self.handheld.prefs.fullscreen != on {
+            self.handheld.prefs.fullscreen = on;
+            self.handheld.prefs.save();
+        }
+    }
+
     fn design_k(&self) -> f32 {
         let (w, h) = (self.size.0.max(1) as f32, self.size.1.max(1) as f32);
         (w / DESIGN.0).min(h / DESIGN.1)
@@ -793,6 +806,7 @@ impl App {
         if (want - self.scale).abs() > 0.001 {
             self.scale = want;
         }
+        self.input.set_swap_confirm(self.handheld.prefs.swap_confirm);
         let (w, h) = self.size;
         if w == 0 || h == 0 {
             return false; // minimizada
@@ -1029,7 +1043,7 @@ impl App {
                 TvRequest::Edit(g) => self.edit.open(g),
                 TvRequest::Search => self.search.open(),
                 TvRequest::Style => self.handheld.cycle_style(),
-                TvRequest::Library => self.setup.open_settings(&self.svc),
+                TvRequest::Library => self.handheld.open_settings_at(1),
             }
         }
         moving
