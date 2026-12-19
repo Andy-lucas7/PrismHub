@@ -530,8 +530,12 @@ impl App {
         true
     }
 
-    pub fn pointer_move(&mut self, x: f32, y: f32) -> bool {
+    /// `held` = botão esquerdo apertado; sem ele, um arrasto que perdeu o soltar é descartado.
+    pub fn pointer_move(&mut self, x: f32, y: f32, held: bool) -> bool {
         crate::ui::mark::pointer(x, y);
+        if !held {
+            self.handheld.cancel_drag();
+        }
         if self.cat.intro_active() || self.cat.tutorial_active() {
             return false;
         }

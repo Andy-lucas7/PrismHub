@@ -269,7 +269,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let _ = SetCapture(hwnd);
                     with_app(|app| redraw = app.pointer_down(x, y));
                 }
-                WM_MOUSEMOVE => with_app(|app| redraw = app.pointer_move(x, y)),
+                WM_MOUSEMOVE => {
+                    // MK_LBUTTON: sem botão apertado, mover o mouse nunca arrasta a fileira.
+                    let held = wparam.0 & 0x0001 != 0;
+                    with_app(|app| redraw = app.pointer_move(x, y, held));
+                }
                 _ => {
                     let _ = ReleaseCapture();
                     with_app(|app| redraw = app.pointer_up(x, y));

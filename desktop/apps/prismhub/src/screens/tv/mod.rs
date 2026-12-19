@@ -607,7 +607,7 @@ impl TvScreen {
     }
 
     /// Clique/toque em coordenadas de design.
-    /// Mouse passando por cima: o foco acompanha o item sob o ponteiro (só com o hub livre).
+    /// Mouse passando por cima: só os botões acendem; a fileira nunca rola por hover.
     pub fn hover(&mut self, x: f32, y: f32) {
         // Mexer o mouse devolve o destaque a ele (o foco do teclado no topo e na página some).
         if self.hover_pt.is_none_or(|(hx, hy)| (hx - x).abs() + (hy - y).abs() > 3.0) {
@@ -623,10 +623,8 @@ impl TvScreen {
         }
         let hit = self.hits.iter().rev().find(|(r, _)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h).map(|h| h.1);
         match hit {
-            Some(Hit::Tile(i)) if i != self.i || self.zone != Zone::Row => {
-                self.zone = Zone::Row;
-                self.set_focus(i);
-            }
+            // Passar o mouse por um jogo não muda o foco: isso rolava a fileira sozinha.
+            // A fileira só anda por roda, arrasto, setas, controle ou clique.
             Some(Hit::Play) if self.zone != Zone::Buttons || self.button != 0 => {
                 self.zone = Zone::Buttons;
                 self.button = 0;

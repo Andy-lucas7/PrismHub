@@ -729,6 +729,19 @@ impl Handheld {
         None
     }
 
+    /// Descarta um arrasto cujo soltar se perdeu (botão solto fora da janela ou sob outra tela),
+    /// para que mover o mouse sem botão não arraste a fileira.
+    pub fn cancel_drag(&mut self) {
+        if let Some(d) = self.drag.take() {
+            if d.moved && !self.list.is_empty() {
+                let max = (self.list.len() - 1) as f32;
+                let target = self.pos.value.round().clamp(0.0, max);
+                self.index = target as usize;
+                self.pos.set_target(target);
+            }
+        }
+    }
+
     pub fn pointer_move(&mut self, x: f32, y: f32, games: &[Game]) -> Option<Command> {
         if self.hover.is_none_or(|[hx, hy]| (hx - x).abs() + (hy - y).abs() > 3.0) && (self.hf.is_some() || self.bar.is_some()) {
             self.set_header_focus(None);
