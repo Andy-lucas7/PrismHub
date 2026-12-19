@@ -145,6 +145,7 @@ pub struct Handheld {
     hl: std::cell::Cell<[f32; 4]>,
     hl_a: std::cell::Cell<f32>,
     hl_z: std::cell::Cell<u32>,
+    hl_hit: std::cell::Cell<Option<Hit>>,
     hl_t: std::cell::Cell<Option<Instant>>,
     pub(crate) drag_step: f32,
     /// Estilo em tela (só troca no meio da transição).
@@ -248,6 +249,7 @@ impl Handheld {
             hl: std::cell::Cell::new([0.0; 4]),
             hl_a: std::cell::Cell::new(0.0),
             hl_z: std::cell::Cell::new(0),
+            hl_hit: std::cell::Cell::new(None),
             hl_t: std::cell::Cell::new(None),
             drag_step: 230.0,
             shown: None,
@@ -1128,13 +1130,13 @@ impl Handheld {
     }
 
     /// Destaque único e animado: segue o foco do teclado/controle ou o botão sob o mouse,
-    /// deslizando de um botão para o outro e surgindo/sumindo suavemente.
+    /// apagando no botão atual e acendendo no próximo (fade, sem deslizar).
     fn draw_highlight(&self, p: &mut Painter<'_>) {
         let now = Instant::now();
         let dt = self.hl_t.get().map_or(0.016, |t| now.duration_since(t).as_secs_f32()).clamp(0.001, 0.1);
         self.hl_t.set(Some(now));
         let u = (p.size().1 / 800.0).max(0.5);
-        let mut target: Option<(u32, paint::Rect)> = None;
+        let mut target: Option<(u32, paint::Rect, Hit)> = None;
         if !(self.sheet || self.quick || self.settings_open()) {
             let want = if let Some(i) = self.hf {
                 if i == 0 { None } else if i == self.tabs.len() + 1 { Some(Hit::StyleCycle) } else { Some(Hit::Tab(i - 1)) }
@@ -1142,7 +1144,7 @@ impl Handheld {
                 self.bar.map(|i| [Hit::Edit, Hit::Fav, Hit::More][i.min(2)])
             };
             if let Some(want) = want {
-                target = p.hits.iter().filter(|(_, _, h)| *h == want).max_by_key(|(z, _, _)| *z).map(|(z, r, _)| (*z, *r));
+                target = p.hits.iter().filter(|(_, _, h)| *h == want).max_by_key(|(z, _, _)| *z).map(|(z, r, _)| (*z, *r, want));
             }
         }
         if target.is_none() && self.hf.is_none() && self.bar.is_none() {
@@ -1160,7 +1162,7 @@ impl Handheld {
                             | Hit::Quick(_) | Hit::SetCat(_) | Hit::SetClose | Hit::SetRow(_) | Hit::SetOption(..) | Hit::SetStyle(..)
                     );
                     if button {
-                        target = Some((hz, r));
+                        target = Some((hz, r, h));
                     }
                 }
             }
@@ -1169,21 +1171,26 @@ impl Handheld {
         let mut cur = self.hl.get();
         let mut alpha = self.hl_a.get();
         let mut z = self.hl_z.get();
+        let mut hit = self.hl_hit.get();
         match target {
-            Some((tz, r)) => {
-                if alpha < 0.05 {
-                    cur = [r.x, r.y, r.w, r.h];
-                } else {
-                    let t = [r.x, r.y, r.w, r.h];
-                    for i in 0..4 {
-                        cur[i] += (t[i] - cur[i]) * k;
+            Some((tz, r, h)) => {
+                if hit != Some(h) && alpha > 0.02 {
+                    // Outro botão: apaga aqui primeiro, na mesma velocidade em que acende lá.
+                    alpha -= alpha * k;
+                    if alpha <= 0.02 {
+                        alpha = 0.0;
                     }
+                } else {
+                    // A posição só vale aqui: o mesmo botão movendo (rolagem) acompanha sem fade.
+                    cur = [r.x, r.y, r.w, r.h];
+                    z = tz;
+                    hit = Some(h);
+                    alpha += (1.0 - alpha) * k;
                 }
-                z = tz;
-                alpha += (1.0 - alpha) * k;
             }
-            None => alpha += (0.0 - alpha) * k,
+            None => alpha -= alpha * k,
         }
+        self.hl_hit.set(hit);
         self.hl.set(cur);
         self.hl_a.set(alpha);
         self.hl_z.set(z);
