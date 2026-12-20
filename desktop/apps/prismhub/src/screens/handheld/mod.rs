@@ -141,6 +141,8 @@ pub struct Handheld {
     /// Área do menu de energia somada ao botão de desligar, e se o mouse já entrou nela.
     power_zone: std::cell::Cell<paint::Rect>,
     power_seen: bool,
+    /// Altura do mouse ao entrar no botão de desligar: subir dali abre o menu.
+    power_enter_y: Option<f32>,
 
     // Configurações.
     pub(crate) settings: Option<Settings>,
@@ -273,6 +275,7 @@ impl Handheld {
             foot: std::cell::Cell::new([paint::Rect::default(); 2]),
             power_zone: std::cell::Cell::new(paint::Rect::default()),
             power_seen: false,
+            power_enter_y: None,
             settings: None,
             settings_t: Spring::expand(0.0),
             launching: None,
@@ -944,6 +947,19 @@ impl Handheld {
             self.bar = None;
         }
         self.hover = Some([x, y]);
+        // Passar o mouse no botão de desligar e subir abre o menu de energia (sem clicar).
+        if self.quick && !self.confirm && !self.power_open && self.drag.is_none() {
+            let [_, pr] = self.foot.get();
+            let zone = paint::Rect::new(pr.x, pr.y - pr.h * 0.7, pr.w, pr.h * 1.7);
+            if x >= zone.x && x <= zone.right() && y >= zone.y && y <= zone.bottom() {
+                let y0 = *self.power_enter_y.get_or_insert(y);
+                if y < y0 - 14.0 {
+                    self.set_power(true);
+                }
+            } else {
+                self.power_enter_y = None;
+            }
+        }
         // O menu de energia fecha quando o mouse, que já esteve nele, sai da área.
         if self.power_open && !self.confirm {
             let z = self.power_zone.get();
@@ -1013,8 +1029,35 @@ impl Handheld {
             let out = s.wheel(down, &mut self.prefs, &self.status, &mut self.dev, games);
             return self.settings_outcome(out, games);
         }
+        if self.quick && self.confirm {
+            self.confirm_sel = if down { 1 } else { 0 };
+            return None;
+        }
         if self.quick {
             let item = self.quick_items().get(self.quick_focus).copied();
+            // Sobre o botão de desligar: a roda para cima abre o menu; com ele aberto, troca o item.
+            let over_power = self.hover.is_some_and(|[x, y]| {
+                let z = self.power_zone.get();
+                let [_, pr] = self.foot.get();
+                (x >= z.x && x <= z.right() && y >= z.y && y <= z.bottom()) || (x >= pr.x && x <= pr.right() && y >= pr.y - pr.h * 0.7 && y <= pr.bottom())
+            });
+            if self.power_open {
+                let sub = [QuickItem::Suspend, QuickItem::Hibernate, QuickItem::Lock, QuickItem::Restart];
+                let at = item.and_then(|i| sub.iter().position(|s| *s == i));
+                let next = match (at, down) {
+                    (None, true) => 0,
+                    (None, false) => 3,
+                    (Some(k), true) => (k + 1).min(3),
+                    (Some(k), false) => k.saturating_sub(1),
+                };
+                self.focus_item(sub[next]);
+                return None;
+            }
+            if over_power && !down {
+                self.set_power(true);
+                self.focus_item(QuickItem::Restart);
+                return None;
+            }
             if let Some(item) = item.filter(|i| i.is_slider()) {
                 self.nudge_slider(item, if down { -0.05 } else { 0.05 });
             }
