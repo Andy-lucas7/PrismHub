@@ -228,6 +228,22 @@ pub fn cover_is_clean(cover: &Path) -> bool {
     cover.with_extension("clean").exists()
 }
 
+/// Grava ao lado da capa se o logo do jogo está impresso nela (`.printed`) ou não (`.clean`).
+fn mark_cover(cover: &Option<PathBuf>, clean: bool) {
+    if let Some(c) = cover {
+        let m = c.with_extension("clean");
+        let other = c.with_extension("printed");
+        let (keep, drop) = if clean { (m, other) } else { (other, m) };
+        let _ = std::fs::remove_file(drop);
+        let _ = std::fs::write(keep, "1");
+    }
+}
+
+/// A capa tem o logo impresso (marcada `.printed`)? Sem marca, não se sabe.
+pub fn cover_is_printed(cover: &Path) -> bool {
+    cover.with_extension("printed").exists()
+}
+
 /// Capa automática de uma versão antiga, sem marcador (não se sabe se o logo está impresso):
 /// a busca automática baixa de novo, agora marcando.
 fn cover_is_legacy(cover: &Path) -> bool {
@@ -300,15 +316,7 @@ pub fn fetch_auto(g: &Game, need: Need, dir: &Path, sgdb_key: Option<&str>) -> (
 
     // Ordem: Steam (busca pública da loja + CDN) → SteamGridDB (com chave) → Wikipedia.
     if need.cover {
-        let mark = |cover: &Option<PathBuf>, clean: bool| {
-            if let Some(c) = cover {
-                let m = c.with_extension("clean");
-                let other = c.with_extension("printed");
-                let (keep, drop) = if clean { (m, other) } else { (other, m) };
-                let _ = std::fs::remove_file(drop);
-                let _ = std::fs::write(keep, "1");
-            }
-        };
+        let mark = mark_cover;
         // Como no Android: primeiro a capa limpa do SteamGridDB (o logo vai por cima), depois a
         // da Steam (logo impresso), depois as capas do SteamGridDB com logo.
         if let Some((sid, k)) = sgdb {
@@ -403,11 +411,21 @@ pub fn fetch_match(m: &ArtMatch, game_id: &str, dir: &Path, sgdb_key: Option<&st
     if art.hero.is_none() {
         art.wide = first_saved(&steam.as_ref().map(|s| s.hero_with_logo.clone()).unwrap_or_default(), dir, &stem("pick_wide", &tag), |i| i.w >= 300);
     }
-    let mut cover = steam.as_ref().map(|s| s.portrait.clone()).unwrap_or_default();
-    cover.extend(m.wiki.clone());
-    cover.extend(sg("grids_clean"));
-    cover.extend(sg("grids"));
-    art.cover = first_saved(&cover, dir, &stem("pick_cover", &tag), |i| i.h > i.w && i.w >= 200);
+    // Capa: cada grupo sabe se traz o logo impresso; a marca ao lado do arquivo decide se o logo vai por cima.
+    let portrait = |i: &Img| i.h > i.w && i.w >= 200;
+    let groups: [(Vec<String>, bool); 4] = [
+        (steam.as_ref().map(|s| s.portrait.clone()).unwrap_or_default(), false),
+        (m.wiki.clone().into_iter().collect(), false),
+        (sg("grids_clean"), true),
+        (sg("grids"), false),
+    ];
+    for (urls, clean) in groups {
+        art.cover = first_saved(&urls, dir, &stem("pick_cover", &tag), portrait);
+        if art.cover.is_some() {
+            mark_cover(&art.cover, clean);
+            break;
+        }
+    }
     let mut logos = steam.as_ref().map(|s| s.logo.clone()).unwrap_or_default();
     logos.extend(sg("logos"));
     art.logo = logos.iter().find_map(|u| save_logo(u, dir, &stem("pick_logo", &tag), false));

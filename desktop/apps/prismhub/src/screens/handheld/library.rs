@@ -141,7 +141,10 @@ fn placeholder(p: &mut Painter<'_>, z: u32, slot: &str, title: &str, center: [f3
 /// arte larga com logo não.
 pub(crate) fn logo_overlay(g: &Game) -> bool {
     match g.art.cover.as_deref().filter(|c| super::is_image(c)) {
-        Some(c) => prism_library::art::cover_is_clean(c),
+        // Como no Android (`!hasLogo`): só não vai logo por cima se a capa traz o logo impresso.
+        // Capa sem marca (própria, antiga): logo por cima quando o jogo tem logo.
+        Some(c) if prism_library::art::cover_is_clean(c) => true,
+        Some(c) => !prism_library::art::cover_is_printed(c) && g.art.logo.as_deref().is_some_and(super::is_image),
         // Arte procedural do console: sem nome na imagem, então o nome entra por cima.
         None => g.art.hero.as_deref().is_some_and(super::is_image) || crate::ui::procedural::applies(g),
     }

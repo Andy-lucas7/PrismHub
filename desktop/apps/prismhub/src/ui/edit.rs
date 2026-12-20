@@ -281,10 +281,12 @@ impl EditView {
                         *in_field = false;
                         self.send_search(cx.svc);
                     }
-                    NavAction::Move(Direction::Up) if *cur == 0 => *in_field = true,
-                    NavAction::Move(Direction::Up) | NavAction::Move(Direction::Left) => *cur = cur.saturating_sub(1),
+                    NavAction::Move(Direction::Up) if *cur < 2 => *in_field = true,
+                    NavAction::Move(Direction::Up) => *cur -= 2,
+                    NavAction::Move(Direction::Left) => *cur = cur.saturating_sub(1),
                     NavAction::Move(Direction::Down) if *in_field => *in_field = false,
-                    NavAction::Move(Direction::Down) | NavAction::Move(Direction::Right) => *cur = (*cur + 1).min(n.saturating_sub(1)),
+                    NavAction::Move(Direction::Down) => *cur = (*cur + 2).min(n.saturating_sub(1)),
+                    NavAction::Move(Direction::Right) => *cur = (*cur + 1).min(n.saturating_sub(1)),
                     NavAction::Options => *in_field = true,
                     NavAction::Confirm => {
                         if let Some((m, _)) = results.as_ref().and_then(|v| v.get(*cur)) {
@@ -408,12 +410,21 @@ impl EditView {
                 let cw = (grid.w - gap) / cols as f32;
                 let th = cw * 215.0 / 460.0;
                 let ch = th + 56.0 * s;
+                // Lista rolável: a linha do cursor sempre fica à vista.
+                let vis_rows = (((grid.h + gap) / (ch + gap)).floor() as usize).max(1);
+                let total_rows = v.len().div_ceil(cols);
+                let first = (cur / cols + 1).saturating_sub(vis_rows).min(total_rows.saturating_sub(vis_rows));
+                if total_rows > vis_rows {
+                    let th_h = grid.h * vis_rows as f32 / total_rows as f32;
+                    let y = grid.y + (grid.h - th_h) * first as f32 / (total_rows - vis_rows) as f32;
+                    p.rect(z + 4, Rect::new(grid.right() + 6.0 * s, y, 4.0 * s, th_h), 2.0 * s, white(0.35));
+                }
                 for (i, (m, thumb)) in v.iter().enumerate() {
                     let (c, rw) = (i % cols, i / cols);
-                    let b = Rect::new(grid.x + c as f32 * (cw + gap), grid.y + rw as f32 * (ch + gap), cw, ch);
-                    if b.bottom() > grid.bottom() + 1.0 {
-                        break;
+                    if rw < first || rw >= first + vis_rows {
+                        continue;
                     }
+                    let b = Rect::new(grid.x + c as f32 * (cw + gap), grid.y + (rw - first) as f32 * (ch + gap), cw, ch);
                     let on = !in_field && i == cur;
                     p.hot(z + 5, b, 1000 + i as u32);
                     p.glass(z, b, 20.0 * s);

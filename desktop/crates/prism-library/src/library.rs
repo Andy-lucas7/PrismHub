@@ -196,6 +196,7 @@ impl Library {
             .sources
             .iter()
             .flat_map(|s| s.games.iter())
+            .filter(|g| !crate::sources::common::non_game_title(&g.title))
             .chain(self.snap.manual.iter())
             .filter(|g| !hidden.contains(g.id.as_str()) && self.accepted(g))
             .cloned()

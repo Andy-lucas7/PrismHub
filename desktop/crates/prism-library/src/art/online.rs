@@ -102,6 +102,10 @@ pub fn title_queries(raw: &str) -> Vec<String> {
             out.push(format!("{} {n}", w.join(" ")));
         }
     }
+    let expanded = expand_abbreviations(&stripped);
+    if expanded != stripped {
+        out.push(expanded);
+    }
     out.retain(|q| q.len() >= 2);
     out.dedup();
     out
@@ -344,24 +348,7 @@ pub fn commons_logo(title: &str) -> Option<String> {
 
 /// Artigo da Wikipédia do jogo (lançamentos só de console, anunciados, sem Steam): nome e imagem.
 fn wikipedia_match(q: &str) -> Option<ArtMatch> {
-    let mut query = q.to_string();
-    for (abbr, full) in [("gta", "Grand Theft Auto"), ("cod", "Call of Duty"), ("ff", "Final Fantasy"), ("re", "Resident Evil")] {
-        let mut w = query.split_whitespace();
-        if w.next().is_some_and(|f| f.eq_ignore_ascii_case(abbr)) {
-            query = format!("{full} {}", w.collect::<Vec<_>>().join(" "));
-            break;
-        }
-    }
-    if let Some(n) = sequel_number(&query) {
-        // "GTA 6" → "VI" no artigo.
-        if let Some((r, _)) = ROMAN.iter().find(|(_, v)| *v == n) {
-            let mut w: Vec<&str> = query.split_whitespace().collect();
-            if w.last().is_some_and(|l| l.parse::<u32>().is_ok()) {
-                w.pop();
-                query = format!("{} {r}", w.join(" "));
-            }
-        }
-    }
+    let query = expand_abbreviations(q);
     for t in wiki_search(query.trim(), 3) {
         if t.starts_with("List of") || t.contains("series") {
             continue;
@@ -381,18 +368,140 @@ fn wikipedia_match(q: &str) -> Option<ArtMatch> {
     None
 }
 
+const ABBREVIATIONS: &[(&str, &str)] = &[
+    ("gta", "Grand Theft Auto"), ("cod", "Call of Duty"), ("ff", "Final Fantasy"), ("re", "Resident Evil"), ("ac", "Assassin's Creed"),
+    ("nfs", "Need for Speed"), ("tes", "The Elder Scrolls"), ("mk", "Mortal Kombat"), ("dmc", "Devil May Cry"), ("lol", "League of Legends"),
+    ("cs", "Counter-Strike"), ("csgo", "Counter-Strike Global Offensive"), ("pubg", "PlayerUnknown's Battlegrounds"), ("rdr", "Red Dead Redemption"),
+    ("mgs", "Metal Gear Solid"), ("kh", "Kingdom Hearts"), ("fc", "Far Cry"), ("sa", "San Andreas"), ("vc", "Vice City"),
+    ("bf", "Battlefield"), ("sw", "Star Wars"), ("lotr", "The Lord of the Rings"), ("tlou", "The Last of Us"), ("botw", "Breath of the Wild"),
+];
+
+/// "GTA SA" → "Grand Theft Auto San Andreas": cada palavra que é sigla vira o nome inteiro.
+/// Só a primeira palavra pode ser sigla de série; "sa"/"vc" valem depois de "gta".
+pub fn expand_abbreviations(q: &str) -> String {
+    let words: Vec<&str> = q.split_whitespace().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut series = false;
+    for (i, w) in words.iter().enumerate() {
+        let low = w.to_lowercase();
+        let hit = ABBREVIATIONS.iter().find(|(a, _)| *a == low);
+        match hit {
+            Some((a, full)) if i == 0 || (series && matches!(*a, "sa" | "vc")) => {
+                series = i == 0 && *a == "gta";
+                out.push((*full).to_string());
+            }
+            _ => out.push((*w).to_string()),
+        }
+    }
+    out.join(" ")
+}
+
+/// Palavras que não contam na comparação de nomes.
+const STOP: &[&str] = &["the", "a", "an", "of", "for", "and", "edition", "game", "windows", "pc", "version"];
+
+fn tokens(t: &str) -> Vec<String> {
+    crate::text::fold(t)
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| roman(w).map_or_else(|| w.to_string(), |n| n.to_string()))
+        .collect()
+}
+
+/// Todas as palavras que importam da consulta aparecem no nome do resultado (e o número de sequência bate).
+fn relevant(variant: &str, name: &str) -> bool {
+    let nt = tokens(name);
+    let need: Vec<String> = tokens(variant).into_iter().filter(|w| !STOP.contains(&w.as_str())).collect();
+    if need.is_empty() {
+        return false;
+    }
+    need.iter().all(|w| nt.contains(w)) && sequel_number(variant) == sequel_number(name)
+}
+
+/// Consultas a tentar, da mais específica à mais curta: o nome pedido, com siglas expandidas,
+/// com o número trocado (5 ↔ V) e depois cortando a última palavra, uma por vez.
+pub fn search_variants(q: &str) -> Vec<String> {
+    let mut bases = vec![q.trim().to_string()];
+    let exp = expand_abbreviations(q.trim());
+    if exp != bases[0] {
+        bases.insert(0, exp); // a sigla sozinha ("GTA") acha lixo; o nome inteiro primeiro
+    }
+    let mut out: Vec<String> = Vec::new();
+    for b in &bases {
+        let mut w: Vec<String> = split_words(b);
+        if w.is_empty() {
+            continue;
+        }
+        let swapped = |w: &[String]| -> Option<Vec<String>> {
+            let last = w.last()?;
+            let new = if let Some(n) = roman(last) {
+                n.to_string()
+            } else {
+                let n: u32 = last.parse().ok()?;
+                ROMAN.iter().find(|(_, v)| *v == n)?.0.to_string()
+            };
+            let mut v = w.to_vec();
+            *v.last_mut()? = new;
+            Some(v)
+        };
+        let mut push = |v: &[String]| {
+            let s = v.join(" ");
+            if s.len() >= 2 && !out.iter().any(|o| o.eq_ignore_ascii_case(&s)) {
+                out.push(s);
+            }
+        };
+        push(&w);
+        if let Some(sw) = swapped(&w) {
+            push(&sw);
+        }
+        while w.len() > 1 {
+            w.pop();
+            push(&w);
+        }
+    }
+    out
+}
+
 /// Busca na loja da Steam e (com chave) no SteamGridDB, para a tela "qual jogo é este?".
+/// Se o nome inteiro não acha nada, tenta variações (siglas, números, nome cortado palavra a palavra).
 pub fn search(query: &str, sgdb_key: Option<&str>) -> Vec<ArtMatch> {
     let q = query.trim();
     if q.len() < 2 {
         return Vec::new();
     }
+    let key = sgdb_key.filter(|k| !k.trim().is_empty());
+    let mut out = Vec::new();
+    for v in search_variants(q) {
+        out = search_catalogs(&v, key);
+        if !out.is_empty() {
+            break;
+        }
+    }
+    if let Some(m) = wikipedia_match(q) {
+        if !out.iter().any(|o| alnum(&o.name) == alnum(&m.name)) {
+            out.push(m);
+        }
+    }
+    // o que tem exatamente o nome de alguma variação sobe; depois, o mais curto
+    let exact: Vec<String> = search_variants(q).iter().map(|v| alnum(v)).collect();
+    out.sort_by_key(|m| (!exact.contains(&alnum(&m.name)), tokens(&m.name).len()));
+    if let Some(key) = key {
+        let missing: Vec<(usize, u32)> = out.iter().enumerate().filter(|(_, m)| m.thumb_url.is_none()).filter_map(|(i, m)| m.sgdb_id.map(|id| (i, id))).collect();
+        let thumbs = crate::par::map(missing, |(i, id)| (i, sgdb_thumb(id, key)));
+        for (i, t) in thumbs.into_iter().flatten() {
+            out[i].thumb_url = t;
+        }
+    }
+    out
+}
+
+/// Steam + SteamGridDB para uma consulta; só resultados que contêm todas as palavras dela.
+fn search_catalogs(q: &str, sgdb_key: Option<&str>) -> Vec<ArtMatch> {
     let mut out: Vec<ArtMatch> = Vec::new();
     if let Some(v) = get_json(&format!("https://store.steampowered.com/api/storesearch/?term={}&l=english&cc=US", enc(q)), None) {
         for o in v.get("items").and_then(Value::as_array).into_iter().flatten() {
             let name = o["name"].as_str().unwrap_or("");
             let id = o["id"].as_u64().unwrap_or(0) as u32;
-            if id == 0 || name.is_empty() || non_game_listing(name) {
+            if id == 0 || name.is_empty() || non_game_listing(name) || !relevant(q, name) {
                 continue;
             }
             let thumb = o["tiny_image"].as_str().filter(|u| u.starts_with("https://")).map(str::to_string)
@@ -405,7 +514,7 @@ pub fn search(query: &str, sgdb_key: Option<&str>) -> Vec<ArtMatch> {
             for o in v.get("data").and_then(Value::as_array).into_iter().flatten() {
                 let name = o["name"].as_str().unwrap_or("");
                 let id = o["id"].as_u64().unwrap_or(0) as u32;
-                if id == 0 || name.is_empty() {
+                if id == 0 || name.is_empty() || !relevant(q, name) {
                     continue;
                 }
                 if let Some(m) = out.iter_mut().find(|m| alnum(&m.name) == alnum(name)) {
@@ -417,28 +526,57 @@ pub fn search(query: &str, sgdb_key: Option<&str>) -> Vec<ArtMatch> {
             }
         }
     }
-    out.truncate(7);
-    if let Some(m) = wikipedia_match(q) {
-        if !out.iter().any(|o| alnum(&o.name) == alnum(&m.name)) {
-            out.push(m);
-        }
-    }
-    if let Some(key) = sgdb_key.filter(|k| !k.trim().is_empty()) {
-        let missing: Vec<(usize, u32)> = out.iter().enumerate().filter(|(_, m)| m.thumb_url.is_none()).filter_map(|(i, m)| m.sgdb_id.map(|id| (i, id))).collect();
-        let thumbs = crate::par::map(missing, |(i, id)| (i, sgdb_thumb(id, key)));
-        for (i, t) in thumbs.into_iter().flatten() {
-            out[i].thumb_url = t;
-        }
-    }
+    // mais próximos do pedido primeiro (menos palavras sobrando); a lista rola, então sem corte curto
+    out.sort_by_key(|m| (alnum(&m.name) != alnum(q), tokens(&m.name).len()));
+    out.truncate(30);
     out
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    #[test]
+    fn variants_cut_words() {
+        let v = search_variants("minecraft for windows");
+        assert_eq!(v, ["minecraft for windows", "minecraft for", "minecraft"]);
+    }
+    #[test]
+    fn gta_expands_and_swaps_number() {
+        let v = search_variants("GTA 5");
+        assert!(v.contains(&"Grand Theft Auto 5".to_string()) && v.contains(&"Grand Theft Auto V".to_string()), "{v:?}");
+        assert_eq!(expand_abbreviations("gta sa"), "Grand Theft Auto San Andreas");
+    }
+    #[test]
+    fn relevance() {
+        assert!(relevant("minecraft for windows", "Minecraft"));
+        assert!(relevant("minecraft for", "Minecraft"));
+        assert!(!relevant("Dungeons", "Dungeons II"));
+        assert!(relevant("Grand Theft Auto 5", "Grand Theft Auto V"));
+    }
 }
 
 #[cfg(test)]
 mod net_probe {
     #[test]
     #[ignore]
+    fn wm() {
+        for q in ["Minecraft for Windows", "Minecraft"] {
+            eprintln!("{q}: {:?} {:?}", super::wiki_search(q, 3), super::wikipedia_match(q));
+        }
+    }
+    #[test]
+    #[ignore]
     fn gta6() {
         eprintln!("{:?}", super::wikipedia_match("GTA 6"));
+    }
+    #[test]
+    #[ignore]
+    fn search_cases() {
+        for q in ["Minecraft for Windows", "GTA", "GTA 5", "gta san andreas", "GTA IV"] {
+            let r = super::search(q, None);
+            eprintln!("{q} -> {:?}", r.iter().map(|m| m.name.as_str()).collect::<Vec<_>>());
+        }
     }
     #[test]
     #[ignore]
