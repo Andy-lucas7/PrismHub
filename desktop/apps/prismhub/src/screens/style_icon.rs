@@ -93,11 +93,15 @@ pub fn name_phase(style: LibraryStyle) -> Option<(f32, f32)> {
         Some((last, at)) => {
             if *last != style {
                 *last = style;
-                *at = Some(now);
+                // O nome entra depois da transição entre estilos.
+                *at = Some(now + std::time::Duration::from_millis(650));
             }
         }
     }
     let at = g.as_ref()?.1?;
+    if now < at {
+        return None;
+    }
     let t = now.duration_since(at).as_secs_f32();
     const IN: f32 = 0.25;
     const HOLD: f32 = 1.5;

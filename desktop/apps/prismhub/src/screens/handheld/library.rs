@@ -577,7 +577,7 @@ fn orbit_fade(src: &std::path::Path) -> Option<std::path::PathBuf> {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             src.hash(&mut h);
             std::fs::metadata(&src).ok()?.modified().ok().hash(&mut h);
-            let dir = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?.join("PrismHub").join("orbitfade2");
+            let dir = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?.join("PrismHub").join("orbitfade3");
             std::fs::create_dir_all(&dir).ok()?;
             let file = dir.join(format!("{:016x}.png", h.finish()));
             if !file.is_file() {
@@ -591,8 +591,11 @@ fn orbit_fade(src: &std::path::Path) -> Option<std::path::PathBuf> {
                 let mut rgba = mid.clone();
                 for (x, y, px) in rgba.enumerate_pixels_mut() {
                     let fy = y as f32 / hh as f32;
-                    let a1 = ((fy - 0.42) / 0.36).clamp(0.0, 1.0);
-                    let a2 = ((fy - 0.62) / 0.38).clamp(0.0, 1.0) * (1.0 - 0.65 * (x as f32 / w as f32));
+                    let fx = x as f32 / w as f32;
+                    // Só o canto de baixo à esquerda: o borrão some para a direita e para cima.
+                    let corner = (1.0 - fx / 0.62).clamp(0.0, 1.0);
+                    let a1 = ((fy - 0.45) / 0.33).clamp(0.0, 1.0) * corner;
+                    let a2 = ((fy - 0.6) / 0.4).clamp(0.0, 1.0) * corner;
                     let hv = heavy.get_pixel(x, y);
                     let m = mid.get_pixel(x, y);
                     let out_a = a2 + a1 * (1.0 - a2);
