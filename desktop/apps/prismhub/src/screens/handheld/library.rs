@@ -152,16 +152,13 @@ fn placeholder(p: &mut Painter<'_>, z: u32, slot: &str, title: &str, center: [f3
     p.text_at_center_xf_wrapped(z, slot, title, font, max_w, c, xf, [op, op, op, op]);
 }
 
-/// A logo (ou o nome) vai por cima da imagem do card? Como no Android: só quando a imagem não
-/// traz o logo impresso. Capa limpa (marcada) e fundo sem logo (hero) levam; capa da Steam e
-/// arte larga com logo não.
+/// A logo (ou o nome) vai por cima da imagem do card? Como no Android (`!hasLogo`, marcador gravado
+/// ao baixar a capa): só quando a capa é limpa (`.clean`). Capa com logo impresso ou sem marca
+/// (antiga: o Android a descarta e baixa de novo) não leva nada por cima.
 pub(crate) fn logo_overlay(g: &Game) -> bool {
     match g.art.cover.as_deref().filter(|c| super::is_image(c)) {
-        // Como no Android (`!hasLogo`): só não vai logo por cima se a capa traz o logo impresso.
-        // Capa sem marca (própria, antiga): logo por cima quando o jogo tem logo.
-        Some(c) if prism_library::art::cover_is_clean(c) => true,
-        Some(c) => !prism_library::art::cover_is_printed(c) && g.art.logo.as_deref().is_some_and(super::is_image),
-        // Arte procedural do console: sem nome na imagem, então o nome entra por cima.
+        Some(c) => prism_library::art::cover_is_clean(c),
+        // Sem capa: fundo/arte procedural, e o nome entra por cima.
         None => g.art.hero.as_deref().is_some_and(super::is_image) || crate::ui::procedural::applies(g),
     }
 }
@@ -535,6 +532,18 @@ fn orbit(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         }
         // Escurecido no canto de baixo à esquerda e borda clara de 1,75 px.
         p.gradient_xf(z, center, half, xf, r, GradientKind::Linear, [0.0, 0.0, 0.0, 0.55 * op], [0.0, 0.0, 0.0, 0.0], [0.34, -0.94]);
+        // Como no Android: sombra suave embaixo (mais forte à esquerda) e a logo do jogo no canto, ou o nome.
+        p.gradient_xf(z, center, half, xf, r, GradientKind::Linear, [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.5 * op], [0.0, 1.0]);
+        let logo = g.art.logo.as_deref().filter(|l| super::is_image(l));
+        if !logo.is_some_and(|l| p.image_contain_lb_xf(z + 1, l, center, half, xf, [cw * 0.52, ch * 0.18], [f.s(20.0), f.s(18.0)], [op, op, op, op])) {
+            let font = Font::new(DISPLAY, 24.0 * f.u, 700);
+            let max_w = cw * 0.8;
+            let slot = format!("hh.o.{k}");
+            let ll = p.measure(&slot, &g.title, font, max_w);
+            let local = [-half[0] + f.s(20.0) + ll.quad_width * 0.5, half[1] - f.s(18.0) - ll.height + ll.quad_height * 0.5];
+            let c = [center[0] + xf[0] * local[0] + xf[2] * local[1], center[1] + xf[1] * local[0] + xf[3] * local[1]];
+            p.text_at_center_xf_wrapped(z + 1, &slot, &g.title, font, max_w, c, xf, [op, op, op, op]);
+        }
         p.stroke_xf(z, center, half, xf, r * sc, f.s(1.75), 0.0, [1.0, 1.0, 1.0, 0.28 * op]);
         if focus > 0.01 {
             p.stroke_xf(z, center, half, xf, r * sc + f.s(6.5), f.s(3.0), f.s(6.5), [1.0, 1.0, 1.0, focus]);

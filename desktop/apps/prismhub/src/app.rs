@@ -636,6 +636,7 @@ impl App {
     /// `held` = botão esquerdo apertado; sem ele, um arrasto que perdeu o soltar é descartado.
     pub fn pointer_move(&mut self, x: f32, y: f32, held: bool) -> bool {
         crate::ui::mark::pointer(x, y);
+        self.snd.ptr_at = Some(Instant::now());
         if !held {
             self.handheld.cancel_drag();
         }
@@ -1179,7 +1180,8 @@ impl App {
         };
         if let Some(old) = self.snd.focus {
             // Mesma camada e outro foco: o foco andou.
-            if old.0 == key.0 && old.1 == key.1 && old.2 != key.2 {
+            let by_mouse = self.snd.ptr_at.is_some_and(|t| t.elapsed().as_millis() < 250);
+            if old.0 == key.0 && old.1 == key.1 && old.2 != key.2 && !by_mouse {
                 sfx::intent(Sfx::Move);
             }
         }
@@ -1668,6 +1670,8 @@ struct SoundTrack {
     hover_hh: Option<Hit>,
     hover_ui: Option<u32>,
     hover_ov: Option<u32>,
+    /// Último movimento do mouse: o foco que o mouse move não toca som.
+    ptr_at: Option<Instant>,
 }
 
 /// Arrasto em andamento no Destaque e na Grade (px da janela).

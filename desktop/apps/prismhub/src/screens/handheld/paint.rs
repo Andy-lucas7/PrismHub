@@ -308,6 +308,21 @@ impl Painter<'_> {
         Some(half)
     }
 
+    /// Imagem inteira (contain) encostada no canto de baixo à esquerda do card (`center`/`half`, base `xf`),
+    /// numa caixa `box_wh` com recuo `pad` (x, baixo). Devolve se desenhou.
+    #[allow(clippy::too_many_arguments)]
+    pub fn image_contain_lb_xf(&mut self, z: u32, path: &Path, center: [f32; 2], half: [f32; 2], xf: [f32; 4], box_wh: [f32; 2], pad: [f32; 2], tint: [f32; 4]) -> bool {
+        let Some(img) = self.image_entry(path) else { return false };
+        let (iw, ih) = (img.w.max(1) as f32, img.h.max(1) as f32);
+        let k = (box_wh[0] / iw).min(box_wh[1] / ih);
+        let hs = [iw * k * 0.5, ih * k * 0.5];
+        let local = [-half[0] + pad[0] + hs[0], half[1] - pad[1] - hs[1]];
+        let c = [center[0] + xf[0] * local[0] + xf[2] * local[1], center[1] + xf[1] * local[0] + xf[3] * local[1]];
+        let q = QuadInstance::new(c, hs, xf, 1.0).kind(QuadKind::Texture).color(tint);
+        self.push(z, img.id, q);
+        true
+    }
+
     pub fn image_cover(&mut self, z: u32, path: &Path, r: Rect, radius: f32, opacity: f32) -> bool {
         self.image_cover_xf(z, path, r.center(), r.half(), IDENTITY, radius, [opacity, opacity, opacity, opacity])
     }
