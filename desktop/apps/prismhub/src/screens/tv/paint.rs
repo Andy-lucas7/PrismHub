@@ -311,7 +311,9 @@ impl<'a> Painter<'a> {
             return (0.0, 0.0);
         }
         let k = self.k;
-        let layout = self.text.update(self.device, slot, &Self::spec(s, font, size * k, weight, anchor, max_w * k));
+        let mut spec = Self::spec(s, font, size * k, weight, anchor, max_w * k);
+        spec.letter_spacing_em = f32::from_bits(LETTER_EM.load(std::sync::atomic::Ordering::Relaxed));
+        let layout = self.text.update(self.device, slot, &spec);
         self.text.flush(self.device, self.queue);
         if layout.empty {
             return (0.0, 0.0);
@@ -351,3 +353,6 @@ pub fn rgb(hex: u32, a: f32) -> [f32; 4] {
     let c = |s: u32| ((hex >> s) & 0xFF) as f32 / 255.0;
     [c(16), c(8), c(0), a]
 }
+
+/// Espaço extra entre letras (em) do próximo `Painter::text`; 0 = normal. Quem usa volta a 0 depois.
+pub static LETTER_EM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);

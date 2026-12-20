@@ -1019,7 +1019,7 @@ impl App {
         let views = self.add.step(dt) | self.search.animating(dt) | self.step_portal(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.toast.active();
         moving |= views | self.handheld.step(dt) | self.handheld.tick_style(dt);
         let (cat_moving, cat_out) = self.cat.update(dt, if self.handheld.is_active() { 0.0 } else { self.tv.splash_alpha() });
-        moving |= cat_moving | crate::ui::mark::animating();
+        moving |= cat_moving | crate::ui::mark::animating() | crate::screens::style_icon::name_active();
         if cat_out == CatOut::Entered {
             self.input.reset();
         }

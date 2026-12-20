@@ -80,37 +80,40 @@ pub fn draw<P: StatusPaint>(p: &mut P, z: u32, box_: Rect, style: LibraryStyle, 
     }
 }
 
-/// Nome do estilo ao lado do botão por 1,5 s depois de trocar: (opacidade, espalhamento do borrão em
-/// fração, 0 = nítido). Entra e sai com fade e borrão. `None` quando não há nada a mostrar.
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+static NAME: Mutex<Option<(LibraryStyle, Option<Instant>)>> = Mutex::new(None);
+/// Espera da transição entre estilos, depois entra, fica e sai.
+const WAIT: f32 = 0.65;
+const IN: f32 = 0.3;
+const HOLD: f32 = 1.5;
+const OUT: f32 = 0.35;
+
+/// Nome do estilo ao lado do botão por 1,5 s, depois da transição entre estilos: (opacidade,
+/// espalhamento do borrão, 0 = nítido). Entra e sai com fade e borrão. `None` quando não há nada a mostrar.
 pub fn name_phase(style: LibraryStyle) -> Option<(f32, f32)> {
-    use std::sync::Mutex;
-    use std::time::Instant;
-    static STATE: Mutex<Option<(LibraryStyle, Option<Instant>)>> = Mutex::new(None);
-    let mut g = STATE.lock().ok()?;
-    let now = Instant::now();
+    let mut g = NAME.lock().ok()?;
     match g.as_mut() {
         None => *g = Some((style, None)),
         Some((last, at)) => {
             if *last != style {
                 *last = style;
-                // O nome entra depois da transição entre estilos.
-                *at = Some(now + std::time::Duration::from_millis(650));
+                *at = Some(Instant::now());
             }
         }
     }
-    let at = g.as_ref()?.1?;
-    if now < at {
+    let t = g.as_ref()?.1?.elapsed().as_secs_f32() - WAIT;
+    if t < 0.0 || t >= IN + HOLD + OUT {
         return None;
     }
-    let t = now.duration_since(at).as_secs_f32();
-    const IN: f32 = 0.25;
-    const HOLD: f32 = 1.5;
-    const OUT: f32 = 0.3;
-    if t >= HOLD + OUT {
-        return None;
-    }
-    let k = if t < IN { t / IN } else if t < HOLD { 1.0 } else { 1.0 - (t - HOLD) / OUT };
-    let k = k.clamp(0.0, 1.0);
-    let e = k * k * (3.0 - 2.0 * k);
+    let k = if t < IN { t / IN } else if t < IN + HOLD { 1.0 } else { 1.0 - (t - IN - HOLD) / OUT };
+    let e = k.clamp(0.0, 1.0);
+    let e = e * e * (3.0 - 2.0 * e);
     Some((e, 1.0 - e))
+}
+
+/// O nome do estilo está esperando ou animando? Pede quadros, para a animação não depender do mouse.
+pub fn name_active() -> bool {
+    NAME.lock().ok().and_then(|g| g.as_ref().and_then(|(_, at)| *at)).is_some_and(|at| at.elapsed() < Duration::from_secs_f32(WAIT + IN + HOLD + OUT + 0.1))
 }

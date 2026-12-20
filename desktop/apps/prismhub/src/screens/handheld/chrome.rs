@@ -89,7 +89,7 @@ fn header(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     p.hit(z + 1, sb, Hit::StyleCycle);
     // Nome do estilo ao lado do botão por 1,5 s, com fade e borrão ao entrar e sair.
     if let Some((a, b)) = crate::screens::style_icon::name_phase(hh.style()) {
-        let font = Font::new(DISPLAY, 18.0 * f.u, 600);
+        let font = Font::new(DISPLAY, 17.0 * f.u, 400).caps(0.09);
         let label = hh.style().label();
         let w = p.measure("hh.style.name", label, font, 0.0).width;
         let c = [sb.right() + f.s(16.0) + w * 0.5, sb.center()[1]];
