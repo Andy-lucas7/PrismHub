@@ -686,6 +686,9 @@ impl App {
                 .map(|(_, _, h)| *h)
                 .filter(|h| !matches!(h, Hit::Block | Hit::QuickSlider(..) | Hit::SetSlider(..)));
             self.snd.hover_hh = hit;
+            if let Some(Hit::Card(k)) = hit {
+                self.handheld.hover_card(k);
+            }
         }
         if let Some(c) = self.handheld.pointer_move(x, y, &self.games) {
             self.run_command(c);
@@ -733,6 +736,11 @@ impl App {
             if let Some(c) = self.handheld.wheel(notches, &self.games) {
                 self.run_command(c);
             }
+            return true;
+        }
+        if !horizontal && self.tv.grid_scrolls() && !self.covered_by_views() {
+            // Grade: a roda rola as linhas visíveis; quem seleciona é o mouse (hover).
+            self.tv.wheel(notches);
             return true;
         }
         if horizontal {
@@ -1233,6 +1241,15 @@ impl App {
             match self.input.touch_point() {
                 Some(t) => self.cat.pull((t.x - 0.5) * 2.0, (t.y - 0.5) * 2.0),
                 None => self.cat.pull(sx, sy),
+            }
+        }
+        // Analógico direito: o mesmo efeito da roda nas grades (linhas visíveis).
+        let rows = self.input.take_scroll(dt);
+        if rows != 0 && !self.overlay.open && !self.cat.intro_active() && !self.any_view_open() {
+            if self.handheld.is_active() {
+                self.handheld.scroll_rows(rows, true);
+            } else if !self.covered() {
+                self.tv.scroll_rows(rows, true);
             }
         }
         let mut tv_actions = Vec::new();

@@ -210,12 +210,26 @@ fn spotlight(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
 // ───────────────────────── Grade ─────────────────────────
 
 pub(super) const GRID_COLS: usize = 6;
+/// Linhas inteiras que cabem na Galeria.
+pub(super) const GRID_ROWS_VISIBLE: usize = 2;
 
 /// Grade de capas; rola por linha, com o foco sempre à vista.
 fn grid(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     let (cw, ch, gap) = (160.0, 240.0, 22.0);
     let row_h = ch + gap;
-    let target = (hh.index / GRID_COLS) as f32;
+    // Teclado/controle (o jogo em foco mudou por outro caminho) soltam a grade; roda e hover a prendem.
+    if hh.index != hh.grid_seen {
+        hh.grid_seen = hh.index;
+        hh.grid_pin = false;
+        hh.grid_rehover = false;
+    }
+    let max_top = (hh.list.len().saturating_sub(1) / GRID_COLS).saturating_sub(GRID_ROWS_VISIBLE - 1) as f32;
+    if hh.grid_pin {
+        hh.grid_top = hh.grid_top.clamp(0.0, max_top);
+    } else {
+        hh.grid_top = (hh.index / GRID_COLS) as f32;
+    }
+    let target = hh.grid_top;
     // Mola simples: o deslocamento persegue a linha do foco.
     let k = 1.0 - (-0.016_f32 * 14.0).exp();
     hh.grid_row += (target - hh.grid_row) * k;
@@ -223,6 +237,7 @@ fn grid(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     let n = hh.list.len();
     let first = ((hh.grid_row - 1.2).floor().max(0.0) as usize) * GRID_COLS;
     let last = (((hh.grid_row + 3.2).ceil() as usize) * GRID_COLS).min(n);
+    let mut pick = None;
     hh.grid_f.go(hh.index);
     let fades = hh.grid_f.parts();
     for i in first..last {
@@ -254,6 +269,22 @@ fn grid(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             p.stroke_xf(z, center, half, xf, rr + f.s(5.0), f.s(3.0), f.s(5.0), [1.0, 1.0, 1.0, focus]);
         }
         p.hit(z, card_box(center, half, xf), Hit::Card(i));
+        if hh.grid_rehover && edge > 0.5 {
+            if let Some([mx, my]) = hh.hover {
+                let b = card_box(center, half, xf);
+                if mx >= b.x && mx <= b.right() && my >= b.y && my <= b.bottom() && i != hh.index {
+                    pick = Some(i);
+                }
+            }
+        }
+    }
+    if let Some(i) = pick {
+        hh.index = i;
+        hh.grid_seen = i;
+        hh.grid_pin = true;
+    }
+    if hh.grid_rehover && (hh.grid_row - target).abs() < 0.01 {
+        hh.grid_rehover = false;
     }
 }
 
@@ -452,20 +483,22 @@ fn orbit(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     // Halo de luz atrás do card em foco.
     p.gradient(30, f.rect(290.0, 80.0 + 150.0, 700.0, 420.0), f.s(210.0), GradientKind::Radial, [1.0, 1.0, 1.0, 0.14], [1.0, 1.0, 1.0, 0.0], [0.0, 0.0]);
     let (cw, ch) = (520.0, 394.0);
-    for k in visible(hh, 4.5) {
+    // Espiral como no Android (OrbitViewport): o raio fecha e a fila sobe conforme as capas dão a
+    // volta; o lado direito vem de cima e o esquerdo desce, as de trás ficam menores e mais claras.
+    let rise = ch * 0.2;
+    for k in visible(hh, 6.0) {
         let g = &games[hh.list[k]];
         let d = k as f32 - hh.pos.value;
         let a = d.abs();
         let th = d * 0.62;
-        let radius = 430.0 * 0.94f32.powf(a);
+        let depth = th.cos();
+        let near = (depth + 1.0) * 0.5;
+        let radius = 430.0 * (1.0 - (a * 0.06).min(0.5));
         let cx = 640.0 + radius * th.sin();
-        let cy = 80.0 + 180.0 - a * 92.0 + ch * 0.5;
-        let rot = -th * 0.8;
-        let sc = (1.0 - a * 0.2).max(0.42);
-        let op = if a <= 3.0 { (1.0 - a * 0.22).max(0.3) } else { (0.3 * (4.0 - a)).max(0.0) };
-        if op <= 0.01 {
-            continue;
-        }
+        let cy = 80.0 + 180.0 + ch * 0.5 + rise * 0.6 - d * rise * 0.45 - (1.0 - depth) * rise * 0.9;
+        let rot = -th * 0.55;
+        let sc = (0.42 + 0.58 * near) * (1.0 - a * 0.025);
+        let op = (0.25 + 0.75 * near).clamp(0.0, 1.0);
         let press = if a < 0.5 { hh.press.value } else { 1.0 };
         let center = [f.x(cx), f.y(cy)];
         let half = [f.s(cw * 0.5), f.s(ch * 0.5)];

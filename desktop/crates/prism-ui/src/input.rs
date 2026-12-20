@@ -476,6 +476,9 @@ pub struct InputRouter {
     touch: Option<TouchTrack>,
     /// Raw left stick (x right, y down), for effects that follow it (light easter egg).
     stick_raw: (f32, f32),
+    /// Right stick (y down positive): scrolls the visible rows of grid styles, like the wheel.
+    right_y: f32,
+    right_acc: f32,
     /// Remap: the right face button confirms and the bottom one goes back.
     swap_confirm: bool,
 }
@@ -499,6 +502,8 @@ impl InputRouter {
             wheel_acc: 0.0,
             touch: None,
             stick_raw: (0.0, 0.0),
+            right_y: 0.0,
+            right_acc: 0.0,
             swap_confirm: false,
         }
     }
@@ -508,7 +513,7 @@ impl InputRouter {
     }
 
     pub fn wants_tick(&self) -> bool {
-        self.held.is_some() || !self.queue.is_empty() || self.touch.is_some()
+        self.held.is_some() || !self.queue.is_empty() || self.touch.is_some() || self.right_y != 0.0
     }
 
     pub fn pad_kind(&self) -> PadKind {
@@ -681,6 +686,33 @@ impl InputRouter {
         }
     }
 
+    /// Right stick vertical axis (-1..=1, down positive).
+    pub fn right_stick(&mut self, y: f32) {
+        let y = if y.abs() < 0.35 { 0.0 } else { y };
+        if y != 0.0 {
+            self.last_source = InputSource::Gamepad;
+            if self.right_y == 0.0 {
+                // First tilt: one row right away, then it keeps going while held.
+                self.right_acc = y.signum();
+            }
+        } else {
+            self.right_acc = 0.0;
+        }
+        self.right_y = y;
+    }
+
+    /// Rows to scroll this frame from the right stick (positive = down). Faster the further it is tilted.
+    pub fn take_scroll(&mut self, dt: f32) -> i32 {
+        if self.right_y == 0.0 {
+            return 0;
+        }
+        let rate = 1.5 + (self.right_y.abs() - 0.35) / 0.65 * 2.5;
+        self.right_acc += self.right_y.signum() * rate * dt.max(0.0);
+        let n = self.right_acc.trunc();
+        self.right_acc -= n;
+        n as i32
+    }
+
     /// Left stick, axes in -1..=1 (y down positive).
     pub fn stick(&mut self, x: f32, y: f32) {
         let dz = |v: f32| if v.abs() < 0.12 { 0.0 } else { v };
@@ -755,6 +787,8 @@ impl InputRouter {
         self.touch = None;
         self.wheel_acc = 0.0;
         self.stick_raw = (0.0, 0.0);
+        self.right_y = 0.0;
+        self.right_acc = 0.0;
     }
 }
 

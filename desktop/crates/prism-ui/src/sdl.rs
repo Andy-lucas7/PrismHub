@@ -154,6 +154,16 @@ impl SdlGamepads {
                         self.left = ((x as f32 / 32767.0).clamp(-1.0, 1.0), (y as f32 / 32767.0).clamp(-1.0, 1.0));
                         router.stick(self.left.0, self.left.1);
                     }
+                    Axis::RightY => {
+                        let mut y = 0i16;
+                        for p in &self.pads {
+                            let py = p.axis(Axis::RightY);
+                            if py.unsigned_abs() > y.unsigned_abs() {
+                                y = py;
+                            }
+                        }
+                        router.right_stick((y as f32 / 32767.0).clamp(-1.0, 1.0));
+                    }
                     Axis::TriggerLeft | Axis::TriggerRight => {
                         let i = usize::from(axis == Axis::TriggerRight);
                         let b = if i == 0 { PadButton::LeftTrigger } else { PadButton::RightTrigger };

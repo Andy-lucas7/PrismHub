@@ -112,6 +112,11 @@ pub struct Handheld {
     pub(crate) cat_focus: bool,
     /// Linha da grade (animada) que o estilo Grade mostra no topo.
     pub(crate) grid_row: f32,
+    /// Galeria: linha do topo, jogo que a grade já viu em foco, e se a roda/hover a seguram no lugar.
+    pub(crate) grid_top: f32,
+    pub(crate) grid_seen: usize,
+    pub(crate) grid_pin: bool,
+    pub(crate) grid_rehover: bool,
     /// Foco da Grade: a capa anterior apaga e a nova acende, sem deslizar.
     pub(crate) grid_f: PillFade,
     /// Foco no topo: 0 = gato, 1..=n = abas, n+1 = botão de estilo.
@@ -257,6 +262,10 @@ impl Handheld {
             quick: false,
             cat_focus: false,
             grid_row: 0.0,
+            grid_top: 0.0,
+            grid_seen: 0,
+            grid_pin: false,
+            grid_rehover: false,
             grid_f: PillFade::new(0),
             hf: None,
             bar: None,
@@ -1069,8 +1078,57 @@ impl Handheld {
             self.section = if down { (self.section + 1).min(SECTIONS.len() - 1) } else { self.section.saturating_sub(1) };
             return None;
         }
+        if self.style() == prefs::LibraryStyle::Gallery && !self.list.is_empty() {
+            self.scroll_rows(if down { 1 } else { -1 }, false);
+            return None;
+        }
         self.step_focus(if down { 1 } else { -1 });
         None
+    }
+
+    /// Galeria: passar o mouse sobre uma capa a seleciona, sem rolar a grade.
+    pub fn hover_card(&mut self, k: usize) {
+        if self.style() != prefs::LibraryStyle::Gallery || self.settings.is_some() || self.quick || self.sheet || self.drag.is_some() {
+            return;
+        }
+        if k < self.list.len() && k != self.index {
+            self.index = k;
+            self.pos.set_target(k as f32);
+            self.grid_seen = k;
+            self.grid_pin = true;
+        }
+    }
+
+    /// Galeria: rola `dir` linhas (+ = para baixo). A roda deixa a seleção ao hover; o analógico
+    /// direito (`pick`) leva o foco para a mesma coluna da linha visível mais próxima.
+    pub fn scroll_rows(&mut self, dir: i32, pick: bool) {
+        if self.style() != prefs::LibraryStyle::Gallery || self.list.is_empty() || self.settings.is_some() || self.quick || self.sheet {
+            return;
+        }
+        let cols = library::GRID_COLS;
+        let rows_vis = library::GRID_ROWS_VISIBLE;
+        let max_top = ((self.list.len() - 1) / cols).saturating_sub(rows_vis - 1) as f32;
+        if !self.grid_pin {
+            self.grid_top = (self.index / cols) as f32;
+        }
+        let from = self.grid_top;
+        self.grid_top = (self.grid_top + dir as f32).clamp(0.0, max_top);
+        self.grid_pin = true;
+        if self.grid_top == from {
+            return;
+        }
+        if pick {
+            let top = self.grid_top as usize;
+            let row = (self.index / cols).clamp(top, top + rows_vis - 1);
+            let t = (row * cols + self.index % cols).min(self.list.len() - 1);
+            if t != self.index {
+                self.index = t;
+                self.pos.set_target(t as f32);
+                self.grid_seen = t;
+            }
+        } else if self.hover.is_some() {
+            self.grid_rehover = true;
+        }
     }
 
     fn click(&mut self, hit: Hit, x: f32, games: &[Game]) -> Option<Command> {

@@ -46,6 +46,7 @@ enum Hit {
     Tab(usize),
     Play,
     Fav,
+    Edit,
     More,
     Collapse,
     Style,
@@ -58,6 +59,8 @@ enum Hit {
     CancelSplash,
 }
 
+/// Margem esquerda/direita comum do cabeçalho, da fileira e do bloco do jogo (alinhados na vertical).
+const EDGE: f32 = 56.0;
 const SECTIONS: [&str; 5] = ["Visão geral", "Conquistas", "Saves", "Controle", "Opções de início"];
 /// Alcance do puxão das luzes (fração da grade).
 const LIGHT_RANGE: f32 = 0.48;
@@ -110,6 +113,12 @@ pub struct TvScreen {
     grid_cols: usize,
     /// Foco veio do hover na Grade: a grade não rola para acompanhá-lo.
     grid_pin: bool,
+    /// Linha do topo e linhas visíveis da Grade (a roda e o analógico direito rolam por linhas).
+    grid_top: f32,
+    grid_rows: usize,
+    /// Depois de rolar, o jogo sob o mouse passa a ser o selecionado (até a grade parar).
+    rehover: bool,
+    wheel_acc: f32,
     /// Uma tela por cima (Busca, Adicionar…): some a legenda do hub.
     pub legend_hidden: bool,
 
@@ -160,6 +169,10 @@ impl TvScreen {
             row_scroll: Spring::carousel(0.0).with_rest(0.3, 1.0),
             grid_scroll: Spring::carousel(0.0).with_rest(0.002, 0.01),
             grid_pin: false,
+            grid_top: 0.0,
+            grid_rows: 1,
+            rehover: false,
+            wheel_acc: 0.0,
             bg_prev: None,
             bg_cur: None,
             bg_fade: 1.0,
@@ -338,6 +351,12 @@ impl TvScreen {
         self.requests.push(TvRequest::Launch(g));
     }
 
+    fn edit_focused(&mut self) {
+        if let Some(g) = self.focused().cloned() {
+            self.requests.push(TvRequest::Edit(g));
+        }
+    }
+
     fn toggle_fav(&mut self) {
         if let Some(id) = self.focused().map(|g| g.id.clone()) {
             if !self.fav.remove(&id) {
@@ -446,6 +465,15 @@ impl TvScreen {
         }
         moving |= self.row_scroll.step(dt);
         moving |= self.grid_scroll.step(dt);
+        if self.rehover {
+            if let Some((x, y)) = self.hover_pt.filter(|_| self.mouse_led) {
+                self.hover(x, y);
+            }
+            if (self.grid_scroll.value - self.grid_top).abs() < 0.01 {
+                self.rehover = false;
+            }
+            moving = true;
+        }
         moving |= self.expand.step(dt);
         moving |= self.splash_op.step(dt);
         moving |= self.light.0.step(dt) | self.light.1.step(dt);
@@ -476,6 +504,7 @@ impl TvScreen {
 
     fn act(&mut self, a: NavAction) {
         use NavAction::*;
+        self.rehover = false;
         if self.splash_up() {
             if a == Back {
                 self.splash_op.set_target(0.0);
@@ -564,7 +593,7 @@ impl TvScreen {
                 self.set_header(Some(if self.tabs.len() > 1 { 1 + self.tab } else { 0 }));
             }
             Move(Direction::Left) => self.button = self.button.saturating_sub(1),
-            Move(Direction::Right) => self.button = (self.button + 1).min(2),
+            Move(Direction::Right) => self.button = (self.button + 1).min(3),
             PagePrev => self.set_focus(self.i.saturating_sub(6)),
             PageNext => self.set_focus((self.i + 6).min(self.view.len().saturating_sub(1))),
             TabPrev | TabNext if self.tabs.len() > 1 => {
@@ -573,15 +602,12 @@ impl TvScreen {
             }
             Confirm => match (self.zone, self.button) {
                 (Zone::Buttons, 1) => self.toggle_fav(),
-                (Zone::Buttons, 2) => self.expand_page(),
+                (Zone::Buttons, 2) => self.edit_focused(),
+                (Zone::Buttons, 3) => self.expand_page(),
                 _ => self.launch(),
             },
             Favorite => self.expand_page(),
-            Options => {
-                if let Some(g) = self.focused().cloned() {
-                    self.requests.push(TvRequest::Edit(g));
-                }
-            }
+            Options => self.edit_focused(),
             Start => self.requests.push(TvRequest::Settings),
             Help => self.requests.push(TvRequest::Search),
             Back => self.zone = Zone::Row,
@@ -617,6 +643,54 @@ impl TvScreen {
     /// Fim do arrasto: zera o resto para o próximo começar limpo.
     pub fn drag_end(&mut self) {
         self.drag_acc = 0.0;
+    }
+
+    /// A roda rola a Grade (e não troca de jogo): só com a grade na frente, sem página nem splash.
+    pub fn grid_scrolls(&self) -> bool {
+        self.grid && !self.expanded() && !self.splash_up()
+    }
+
+    /// Roda do mouse na Grade: rola as linhas visíveis (não troca de jogo); quem seleciona é o hover.
+    pub fn wheel(&mut self, notches: f32) {
+        self.wheel_acc += notches;
+        while self.wheel_acc >= 1.0 {
+            self.wheel_acc -= 1.0;
+            self.scroll_rows(-1, false);
+        }
+        while self.wheel_acc <= -1.0 {
+            self.wheel_acc += 1.0;
+            self.scroll_rows(1, false);
+        }
+    }
+
+    /// Rola a Grade `dir` linhas (+ = para baixo). Com o analógico (`pick`), a seleção acompanha:
+    /// se o jogo em foco sair da tela, o foco vai para a mesma coluna da linha visível mais próxima.
+    pub fn scroll_rows(&mut self, dir: i32, pick: bool) {
+        if !self.grid || self.expanded() || self.view.is_empty() {
+            return;
+        }
+        let cols = self.grid_cols.max(1);
+        let max_top = ((self.view.len() - 1) / cols).saturating_sub(self.grid_rows - 1) as f32;
+        let from = self.grid_top;
+        self.grid_top = (self.grid_top + dir as f32).clamp(0.0, max_top);
+        self.grid_pin = true;
+        if self.grid_top == from {
+            return;
+        }
+        if pick {
+            let top = self.grid_top as usize;
+            let row = (self.i / cols).clamp(top, top + self.grid_rows - 1);
+            let t = (row * cols + self.i % cols).min(self.view.len() - 1);
+            if t != self.i {
+                self.zone = Zone::Row;
+                let pin = self.grid_top;
+                self.set_focus(t);
+                self.grid_pin = true;
+                self.grid_top = pin;
+            }
+        } else if self.hover_pt.is_some() {
+            self.rehover = true;
+        }
     }
 
     /// Toque longo (ou botão direito): abre a página do jogo sob o ponteiro.
@@ -701,9 +775,13 @@ impl TvScreen {
                 self.zone = Zone::Buttons;
                 self.button = 1;
             }
-            Some(Hit::More) if self.zone != Zone::Buttons || self.button != 2 => {
+            Some(Hit::Edit) if self.zone != Zone::Buttons || self.button != 2 => {
                 self.zone = Zone::Buttons;
                 self.button = 2;
+            }
+            Some(Hit::More) if self.zone != Zone::Buttons || self.button != 3 => {
+                self.zone = Zone::Buttons;
+                self.button = 3;
             }
             _ => {}
         }
@@ -733,6 +811,7 @@ impl TvScreen {
             Some(Hit::Tab(t)) => self.select_tab(t),
             Some(Hit::Play) => self.launch(),
             Some(Hit::Fav) => self.toggle_fav(),
+            Some(Hit::Edit) => self.edit_focused(),
             Some(Hit::More) => self.expand_page(),
             Some(Hit::Collapse) => self.collapse(),
             Some(Hit::Store) => self.store_pick += 1,
@@ -837,13 +916,13 @@ impl TvScreen {
                 Zone::Header if self.hf == 0 => Some(Hit::HomeLogo),
                 Zone::Header if self.hf > self.tabs.len() => Some(Hit::Style),
                 Zone::Header => Some(Hit::Tab(self.hf - 1)),
-                Zone::Buttons if !self.grid => Some([Hit::Play, Hit::Fav, Hit::More][self.button.min(2)]),
+                Zone::Buttons if !self.grid => Some([Hit::Play, Hit::Fav, Hit::Edit, Hit::More][self.button.min(3)]),
                 _ => None,
             }
         };
         let z = |h: Hit| match h {
             Hit::Play | Hit::Store | Hit::Collapse | Hit::Section(_) if page => 110,
-            Hit::Play | Hit::Fav | Hit::More => 42,
+            Hit::Play | Hit::Fav | Hit::Edit | Hit::More => 42,
             _ => 22,
         };
         if let Some(h) = keyboard.filter(|_| !self.mouse_led) {
@@ -857,7 +936,7 @@ impl TvScreen {
         let button = if page {
             matches!(h, Hit::Play | Hit::Store | Hit::Collapse | Hit::Section(_))
         } else {
-            matches!(h, Hit::Play | Hit::Fav | Hit::More | Hit::Tab(_) | Hit::Style | Hit::HomeLogo)
+            matches!(h, Hit::Play | Hit::Fav | Hit::Edit | Hit::More | Hit::Tab(_) | Hit::Style | Hit::HomeLogo)
         };
         button.then(|| (r, z(h), h))
     }
@@ -878,11 +957,11 @@ impl TvScreen {
     fn draw_header(&mut self, p: &mut Painter, clock: &str) {
         let w = p.w;
         // Marca do hub (prisma): toca para abrir o Home.
-        let logo = R::new(96.0, 44.0, 56.0, 56.0);
-        draw_mark(p, 20, R::new(104.0, 52.0, 40.0, 40.0), 1.0);
+        let logo = R::new(EDGE, 44.0, 56.0, 56.0);
+        draw_mark(p, 20, R::new(EDGE + 8.0, 52.0, 40.0, 40.0), 1.0);
         self.hits.push((logo, Hit::HomeLogo));
 
-        let mut x = 96.0 + 56.0 + 44.0;
+        let mut x = EDGE + 56.0 + 44.0;
         let mid = 72.0;
         x += chip(p, 20, "tv.l1", "L1", x, mid, rgb(0xc9c9cf, 1.0)) + 36.0;
         for t in 0..self.tabs.len() {
@@ -899,13 +978,13 @@ impl TvScreen {
         }
         chip(p, 20, "tv.r1", "R1", x, mid, rgb(0xc9c9cf, 1.0));
         // Botão de estilo: troca Destaque, Grade, Carrossel, Estante e Órbita.
-        let sb = R::new(w - 96.0 - 150.0, mid - 22.0, 44.0, 44.0);
+        let sb = R::new(w - EDGE - 150.0, mid - 22.0, 44.0, 44.0);
         p.rect(20, sb, 22.0, white(0.14));
         for (dx, dy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
             p.rect(21, R::new(sb.x + 22.0 + dx * 6.0 - 4.0, sb.y + 22.0 + dy * 6.0 - 4.0, 8.0, 8.0), 2.5, white(1.0));
         }
         self.hits.push((sb, Hit::Style));
-        p.text(20, "tv.clock", clock, HEAD, 22.0, 600, w - 96.0, mid - 15.0, Anchor::End, rgb(0xe4e4ea, 1.0), 0.0);
+        p.text(20, "tv.clock", clock, HEAD, 22.0, 600, w - EDGE, mid - 15.0, Anchor::End, rgb(0xe4e4ea, 1.0), 0.0);
     }
 
     /// Estilo Grade: capas verticais em colunas, a do foco com anel e o nome embaixo.
@@ -919,9 +998,14 @@ impl TvScreen {
         let rows_vis = (((h - top - 70.0 + gap) / (th + gap + 30.0)).floor() as usize).max(1);
         let focus_row = self.i / cols;
         let first = focus_row.saturating_sub(rows_vis - 1);
-        if !self.grid_pin {
-            self.grid_scroll.set_target(first as f32);
+        self.grid_rows = rows_vis;
+        let max_top = ((self.view.len().max(1) - 1) / cols).saturating_sub(rows_vis - 1) as f32;
+        if self.grid_pin {
+            self.grid_top = self.grid_top.clamp(0.0, max_top);
+        } else {
+            self.grid_top = first as f32;
         }
+        self.grid_scroll.set_target(self.grid_top);
         let sc = self.grid_scroll.value;
         let total_w = cols as f32 * tw + (cols - 1) as f32 * gap;
         let x0 = (w - total_w) * 0.5;
@@ -981,20 +1065,20 @@ impl TvScreen {
         let mut xs = Vec::with_capacity(self.view.len());
         for (vi, &k) in self.view.iter().enumerate() {
             let f = self.tile_f[k].value.clamp(0.0, 1.2);
-            let tile = 96.0 + 38.0 * f;
+            let tile = 124.0 + 44.0 * f;
             xs.push((x, tile, f));
             if vi == self.i {
                 focus_x = x;
             }
             x += tile + 18.0 + (20.0 + self.label_w[k]) * f.clamp(0.0, 1.0);
         }
-        let room = w - 96.0 * 2.0 - 134.0 - 400.0;
+        let room = w - EDGE * 2.0 - 134.0 - 400.0;
         self.row_scroll.set_target((focus_x - room * 0.5).max(0.0));
         let scroll = self.row_scroll.value;
-        let cy = 150.0 + 75.0;
+        let cy = 150.0 + 90.0;
         for (vi, &k) in self.view.iter().enumerate() {
             let (x0, tile, f) = xs[vi];
-            let x = 96.0 + x0 - scroll;
+            let x = EDGE + x0 - scroll;
             if x > w + 200.0 || x + tile + 400.0 < 0.0 {
                 continue;
             }
@@ -1026,9 +1110,9 @@ impl TvScreen {
     fn draw_info(&mut self, p: &mut Painter, g: &Game, input: &InputRouter) {
         let h = p.h;
         let fav = self.fav.contains(&g.id);
-        let buttons_y = h - 140.0 - 66.0;
+        let buttons_y = h - 52.0 - 66.0;
         let meta_y = buttons_y - 34.0 - 26.0;
-        let logo_box = R::new(96.0, meta_y - 26.0 - 170.0, 620.0, 170.0);
+        let logo_box = R::new(EDGE, meta_y - 26.0 - 170.0, 620.0, 170.0);
 
         // Logo do jogo; sem logo, o nome em letra grande.
         let logo_r = g
@@ -1043,15 +1127,15 @@ impl TvScreen {
                 let size = if g.title.chars().count() > 28 { 56.0 } else { 72.0 };
                 let (_, th) = p.measure("tv.bigtitle", &g.title, HEAD, size, 800, Anchor::Start, 900.0);
                 let (tw, _) = p.measure("tv.bigtitle1", &g.title, HEAD, size, 800, Anchor::Start, 0.0);
-                p.text(40, "tv.bigtitle", &g.title, HEAD, size, 800, 96.0, logo_box.y + logo_box.h - th, Anchor::Start, white(1.0), 900.0);
-                96.0 + tw
+                p.text(40, "tv.bigtitle", &g.title, HEAD, size, 800, EDGE, logo_box.y + logo_box.h - th, Anchor::Start, white(1.0), 900.0);
+                EDGE + tw
             }
         };
         // Selo de plataforma/loja (contorno, caixa alta).
         let plat = if g.platform.key() == "pc" { "PC".to_string() } else { short_platform(g.platform.label()) };
         let tag = if g.platform.key() == "pc" { store_name(g).to_string() } else { plat.clone() }.to_uppercase();
         let _ = right;
-        let tag_x = 96.0;
+        let tag_x = EDGE;
         let base_y = meta_y + 38.0;
         let console_logo = if g.platform.key() == "pc" { None } else { crate::ui::consoles::logo(g.platform.key()) };
         let store_icon: Option<std::path::PathBuf> = None; // loja: só o nome na caixa com borda
@@ -1073,14 +1157,14 @@ impl TvScreen {
             p.stroke(41, R::new(tag_x, base_y - 32.0, tw + 24.0, 32.0), 8.0, 1.5, white(0.55));
         }
         if fav {
-            let r = R::new(96.0, logo_box.y - 24.0 - 34.0, 136.0, 34.0);
+            let r = R::new(EDGE, logo_box.y - 24.0 - 34.0, 136.0, 34.0);
             p.glass(41, r, 9.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, false);
             p.text(42, "tv.favchip", "★  FAVORITO", SYM, 13.0, 600, r.x + 12.0, r.y + 8.0, Anchor::Start, white(1.0), 0.0);
         }
         // Sem linha de tamanho/origem aqui: a etiqueta ao lado do título já diz de onde vem.
 
         // Jogar · ★ · ⋯
-        let play = R::new(96.0, buttons_y, 196.0, 66.0);
+        let play = R::new(EDGE, buttons_y, 196.0, 66.0);
         p.rect(40, play, 33.0, white(1.0));
         play_icon(p, 41, play.x + 46.0, play.y + 24.0, 18.0, [0.0, 0.0, 0.0, 1.0]);
         p.text(41, "tv.play", "Jogar", HEAD, 24.0, 700, play.x + 78.0, play.y + 16.0, Anchor::Start, [0.0, 0.0, 0.0, 1.0], 0.0);
@@ -1096,7 +1180,16 @@ impl TvScreen {
             p.push(41, if fav { full } else { line }, q);
         }
         self.hits.push((favr, Hit::Fav));
-        let more = R::new(favr.x + 66.0 + 16.0, buttons_y, 66.0, 66.0);
+        let edit = R::new(favr.x + 66.0 + 16.0, buttons_y, 66.0, 66.0);
+        p.glass(40, edit, 33.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, false);
+        if let Some(&t) = crate::ui::star::PENCIL.get() {
+            let sz = 28.0;
+            let r = R::new(edit.x + 33.0 - sz * 0.5, edit.y + 33.0 - sz * 0.5, sz, sz);
+            let q = p.quad(r).kind(prism_engine::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([1.0; 4]);
+            p.push(41, t, q);
+        }
+        self.hits.push((edit, Hit::Edit));
+        let more = R::new(edit.x + 66.0 + 16.0, buttons_y, 66.0, 66.0);
         p.glass(40, more, 33.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, false);
         p.text(41, "tv.more", "⋯", SYM, 28.0, 700, more.x + 33.0, more.y + 13.0, Anchor::Center, white(1.0), 0.0);
         self.hits.push((more, Hit::More));
@@ -1138,7 +1231,7 @@ impl TvScreen {
 
     fn draw_page(&mut self, p: &mut Painter, g: &Game, e: f32, clock: &str, _input: &InputRouter) {
         let (w, h) = (p.w, p.h);
-        let from = R::new(96.0, 640.0, 620.0, 300.0);
+        let from = R::new(EDGE, 640.0, 620.0, 300.0);
         let to = R::new(24.0, 24.0, w - 48.0, h - 48.0);
         let r = R::lerp(from, to, e);
         let rad = 28.0 + 2.0 * e.min(1.0);
