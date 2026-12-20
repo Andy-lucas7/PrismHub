@@ -738,6 +738,11 @@ impl App {
             }
             return true;
         }
+        if !horizontal && self.tv.row_scrolls() && !self.covered_by_views() {
+            // Destaque: a roda passa os jogos um por um, mesmo com o mouse sobre um botão.
+            self.tv.wheel_row(notches);
+            return true;
+        }
         if !horizontal && self.tv.grid_scrolls() && !self.covered_by_views() {
             // Grade: a roda rola as linhas visíveis; quem seleciona é o mouse (hover).
             self.tv.wheel(notches);
@@ -1281,6 +1286,7 @@ impl App {
             return false;
         }
         let tv_in: &[NavAction] = if self.covered() { &[] } else { &tv_actions };
+        self.tv.sync_favs(&self.handheld.prefs.favorites);
         let moving = self.tv.update(dt, tv_in, &self.input);
         for req in self.tv.take_requests() {
             match req {
@@ -1292,6 +1298,14 @@ impl App {
                 TvRequest::Edit(g) => self.edit.open(g),
                 TvRequest::Search => self.search.open(),
                 TvRequest::Style => self.handheld.cycle_style(),
+                TvRequest::Fav(id) => {
+                    let prefs = &mut self.handheld.prefs;
+                    if !prefs.favorites.remove(&id) {
+                        prefs.favorites.insert(id);
+                    }
+                    prefs.save();
+                    self.handheld.sync_games(&self.games);
+                }
             }
         }
         moving
@@ -1439,7 +1453,8 @@ impl App {
         if !self.handheld.is_active() {
             let start = self.glass_layer.len() as u32;
             self.tv.grid = self.handheld.style() == crate::screens::handheld::prefs::LibraryStyle::Grid;
-            self.tv.legend_hidden = self.any_view_open();
+            self.tv.style = self.handheld.style();
+            self.tv.dev = self.handheld.dev.clone();
             let zoom = self.handheld.prefs.ui_scale.clamp(0.5, 2.0);
             let mut p = Self::tv_painter(&mut self.canvas, &mut self.compositor, &mut self.text, &mut self.tv_text, &mut self.images, &mut self.glass_layer, &self.gpu, size, zoom);
             self.tv.draw(&mut p, &self.input, self.scanning);

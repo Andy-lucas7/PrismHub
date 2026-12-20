@@ -38,7 +38,7 @@ fn header(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     let left = f.s(28.0);
     let top = f.s(18.0);
     let cy = top + f.s(26.0);
-    cat_mark(p, z, [left + f.s(24.0), cy], f.s(30.0), WHITE);
+    cat_mark(p, z, [left + f.s(24.0), cy], f.s(33.0), WHITE);
     let menu = Rect::new(left - f.s(4.0), top, f.s(56.0), f.s(56.0));
     p.glass(z - 10, menu, menu.h * 0.5, GlassLook::chrome(f.u).with_opacity(0.0));
     p.hit(z + 1, menu, Hit::Menu);
@@ -50,11 +50,15 @@ fn header(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     let font = Font::new(DISPLAY, f.s(17.0), 600);
     let mut x = left + f.s(48.0 + 14.0) + f.s(4.0);
     let mut spans = Vec::with_capacity(hh.tabs.len());
+    // A aba Favoritos entra em 1 s: a pílula cresce junto e o rótulo aparece com fade.
+    let fav_e = if hh.fav_tab { let t = hh.fav_show.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) } else { 1.0 };
+    let last = hh.tabs.len().saturating_sub(1);
     for (i, (label, _)) in hh.tabs.iter().enumerate() {
         let l = p.measure(&format!("hh.tab.{i}"), label, font, 0.0);
-        let w = l.width + f.s(36.0);
+        let e = if hh.fav_tab && i == last { fav_e } else { 1.0 };
+        let w = (l.width + f.s(36.0)) * e;
         spans.push((x, w));
-        x += w + f.s(2.0);
+        x += w + f.s(2.0) * e;
     }
     let rail = Rect::new(left + f.s(62.0), top + f.s(2.0), x - (left + f.s(62.0)) + f.s(2.0), f.s(52.0));
     p.glass(z - 10, rail, rail.h * 0.5, GlassLook::chrome(f.u));
@@ -71,18 +75,17 @@ fn header(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
         let (sx, w) = spans[i];
         let on = tx == i;
         let r = Rect::new(sx, rail.y + f.s(4.0), w, f.s(44.0));
-        p.text_centered(z + 1, &format!("hh.tab.{i}"), label, font, r.center(), if on { [0.0, 0.0, 0.0, 1.0] } else { MUTED });
+        let ta = if hh.fav_tab && i == last { fav_e } else { 1.0 };
+        p.text_centered(z + 1, &format!("hh.tab.{i}"), label, font, r.center(), alpha(if on { [0.0, 0.0, 0.0, 1.0] } else { MUTED }, ta));
         p.hit(z, r, Hit::Tab(i));
     }
 
     // Botão de estilo: troca Carrossel, Estante e Órbita sem abrir as configurações.
     let sb = Rect::new(rail.right() + f.s(12.0), rail.y, f.s(52.0), rail.h);
     p.glass(z - 10, sb, sb.h * 0.5, GlassLook::chrome(f.u));
-    for (k, (dx, dy)) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].into_iter().enumerate() {
-        let c = sb.center();
-        let _ = k;
-        p.rect(z + 1, Rect::new(c[0] + dx * f.s(7.0) - f.s(5.0), c[1] + dy * f.s(7.0) - f.s(5.0), f.s(10.0), f.s(10.0)), f.s(3.0), WHITE);
-    }
+    let c = sb.center();
+    let ib = Rect::new(c[0] - f.s(12.0), c[1] - f.s(12.0), f.s(24.0), f.s(24.0));
+    crate::screens::style_icon::draw(p, z + 1, ib, hh.style(), WHITE);
     p.hit(z + 1, sb, Hit::StyleCycle);
 
     draw_status(p, z, &hh.dev, f.w - left, cy, f.u, SOFT);

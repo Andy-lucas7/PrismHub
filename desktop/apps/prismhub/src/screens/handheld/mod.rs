@@ -17,8 +17,11 @@ use prism_library::{Game, Platform};
 use prism_ui::input::NavAction;
 use prism_ui::motion::Spring;
 
+/// Rótulo da aba de favoritos.
+pub(crate) const FAV_TAB: &str = "Favoritos";
+
 /// Pílula de seleção que troca com fade: apaga na anterior e acende na nova, sem deslizar.
-pub(super) struct PillFade {
+pub(crate) struct PillFade {
     pub prev: usize,
     pub cur: usize,
     pub t: Spring,
@@ -92,6 +95,10 @@ pub struct Handheld {
     index: usize,
     pos: Spring,
     tab_x: PillFade,
+    /// A última aba é a de Favoritos (só existe com algum favorito).
+    fav_tab: bool,
+    /// Entrada da aba Favoritos: 0 a 1 em 1 s (a pílula cresce e a aba aparece com fade).
+    fav_show: f32,
     press: Spring,
     fav_pop: Spring,
 
@@ -250,6 +257,8 @@ impl Handheld {
             index: 0,
             pos: Spring::carousel(0.0).with_rest(0.002, 0.01),
             tab_x: PillFade::new(0),
+            fav_tab: false,
+            fav_show: 1.0,
             press: Spring::tactile(1.0),
             fav_pop: Spring::tactile(1.0),
             bg_cur: None,
@@ -334,14 +343,14 @@ impl Handheld {
         let want = self.prefs.wanted(self.auto_handheld());
         let cur = *self.shown.get_or_insert(want);
         if cur != want {
-            self.style_fade = (self.style_fade + dt / 0.22).min(1.0);
+            self.style_fade = (self.style_fade + dt / 0.12).min(1.0);
             if self.style_fade >= 1.0 {
                 self.shown = Some(want);
             }
             return true;
         }
         if self.style_fade > 0.0 {
-            self.style_fade = (self.style_fade - dt / 0.34).max(0.0);
+            self.style_fade = (self.style_fade - dt / 0.16).max(0.0);
             return true;
         }
         false
@@ -406,6 +415,18 @@ impl Handheld {
                 }
             }
         }
+        let was_fav = self.fav_tab;
+        let on_fav = was_fav && self.tab + 1 == self.tabs.len();
+        self.fav_tab = !self.prefs.all_together && !self.prefs.favorites.is_empty();
+        if self.fav_tab {
+            tabs.push((FAV_TAB.into(), None));
+            if !was_fav {
+                self.fav_show = 0.0;
+            }
+        } else if on_fav {
+            self.tab = 0;
+            self.tab_x.snap(0);
+        }
         self.tabs = tabs;
         self.tab = self.tab.min(self.tabs.len() - 1);
         self.refilter(games);
@@ -419,7 +440,10 @@ impl Handheld {
 
     fn refilter(&mut self, games: &[Game]) {
         let want = self.tabs.get(self.tab).and_then(|t| t.1.clone());
-        self.list = (0..games.len()).filter(|&i| want.as_ref().is_none_or(|p| games[i].platform == *p)).collect();
+        let fav = self.fav_tab && self.tab + 1 == self.tabs.len();
+        self.list = (0..games.len())
+            .filter(|&i| if fav { self.prefs.favorites.contains(&games[i].id) } else { want.as_ref().is_none_or(|p| games[i].platform == *p) })
+            .collect();
         self.index = self.index.min(self.list.len().saturating_sub(1));
         self.pos.snap(self.index as f32);
     }
@@ -686,6 +710,12 @@ impl Handheld {
         self.prefs.save();
         self.fav_pop.snap(1.35);
         self.fav_pop.set_target(1.0);
+        // Aba Favoritos entra (ou sai) junto com o primeiro (ou último) favorito.
+        if self.prefs.favorites.is_empty() != !self.fav_tab {
+            self.sync_games(games);
+        } else if self.fav_tab && self.tab + 1 == self.tabs.len() {
+            self.refilter(games);
+        }
     }
 
     fn play(&mut self, games: &[Game]) -> Option<Command> {
@@ -1318,6 +1348,10 @@ impl Handheld {
         let new_dev = self.status.get();
         let mut moving = new_dev != self.dev;
         self.dev = new_dev;
+        if self.fav_show < 1.0 {
+            self.fav_show = (self.fav_show + dt).min(1.0);
+            moving = true;
+        }
         if let Some(rx) = &self.radios_rx {
             moving = true;
             if let Ok(r) = rx.try_recv() {

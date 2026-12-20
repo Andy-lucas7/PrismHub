@@ -3,4 +3,5 @@
 pub mod cat;
 pub mod handheld;
 pub mod status;
+pub mod style_icon;
 pub mod tv;

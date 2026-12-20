@@ -28,6 +28,8 @@ pub enum TvRequest {
     Edit(Game),
     /// Busca global.
     Search,
+    /// Favoritar ou desfavoritar o jogo (o app guarda nas preferências, que valem para todos os estilos).
+    Fav(GameId),
     /// Próximo estilo da biblioteca (com transição).
     Style,
 }
@@ -61,6 +63,8 @@ enum Hit {
 
 /// Margem esquerda/direita comum do cabeçalho, da fileira e do bloco do jogo (alinhados na vertical).
 const EDGE: f32 = 56.0;
+/// Chave da aba Favoritos.
+const FAV_KEY: &str = "*fav";
 const SECTIONS: [&str; 5] = ["Visão geral", "Conquistas", "Saves", "Controle", "Opções de início"];
 /// Alcance do puxão das luzes (fração da grade).
 const LIGHT_RANGE: f32 = 0.48;
@@ -119,8 +123,17 @@ pub struct TvScreen {
     /// Depois de rolar, o jogo sob o mouse passa a ser o selecionado (até a grade parar).
     rehover: bool,
     wheel_acc: f32,
-    /// Uma tela por cima (Busca, Adicionar…): some a legenda do hub.
-    pub legend_hidden: bool,
+    /// Estilo de home em uso (o ícone do botão de estilo muda com ele).
+    pub style: crate::screens::handheld::prefs::LibraryStyle,
+    /// Estado do aparelho (rede) para o ícone do topo.
+    pub dev: crate::system::DeviceStatus,
+    /// Pílula de seleção das abas (apaga numa, acende na outra).
+    tab_pill: crate::screens::handheld::PillFade,
+    /// A última aba é a de Favoritos (só existe com algum favorito).
+    fav_tab: bool,
+    /// Entrada da aba Favoritos: 0 a 1 em 1 s.
+    fav_show: f32,
+    fav_synced: bool,
 
     expand: Spring,
     section: usize,
@@ -180,7 +193,6 @@ impl TvScreen {
             grid_cols: 6,
             drag_acc: 0.0,
             sec_cache: None,
-            legend_hidden: false,
             expand: Spring::expand(0.0).with_rest(0.002, 0.01),
             section: 0,
             store_pick: 0,
@@ -191,6 +203,12 @@ impl TvScreen {
         light_last: (0.0, 0.0),
             time: 0.0,
             fav: HashSet::new(),
+            style: crate::screens::handheld::prefs::LibraryStyle::Spotlight,
+            dev: Default::default(),
+            tab_pill: crate::screens::handheld::PillFade::new(0),
+            fav_tab: false,
+            fav_show: 1.0,
+            fav_synced: false,
             status: None,
             hits: Vec::with_capacity(64),
             tile_slots: Vec::new(),
@@ -213,18 +231,7 @@ impl TvScreen {
         self.tile_f = (0..n).map(|_| Spring::tactile(0.0).with_rest(0.002, 0.01)).collect();
         self.label_w = vec![0.0; n];
         self.tile_slots = (0..n).map(|k| format!("tv.tile.{k}")).collect();
-        // Abas: Tudo + cada plataforma presente (na ordem em que aparecem).
-        let mut tabs: Vec<(String, Option<String>)> = vec![("Tudo".into(), None)];
-        for g in &self.games {
-            let key = g.platform.key().to_string();
-            if !tabs.iter().any(|t| t.1.as_deref() == Some(&key)) {
-                let label = if key == "pc" { "PC".to_string() } else { short_platform(g.platform.label()) };
-                tabs.push((label, Some(key)));
-            }
-        }
-        self.tabs = tabs;
-        self.tab = self.tab.min(self.tabs.len().saturating_sub(1));
-        self.rebuild_view();
+        self.rebuild_tabs();
         if let Some(id) = keep {
             if let Some(p) = self.view.iter().position(|&k| self.games[k].id == id) {
                 self.i = p;
@@ -240,9 +247,56 @@ impl TvScreen {
         }
     }
 
+    /// Abas: Tudo + cada plataforma presente (na ordem em que aparecem) + Favoritos, se houver.
+    fn rebuild_tabs(&mut self) {
+        let mut tabs: Vec<(String, Option<String>)> = vec![("Tudo".into(), None)];
+        for g in &self.games {
+            let key = g.platform.key().to_string();
+            if !tabs.iter().any(|t| t.1.as_deref() == Some(&key)) {
+                let label = if key == "pc" { "PC".to_string() } else { short_platform(g.platform.label()) };
+                tabs.push((label, Some(key)));
+            }
+        }
+        let was = self.fav_tab;
+        let on_fav = was && self.tab + 1 == self.tabs.len();
+        self.fav_tab = !self.fav.is_empty();
+        if self.fav_tab {
+            tabs.push((crate::screens::handheld::FAV_TAB.into(), Some(FAV_KEY.into())));
+            if !was {
+                self.fav_show = 0.0;
+            }
+        } else if on_fav {
+            self.tab = 0;
+            self.tab_pill.snap(0);
+        }
+        self.tabs = tabs;
+        self.tab = self.tab.min(self.tabs.len().saturating_sub(1));
+        self.rebuild_view();
+    }
+
+    /// Os favoritos vêm das preferências (valem para todos os estilos); a aba Favoritos acompanha.
+    pub fn sync_favs(&mut self, favs: &std::collections::BTreeSet<String>) {
+        let same = self.fav.len() == favs.len() && favs.iter().all(|f| self.fav.contains(f));
+        if !self.fav_synced {
+            self.fav_synced = true;
+            self.fav = favs.iter().cloned().collect();
+            self.rebuild_tabs();
+            self.fav_show = 1.0;
+        } else if !same {
+            self.fav = favs.iter().cloned().collect();
+            self.rebuild_tabs();
+        }
+    }
+
     fn rebuild_view(&mut self) {
         let key = self.tabs.get(self.tab).and_then(|t| t.1.clone());
-        self.view = (0..self.games.len()).filter(|&k| key.as_deref().map_or(true, |p| self.games[k].platform.key() == p)).collect();
+        self.view = (0..self.games.len())
+            .filter(|&k| match key.as_deref() {
+                None => true,
+                Some(FAV_KEY) => self.fav.contains(&self.games[k].id),
+                Some(p) => self.games[k].platform.key() == p,
+            })
+            .collect();
         self.i = self.i.min(self.view.len().saturating_sub(1));
     }
 
@@ -281,6 +335,7 @@ impl TvScreen {
             return;
         }
         self.tab = t;
+        self.tab_pill.go(t);
         self.i = 0;
         self.rebuild_view();
         self.bg_prev = self.bg_cur.take();
@@ -333,10 +388,8 @@ impl TvScreen {
                 }
             }
             None => {
-                self.hl_a -= self.hl_a * k;
-                if self.hl_a < 0.005 {
-                    self.hl_a = 0.0;
-                }
+                // Saiu do botão: o contorno apaga por tempo, igual sempre, sem depender do mouse.
+                self.hl_a = (self.hl_a - dt / 0.16).max(0.0);
             }
         }
         before != (self.hl, self.hl_a)
@@ -360,8 +413,10 @@ impl TvScreen {
     fn toggle_fav(&mut self) {
         if let Some(id) = self.focused().map(|g| g.id.clone()) {
             if !self.fav.remove(&id) {
-                self.fav.insert(id);
+                self.fav.insert(id.clone());
             }
+            self.requests.push(TvRequest::Fav(id));
+            self.rebuild_tabs();
         }
     }
 
@@ -475,6 +530,11 @@ impl TvScreen {
             moving = true;
         }
         moving |= self.expand.step(dt);
+        moving |= self.tab_pill.t.step(dt);
+        if self.fav_show < 1.0 {
+            self.fav_show = (self.fav_show + dt).min(1.0);
+            moving = true;
+        }
         moving |= self.splash_op.step(dt);
         moving |= self.light.0.step(dt) | self.light.1.step(dt);
         moving |= self.step_highlight(dt);
@@ -648,6 +708,26 @@ impl TvScreen {
     /// A roda rola a Grade (e não troca de jogo): só com a grade na frente, sem página nem splash.
     pub fn grid_scrolls(&self) -> bool {
         self.grid && !self.expanded() && !self.splash_up()
+    }
+
+    /// Fora da Grade, a roda sempre passa os jogos um por um, mesmo com o mouse sobre um botão.
+    pub fn row_scrolls(&self) -> bool {
+        !self.grid && !self.expanded() && !self.splash_up() && !self.view.is_empty()
+    }
+
+    pub fn wheel_row(&mut self, notches: f32) {
+        self.mouse_led = false;
+        self.wheel_acc += notches;
+        while self.wheel_acc >= 1.0 {
+            self.wheel_acc -= 1.0;
+            self.zone = Zone::Row;
+            self.set_focus(self.i.saturating_sub(1));
+        }
+        while self.wheel_acc <= -1.0 {
+            self.wheel_acc += 1.0;
+            self.zone = Zone::Row;
+            self.set_focus((self.i + 1).min(self.view.len().saturating_sub(1)));
+        }
     }
 
     /// Roda do mouse na Grade: rola as linhas visíveis (não troca de jogo); quem seleciona é o hover.
@@ -874,7 +954,6 @@ impl TvScreen {
             p.text(30, "tv.empty", "Nenhum jogo encontrado", HEAD, 44.0, 700, 96.0, h - 300.0, Anchor::Start, white(1.0), 0.0);
             p.text(30, "tv.empty2", "Instale um jogo na Steam, Epic ou Xbox, ou adicione uma pasta de ROMs.", BODY, 21.0, 400, 96.0, h - 236.0, Anchor::Start, rgb(0xd0d0d6, 1.0), 0.0);
         }
-        self.draw_legend(p, input);
 
         let e = self.expand.value.clamp(0.0, 1.2);
         if e > 0.002 {
@@ -956,35 +1035,68 @@ impl TvScreen {
 
     fn draw_header(&mut self, p: &mut Painter, clock: &str) {
         let w = p.w;
-        // Marca do hub (prisma): toca para abrir o Home.
+        let mid = 72.0;
+        // Marca do hub (o gato): toca para abrir o painel.
         let logo = R::new(EDGE, 44.0, 56.0, 56.0);
-        draw_mark(p, 20, R::new(EDGE + 8.0, 52.0, 40.0, 40.0), 1.0);
+        draw_mark(p, 20, R::new(EDGE + 4.0, 48.0, 48.0, 48.0), 1.0);
         self.hits.push((logo, Hit::HomeLogo));
 
-        let mut x = EDGE + 56.0 + 44.0;
-        let mid = 72.0;
-        x += chip(p, 20, "tv.l1", "L1", x, mid, rgb(0xc9c9cf, 1.0)) + 36.0;
+        // Abas de plataforma num trilho de vidro (o mesmo do modo portátil); a pílula branca
+        // apaga numa aba e acende na outra. A aba Favoritos entra em 1 s, e o trilho cresce junto.
+        let tint = [0.11, 0.11, 0.13, 0.42];
+        let rail_x = EDGE + 70.0;
+        let (rail_h, pad) = (52.0, 38.0);
+        let fav_e = if self.fav_tab { let t = self.fav_show.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) } else { 1.0 };
+        let last = self.tabs.len().saturating_sub(1);
+        let mut x = rail_x + 4.0;
+        let mut spans = Vec::with_capacity(self.tabs.len());
         for t in 0..self.tabs.len() {
-            let on = t == self.tab;
             let label = self.tabs[t].0.clone();
-            let color = if on { white(1.0) } else { rgb(0x9a9aa2, 1.0) };
-            let slot = format!("tv.tab.{t}");
-            let (tw, _) = p.text(20, &slot, &label, HEAD, 24.0, if on { 700 } else { 600 }, x, mid - 17.0, Anchor::Start, color, 0.0);
-            if on {
-                p.rect(20, R::new(x, mid + 19.0, tw, 3.0), 1.5, white(1.0));
+            let (tw, _) = p.measure(&format!("tv.tab.{t}"), &label, HEAD, 22.0, 600, Anchor::Start, 0.0);
+            let e = if self.fav_tab && t == last { fav_e } else { 1.0 };
+            let sw = (tw + pad) * e;
+            spans.push((x, sw));
+            x += sw + 2.0 * e;
+        }
+        let rail = R::new(rail_x, mid - rail_h * 0.5, x - rail_x + 2.0, rail_h);
+        p.glass(19, rail, rail_h * 0.5, self.bg_cur.as_deref(), tint, 1.0, false);
+        for (i, a) in self.tab_pill.parts() {
+            if let Some(&(sx, sw)) = spans.get(i) {
+                if a > 0.01 {
+                    p.rect(20, R::new(sx, rail.y + 4.0, sw, rail_h - 8.0), (rail_h - 8.0) * 0.5, white(a));
+                }
             }
-            self.hits.push((R::new(x, mid - 22.0, tw, 46.0), Hit::Tab(t)));
-            x += tw + 36.0;
         }
-        chip(p, 20, "tv.r1", "R1", x, mid, rgb(0xc9c9cf, 1.0));
-        // Botão de estilo: troca Destaque, Grade, Carrossel, Estante e Órbita.
-        let sb = R::new(w - EDGE - 150.0, mid - 22.0, 44.0, 44.0);
-        p.rect(20, sb, 22.0, white(0.14));
-        for (dx, dy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-            p.rect(21, R::new(sb.x + 22.0 + dx * 6.0 - 4.0, sb.y + 22.0 + dy * 6.0 - 4.0, 8.0, 8.0), 2.5, white(1.0));
+        let cur = self.tab_pill.cur.min(self.tabs.len().saturating_sub(1));
+        for t in 0..self.tabs.len() {
+            let (sx, sw) = spans[t];
+            let e = if self.fav_tab && t == last { fav_e } else { 1.0 };
+            let color = if cur == t { [0.0, 0.0, 0.0, e] } else { rgb(0xc4c4cc, e) };
+            let label = self.tabs[t].0.clone();
+            let (_, th) = p.measure(&format!("tv.tab.{t}"), &label, HEAD, 22.0, 600, Anchor::Start, 0.0);
+            p.text(21, &format!("tv.tab.{t}"), &label, HEAD, 22.0, 600, sx + sw * 0.5, mid - th * 0.5, Anchor::Center, color, 0.0);
+            self.hits.push((R::new(sx, rail.y + 4.0, sw, rail_h - 8.0), Hit::Tab(t)));
         }
+
+        // Botão de estilo: do lado direito do trilho, da mesma altura, com o ícone do estilo.
+        let sb = R::new(rail.x + rail.w + 12.0, rail.y, rail_h, rail_h);
+        p.glass(19, sb, rail_h * 0.5, self.bg_cur.as_deref(), tint, 1.0, false);
+        crate::screens::style_icon::draw(p, 21, crate::screens::handheld::paint::Rect::new(sb.x + 14.0, sb.y + 14.0, 24.0, 24.0), self.style, white(1.0));
         self.hits.push((sb, Hit::Style));
-        p.text(20, "tv.clock", clock, HEAD, 22.0, 600, w - EDGE, mid - 15.0, Anchor::End, rgb(0xe4e4ea, 1.0), 0.0);
+
+        // Relógio e rede, à direita.
+        let cx = w - EDGE;
+        let (cw, _) = p.measure("tv.clock", clock, HEAD, 25.0, 600, Anchor::Start, 0.0);
+        p.text(20, "tv.clock", clock, HEAD, 25.0, 600, cx, mid - 17.0, Anchor::End, rgb(0xe4e4ea, 1.0), 0.0);
+        let nx = cx - cw - 18.0 - 26.0;
+        crate::screens::status::network_icon(
+            p,
+            20,
+            crate::screens::handheld::paint::Rect::new(nx, mid - 9.5, 26.0, 19.0),
+            &self.dev,
+            1.18,
+            rgb(0xe4e4ea, 1.0),
+        );
     }
 
     /// Estilo Grade: capas verticais em colunas, a do foco com anel e o nome embaixo.
@@ -1194,39 +1306,6 @@ impl TvScreen {
         p.text(41, "tv.more", "⋯", SYM, 28.0, 700, more.x + 33.0, more.y + 13.0, Anchor::Center, white(1.0), 0.0);
         self.hits.push((more, Hit::More));
         let _ = input;
-    }
-
-    fn draw_legend(&mut self, p: &mut Painter, input: &InputRouter) {
-        if self.legend_hidden {
-            return;
-        }
-        use NavAction::*;
-        let items: [(NavAction, &str); 4] = if self.expanded() {
-            [(Confirm, "Jogar"), (TabNext, "Seções"), (Back, "Recolher"), (Home, "Menu")]
-        } else {
-            [(Confirm, "Jogar"), (Favorite, "Detalhes"), (Options, "Editar"), (Home, "Menu")]
-        };
-        // Da direita para a esquerda, como no canvas.
-        let mut x = p.w - 96.0;
-        let y = p.h - 46.0 - 30.0;
-        for (n, (a, label)) in items.iter().enumerate().rev() {
-            let (lw, _) = measure(label, 17.0);
-            x -= lw;
-            p.text(80, &format!("tv.leg.t{n}"), label, BODY, 17.0, 500, x, y + 4.0, Anchor::Start, rgb(0xd0d0d6, 1.0), 0.0);
-            let glyph = input.glyph(*a);
-            let gw = (measure(glyph, 13.0).0 + 16.0).max(30.0);
-            x -= 10.0 + gw;
-            let primary = n == 0;
-            let r = R::new(x, y, gw, 30.0);
-            if primary {
-                p.rect(80, r, 15.0, white(1.0));
-            } else {
-                p.stroke(80, r, 15.0, 1.5, rgb(0xd0d0d6, 1.0));
-            }
-            let fg = if primary { [0.0, 0.0, 0.0, 1.0] } else { rgb(0xd0d0d6, 1.0) };
-            p.text(81, &format!("tv.leg.g{n}"), glyph, if glyph.is_ascii() { BODY } else { SYM }, 13.0, 700, x + gw * 0.5, y + 6.0, Anchor::Center, fg, 0.0);
-            x -= 34.0;
-        }
     }
 
     fn draw_page(&mut self, p: &mut Painter, g: &Game, e: f32, clock: &str, _input: &InputRouter) {
