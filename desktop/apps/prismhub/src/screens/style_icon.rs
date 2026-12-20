@@ -44,10 +44,10 @@ fn shapes(style: LibraryStyle) -> Vec<Shape> {
         ],
         // Anel com uma capa em cada ponta.
         LibraryStyle::Orbit => vec![
-            (0.08, 0.2, 0.84, 0.6, 0.3, false),
+            (0.12, 0.2, 0.76, 0.6, 0.3, false),
             (0.0, 0.34, 0.24, 0.32, 0.12, true),
             (0.76, 0.34, 0.24, 0.32, 0.12, true),
-            (0.38, 0.0, 0.24, 0.3, 0.1, true),
+            (0.38, 0.04, 0.24, 0.32, 0.12, true),
         ],
         // Fileira de capas planas.
         LibraryStyle::Row => vec![

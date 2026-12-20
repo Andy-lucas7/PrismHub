@@ -607,16 +607,32 @@ impl AddMenuView {
             let drew = if let Some(l) = console {
                 p.image_contain(z + 3, &l, Rect::new(ib.x + 5.0 * s, ib.y + 5.0 * s, ib.w - 10.0 * s, ib.h - 10.0 * s), if on { 0.05 } else { dim })
             } else {
+                let store = match &it.action {
+                    MenuAction::Browse(BrowseTarget::Source(k)) if !k.starts_with("emu:") && it.icon.is_none() => crate::ui::consoles::store_icon(k),
+                    _ => None,
+                };
+                if let Some(path) = store {
+                    p.image_contain(z + 3, &path, Rect::new(ib.x + 8.0 * s, ib.y + 8.0 * s, ib.w - 16.0 * s, ib.h - 16.0 * s), if on { 0.05 } else { dim })
+                } else {
                 it.icon.as_ref().is_some_and(|path| p.image_cover(z + 3, path, Rect::new(ib.x + 3.0 * s, ib.y + 3.0 * s, ib.w - 6.0 * s, ib.h - 6.0 * s), 9.0 * s, dim))
+                }
             };
-            if !drew {
+            let is_store = matches!(&it.action, MenuAction::Browse(BrowseTarget::Source(k)) if !k.starts_with("emu:"));
+            if !drew && is_store {
+                // Loja sem ícone do iniciador: a sigla do nome, em vez de um glifo genérico.
+                let words: Vec<&str> = it.label.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+                let mono: String = if words.len() >= 2 && words[0].chars().count() <= 3 { words[0].to_uppercase() } else { words.first().map(|w| w.chars().take(1).collect::<String>().to_uppercase()).unwrap_or_default() };
+                let st = Txt::new(20.0 * s, 800, fg);
+                let (tw, th) = p.measure(&format!("add.it.{slot}.m"), &mono, st);
+                p.text(z + 3, &format!("add.it.{slot}.m"), &mono, st, ib.x + (ib.w - tw) * 0.5, ib.y + (ib.h - th) * 0.5);
+            } else if !drew {
                 p.icon(z + 3, &format!("add.it.{slot}.i"), item_glyph(it), 20.0 * s, fg, ib.x + ib.w * 0.5, ib.y + ib.h * 0.5);
             }
             p.text(z + 3, &format!("add.it.{slot}.t"), &ellipsize(&it.label, 48), Txt::new(17.0 * s, 600, fg), ib.right() + 16.0 * s, b.y + 15.0 * s);
             let detail = it.detail.clone();
             p.text(z + 3, &format!("add.it.{slot}.d"), &ellipsize(&detail, 70), Txt::new(13.0 * s, 500, sub), ib.right() + 16.0 * s, b.y + 43.0 * s);
             if it.pending > 0 {
-                let label = format!("{} novos", it.pending);
+                let label = format!("{} {}", it.pending, if it.pending == 1 { "novo" } else { "novos" });
                 let st = Txt::new(13.0 * s, 700, if on { white(1.0) } else { BLACK });
                 let (tw, _) = p.measure(&format!("add.it.{slot}.n"), &label, st);
                 let br = Rect::new(b.right() - tw - 36.0 * s, b.y + row_h * 0.5 - 14.0 * s, tw + 20.0 * s, 28.0 * s);
@@ -637,7 +653,10 @@ impl AddMenuView {
             Some(v) if v.is_empty() => "Nenhum jogo encontrado aqui.".to_string(),
             Some(v) => {
                 let fora = v.iter().filter(|c| !c.in_library).count();
-                format!("{} encontrados · {fora} fora da biblioteca · {n_pick} marcados", v.len())
+                {
+                    let pl = |n: usize, a: &str, b: &str| if n == 1 { a.to_string() } else { b.to_string() };
+                    format!("{} {} · {fora} fora da biblioteca · {n_pick} {}", v.len(), pl(v.len(), "encontrado", "encontrados"), pl(n_pick, "marcado", "marcados"))
+                }
             }
         };
         p.text(z, "add.main.sub", &sub, Txt::new(15.0 * s, 500, TEXT2), r.x + 6.0 * s, r.y + 54.0 * s);

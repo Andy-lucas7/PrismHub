@@ -499,7 +499,7 @@ impl SetupView {
                     Some(Step::Art) if self.has_key => "SteamGridDB conectado".into(),
                     Some(Step::Art) if self.online_art => "Steam e Wikipedia".into(),
                     Some(Step::Art) => "Desligadas".into(),
-                    Some(Step::Scan) => format!("{} jogos", self.games),
+                    Some(Step::Scan) => format!("{} {}", self.games, if self.games == 1 { "jogo" } else { "jogos" }),
                 };
                 p.text(z + 4, &format!("set.catd.{i}"), &d, Txt::new(14.0 * s, 500, if on { gray(0.0, 0.7) } else { white(0.7) }), b.x + 22.0 * s, b.y + 37.0 * s);
             }

@@ -85,6 +85,22 @@ pub(super) fn draw(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], scann
         LibraryStyle::Orbit => 260.0,
         _ => 230.0,
     });
+    // Troca de estilo em andamento: as capas do estilo novo sobem para a GPU antes da troca.
+    let want = hh.prefs.wanted(hh.auto_handheld());
+    if want != hh.style() && want.is_handheld() {
+        let mut all = true;
+        for k in visible(hh, 3.5) {
+            let g = &games[hh.list[k]];
+            let path = match want {
+                LibraryStyle::Orbit | LibraryStyle::Shelf => wide_art(g),
+                _ => cover_art(g),
+            };
+            if let Some(path) = path {
+                all &= p.image_entry(&path).is_some();
+            }
+        }
+        hh.style_warm = all;
+    }
     match hh.style() {
         LibraryStyle::Shelf => shelf(hh, p, games, &f),
         LibraryStyle::Orbit => orbit(hh, p, games, &f),
@@ -489,7 +505,7 @@ fn orbit(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     // Espiral como no Android (OrbitViewport): o raio fecha e a fila sobe conforme as capas dão a
     // volta; o lado direito vem de cima e o esquerdo desce, as de trás ficam menores e mais claras.
     let rise = ch * 0.2;
-    for k in visible(hh, 6.0) {
+    for k in visible(hh, 5.0) {
         let g = &games[hh.list[k]];
         let d = k as f32 - hh.pos.value;
         let a = d.abs();

@@ -75,6 +75,9 @@ pub struct Settings {
     autostart: bool,
     nav_y: super::PillFade,
     scroll: Spring,
+    /// Rolagem livre pela roda do mouse (solta quando o teclado ou o controle mexem).
+    free_y: Option<f32>,
+    max_scroll: f32,
     press: Spring,
     radios: Radios,
     radios_rx: Option<std::sync::mpsc::Receiver<Radios>>,
@@ -123,6 +126,8 @@ impl Settings {
             autostart: controls::autostart_enabled(),
             nav_y: super::PillFade::new(0),
             scroll: Spring::carousel(0.0).with_rest(0.5, 1.0),
+            free_y: None,
+            max_scroll: 0.0,
             press: Spring::tactile(1.0),
             radios: Radios::default(),
             radios_rx: Some(radios::read()),
@@ -263,7 +268,7 @@ impl Settings {
     fn cat_detail(&self, i: usize, prefs: &Prefs, games: &[Game]) -> String {
         match i {
             0 => prefs.style.map_or("Automático", |s| s.label()).into(),
-            1 => format!("{} jogos", games.len()),
+            1 => format!("{} {}", games.len(), if games.len() == 1 { "jogo" } else { "jogos" }),
             2 => "Teclado e controle".into(),
             3 => "Rede, som, energia".into(),
             _ => format!("v{}", self.info.app_version),
@@ -274,6 +279,7 @@ impl Settings {
         if self.capture.is_some() {
             return Outcome::Stay; // esperando a tecla ou o botão novo
         }
+        self.free_y = None;
         if self.close_f {
             match a {
                 NavAction::Confirm | NavAction::Back | NavAction::Start => return Outcome::Close,
@@ -450,15 +456,16 @@ impl Settings {
 
     /// Roda do mouse: rola as linhas (move o foco), ou as categorias se o foco está nelas.
     pub fn wheel(&mut self, down: bool, prefs: &mut Prefs, status: &StatusMonitor, dev: &mut DeviceStatus, games: &[Game]) -> Outcome {
-        if self.in_nav {
-            self.in_nav = false;
-            self.row = self.rows(prefs, dev, games).iter().position(Row::focusable).unwrap_or(0);
+        // A roda só rola o conteúdo (o foco não anda): a categoria inteira fica ao alcance.
+        let _ = (status, games);
+        if self.capture.is_some() || self.close_f {
             return Outcome::Stay;
         }
-        let dir = if down { Direction::Down } else { Direction::Up };
-        let out = self.action(NavAction::Move(dir), prefs, status, dev, games);
-        self.in_nav = false;
-        out
+        let step = if down { 130.0 } else { -130.0 };
+        let cur = self.free_y.unwrap_or(self.scroll.target);
+        self.free_y = Some((cur + step).clamp(0.0, self.max_scroll.max(0.0)));
+        let _ = (prefs, dev);
+        Outcome::Stay
     }
 
     /// Abre já numa categoria (Home › Biblioteca abre aqui, em "Biblioteca").
@@ -475,6 +482,7 @@ impl Settings {
 
     fn set_cat(&mut self, cat: usize) {
         self.cat = cat;
+        self.free_y = None;
         self.row = 0;
         self.scroll.set_target(0.0);
     }
@@ -717,7 +725,10 @@ impl Settings {
             }
             i += 1;
         }
-        if let Some((_, fr)) = boxes.get(self.row).filter(|_| !self.in_nav) {
+        self.max_scroll = (y - s(40.0) - bottom + s(24.0)).max(0.0);
+        if let Some(fy) = self.free_y {
+            self.scroll.set_target(fy.min(self.max_scroll));
+        } else if let Some((_, fr)) = boxes.get(self.row).filter(|_| !self.in_nav) {
             let target = (fr.bottom() + s(24.0) - bottom).max(0.0).max(self.scroll.target.min(fr.y - top - s(88.0)).max(0.0));
             self.scroll.set_target(target);
         } else {
@@ -871,9 +882,13 @@ impl Settings {
                     p.text(zr, &format!("set.r{idx}.t"), "Armazenamento", tf, [r.x + s(28.0), r.y + s(10.0)], alpha(WHITE, a));
                     for (di, d) in list.iter().enumerate() {
                         let y = r.y + s(26.0 + 20.0) + di as f32 * s(74.0);
-                        let name = if d.label.is_empty() { d.letter.clone() } else { format!("{} · {}", d.letter, d.label) };
                         let nf = Font::new(DISPLAY, s(19.0), 600);
-                        p.text(zr, &format!("set.r{idx}.d{di}"), &name, nf, [r.x + s(28.0), y + s(6.0)], alpha(WHITE, a));
+                        let ll = p.measure(&format!("set.r{idx}.d{di}"), &d.letter, nf, 0.0);
+                        p.text(zr, &format!("set.r{idx}.d{di}"), &d.letter, nf, [r.x + s(28.0), y + s(6.0)], alpha(WHITE, a));
+                        if !d.label.is_empty() {
+                            let lf = Font::new(BODY, s(17.0), 500);
+                            p.text(zr, &format!("set.r{idx}.dl{di}"), &d.label, lf, [r.x + s(28.0) + ll.width + s(14.0), y + s(8.0)], alpha(SUB, a));
+                        }
                         let used = (d.total_gb - d.free_gb).max(0.0);
                         let info = format!("{:.0} GB livres de {:.0} GB", d.free_gb, d.total_gb);
                         let vf = Font::new(BODY, s(17.0), 500);
@@ -1081,7 +1096,7 @@ fn style_icon(p: &mut Painter<'_>, z: u32, style: LibraryStyle, img: Rect, u: f3
         }
         LibraryStyle::Orbit => {
             // Espiral de capas: crescem e acendem ao se aproximar do centro de foco.
-            for i in 0..9 {
+            for i in 0..8 {
                 let t = i as f32;
                 let ang = t * 0.82 - 0.4;
                 let rad = 0.10 + t * 0.045;

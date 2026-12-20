@@ -463,7 +463,7 @@ impl App {
             '\u{08}' | '\r' | '\u{1B}' | '\t' => return,
             _ => {}
         }
-        if c.is_control() && c != '\u{16}' {
+        if c.is_control() && c != '\u{16}' && c != '\u{01}' {
             return;
         }
         if self.setup.is_open() {

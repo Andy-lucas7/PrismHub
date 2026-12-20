@@ -16,7 +16,7 @@ use prism_engine::text::{TextAlignment, TextSpec, TextSystem};
 pub use prism_ui::Rect;
 
 const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
-pub const FONT: &str = "Segoe UI";
+pub const FONT: &str = "Inter";
 
 /// Textura de cada slot de texto (por nome do slot).
 pub type TextTex = HashMap<String, (TextureId, u64)>;

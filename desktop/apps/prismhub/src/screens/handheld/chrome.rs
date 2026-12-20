@@ -110,7 +110,8 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
     }
     p.hit(z + 1, more, Hit::More);
     let fav_on = hh.prefs.favorites.contains(&g.id);
-    let fav = Rect::new(more.x - f.s(10.0 + 52.0), cy - f.s(26.0), f.s(52.0), f.s(52.0));
+    let edit = Rect::new(more.x - f.s(10.0 + 52.0), cy - f.s(26.0), f.s(52.0), f.s(52.0));
+    let fav = Rect::new(edit.x - f.s(10.0 + 52.0), cy - f.s(26.0), f.s(52.0), f.s(52.0));
     p.panel(z, fav, fav.h * 0.5, [1.0, 1.0, 1.0, 0.08], 0.0, [0.0; 4]);
     p.hit(z + 1, fav, Hit::Fav);
     let star = if fav_on { [1.0, 0.843, 0.416, 1.0] } else { WHITE };
@@ -123,7 +124,6 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
     }
 
     // Editar o visual do jogo (capa, logo e ícone).
-    let edit = Rect::new(fav.x - f.s(10.0 + 52.0), cy - f.s(26.0), f.s(52.0), f.s(52.0));
     p.panel(z, edit, edit.h * 0.5, [1.0, 1.0, 1.0, 0.08], 0.0, [0.0; 4]);
     p.hit(z + 1, edit, Hit::Edit);
     if let Some(&t) = crate::ui::star::PENCIL.get() {
@@ -141,7 +141,7 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
     let store_icon: Option<std::path::PathBuf> = None; // loja: só o nome na caixa com borda
     let win_logo = console_logo.is_none() && crate::ui::consoles::is_native_unknown(g);
     let badge_w = if console_logo.is_some() { f.s(64.0) } else if store_icon.is_some() || win_logo { f.s(30.0) } else { cl.width + f.s(14.0) };
-    let max_name = (edit.x - name_x - f.s(24.0) - badge_w - f.s(14.0 + 12.0)).max(f.s(80.0));
+    let max_name = (fav.x - name_x - f.s(24.0) - badge_w - f.s(14.0 + 12.0)).max(f.s(80.0));
     let nf = Font::new(DISPLAY, f.s(24.0), 700);
     let nl = p.measure("hh.name", &g.title, nf, 0.0);
     let (nw, nh) = p.text_ellipsis(z, "hh.name", &g.title, nf, max_name, [name_x, cy - nl.height * 0.5], WHITE);
@@ -274,7 +274,7 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             ("Engine".into(), g.engine.clone().unwrap_or_else(|| "—".into()), g.signals.first().cloned().unwrap_or_default()),
             (
                 "Também em".into(),
-                if g.also_in.is_empty() { "Só aqui".into() } else { format!("{} lojas", g.also_in.len()) },
+                if g.also_in.is_empty() { "Só aqui".into() } else { format!("{} {}", g.also_in.len(), if g.also_in.len() == 1 { "loja" } else { "lojas" }) },
                 if hh.prefs.favorites.contains(&g.id) { "Favorito".into() } else { String::new() },
             ),
         ]

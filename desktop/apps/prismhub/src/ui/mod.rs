@@ -21,25 +21,46 @@ use std::time::{Duration, Instant};
 pub struct TextField {
     pub text: String,
     pub max: usize,
+    /// Ctrl+A: todo o texto marcado (digitar troca, Backspace apaga).
+    pub sel: bool,
 }
 
 impl TextField {
     pub fn new(max: usize) -> Self {
-        Self { text: String::new(), max }
+        Self { text: String::new(), max, sel: false }
     }
     /// Caractere digitado (WM_CHAR). Controles são ignorados. `true` = mudou.
     pub fn push(&mut self, c: char) -> bool {
-        if c.is_control() || self.text.chars().count() >= self.max {
+        if c == '\u{01}' {
+            self.sel = !self.text.is_empty();
+            return true;
+        }
+        if c.is_control() {
+            return false;
+        }
+        if self.sel {
+            self.text.clear();
+            self.sel = false;
+        }
+        if self.text.chars().count() >= self.max {
             return false;
         }
         self.text.push(c);
         true
     }
     pub fn backspace(&mut self) -> bool {
+        if std::mem::take(&mut self.sel) {
+            self.text.clear();
+            return true;
+        }
         self.text.pop().is_some()
     }
     /// Apagar a palavra inteira (Ctrl+Backspace).
     pub fn delete_word(&mut self) -> bool {
+        if std::mem::take(&mut self.sel) {
+            self.text.clear();
+            return true;
+        }
         let t = self.text.trim_end();
         let cut = t.rfind(' ').map_or(0, |i| i + 1);
         let changed = cut != self.text.len();
@@ -54,6 +75,7 @@ impl TextField {
         changed
     }
     pub fn clear(&mut self) {
+        self.sel = false;
         self.text.clear();
     }
     pub fn is_empty(&self) -> bool {

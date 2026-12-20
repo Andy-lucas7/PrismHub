@@ -186,6 +186,9 @@ pub struct Handheld {
     shown: Option<prefs::LibraryStyle>,
     /// 0 a 1: véu escuro da troca de estilo.
     pub style_fade: f32,
+    /// As capas do estilo novo já estão na GPU (a troca espera, até 1 s, para não engasgar).
+    pub style_warm: bool,
+    style_wait: f32,
 }
 
 /// Algo clicável na tela (registrado no desenho de cada quadro).
@@ -315,6 +318,8 @@ impl Handheld {
             drag_step: 230.0,
             shown: None,
             style_fade: 0.0,
+            style_warm: false,
+            style_wait: 0.0,
         }
     }
 
@@ -345,7 +350,12 @@ impl Handheld {
         if cur != want {
             self.style_fade = (self.style_fade + dt / 0.12).min(1.0);
             if self.style_fade >= 1.0 {
-                self.shown = Some(want);
+                self.style_wait += dt;
+                if self.style_warm || self.style_wait > 1.0 || !want.is_handheld() || !cur.is_handheld() {
+                    self.shown = Some(want);
+                    self.style_warm = false;
+                    self.style_wait = 0.0;
+                }
             }
             return true;
         }
@@ -653,7 +663,7 @@ impl Handheld {
         None
     }
 
-    /// Setas na barra de baixo: editar, favorito e mais.
+    /// Setas na barra de baixo: favorito, editar e mais.
     fn bar_action(&mut self, a: NavAction, games: &[Game]) -> Option<Command> {
         let Some(i) = self.bar else { return None };
         match a {
@@ -662,8 +672,8 @@ impl Handheld {
             NavAction::Move(Direction::Up) | NavAction::Back => self.bar = None,
             NavAction::Move(Direction::Down) => {}
             NavAction::Confirm | NavAction::Options => match i {
-                0 => return Some(Command::Edit),
-                1 => self.toggle_favorite(games),
+                0 => self.toggle_favorite(games),
+                1 => return Some(Command::Edit),
                 _ => self.open_sheet(),
             },
             _ => {
@@ -1465,7 +1475,7 @@ impl Handheld {
             let want = if let Some(i) = self.hf {
                 if i == 0 { None } else if i == self.tabs.len() + 1 { Some(Hit::StyleCycle) } else { Some(Hit::Tab(i - 1)) }
             } else {
-                self.bar.map(|i| [Hit::Edit, Hit::Fav, Hit::More][i.min(2)])
+                self.bar.map(|i| [Hit::Fav, Hit::Edit, Hit::More][i.min(2)])
             };
             if let Some(want) = want {
                 target = p.hits.iter().filter(|(_, _, h)| *h == want).max_by_key(|(z, _, _)| *z).map(|(z, r, _)| (*z, *r, want));

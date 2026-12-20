@@ -221,6 +221,9 @@ impl SearchView {
         let color = if self.query.text.is_empty() { TEXT3 } else { TEXT };
         let (tw, th) = p.text(z + 3, "search.q", shown, Txt::new(22.0 * s, 500, color), f.x + 58.0 * s, f.y + 19.0 * s);
         let cx = if self.query.text.is_empty() { f.x + 58.0 * s } else { f.x + 60.0 * s + tw };
+        if self.query.sel && !self.query.text.is_empty() {
+            p.rect(z + 2, Rect::new(f.x + 56.0 * s, f.y + 16.0 * s, tw + 6.0 * s, th.max(30.0 * s) + 4.0 * s), 6.0 * s, [0.35, 0.55, 1.0, 0.45]);
+        }
         p.rect(z + 4, Rect::new(cx, f.y + 18.0 * s, 2.0 * s, th.max(30.0 * s)), 1.0 * s, white(1.0));
         p.focus_ring(z + 2, f, 16.0 * s);
 
