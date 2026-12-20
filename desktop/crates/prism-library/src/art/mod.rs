@@ -297,17 +297,19 @@ pub fn fetch_auto(g: &Game, need: Need, dir: &Path, sgdb_key: Option<&str>) -> (
     let key = sgdb_key.filter(|k| !k.trim().is_empty());
     let id = g.id.as_str();
 
+    let found = online::best_match(&g.title, key);
     let appid = g
         .extra
         .iter()
         .find(|(k, _)| k == "appid")
         .and_then(|(_, v)| v.parse::<u32>().ok())
+        .or_else(|| found.as_ref().and_then(|m| m.steam_appid))
         .or_else(|| queries.iter().find_map(|q| online::steam_appid(q)));
     let steam = appid.map(|a| {
         online = true;
         online::steam_assets(a)
     });
-    let sgdb = key.and_then(|k| queries.iter().find_map(|q| online::sgdb_game_id(q, k)).map(|i| (i, k)));
+    let sgdb = key.and_then(|k| found.as_ref().and_then(|m| m.sgdb_id).or_else(|| queries.iter().find_map(|q| online::sgdb_game_id(q, k))).map(|i| (i, k)));
     if sgdb.is_some() {
         online = true;
     }

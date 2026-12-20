@@ -34,7 +34,7 @@ pub fn set_volume(level: f32) -> bool {
     endpoint().is_some_and(|v| unsafe { v.SetMasterVolumeLevelScalar(level.clamp(0.0, 1.0), std::ptr::null()) }.is_ok())
 }
 
-/// Brilho da tela integrada (notebook/portátil), via WMI. Monitores externos não respondem.
+/// Brilho da tela integrada (WMI) e dos monitores externos (DDC/CI).
 /// Roda numa thread: o PowerShell leva ~0,5 s para subir.
 pub struct Brightness {
     tx: mpsc::Sender<u8>,
@@ -52,6 +52,10 @@ impl Brightness {
                 let script = format!(
                     "(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue | Select-Object -First 1 | Invoke-CimMethod -MethodName WmiSetBrightness -Arguments @{{Timeout=1;Brightness={v}}}) | Out-Null"
                 );
+                ddc::set_all(v);
+                if !WMI_OK.load(std::sync::atomic::Ordering::Relaxed) {
+                    continue;
+                }
                 let _ = hidden(Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &script])).status();
             }
         });
@@ -63,17 +67,87 @@ impl Brightness {
     }
 }
 
-/// Brilho atual da tela integrada, se houver (bloqueia ~0,5 s; chamar fora do quadro).
+/// A tela integrada respondeu pelo WMI? (Sem isso, o PowerShell nem é chamado ao ajustar.)
+static WMI_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Brilho atual: tela integrada (WMI) ou, sem ela, monitor externo por DDC/CI como o Twinkle Tray.
+/// Bloqueia ~0,5 s; chamar fora do quadro. `None` = nada respondeu (o controle some do painel).
 pub fn read_brightness() -> Option<u8> {
-    let out = hidden(Command::new("powershell").args([
+    let wmi = hidden(Command::new("powershell").args([
         "-NoProfile",
         "-NonInteractive",
         "-Command",
         "(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue | Select-Object -First 1).CurrentBrightness",
     ]))
     .output()
-    .ok()?;
-    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+    .ok()
+    .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u8>().ok());
+    WMI_OK.store(wmi.is_some(), std::sync::atomic::Ordering::Relaxed);
+    wmi.or_else(ddc::read)
+}
+
+/// Brilho de monitores externos pelo DDC/CI (dxva2), sem passar pelo Windows.
+mod ddc {
+    use windows::Win32::Devices::Display::{
+        DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR, GetPhysicalMonitorsFromHMONITOR, SetMonitorBrightness,
+        PHYSICAL_MONITOR,
+    };
+    use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+
+    unsafe extern "system" fn collect(h: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
+        let v = &mut *(l.0 as *mut Vec<HMONITOR>);
+        v.push(h);
+        BOOL(1)
+    }
+
+    /// Roda `f` em cada monitor físico (alças válidas só dentro da chamada).
+    fn each(mut f: impl FnMut(&PHYSICAL_MONITOR)) {
+        let mut mons: Vec<HMONITOR> = Vec::new();
+        unsafe {
+            let _ = EnumDisplayMonitors(HDC::default(), None, Some(collect), LPARAM(&mut mons as *mut _ as isize));
+            for h in mons {
+                let mut n = 0u32;
+                if GetNumberOfPhysicalMonitorsFromHMONITOR(h, &mut n).is_err() || n == 0 {
+                    continue;
+                }
+                let mut phys = vec![PHYSICAL_MONITOR::default(); n as usize];
+                if GetPhysicalMonitorsFromHMONITOR(h, &mut phys).is_err() {
+                    continue;
+                }
+                for p in &phys {
+                    f(p);
+                }
+                let _ = DestroyPhysicalMonitors(&phys);
+            }
+        }
+    }
+
+    /// Brilho (0..100) do primeiro monitor que responde.
+    pub fn read() -> Option<u8> {
+        let mut out = None;
+        each(|p| {
+            if out.is_some() {
+                return;
+            }
+            let (mut lo, mut cur, mut hi) = (0u32, 0u32, 0u32);
+            if unsafe { GetMonitorBrightness(p.hPhysicalMonitor, &mut lo, &mut cur, &mut hi) } != 0 && hi > lo {
+                out = Some(((cur.saturating_sub(lo)) * 100 / (hi - lo)).min(100) as u8);
+            }
+        });
+        out
+    }
+
+    /// Aplica o brilho (0..100) em todos os monitores que aceitam DDC/CI.
+    pub fn set_all(percent: u8) {
+        each(|p| {
+            let (mut lo, mut cur, mut hi) = (0u32, 0u32, 0u32);
+            if unsafe { GetMonitorBrightness(p.hPhysicalMonitor, &mut lo, &mut cur, &mut hi) } != 0 && hi > lo {
+                let v = lo + (hi - lo) * percent.min(100) as u32 / 100;
+                unsafe { SetMonitorBrightness(p.hPhysicalMonitor, v) };
+            }
+        });
+    }
 }
 
 fn hidden(cmd: &mut Command) -> &mut Command {
@@ -133,4 +207,13 @@ pub fn restart() {
 /// Bloqueia a sessão: volta para a tela de bloqueio do Windows.
 pub fn lock() {
     let _ = hidden(Command::new("rundll32.exe").args(["user32.dll,LockWorkStation"])).spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[ignore]
+    fn ddc_probe() {
+        eprintln!("ddc: {:?}", super::ddc::read());
+    }
 }

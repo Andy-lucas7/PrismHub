@@ -1501,12 +1501,7 @@ fn initials(title: &str) -> String {
     }
 }
 
-fn short_platform(label: &str) -> String {
-    label
-        .replace("Nintendo ", "")
-        .replace("PlayStation ", "PS")
-        .replace("PlayStation", "PS1")
-}
+use crate::screens::handheld::short_platform;
 
 fn store_name(g: &Game) -> String {
     match g.source {

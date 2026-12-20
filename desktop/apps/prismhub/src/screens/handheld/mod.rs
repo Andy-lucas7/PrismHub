@@ -421,7 +421,7 @@ impl Handheld {
         if !self.prefs.all_together {
             for g in games {
                 if !tabs.iter().any(|(_, p)| p.as_ref() == Some(&g.platform)) {
-                    tabs.push((g.platform.label().to_string(), Some(g.platform.clone())));
+                    tabs.push((short_platform(g.platform.label()), Some(g.platform.clone())));
                 }
             }
         }
@@ -1631,4 +1631,9 @@ pub(crate) fn cover_art(g: &Game) -> Option<PathBuf> {
 pub(crate) fn wide_art(g: &Game) -> Option<PathBuf> {
     let a = &g.art;
     [&a.hero, &a.wide, &a.cover].into_iter().flatten().find(|p| is_image(p)).cloned().or_else(|| crate::ui::procedural::wide(g))
+}
+
+/// Rótulo curto da aba de plataforma, o mesmo em todos os estilos (a pill não muda de largura).
+pub fn short_platform(label: &str) -> String {
+    label.replace("Nintendo ", "").replace("PlayStation ", "PS").replace("PlayStation", "PS1")
 }

@@ -207,10 +207,17 @@ pub fn sgdb_assets(kind: &str, id: u32, key: &str) -> Vec<String> {
 }
 
 fn sgdb_thumb(id: u32, key: &str) -> Option<String> {
-    let v = get_json(&format!("{SGDB_API}/grids/game/{id}?types=static&nsfw=false&humor=false&epilepsy=false"), Some(key))?;
-    let mut data: Vec<&Value> = v.get("data")?.as_array()?.iter().collect();
-    data.sort_by_key(|o| std::cmp::Reverse(o["score"].as_i64().unwrap_or(0)));
-    data.iter().filter_map(|o| o["thumb"].as_str()).find(|u| u.starts_with("https://")).map(str::to_string)
+    // Capa; sem capa, arte larga, logo ou ícone (jogos novos como ModFoundry só têm um deles).
+    for kind in ["grids", "heroes", "logos", "icons"] {
+        let Some(v) = get_json(&format!("{SGDB_API}/{kind}/game/{id}?types=static&nsfw=false&humor=false&epilepsy=false"), Some(key)) else { continue };
+        let Some(arr) = v.get("data").and_then(Value::as_array) else { continue };
+        let mut data: Vec<&Value> = arr.iter().collect();
+        data.sort_by_key(|o| std::cmp::Reverse(o["score"].as_i64().unwrap_or(0)));
+        if let Some(u) = data.iter().filter_map(|o| o["thumb"].as_str().or_else(|| o["url"].as_str())).find(|u| u.starts_with("https://")) {
+            return Some(u.to_string());
+        }
+    }
+    None
 }
 
 /// A chave do SteamGridDB é aceita?
@@ -483,7 +490,7 @@ pub fn search(query: &str, sgdb_key: Option<&str>) -> Vec<ArtMatch> {
     }
     // o que tem exatamente o nome de alguma variação sobe; depois, o mais curto
     let exact: Vec<String> = search_variants(q).iter().map(|v| alnum(v)).collect();
-    out.sort_by_key(|m| (!exact.contains(&alnum(&m.name)), tokens(&m.name).len()));
+    out.sort_by_key(|m| (!exact.contains(&alnum(&m.name)), rank(m, q).1, tokens(&m.name).len()));
     if let Some(key) = key {
         let missing: Vec<(usize, u32)> = out.iter().enumerate().filter(|(_, m)| m.thumb_url.is_none()).filter_map(|(i, m)| m.sgdb_id.map(|id| (i, id))).collect();
         let thumbs = crate::par::map(missing, |(i, id)| (i, sgdb_thumb(id, key)));
@@ -527,9 +534,34 @@ fn search_catalogs(q: &str, sgdb_key: Option<&str>) -> Vec<ArtMatch> {
         }
     }
     // mais próximos do pedido primeiro (menos palavras sobrando); a lista rola, então sem corte curto
-    out.sort_by_key(|m| (alnum(&m.name) != alnum(q), tokens(&m.name).len()));
+    out.sort_by_key(|m| rank(m, q));
     out.truncate(30);
     out
+}
+
+/// Ordem de relevância: nome igual ao pedido, depois o que só traz o ano a mais ("Minecraft (2011)"),
+/// depois o que tem menos palavras sobrando.
+fn rank(m: &ArtMatch, q: &str) -> (bool, bool, usize) {
+    let extra: Vec<String> = tokens(&m.name).into_iter().filter(|w| !tokens(q).contains(w)).collect();
+    let year_only = extra.iter().all(|w| w.len() == 4 && w.chars().all(|c| c.is_ascii_digit()));
+    (alnum(&m.name) != alnum(q), !year_only, tokens(&m.name).len())
+}
+
+/// Melhor jogo para a busca automática: o mesmo corte progressivo do nome que a busca manual.
+pub fn best_match(title: &str, sgdb_key: Option<&str>) -> Option<ArtMatch> {
+    let key = sgdb_key.filter(|k| !k.trim().is_empty());
+    for v in search_variants(title) {
+        let mut r = search_catalogs(&v, key);
+        r.sort_by_key(|m| rank(m, &v));
+        // automático só aceita o jogo certo: nome igual, ou só com o ano a mais ("Minecraft (2011)")
+        if let Some(m) = r.into_iter().find(|m| {
+            let k = rank(m, &v);
+            !k.0 || !k.1
+        }) {
+            return Some(m);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -577,6 +609,16 @@ mod net_probe {
             let r = super::search(q, None);
             eprintln!("{q} -> {:?}", r.iter().map(|m| m.name.as_str()).collect::<Vec<_>>());
         }
+    }
+    #[test]
+    #[ignore]
+    fn best() {
+        eprintln!("{:?}", super::best_match("Minecraft for Windows", None));
+    }
+    #[test]
+    fn year_rank() {
+        let m = |n: &str| super::ArtMatch { name: n.into(), steam_appid: None, sgdb_id: None, thumb_url: None, year: None, wiki: None };
+        assert!(super::rank(&m("Minecraft (2011)"), "Minecraft") < super::rank(&m("Minecraft Dungeons"), "Minecraft"));
     }
     #[test]
     #[ignore]

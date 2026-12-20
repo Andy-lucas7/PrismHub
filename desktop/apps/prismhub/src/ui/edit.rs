@@ -434,6 +434,10 @@ impl EditView {
                         // Fundo escurecido + imagem inteira (sem cortar o título da arte).
                         p.image_cover(z + 2, t, ti, 14.0 * s, 0.3);
                         p.image_contain(z + 3, t, ti, 1.0);
+                    } else {
+                        // Sem miniatura: a inicial do jogo no lugar do card em branco.
+                        let ini: String = m.name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                        p.text(z + 2, &format!("edit.r.{i}.i"), &ini, Txt::new(54.0 * s, 700, TEXT3), ti.x + ti.w * 0.5 - 18.0 * s, ti.y + ti.h * 0.5 - 36.0 * s);
                     }
                     if on {
                         p.focus_ring(z + 3, b, 20.0 * s);
