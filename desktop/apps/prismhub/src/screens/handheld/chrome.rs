@@ -478,55 +478,49 @@ fn footer(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame, panel: Rect, zi: u3
         focus_ring(p, zi + 2, close_r, half, f.u, op);
     }
 
-    // Desligar.
-    p.hit(zi, pwr_r, Hit::Quick(QuickItem::Shutdown));
-    p.panel(zi, pwr_r, half, alpha(lerp4([1.0, 1.0, 1.0, 0.07], [1.0, 1.0, 1.0, 0.17], pt), op), 0.0, [0.0; 4]);
-    icon(p, zi + 1, "hh.q.ic.pwr", ICON_POWER, f.s(20.0), [pwr_r.x + half, pwr_r.center()[1]], alpha(WHITE, op));
-    p.text_centered(zi + 1, "hh.q.fl.pwr", "Desligar", label, [pwr_r.x + bh - f.s(2.0) + lw_pwr * 0.5, pwr_r.center()[1]], alpha(WHITE, op * text_a(pt)));
-    if focus == Some(QuickItem::Shutdown) {
-        focus_ring(p, zi + 2, pwr_r, half, f.u, op);
-    }
-
+    // Desligar: o menu de energia é o próprio botão esticado para cima.
     let open = hh.power_t.value.clamp(0.0, 1.0);
-    // Seta '^' piscando em fade (some quando o menu abre).
+    let rows = [
+        (QuickItem::Suspend, "Suspender", ICON_SLEEP),
+        (QuickItem::Hibernate, "Hibernar", ICON_HIBERNATE),
+        (QuickItem::Lock, "Bloquear", ICON_LOCK),
+        (QuickItem::Restart, "Reiniciar", ICON_RESTART),
+    ];
+    let (rw, rh, rg, m) = (f.s(176.0), f.s(44.0), f.s(4.0), f.s(8.0));
+    let extra = m + (rh + rg) * 4.0;
+    let big = Rect::new(pwr_r.x, by - extra * open, lerp(pwr_r.w, rw + m * 2.0, open).max(pwr_r.w), bh + extra * open);
+    hh.power_zone.set(Rect::new(big.x, big.y - f.s(6.0), big.w, big.h + f.s(6.0)));
+    p.hit(zi, pwr_r, Hit::Quick(QuickItem::Shutdown));
+    if open > 0.01 {
+        p.hit(zi + 6, Rect::new(big.x, big.y, big.w, big.h - bh), Hit::Block);
+    }
+    let radius = lerp(half, f.s(26.0), open);
+    p.panel(zi, big, radius, alpha(lerp4([1.0, 1.0, 1.0, 0.07], [1.0, 1.0, 1.0, 0.17], pt.max(open)), op), 0.0, [0.0; 4]);
+    icon(p, zi + 1, "hh.q.ic.pwr", ICON_POWER, f.s(20.0), [pwr_r.x + half, pwr_r.center()[1]], alpha(WHITE, op));
+    p.text_centered(zi + 1, "hh.q.fl.pwr", "Desligar", label, [pwr_r.x + bh - f.s(2.0) + lw_pwr * 0.5, pwr_r.center()[1]], alpha(WHITE, op * text_a(pt.max(open))));
+    if focus == Some(QuickItem::Shutdown) {
+        focus_ring(p, zi + 2, big, radius, f.u, op);
+    }
+    if open > 0.01 {
+        let a = op * open * open;
+        for (k, (item, name, glyph)) in rows.iter().enumerate() {
+            let r = Rect::new(big.x + m, big.y + m + k as f32 * (rh + rg), rw, rh);
+            p.hit(zi + 7, r, Hit::Quick(*item));
+            icon(p, zi + 8, &format!("hh.q.pi{k}"), glyph, f.s(18.0), [r.x + f.s(24.0), r.center()[1]], alpha(WHITE, a));
+            p.text(zi + 8, &format!("hh.q.pn{k}"), name, Font::new(BODY, f.s(15.0), 600), [r.x + f.s(50.0), r.center()[1] - f.s(10.0)], alpha(WHITE, a));
+            if focus == Some(*item) {
+                focus_ring(p, zi + 9, r, f.s(16.0), f.u, a);
+            }
+        }
+    }
+    // Seta '^' piscando em fade (some quando o botão abre).
     if open < 0.99 {
         let pulse = 0.5 + 0.5 * (hh.clock * 2.6).sin();
         let a = op * (1.0 - open) * (0.22 + 0.78 * pulse);
-        let c = [pwr_r.x + half, by - f.s(17.0)];
         if !hh.power_open {
             p.hit(zi, Rect::new(pwr_r.x, by - f.s(34.0), bh, f.s(32.0)), Hit::PowerExpand);
         }
-        icon(p, zi + 1, "hh.q.ic.up", ICON_UP, f.s(16.0), c, alpha(WHITE, a));
-    }
-
-    // Menu de energia: cresce para cima do botão de desligar.
-    if open > 0.01 {
-        let rows = [
-            (QuickItem::Suspend, "Suspender", ICON_SLEEP),
-            (QuickItem::Hibernate, "Hibernar", ICON_HIBERNATE),
-            (QuickItem::Lock, "Bloquear", ICON_LOCK),
-            (QuickItem::Restart, "Reiniciar", ICON_RESTART),
-        ];
-        let (rw, rh, rg, m) = (f.s(190.0), f.s(44.0), f.s(6.0), f.s(10.0));
-        let ch = m * 2.0 + rh * 4.0 + rg * 3.0;
-        let a = op * open;
-        let bx = Rect::new(x0 + bh + gap, by - f.s(12.0) - ch + (1.0 - open) * f.s(18.0), rw + m * 2.0, ch);
-        let z = zi + 6;
-        let zone_x = bx.x.min(pwr_r.x);
-        hh.power_zone.set(Rect::new(zone_x, bx.y, (bx.right().max(pwr_r.right())) - zone_x, pwr_r.bottom() - bx.y));
-        p.hit(z, bx, Hit::Block);
-        p.shadow(z - 1, Rect::new(bx.x, bx.y + f.s(10.0), bx.w, bx.h), f.s(24.0), f.s(30.0), 0.0, [0.0, 0.0, 0.0, 0.45 * a]);
-        p.panel(z, bx, f.s(24.0), [0.085, 0.085, 0.105, 0.97 * a], f.s(1.0), [1.0, 1.0, 1.0, 0.13 * a]);
-        for (k, (item, name, glyph)) in rows.iter().enumerate() {
-            let r = Rect::new(bx.x + m, bx.y + m + k as f32 * (rh + rg), rw, rh);
-            p.hit(z + 1, r, Hit::Quick(*item));
-            p.panel(z + 1, r, f.s(16.0), [1.0, 1.0, 1.0, 0.06 * a], 0.0, [0.0; 4]);
-            icon(p, z + 2, &format!("hh.q.pi{k}"), glyph, f.s(18.0), [r.x + f.s(26.0), r.center()[1]], alpha(WHITE, a));
-            p.text(z + 2, &format!("hh.q.pn{k}"), name, Font::new(BODY, f.s(15.0), 600), [r.x + f.s(52.0), r.center()[1] - f.s(10.0)], alpha(WHITE, a));
-            if focus == Some(*item) {
-                focus_ring(p, z + 3, r, f.s(16.0), f.u, a);
-            }
-        }
+        icon(p, zi + 1, "hh.q.ic.up", ICON_UP, f.s(16.0), [pwr_r.x + half, by - f.s(17.0)], alpha(WHITE, a));
     }
 }
 
