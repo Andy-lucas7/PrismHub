@@ -20,7 +20,7 @@ use prism_engine::images::ImageCache;
 use prism_engine::platform::windows::resolve_font_files;
 use prism_engine::text::TextSystem;
 use prism_library::{Game, Library};
-use prism_ui::input::{InputRouter, Key, NavAction};
+use prism_ui::input::{InputRouter, NavAction};
 use prism_ui::Direction;
 use windows::Win32::Foundation::HWND;
 
@@ -397,6 +397,11 @@ impl App {
 
     /// Tecla pressionada (código virtual do Windows); `repeat` = auto-repetição do SO.
     pub fn key_down(&mut self, vk: u32, repeat: bool) {
+        if prism_ui::input::capturing() {
+            // Remapeando: a próxima tecla vira o atalho, nada mais reage.
+            self.input.key_down_vk(vk, repeat);
+            return;
+        }
         if self.wants_text() {
             if vk == 0x08 {
                 let ctrl = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) } < 0;
@@ -434,15 +439,11 @@ impl App {
                 return; // H (painel rápido do portátil) e C (configurações em qualquer modo)
             }
         }
-        if let Some(k) = Key::from_vk(vk) {
-            self.input.key_down(k, repeat);
-        }
+        self.input.key_down_vk(vk, repeat);
     }
 
     pub fn key_up(&mut self, vk: u32) {
-        if let Some(k) = Key::from_vk(vk) {
-            self.input.key_up(k);
-        }
+        self.input.key_up_vk(vk);
     }
 
     /// Caractere digitado (WM_CHAR). Ctrl+N abre o menu de adicionar, Ctrl+F a busca.
@@ -974,6 +975,7 @@ impl App {
             self.scale = want;
         }
         self.input.set_swap_confirm(self.handheld.prefs.swap_confirm);
+        prism_ui::input::set_bindings(&self.handheld.prefs.binds);
         let (w, h) = self.size;
         if w == 0 || h == 0 {
             return false; // minimizada

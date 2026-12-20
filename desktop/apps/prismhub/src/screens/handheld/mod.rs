@@ -209,6 +209,8 @@ pub enum Hit {
     SetRow(usize),
     SetOption(usize, usize),
     SetStyle(usize, usize),
+    /// Botão de remapeamento: linha e coluna (0 = controle, 1 = teclado).
+    SetBind(usize, usize),
     /// Botão do topo que passa para o próximo estilo da biblioteca.
     StyleCycle,
     /// Gato do canto superior esquerdo: abre o painel rápido.
@@ -1172,7 +1174,7 @@ impl Handheld {
                 self.set_slider(item, (x - tx) / tw.max(1.0));
                 None
             }
-            h @ (Hit::SetClose | Hit::SetCat(_) | Hit::SetRow(_) | Hit::SetOption(..) | Hit::SetStyle(..) | Hit::SetSlider(..)) => self.settings_click(h, x, games),
+            h @ (Hit::SetClose | Hit::SetCat(_) | Hit::SetRow(_) | Hit::SetOption(..) | Hit::SetStyle(..) | Hit::SetBind(..) | Hit::SetSlider(..)) => self.settings_click(h, x, games),
         }
     }
 
@@ -1321,7 +1323,7 @@ impl Handheld {
             }
         }
         if let Some(st) = &mut self.settings {
-            moving |= st.step(dt, rm);
+            moving |= st.step(dt, rm, &mut self.prefs);
         }
         // Splash: some depois de 1,8 s (o jogo já está subindo por cima).
         if let Some((_, t)) = &self.launching {

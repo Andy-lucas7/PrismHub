@@ -4,19 +4,22 @@
 
 use prism_engine::compositor::GradientKind;
 use prism_library::Game;
-use prism_ui::input::NavAction;
+use prism_ui::input::{CaptureKind, Captured, NavAction, PadButton};
 use prism_ui::motion::Spring;
 use prism_ui::Direction;
 
 use super::paint::{alpha, lerp, Font, GlassLook, Painter, Rect, BODY, DISPLAY};
-use super::{cover_art, wide_art, Hit, LibraryStyle, Prefs};
+use super::{Hit, LibraryStyle, Prefs};
 use crate::screens::status::cat_mark;
 use crate::system::controls;
-use crate::system::device::DeviceInfo;
+use crate::system::device::{DeviceInfo, Disk};
+use crate::system::radios::{self, RadioWhich, Radios};
 use crate::system::{DeviceStatus, PowerMode, StatusMonitor};
 
 const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 const SUB: [f32; 4] = [0.706, 0.706, 0.737, 1.0];
+/// Títulos de bloco ("Tamanho da interface"...): quase brancos, para ler bem sobre o vidro escuro.
+const TITLE: [f32; 4] = [0.96, 0.96, 0.98, 1.0];
 
 const CATS: [&str; 5] = ["Aparência", "Biblioteca", "Controles", "Sistema", "Sobre o dispositivo"];
 
@@ -39,14 +42,20 @@ enum Row {
     Slider { id: &'static str, title: &'static str, value: f32 },
     Action { id: &'static str, title: &'static str, desc: String, button: &'static str },
     Info { title: &'static str, value: String },
+    /// Os três perfis de energia do Windows numa pill, com o nome do modo embaixo.
+    Power { sel: usize, note: String },
+    /// Uma ação de navegação remapeável: um botão de controle e uma tecla.
+    Bind { action: NavAction, title: &'static str, pad: String, key: String },
+    /// Todos os discos, cada um com a sua barra de uso.
+    Disks(Vec<Disk>),
 }
 
 impl Row {
     fn focusable(&self) -> bool {
-        !matches!(self, Row::Info { .. })
+        !matches!(self, Row::Info { .. } | Row::Disks(_))
     }
     fn is_block(&self) -> bool {
-        matches!(self, Row::Choice { .. } | Row::Styles { .. })
+        matches!(self, Row::Choice { .. } | Row::Styles { .. } | Row::Power { .. })
     }
 }
 
@@ -67,6 +76,32 @@ pub struct Settings {
     nav_y: super::PillFade,
     scroll: Spring,
     press: Spring,
+    radios: Radios,
+    radios_rx: Option<std::sync::mpsc::Receiver<Radios>>,
+    radio_set_rx: Option<std::sync::mpsc::Receiver<(Radios, bool)>>,
+    /// Posição (0..2) do destaque da pill de energia: desliza ao trocar de modo.
+    power_x: Spring,
+    power_init: bool,
+    /// Coluna do remapeamento com foco: 0 = controle, 1 = teclado.
+    bind_col: usize,
+    capture: Option<Capture>,
+}
+
+/// Remapeamento esperando a próxima tecla ou botão (volta sozinho depois de 5 s).
+struct Capture {
+    action: NavAction,
+    kind: CaptureKind,
+    left: f32,
+}
+
+const CAPTURE_SECS: f32 = 5.0;
+
+impl Drop for Settings {
+    fn drop(&mut self) {
+        if self.capture.is_some() {
+            prism_ui::input::cancel_capture();
+        }
+    }
 }
 
 impl Settings {
@@ -89,6 +124,13 @@ impl Settings {
             nav_y: super::PillFade::new(0),
             scroll: Spring::carousel(0.0).with_rest(0.5, 1.0),
             press: Spring::tactile(1.0),
+            radios: Radios::default(),
+            radios_rx: Some(radios::read()),
+            radio_set_rx: None,
+            power_x: Spring::carousel(1.0).with_rest(0.002, 0.01),
+            power_init: false,
+            bind_col: 0,
+            capture: None,
         }
     }
 
@@ -148,11 +190,16 @@ impl Settings {
                 Row::Toggle { id: "home_quick", title: "Botão Home abre o PrismHub", desc: "Guide no Xbox, PS no DualSense, Home no Switch".into(), on: prefs.home_opens_quick },
                 Row::Toggle { id: "swap_ab", title: "Confirmar com o botão da direita", desc: "Troca A e B (B no Xbox, ○ no PlayStation, A no Switch confirma)".into(), on: prefs.swap_confirm },
                 Row::Toggle { id: "fullscreen", title: "Tela cheia ao abrir", desc: "Sem borda e por cima da barra de tarefas · F11 alterna".into(), on: prefs.fullscreen },
-                Row::Info { title: "Navegar", value: "Direcional ou setas".into() },
-                Row::Info { title: "Abrir / jogar", value: if prefs.swap_confirm { "B ou Enter" } else { "A ou Enter" }.into() },
-                Row::Info { title: "Voltar", value: if prefs.swap_confirm { "A ou Esc" } else { "B ou Esc" }.into() },
-                Row::Info { title: "Trocar aba", value: "LB/RB ou Q/E".into() },
-                Row::Info { title: "Favoritar", value: "Y ou F".into() },
+                Row::Bind { action: bind_of(0), title: "Mover para cima", pad: pad_name(prefs, bind_of(0)), key: key_name(prefs, bind_of(0)) },
+                Row::Bind { action: bind_of(1), title: "Mover para baixo", pad: pad_name(prefs, bind_of(1)), key: key_name(prefs, bind_of(1)) },
+                Row::Bind { action: bind_of(2), title: "Mover para a esquerda", pad: pad_name(prefs, bind_of(2)), key: key_name(prefs, bind_of(2)) },
+                Row::Bind { action: bind_of(3), title: "Mover para a direita", pad: pad_name(prefs, bind_of(3)), key: key_name(prefs, bind_of(3)) },
+                Row::Bind { action: bind_of(4), title: "Abrir / jogar", pad: pad_name(prefs, bind_of(4)), key: key_name(prefs, bind_of(4)) },
+                Row::Bind { action: bind_of(5), title: "Voltar", pad: pad_name(prefs, bind_of(5)), key: key_name(prefs, bind_of(5)) },
+                Row::Bind { action: bind_of(6), title: "Aba anterior", pad: pad_name(prefs, bind_of(6)), key: key_name(prefs, bind_of(6)) },
+                Row::Bind { action: bind_of(7), title: "Próxima aba", pad: pad_name(prefs, bind_of(7)), key: key_name(prefs, bind_of(7)) },
+                Row::Bind { action: bind_of(8), title: "Favoritar", pad: pad_name(prefs, bind_of(8)), key: key_name(prefs, bind_of(8)) },
+                Row::Action { id: "reset_binds", title: "Restaurar teclas e botões", desc: "Volta os atalhos de navegação ao padrão".into(), button: "Restaurar" },
                 Row::Info { title: "Painel PrismHub / configurações", value: "Esc, Home ou H · Start ou C".into() },
                 Row::Info { title: "Editar o visual / buscar", value: "E ou X · Ctrl+F ou F3".into() },
                 Row::Info { title: "Adicionar jogos", value: "Ctrl+N ou Insert".into() },
@@ -161,25 +208,26 @@ impl Settings {
             3 => {
                 let mut v = Vec::new();
                 if let Some(vol) = self.volume {
-                    v.push(Row::Slider { id: "volume", title: "Volume", value: vol });
+                    v.push(Row::Slider { id: "volume", title: "Som", value: vol });
                 }
                 if let Some(b) = self.brightness {
-                    v.push(Row::Slider { id: "brightness", title: "Brilho da tela", value: b as f32 / 100.0 });
+                    v.push(Row::Slider { id: "brightness", title: "Tela · brilho", value: b as f32 / 100.0 });
                 }
                 if let Some(mode) = dev.power_mode {
-                    v.push(Row::Choice {
-                        id: "power",
-                        title: "Modo de energia",
-                        options: PowerMode::ALL.iter().map(|m| m.label().to_string()).collect(),
+                    v.push(Row::Power {
                         sel: PowerMode::ALL.iter().position(|m| *m == mode).unwrap_or(1),
-                        note: format!("O mesmo do Windows: {}.", mode.windows_label()),
+                        note: mode.windows_label().to_string(),
                     });
                 }
+                // Rede e Bluetooth ligam e desligam direto na linha (o mesmo do Windows).
+                match self.radios.wifi {
+                    Some(on) => v.push(Row::Toggle { id: "wifi", title: "Rede (Wi-Fi)", desc: dev.network.describe(), on }),
+                    None => v.push(Row::Info { title: "Rede", value: dev.network.describe() }),
+                }
+                if let Some(on) = self.radios.bluetooth {
+                    v.push(Row::Toggle { id: "bluetooth", title: "Bluetooth", desc: "Controles, fones e outros aparelhos".into(), on });
+                }
                 v.push(Row::Toggle { id: "autostart", title: "Abrir com o Windows", desc: "O PrismHub abre sozinho ao entrar".into(), on: self.autostart });
-                v.push(Row::Action { id: "open:network", title: "Rede", desc: dev.network.describe(), button: "Ajustes" });
-                v.push(Row::Action { id: "open:bluetooth", title: "Bluetooth", desc: "Controles, fones e outros aparelhos".into(), button: "Ajustes" });
-                v.push(Row::Action { id: "open:display", title: "Tela", desc: "Resolução, escala e HDR".into(), button: "Ajustes" });
-                v.push(Row::Action { id: "open:sound", title: "Som", desc: "Saída e entrada de áudio".into(), button: "Ajustes" });
                 v.push(Row::Info { title: "Idioma", value: "Português (Brasil)".into() });
                 v
             }
@@ -194,9 +242,13 @@ impl Settings {
                     Row::Info { title: "Processador", value: format!("{} · {} threads", i.cpu, i.threads) },
                     Row::Info { title: "Placa de vídeo", value: i.gpu.clone() },
                     Row::Info { title: "Memória", value: format!("{:.0} GB", i.ram_gb.round()) },
-                    Row::Info {
-                        title: "Armazenamento",
-                        value: i.disk_gb.map(|(free, total)| format!("{free:.0} GB livres de {total:.0} GB")).unwrap_or_else(|| "—".into()),
+                    if i.disks.is_empty() {
+                        Row::Info {
+                            title: "Armazenamento",
+                            value: i.disk_gb.map(|(free, total)| format!("{free:.0} GB livres de {total:.0} GB")).unwrap_or_else(|| "—".into()),
+                        }
+                    } else {
+                        Row::Disks(i.disks.clone())
                     },
                     Row::Info { title: "Tela", value: i.display.clone() },
                     Row::Info { title: "Bateria", value: battery },
@@ -219,6 +271,9 @@ impl Settings {
     }
 
     pub fn action(&mut self, a: NavAction, prefs: &mut Prefs, status: &StatusMonitor, dev: &mut DeviceStatus, games: &[Game]) -> Outcome {
+        if self.capture.is_some() {
+            return Outcome::Stay; // esperando a tecla ou o botão novo
+        }
         if self.close_f {
             match a {
                 NavAction::Confirm | NavAction::Back | NavAction::Start => return Outcome::Close,
@@ -278,6 +333,20 @@ impl Settings {
                             return self.apply_choice(id, next, prefs, status, dev);
                         }
                     }
+                    Row::Power { sel, .. } => {
+                        let next = (sel as i32 + d).clamp(0, 2) as usize;
+                        if next != sel {
+                            crate::sfx::intent(prism_cat::sound::Sfx::Layout);
+                            return self.apply_choice("power", next, prefs, status, dev);
+                        }
+                    }
+                    Row::Bind { .. } => {
+                        if dir == Direction::Left && self.bind_col == 0 {
+                            self.in_nav = true;
+                        } else {
+                            self.bind_col = usize::from(dir == Direction::Right);
+                        }
+                    }
                     Row::Styles { sel, list } => {
                         let next = (sel as i32 + d).clamp(0, list.len() as i32 - 1) as usize;
                         if next != sel {
@@ -295,8 +364,14 @@ impl Settings {
                 self.press.set_target(1.0);
                 match cur {
                     Row::Toggle { id, on, .. } => return self.apply_toggle(id, !on, prefs),
+                    Row::Bind { action, .. } => self.begin_capture(action),
+                    Row::Power { sel, .. } => return self.apply_choice("power", (sel + 1) % 3, prefs, status, dev),
                     Row::Action { id, .. } => {
                         match id {
+                            "reset_binds" => {
+                                prefs.binds = Default::default();
+                                return Outcome::PrefsChanged;
+                            }
                             "rescan" => return Outcome::Rescan,
                             "setup" => return Outcome::Setup,
                             "add" => return Outcome::Add,
@@ -317,6 +392,12 @@ impl Settings {
 
     /// Clique/toque numa área das configurações. `x` = posição horizontal (sliders).
     pub fn click(&mut self, hit: Hit, x: f32, prefs: &mut Prefs, status: &StatusMonitor, dev: &mut DeviceStatus, games: &[Game]) -> Outcome {
+        if self.capture.is_some() {
+            // Clicar no aviso cancela o remapeamento sem mudar nada.
+            self.capture = None;
+            prism_ui::input::cancel_capture();
+            return Outcome::Stay;
+        }
         match hit {
             Hit::SetClose => Outcome::Close,
             Hit::SetCat(i) => {
@@ -337,8 +418,18 @@ impl Settings {
                 self.row = r;
                 match self.rows(prefs, dev, games).get(r) {
                     Some(Row::Choice { id, .. }) => self.apply_choice(id, i, prefs, status, dev),
+                    Some(Row::Power { .. }) => self.apply_choice("power", i.min(2), prefs, status, dev),
                     _ => Outcome::Stay,
                 }
+            }
+            Hit::SetBind(r, col) => {
+                self.in_nav = false;
+                self.row = r;
+                self.bind_col = col.min(1);
+                if let Some(Row::Bind { action, .. }) = self.rows(prefs, dev, games).get(r) {
+                    self.begin_capture(*action);
+                }
+                Outcome::Stay
             }
             Hit::SetStyle(r, i) => {
                 self.in_nav = false;
@@ -401,6 +492,7 @@ impl Settings {
                 Outcome::PrefsChanged
             }
             "power" => {
+                self.power_x.set_target(sel.min(2) as f32);
                 if status.set_power_mode(PowerMode::ALL[sel.min(2)]) {
                     *dev = status.get();
                 }
@@ -431,6 +523,18 @@ impl Settings {
                 if on {
                     crate::sfx::preview(prefs.sound);
                 }
+            }
+            "wifi" | "bluetooth" => {
+                if self.radio_set_rx.is_none() {
+                    let which = if id == "wifi" { RadioWhich::Wifi } else { RadioWhich::Bluetooth };
+                    match which {
+                        RadioWhich::Wifi => self.radios.wifi = Some(on),
+                        RadioWhich::Bluetooth => self.radios.bluetooth = Some(on),
+                    }
+                    self.radios_rx = None;
+                    self.radio_set_rx = Some(radios::set(which, on));
+                }
+                return Outcome::Stay;
             }
             "autostart" => {
                 if controls::set_autostart(on) {
@@ -470,8 +574,44 @@ impl Settings {
         Outcome::Stay
     }
 
-    pub fn step(&mut self, dt: f32, reduced: bool) -> bool {
+    fn begin_capture(&mut self, action: NavAction) {
+        let kind = if self.bind_col == 0 { CaptureKind::Pad } else { CaptureKind::Key };
+        prism_ui::input::begin_capture(kind);
+        self.capture = Some(Capture { action, kind, left: CAPTURE_SECS });
+    }
+
+    pub fn step(&mut self, dt: f32, reduced: bool, prefs: &mut Prefs) -> bool {
         let mut moving = false;
+        if let Some(rx) = &self.radios_rx {
+            moving = true;
+            if let Ok(r) = rx.try_recv() {
+                self.radios = r;
+                self.radios_rx = None;
+            }
+        }
+        if let Some(rx) = &self.radio_set_rx {
+            moving = true;
+            if let Ok((r, _ok)) = rx.try_recv() {
+                self.radios = r;
+                self.radio_set_rx = None;
+            }
+        }
+        if let Some(c) = &mut self.capture {
+            moving = true;
+            c.left -= dt;
+            let (action, kind) = (c.action, c.kind);
+            if let Some(got) = prism_ui::input::take_captured() {
+                self.capture = None;
+                apply_bind(prefs, action, got);
+                prefs.save();
+                crate::sfx::intent(prism_cat::sound::Sfx::Layout);
+            } else if self.capture.as_ref().is_some_and(|c| c.left <= 0.0) {
+                // Ninguém apertou nada em 5 s: volta sem mudar.
+                self.capture = None;
+                prism_ui::input::cancel_capture();
+                let _ = kind;
+            }
+        }
         if let Some(rx) = &self.brightness_rx {
             if let Ok(b) = rx.try_recv() {
                 self.brightness = b;
@@ -480,7 +620,7 @@ impl Settings {
             }
         }
         self.nav_y.go(self.cat);
-        for s in [&mut self.nav_y.t, &mut self.scroll, &mut self.press] {
+        for s in [&mut self.nav_y.t, &mut self.scroll, &mut self.press, &mut self.power_x] {
             if reduced {
                 s.snap(s.target);
             } else {
@@ -501,11 +641,11 @@ impl Settings {
         // Fundo: escurece o que estiver atrás e, se houver arte, o vidro a borra.
         p.rect(z, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.1 * t]);
         p.hit(z, Rect::new(0.0, 0.0, w, h), Hit::Block);
-        p.glass(z + 1, Rect::new(-s(80.0), -s(80.0), w + s(160.0), h + s(160.0)), 0.0, GlassLook { brightness: 1.8, saturation: 1.2, ..GlassLook::backdrop(u * 1.25) }.with_opacity(0.95 * t));
-        p.rect(z + 2, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.12 * t]);
+        p.glass(z + 1, Rect::new(-s(80.0), -s(80.0), w + s(160.0), h + s(160.0)), 0.0, GlassLook { brightness: 1.5, saturation: 1.15, ..GlassLook::backdrop(u * 2.4) }.with_opacity(t));
+        p.rect(z + 2, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.3 * t]);
         // Fechar (mouse e toque).
         let cb = Rect::new(w - s(48.0 + 52.0), s(48.0), s(52.0), s(52.0));
-        p.glass(z + 12, cb, s(26.0), GlassLook { veil: 0.68, tint: [0.055, 0.055, 0.07, 1.0], ..GlassLook::chrome(u) }.with_opacity(t));
+        p.glass(z + 12, cb, s(26.0), panel_look(u).with_opacity(t));
         for sign in [1.0_f32, -1.0] {
             let c = cb.center();
             let bar = Rect::new(c[0] - s(10.0), c[1] - s(1.5), s(20.0), s(3.0));
@@ -521,7 +661,7 @@ impl Settings {
 
         // Trilho de categorias.
         let nav = Rect::new(ox + s(48.0), s(48.0), s(420.0), h - s(96.0));
-        p.glass(zc, nav, s(34.0), GlassLook { veil: 0.68, tint: [0.055, 0.055, 0.07, 1.0], ..GlassLook::chrome(u) }.with_opacity(t));
+        p.glass(zc, nav, s(34.0), panel_look(u).with_opacity(t));
         cat_mark(p, zc + 3, [nav.x + s(24.0 + 14.0 + 20.0), nav.y + s(36.0 + 20.0)], s(40.0), alpha(WHITE, t));
         p.text(zc + 3, "set.title", "Configurações", Font::new(DISPLAY, s(30.0), 700), [nav.x + s(24.0 + 14.0 + 66.0), nav.y + s(36.0 + 2.0)], alpha(WHITE, t));
         let list_y = nav.y + s(36.0 + 40.0 + 28.0);
@@ -565,6 +705,8 @@ impl Settings {
             let hgt = match row {
                 Row::Choice { .. } => s(13.0 + 16.0 + 68.0 + 16.0 + 26.0),
                 Row::Styles { .. } => s(13.0 + 16.0 + 220.0),
+                Row::Power { .. } => s(13.0 + 16.0 + 68.0 + 12.0 + 24.0),
+                Row::Disks(d) => s(26.0 + 20.0 + 74.0 * d.len() as f32),
                 _ => s(88.0),
             };
             boxes.push((i, Rect::new(main_x, y, main_w, hgt)));
@@ -601,7 +743,7 @@ impl Settings {
             let last = boxes[gi - 1].1;
             let group = Rect::new(first.x, first.y - sy - s(8.0), first.w, last.bottom() - first.y + s(16.0));
             if group.bottom() > 0.0 && group.y < h {
-                p.glass(zc, group, s(28.0), GlassLook { veil: 0.68, tint: [0.055, 0.055, 0.07, 1.0], ..GlassLook::chrome(u) }.with_opacity(a));
+                p.glass(zc, group, s(28.0), panel_look(u).with_opacity(a));
             }
         }
 
@@ -617,14 +759,14 @@ impl Settings {
             }
             match &rows[*ri] {
                 Row::Choice { title, options, sel, note, .. } => {
-                    p.text(zr, &format!("set.r{idx}.t"), &title.to_uppercase(), Font::new(BODY, s(13.0), 600).caps(0.14), [r.x, r.y], alpha(SUB, a));
+                    p.text(zr, &format!("set.r{idx}.t"), &title.to_uppercase(), Font::new(DISPLAY, s(16.0), 700).caps(0.12), [r.x, r.y - s(1.0)], alpha(TITLE, a));
                     let of = Font::new(DISPLAY, s(20.0), 600);
                     let mut widths = Vec::new();
                     for (oi, o) in options.iter().enumerate() {
                         widths.push(p.measure(&format!("set.r{idx}.o{oi}"), o, of, 0.0).width + s(60.0));
                     }
                     let seg = Rect::new(r.x, r.y + s(29.0), widths.iter().sum::<f32>() + s(12.0) + s(4.0) * (options.len() as f32 - 1.0), s(68.0));
-                    p.glass(zr, seg, seg.h * 0.5, GlassLook { veil: 0.68, tint: [0.055, 0.055, 0.07, 1.0], ..GlassLook::chrome(u) }.with_opacity(a));
+                    p.glass(zr, seg, seg.h * 0.5, panel_look(u).with_opacity(a));
                     let mut x = seg.x + s(6.0);
                     for (oi, o) in options.iter().enumerate() {
                         let b = Rect::new(x, seg.y + s(6.0), widths[oi], s(56.0));
@@ -641,25 +783,22 @@ impl Settings {
                     }
                     p.text(zr, &format!("set.r{idx}.n"), note, Font::new(BODY, s(18.0), 600), [r.x, seg.bottom() + s(16.0)], [0.95, 0.95, 0.97, a]);
                 }
+                Row::Power { sel, note } => self.draw_power(p, zr, idx, r, *sel, note, focused, u, a, *ri),
                 Row::Styles { sel, list } => {
-                    p.text(zr, &format!("set.r{idx}.t"), "ESTILO DA BIBLIOTECA", Font::new(BODY, s(13.0), 600).caps(0.14), [r.x, r.y], alpha(SUB, a));
+                    p.text(zr, &format!("set.r{idx}.t"), "ESTILO DA BIBLIOTECA", Font::new(DISPLAY, s(16.0), 700).caps(0.12), [r.x, r.y - s(1.0)], alpha(TITLE, a));
                     let gap = s(18.0);
                     let n = list.len().max(1) as f32;
                     let cw = ((r.w - gap * (n - 1.0)) / n).min(s(300.0));
-                    let sample: Vec<&Game> = games.iter().filter(|g| cover_art(g).is_some()).take(5).collect();
                     for (si, st) in list.iter().enumerate() {
                         let card = Rect::new(r.x + si as f32 * (cw + gap), r.y + s(29.0), cw, s(220.0));
                         let on = si == *sel;
                         p.hit(zr + 3, card, Hit::SetStyle(*ri, si));
                         let card = if on && focused { card.scaled(self.press.value) } else { card };
                         let dim = a;
-                        p.glass(zr, card, s(24.0), GlassLook { veil: 0.68, tint: [0.055, 0.055, 0.07, 1.0], ..GlassLook::chrome(u) }.with_opacity(dim));
+                        p.glass(zr, card, s(24.0), panel_look(u).with_opacity(dim));
                         let img = Rect::new(card.x + s(18.0), card.y + s(18.0), card.w - s(36.0), s(118.0));
-                        let art = sample.get(si % sample.len().max(1)).and_then(|g| if si % 2 == 0 { wide_art(g) } else { cover_art(g) });
-                        let drew = art.is_some_and(|path| p.image_cover(zr + 2, &path, img, s(14.0), dim));
-                        if !drew {
-                            p.gradient(zr + 2, img, s(14.0), GradientKind::Linear, [0.2, 0.2, 0.26, dim], [0.08, 0.08, 0.1, dim], [0.0, 1.0]);
-                        }
+                        p.gradient(zr + 2, img, s(14.0), GradientKind::Linear, [0.2, 0.2, 0.26, dim], [0.08, 0.08, 0.1, dim], [0.0, 1.0]);
+                        style_icon(p, zr + 3, *st, img, u, dim);
                         let tf = Font::new(DISPLAY, s(21.0), 700);
                         p.text(zr + 3, &format!("set.st{si}"), st.label(), tf, [card.x + s(18.0), card.bottom() - s(18.0 + 26.0)], alpha(WHITE, dim));
                         if on {
@@ -704,6 +843,49 @@ impl Settings {
                     p.panel(zr, b, s(24.0), [1.0, 1.0, 1.0, if focused { 0.95 * a } else { 0.08 * a }], s(1.0), [1.0, 1.0, 1.0, 0.22 * a]);
                     p.text_centered(zr + 1, &format!("set.r{idx}.b"), button, bf, b.center(), if focused { [0.0, 0.0, 0.0, a] } else { alpha(WHITE, a) });
                 }
+                Row::Bind { title, pad, key, .. } => {
+                    row_text(p, zr, idx, r, title, "", u, a);
+                    let bf = Font::new(DISPLAY, s(19.0), 700);
+                    let (mut x, bw) = (r.right() - s(28.0), s(0.0));
+                    let _ = bw;
+                    for col in [1usize, 0] {
+                        let label = if col == 0 { pad } else { key };
+                        let kind = if col == 0 { "Controle" } else { "Teclado" };
+                        let slot = format!("set.r{idx}.bind{col}");
+                        let bl = p.measure(&slot, label, bf, 0.0);
+                        let wd = (bl.width + s(40.0)).max(s(96.0));
+                        let b = Rect::new(x - wd, r.center()[1] - s(24.0), wd, s(48.0));
+                        x = b.x - s(14.0);
+                        let on = focused && self.bind_col == col;
+                        let b = if on { b.scaled(self.press.value) } else { b };
+                        p.hit(zr + 3, b, Hit::SetBind(*ri, col));
+                        p.panel(zr, b, s(24.0), [1.0, 1.0, 1.0, if on { 0.95 * a } else { 0.1 * a }], s(1.0), [1.0, 1.0, 1.0, 0.24 * a]);
+                        p.text_centered(zr + 1, &slot, label, bf, b.center(), if on { [0.0, 0.0, 0.0, a] } else { alpha(WHITE, a) });
+                        let kf = Font::new(BODY, s(12.0), 600).caps(0.1);
+                        let kl = p.measure(&format!("{slot}.k"), kind, kf, 0.0);
+                        p.text(zr + 1, &format!("{slot}.k"), kind, kf, [b.center()[0] - kl.width * 0.5, b.y - s(15.0)], alpha(SUB, a));
+                    }
+                }
+                Row::Disks(list) => {
+                    let tf = Font::new(DISPLAY, s(22.0), 600);
+                    p.text(zr, &format!("set.r{idx}.t"), "Armazenamento", tf, [r.x + s(28.0), r.y + s(10.0)], alpha(WHITE, a));
+                    for (di, d) in list.iter().enumerate() {
+                        let y = r.y + s(26.0 + 20.0) + di as f32 * s(74.0);
+                        let name = if d.label.is_empty() { d.letter.clone() } else { format!("{} · {}", d.letter, d.label) };
+                        let nf = Font::new(DISPLAY, s(19.0), 600);
+                        p.text(zr, &format!("set.r{idx}.d{di}"), &name, nf, [r.x + s(28.0), y + s(6.0)], alpha(WHITE, a));
+                        let used = (d.total_gb - d.free_gb).max(0.0);
+                        let info = format!("{:.0} GB livres de {:.0} GB", d.free_gb, d.total_gb);
+                        let vf = Font::new(BODY, s(17.0), 500);
+                        let vl = p.measure(&format!("set.r{idx}.dv{di}"), &info, vf, 0.0);
+                        p.text(zr, &format!("set.r{idx}.dv{di}"), &info, vf, [r.right() - s(28.0) - vl.width, y + s(8.0)], alpha(SUB, a));
+                        let track = Rect::new(r.x + s(28.0), y + s(40.0), r.w - s(56.0), s(12.0));
+                        p.rect(zr, track, s(6.0), [1.0, 1.0, 1.0, 0.14 * a]);
+                        let frac = if d.total_gb > 0.0 { (used / d.total_gb).clamp(0.0, 1.0) } else { 0.0 };
+                        let col = if frac > 0.9 { [1.0, 0.42, 0.38, a] } else if frac > 0.75 { [1.0, 0.72, 0.25, a] } else { [0.45, 0.9, 0.85, a] };
+                        p.rect(zr + 1, Rect::new(track.x, track.y, (track.w * frac).max(s(12.0)), track.h), s(6.0), col);
+                    }
+                }
                 Row::Info { title, value } => {
                     let tf = Font::new(DISPLAY, s(22.0), 600);
                     let l = p.measure(&format!("set.r{idx}.t"), title, tf, 0.0);
@@ -719,6 +901,208 @@ impl Settings {
             let next_same = rows.get(ri + 1).is_some_and(|n| !n.is_block()) && !rows[*ri].is_block();
             if next_same {
                 p.rect(zc + 3, Rect::new(r.x + s(28.0), r.bottom() - s(1.0), r.w - s(56.0), s(1.0)), 0.0, [1.0, 1.0, 1.0, 0.1 * a]);
+            }
+        }
+        if let Some(c) = &self.capture {
+            self.draw_capture(p, zc + 30, c.action, c.kind, c.left, prefs, u, t);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_power(&mut self, p: &mut Painter<'_>, zr: u32, idx: usize, r: Rect, sel: usize, note: &str, focused: bool, u: f32, a: f32, ri: usize) {
+        let s = |v: f32| v * u;
+        if !self.power_init {
+            self.power_init = true;
+            self.power_x.snap(sel as f32);
+        }
+        self.power_x.set_target(sel as f32);
+        p.text(zr, &format!("set.r{idx}.t"), "MODO DE ENERGIA", Font::new(DISPLAY, s(16.0), 700).caps(0.12), [r.x, r.y - s(1.0)], alpha(TITLE, a));
+        let of = Font::new(DISPLAY, s(20.0), 600);
+        let names = ["Eco", "Equilibrado", "Desempenho"];
+        let icon_w = s(30.0);
+        let widths: Vec<f32> = names.iter().enumerate().map(|(i, n)| p.measure(&format!("set.r{idx}.o{i}"), n, of, 0.0).width + icon_w + s(10.0) + s(52.0)).collect();
+        let seg = Rect::new(r.x, r.y + s(29.0), widths.iter().sum::<f32>() + s(12.0) + s(4.0) * 2.0, s(68.0));
+        p.glass(zr, seg, seg.h * 0.5, panel_look(u).with_opacity(a));
+        let mut cells = Vec::new();
+        let mut x = seg.x + s(6.0);
+        for w in &widths {
+            cells.push(Rect::new(x, seg.y + s(6.0), *w, s(56.0)));
+            x += w + s(4.0);
+        }
+        // O destaque desliza só dentro da pill.
+        let v = self.power_x.value.clamp(0.0, 2.0);
+        let i0 = v.floor() as usize;
+        let i1 = (i0 + 1).min(2);
+        let hl = Rect::lerp(cells[i0], cells[i1], v - i0 as f32);
+        p.rect(zr + 2, hl, s(26.0), alpha(WHITE, a));
+        let accents = [[0.16, 0.68, 0.32, 1.0], [0.92, 0.66, 0.04, 1.0], [0.98, 0.42, 0.08, 1.0]];
+        for (i, n) in names.iter().enumerate() {
+            let c = cells[i];
+            p.hit(zr + 3, c, Hit::SetOption(ri, i));
+            let k = (1.0 - (v - i as f32).abs()).clamp(0.0, 1.0);
+            let text_c = [lerp(0.894, 0.0, k), lerp(0.894, 0.0, k), lerp(0.918, 0.0, k), a];
+            let dim = [0.78, 0.78, 0.82, a];
+            let icon_c = [lerp(dim[0], accents[i][0], k), lerp(dim[1], accents[i][1], k), lerp(dim[2], accents[i][2], k), a];
+            let tl = p.measure(&format!("set.r{idx}.o{i}"), n, of, 0.0);
+            let content = icon_w + s(10.0) + tl.width;
+            let x0 = c.center()[0] - content * 0.5;
+            let ic = [x0 + icon_w * 0.5, c.center()[1]];
+            match i {
+                0 => leaf_icon(p, zr + 3, ic, s(26.0), icon_c),
+                1 => balance_icon(p, zr + 3, ic, s(26.0), icon_c),
+                _ => speedo_icon(p, zr + 3, ic, s(28.0), icon_c),
+            }
+            p.text(zr + 3, &format!("set.r{idx}.o{i}"), n, of, [x0 + icon_w + s(10.0), c.center()[1] - tl.height * 0.5], text_c);
+        }
+        if focused {
+            p.stroke(zr + 4, seg.outset(s(5.0)), seg.h * 0.5 + s(5.0), s(3.0), alpha(WHITE, a));
+        }
+        p.text(zr, &format!("set.r{idx}.n"), note, Font::new(BODY, s(15.0), 500), [r.x + s(6.0), seg.bottom() + s(12.0)], alpha(SUB, a));
+    }
+
+    /// Aviso do remapeamento: espera 5 s pela próxima tecla ou botão e volta sozinho.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_capture(&mut self, p: &mut Painter<'_>, z: u32, action: NavAction, kind: CaptureKind, left: f32, prefs: &Prefs, u: f32, t: f32) {
+        let s = |v: f32| v * u;
+        let (w, h) = p.size();
+        p.rect(z, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.5 * t]);
+        p.hit(z + 1, Rect::new(0.0, 0.0, w, h), Hit::Block);
+        let box_ = Rect::new(w * 0.5 - s(280.0), h * 0.5 - s(130.0), s(560.0), s(260.0));
+        p.glass(z + 2, box_, s(32.0), panel_look(u).with_opacity(t));
+        let what = match kind {
+            CaptureKind::Key => "Aperte a nova tecla",
+            CaptureKind::Pad => "Aperte o novo botão do controle",
+        };
+        let name = BINDABLE_TITLES.iter().find(|(a, _)| *a == action).map_or("", |(_, n)| *n);
+        let cur = match kind {
+            CaptureKind::Key => key_name(prefs, action),
+            CaptureKind::Pad => pad_name(prefs, action),
+        };
+        p.text_centered(z + 3, "set.cap.t", what, Font::new(DISPLAY, s(28.0), 700), [box_.center()[0], box_.y + s(62.0)], alpha(WHITE, t));
+        p.text_centered(z + 3, "set.cap.s", &format!("{name} · agora: {cur}"), Font::new(BODY, s(18.0), 500), [box_.center()[0], box_.y + s(112.0)], alpha(SUB, t));
+        let track = Rect::new(box_.x + s(48.0), box_.y + s(158.0), box_.w - s(96.0), s(8.0));
+        p.rect(z + 3, track, s(4.0), [1.0, 1.0, 1.0, 0.16 * t]);
+        p.rect(z + 4, Rect::new(track.x, track.y, track.w * (left / CAPTURE_SECS).clamp(0.0, 1.0), track.h), s(4.0), alpha(WHITE, t));
+        p.text_centered(z + 3, "set.cap.h", "Sem apertar nada, volta sozinho sem mudar", Font::new(BODY, s(15.0), 500), [box_.center()[0], box_.y + s(204.0)], alpha(SUB, t));
+    }
+}
+
+const BINDABLE_TITLES: [(NavAction, &str); 9] = {
+    use prism_ui::Direction::*;
+    [
+        (NavAction::Move(Up), "Mover para cima"),
+        (NavAction::Move(Down), "Mover para baixo"),
+        (NavAction::Move(Left), "Mover para a esquerda"),
+        (NavAction::Move(Right), "Mover para a direita"),
+        (NavAction::Confirm, "Abrir / jogar"),
+        (NavAction::Back, "Voltar"),
+        (NavAction::TabPrev, "Aba anterior"),
+        (NavAction::TabNext, "Próxima aba"),
+        (NavAction::Favorite, "Favoritar"),
+    ]
+};
+
+fn panel_look(u: f32) -> GlassLook {
+    // Painéis mais escuros que o vidro padrão, mantendo o blur do que está por trás.
+    GlassLook { veil: 0.84, tint: [0.03, 0.03, 0.04, 1.0], ..GlassLook::chrome(u) }
+}
+
+// ───────────────────────── Ícones (desenhados com retângulos e anéis) ─────────────────────────
+
+fn leaf_icon(p: &mut Painter<'_>, z: u32, c: [f32; 2], size: f32, color: [f32; 4]) {
+    // Folha: elipse inclinada, nervura escura e o cabinho.
+    let ang = std::f32::consts::FRAC_PI_4;
+    let body = Rect::new(c[0] - size * 0.30, c[1] - size * 0.50, size * 0.60, size * 1.0);
+    p.rect_rot(z, body, size * 0.30, color, ang);
+    let vein = Rect::new(c[0] - size * 0.03, c[1] - size * 0.40, size * 0.06, size * 0.80);
+    p.rect_rot(z + 1, vein, size * 0.03, [0.04, 0.05, 0.06, 0.55 * color[3]], ang);
+    let stem = Rect::new(c[0] - size * 0.045 - size * 0.30, c[1] + size * 0.30, size * 0.09, size * 0.26);
+    p.rect_rot(z, stem, size * 0.045, color, ang);
+}
+
+fn balance_icon(p: &mut Painter<'_>, z: u32, c: [f32; 2], size: f32, color: [f32; 4]) {
+    // Equilíbrio: anel com dois traços iguais.
+    p.stroke(z, Rect::new(c[0] - size * 0.5, c[1] - size * 0.5, size, size), size * 0.5, size * 0.11, color);
+    for dy in [-0.12f32, 0.12] {
+        p.rect(z, Rect::new(c[0] - size * 0.22, c[1] + size * dy - size * 0.045, size * 0.44, size * 0.09), size * 0.045, color);
+    }
+}
+
+fn speedo_icon(p: &mut Painter<'_>, z: u32, c: [f32; 2], size: f32, color: [f32; 4]) {
+    // Velocímetro: anel, marcas e o ponteiro.
+    p.stroke(z, Rect::new(c[0] - size * 0.5, c[1] - size * 0.5, size, size), size * 0.5, size * 0.11, color);
+    let theta = 0.75_f32;
+    let len = size * 0.34;
+    let mid = [c[0] + theta.sin() * len * 0.5, c[1] - theta.cos() * len * 0.5];
+    p.rect_rot(z + 1, Rect::new(mid[0] - size * 0.045, mid[1] - len * 0.5, size * 0.09, len), size * 0.045, color, theta);
+    p.rect(z + 1, Rect::new(c[0] - size * 0.09, c[1] - size * 0.09, size * 0.18, size * 0.18), size * 0.09, color);
+}
+
+/// Ícone descritivo de cada estilo da biblioteca, desenhado dentro de `img`.
+fn style_icon(p: &mut Painter<'_>, z: u32, style: LibraryStyle, img: Rect, u: f32, a: f32) {
+    let s = |v: f32| v * u;
+    let w = |f: f32| img.x + img.w * f;
+    let h = |f: f32| img.y + img.h * f;
+    let card = |p: &mut Painter<'_>, x0: f32, y0: f32, x1: f32, y1: f32, al: f32| {
+        p.rect(z, Rect::new(w(x0), h(y0), img.w * (x1 - x0), img.h * (y1 - y0)), s(5.0), [1.0, 1.0, 1.0, al * a]);
+    };
+    match style {
+        LibraryStyle::Spotlight => {
+            card(p, 0.08, 0.12, 0.92, 0.60, 0.92);
+            for i in 0..5 {
+                let x = 0.08 + i as f32 * 0.17;
+                card(p, x, 0.68, x + 0.14, 0.88, 0.38);
+            }
+        }
+        LibraryStyle::Grid => {
+            for r in 0..3 {
+                for c in 0..4 {
+                    let (x, y) = (0.08 + c as f32 * 0.22, 0.10 + r as f32 * 0.27);
+                    card(p, x, y, x + 0.18, y + 0.22, if r == 0 && c == 1 { 0.95 } else { 0.42 });
+                }
+            }
+        }
+        LibraryStyle::Carousel => {
+            card(p, 0.02, 0.28, 0.20, 0.72, 0.28);
+            card(p, 0.16, 0.20, 0.34, 0.80, 0.5);
+            card(p, 0.38, 0.08, 0.62, 0.92, 0.95);
+            card(p, 0.66, 0.20, 0.84, 0.80, 0.5);
+            card(p, 0.80, 0.28, 0.98, 0.72, 0.28);
+        }
+        LibraryStyle::Shelf => {
+            for r in 0..2 {
+                let y = 0.10 + r as f32 * 0.45;
+                for c in 0..4 {
+                    let x = 0.08 + c as f32 * 0.22;
+                    card(p, x, y, x + 0.18, y + 0.30, if r == 0 && c == 2 { 0.95 } else { 0.45 });
+                }
+                card(p, 0.05, y + 0.33, 0.95, y + 0.355, 0.5);
+            }
+        }
+        LibraryStyle::Orbit => {
+            // Espiral de capas: crescem e acendem ao se aproximar do centro de foco.
+            for i in 0..9 {
+                let t = i as f32;
+                let ang = t * 0.82 - 0.4;
+                let rad = 0.10 + t * 0.045;
+                let (x, y) = (0.5 + ang.cos() * rad * 1.25, 0.5 + ang.sin() * rad * 0.95);
+                let sz = 0.05 + (8.0 - t) * 0.006;
+                let al = 0.95 - t * 0.075;
+                p.rect(z, Rect::new(w(x - sz * 0.9), h(y - sz * 1.2), img.w * sz * 1.8, img.h * sz * 2.4), s(3.0), [1.0, 1.0, 1.0, al.max(0.2) * a]);
+            }
+        }
+        LibraryStyle::Row => {
+            for c in 0..4 {
+                let x = 0.07 + c as f32 * 0.225;
+                card(p, x, 0.2, x + 0.19, 0.8, if c == 1 { 0.95 } else { 0.42 });
+            }
+        }
+        LibraryStyle::Gallery => {
+            for r in 0..2 {
+                for c in 0..3 {
+                    let (x, y) = (0.10 + c as f32 * 0.29, 0.10 + r as f32 * 0.42);
+                    card(p, x, y, x + 0.25, y + 0.36, if r == 1 && c == 0 { 0.95 } else { 0.42 });
+                }
             }
         }
     }
@@ -744,4 +1128,103 @@ pub(super) fn style_list(_prefs: &Prefs, _dev: &DeviceStatus) -> Vec<LibraryStyl
 
 pub(super) fn auto_handheld(dev: &DeviceStatus) -> bool {
     dev.battery.is_some() && crate::system::device::primary_diagonal_inches().is_some_and(|d| d < 17.5)
+}
+
+// ───────────────────────── Remapeamento ─────────────────────────
+
+fn bind_of(i: usize) -> NavAction {
+    super::prefs::BINDABLE[i]
+}
+
+fn default_vk(a: NavAction) -> u32 {
+    match a {
+        NavAction::Move(Direction::Up) => 0x26,
+        NavAction::Move(Direction::Down) => 0x28,
+        NavAction::Move(Direction::Left) => 0x25,
+        NavAction::Move(Direction::Right) => 0x27,
+        NavAction::Confirm => 0x0D,
+        NavAction::Back => 0x1B,
+        NavAction::TabPrev => 0x51,
+        NavAction::TabNext => 0x45,
+        _ => 0x46,
+    }
+}
+
+fn key_name(prefs: &Prefs, a: NavAction) -> String {
+    let vk = prefs.binds.keys.iter().find(|(x, _)| *x == a).map_or_else(|| default_vk(a), |(_, k)| *k);
+    vk_name(vk)
+}
+
+fn pad_name(prefs: &Prefs, a: NavAction) -> String {
+    if let Some((_, b)) = prefs.binds.pads.iter().find(|(x, _)| *x == a) {
+        return b.label().to_string();
+    }
+    let def = PadButton::ALL.into_iter().find(|b| b.action() == a);
+    match def {
+        // O botão de baixo e o da direita trocam de lugar com "Confirmar com o botão da direita".
+        Some(PadButton::South) if prefs.swap_confirm => "B".into(),
+        Some(PadButton::East) if prefs.swap_confirm => "A".into(),
+        Some(b) => b.label().to_string(),
+        None => "—".into(),
+    }
+}
+
+fn apply_bind(prefs: &mut Prefs, a: NavAction, got: Captured) {
+    match got {
+        Captured::Key(vk) => {
+            prefs.binds.keys.retain(|(x, k)| *x != a && *k != vk);
+            prefs.binds.keys.push((a, vk));
+        }
+        Captured::Pad(b) => {
+            prefs.binds.pads.retain(|(x, k)| *x != a && *k != b);
+            prefs.binds.pads.push((a, b));
+        }
+    }
+}
+
+/// Nome da tecla pelo código virtual do Windows.
+fn vk_name(vk: u32) -> String {
+    let named = match vk {
+        0x08 => "Backspace",
+        0x09 => "Tab",
+        0x0D => "Enter",
+        0x10 => "Shift",
+        0x11 => "Ctrl",
+        0x12 => "Alt",
+        0x14 => "Caps Lock",
+        0x1B => "Esc",
+        0x20 => "Espaço",
+        0x21 => "Page Up",
+        0x22 => "Page Down",
+        0x23 => "End",
+        0x24 => "Home",
+        0x25 => "←",
+        0x26 => "↑",
+        0x27 => "→",
+        0x28 => "↓",
+        0x2D => "Insert",
+        0x2E => "Delete",
+        0x5D => "Menu",
+        0xBA => ";",
+        0xBB => "=",
+        0xBC => ",",
+        0xBD => "-",
+        0xBE => ".",
+        0xBF => "/",
+        0xC0 => "'",
+        0xDB => "[",
+        0xDC => "\\",
+        0xDD => "]",
+        0xDE => "~",
+        _ => "",
+    };
+    if !named.is_empty() {
+        return named.to_string();
+    }
+    match vk {
+        0x30..=0x39 | 0x41..=0x5A => ((vk as u8) as char).to_string(),
+        0x60..=0x69 => format!("Num {}", vk - 0x60),
+        0x70..=0x87 => format!("F{}", vk - 0x6F),
+        _ => format!("Tecla {vk}"),
+    }
 }

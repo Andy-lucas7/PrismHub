@@ -490,12 +490,15 @@ impl AddMenuView {
         crate::ui::paint::set_fade(k);
         crate::ui::paint::set_close_focus(self.close_f);
         p.close_button(z + 30, Rect::new(w - 48.0 * s - 52.0 * s, 48.0 * s, 52.0 * s, 52.0 * s), ic::CLOSE);
+        // O fade de página só vale para o conteúdo: trocar de seção não pisca os painéis, e a
+        // coluna da esquerda fica estável (só entra e sai com a tela).
         let key = match &self.page {
-            Page::Sections => 10 + self.sec as u32,
+            Page::Sections => 10,
             Page::Browse { .. } => 1,
             Page::Uri { .. } => 2,
         };
-        crate::ui::paint::set_fade(self.pf.level(key) * k);
+        let page_fade = self.pf.level(key) * k;
+        crate::ui::paint::set_fade(k);
 
         let m = 48.0 * s;
         let col_w = (540.0 * s).min(w * 0.38);
@@ -504,6 +507,7 @@ impl AddMenuView {
         p.glass_alpha(z + 1, aside, 32.0 * s, 0.6);
         self.draw_aside(p, z + 2, aside);
 
+        crate::ui::paint::set_fade(page_fade);
         let main = Rect::new(aside.right() + 32.0 * s + slide, m, w - aside.right() - 32.0 * s - m, h - 2.0 * m);
         match &self.page {
             Page::Sections => self.draw_items(p, z + 2, main),

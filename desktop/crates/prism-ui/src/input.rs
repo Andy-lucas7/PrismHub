@@ -128,6 +128,70 @@ pub enum PadButton {
 }
 
 impl PadButton {
+    pub const ALL: [PadButton; 15] = [
+        PadButton::South,
+        PadButton::East,
+        PadButton::West,
+        PadButton::North,
+        PadButton::DpadUp,
+        PadButton::DpadDown,
+        PadButton::DpadLeft,
+        PadButton::DpadRight,
+        PadButton::LeftShoulder,
+        PadButton::RightShoulder,
+        PadButton::LeftTrigger,
+        PadButton::RightTrigger,
+        PadButton::Guide,
+        PadButton::Start,
+        PadButton::Back,
+    ];
+
+    /// Nome estável para salvar nas preferências.
+    pub fn key(self) -> &'static str {
+        match self {
+            PadButton::South => "sul",
+            PadButton::East => "leste",
+            PadButton::West => "oeste",
+            PadButton::North => "norte",
+            PadButton::DpadUp => "cima",
+            PadButton::DpadDown => "baixo",
+            PadButton::DpadLeft => "esquerda",
+            PadButton::DpadRight => "direita",
+            PadButton::LeftShoulder => "lb",
+            PadButton::RightShoulder => "rb",
+            PadButton::LeftTrigger => "lt",
+            PadButton::RightTrigger => "rt",
+            PadButton::Guide => "guia",
+            PadButton::Start => "start",
+            PadButton::Back => "voltar",
+        }
+    }
+
+    pub fn from_key(k: &str) -> Option<PadButton> {
+        PadButton::ALL.into_iter().find(|b| b.key() == k)
+    }
+
+    /// Nome curto, no estilo Xbox, para mostrar nos botões de remapeamento.
+    pub fn label(self) -> &'static str {
+        match self {
+            PadButton::South => "A",
+            PadButton::East => "B",
+            PadButton::West => "X",
+            PadButton::North => "Y",
+            PadButton::DpadUp => "↑",
+            PadButton::DpadDown => "↓",
+            PadButton::DpadLeft => "←",
+            PadButton::DpadRight => "→",
+            PadButton::LeftShoulder => "LB",
+            PadButton::RightShoulder => "RB",
+            PadButton::LeftTrigger => "LT",
+            PadButton::RightTrigger => "RT",
+            PadButton::Guide => "Guide",
+            PadButton::Start => "Menu",
+            PadButton::Back => "View",
+        }
+    }
+
     pub fn action(self) -> NavAction {
         use NavAction::*;
         match self {
@@ -272,6 +336,112 @@ struct TouchTrack {
 
 /// Touchpad distance (fraction of the pad) per navigation step while swiping.
 const SWIPE_STEP: f32 = 0.16;
+
+/// Remapeamento escolhido pelo usuário: uma tecla e um botão de controle por ação.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Bindings {
+    pub keys: Vec<(NavAction, u32)>,
+    pub pads: Vec<(NavAction, PadButton)>,
+}
+
+/// O que a próxima entrada deve ser: uma tecla ou um botão do controle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureKind {
+    Key,
+    Pad,
+}
+
+/// Entrada capturada para o remapeamento.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Captured {
+    Key(u32),
+    Pad(PadButton),
+}
+
+#[derive(Default)]
+struct Shared {
+    binds: Bindings,
+    wait: Option<CaptureKind>,
+    got: Option<Captured>,
+}
+
+static SHARED: std::sync::Mutex<Option<Shared>> = std::sync::Mutex::new(None);
+
+fn shared<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
+    let mut g = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(Shared::default))
+}
+
+/// Define o remapeamento ativo (vale para todos os roteadores).
+pub fn set_bindings(b: &Bindings) {
+    shared(|s| {
+        if s.binds != *b {
+            s.binds = b.clone();
+        }
+    });
+}
+
+/// Passa a esperar a próxima tecla ou botão (a entrada não navega enquanto isso).
+pub fn begin_capture(kind: CaptureKind) {
+    shared(|s| {
+        s.wait = Some(kind);
+        s.got = None;
+    });
+}
+
+pub fn cancel_capture() {
+    shared(|s| {
+        s.wait = None;
+        s.got = None;
+    });
+}
+
+pub fn capturing() -> bool {
+    shared(|s| s.wait.is_some())
+}
+
+/// A entrada capturada, se já veio (encerra a captura).
+pub fn take_captured() -> Option<Captured> {
+    shared(|s| {
+        let c = s.got.take();
+        if c.is_some() {
+            s.wait = None;
+        }
+        c
+    })
+}
+
+fn offer(c: Captured) -> bool {
+    shared(|s| match (s.wait, c) {
+        (Some(CaptureKind::Key), Captured::Key(_)) | (Some(CaptureKind::Pad), Captured::Pad(_)) => {
+            s.got = Some(c);
+            s.wait = None;
+            true
+        }
+        (Some(_), _) => true,
+        (None, _) => false,
+    })
+}
+
+fn key_action(vk: u32) -> Option<NavAction> {
+    shared(|s| {
+        if let Some((a, _)) = s.binds.keys.iter().find(|(_, k)| *k == vk) {
+            return Some(*a);
+        }
+        let a = Key::from_vk(vk)?.action();
+        (!s.binds.keys.iter().any(|(b, _)| *b == a)).then_some(a)
+    })
+}
+
+fn pad_action(b: PadButton) -> Option<NavAction> {
+    shared(|s| {
+        if let Some((a, _)) = s.binds.pads.iter().find(|(_, x)| *x == b) {
+            return Some(*a);
+        }
+        let a = b.action();
+        (!s.binds.pads.iter().any(|(x, _)| *x == a)).then_some(a)
+    })
+}
 
 /// Where an input came from; the UI shows matching button glyphs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -456,15 +626,42 @@ impl InputRouter {
         self.release_action(key.action());
     }
 
+    /// Tecla pelo código virtual do Windows, já com o remapeamento do usuário.
+    pub fn key_down_vk(&mut self, vk: u32, is_repeat: bool) {
+        self.last_source = InputSource::Keyboard;
+        if is_repeat {
+            return;
+        }
+        if offer(Captured::Key(vk)) {
+            return;
+        }
+        if let Some(a) = key_action(vk) {
+            self.press_action(a);
+        }
+    }
+
+    pub fn key_up_vk(&mut self, vk: u32) {
+        if let Some(a) = key_action(vk) {
+            self.release_action(a);
+        }
+    }
+
     pub fn pad_down(&mut self, b: PadButton) {
         self.last_source = InputSource::Gamepad;
+        if offer(Captured::Pad(b)) {
+            return;
+        }
         let b = self.remap(b);
-        self.press_action(b.action());
+        if let Some(a) = pad_action(b) {
+            self.press_action(a);
+        }
     }
 
     pub fn pad_up(&mut self, b: PadButton) {
         let b = self.remap(b);
-        self.release_action(b.action());
+        if let Some(a) = pad_action(b) {
+            self.release_action(a);
+        }
     }
 
     /// Swap confirm/back between the bottom and right face buttons (user remap).

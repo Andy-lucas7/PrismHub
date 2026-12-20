@@ -123,6 +123,8 @@ pub struct Prefs {
     /// Janela em tela cheia sem borda ao abrir (F11 alterna e a escolha fica salva).
     pub fullscreen: bool,
     pub favorites: BTreeSet<String>,
+    /// Teclas e botões de controle remapeados (uma tecla e um botão por ação).
+    pub binds: prism_ui::input::Bindings,
 }
 
 impl Default for Prefs {
@@ -144,6 +146,7 @@ impl Default for Prefs {
             swap_confirm: false,
             fullscreen: true,
             favorites: BTreeSet::new(),
+            binds: prism_ui::input::Bindings::default(),
         }
     }
 }
@@ -203,6 +206,20 @@ impl Prefs {
                 "home_painel" => p.home_opens_quick = on,
                 "trocar_a_b" => p.swap_confirm = on,
                 "tela_cheia" => p.fullscreen = on,
+                "tecla" => {
+                    if let Some((a, vk)) = v.split_once(':') {
+                        if let (Some(a), Ok(vk)) = (bind_action(a), vk.parse::<u32>()) {
+                            p.binds.keys.push((a, vk));
+                        }
+                    }
+                }
+                "botao" => {
+                    if let Some((a, b)) = v.split_once(':') {
+                        if let (Some(a), Some(b)) = (bind_action(a), prism_ui::input::PadButton::from_key(b)) {
+                            p.binds.pads.push((a, b));
+                        }
+                    }
+                }
                 "favorito" => {
                     p.favorites.insert(v.to_string());
                 }
@@ -245,6 +262,12 @@ impl Prefs {
             b(self.swap_confirm),
             b(self.fullscreen),
         );
+        for (a, vk) in &self.binds.keys {
+            out.push_str(&format!("tecla={}:{vk}\n", bind_key(*a)));
+        }
+        for (a, b) in &self.binds.pads {
+            out.push_str(&format!("botao={}:{}\n", bind_key(*a), b.key()));
+        }
         for f in &self.favorites {
             out.push_str("favorito=");
             out.push_str(f);
@@ -258,4 +281,32 @@ impl Prefs {
             eprintln!("[prismhub] preferências não salvas: {e}");
         }
     }
+}
+
+/// Ações que o usuário pode remapear, na ordem em que aparecem em Controles.
+pub const BINDABLE: [prism_ui::input::NavAction; 9] = {
+    use prism_ui::input::NavAction::*;
+    use prism_ui::Direction::*;
+    [Move(Up), Move(Down), Move(Left), Move(Right), Confirm, Back, TabPrev, TabNext, Favorite]
+};
+
+pub fn bind_key(a: prism_ui::input::NavAction) -> &'static str {
+    use prism_ui::input::NavAction::*;
+    use prism_ui::Direction::*;
+    match a {
+        Move(Up) => "cima",
+        Move(Down) => "baixo",
+        Move(Left) => "esquerda",
+        Move(Right) => "direita",
+        Confirm => "confirmar",
+        Back => "voltar",
+        TabPrev => "aba_anterior",
+        TabNext => "aba_proxima",
+        Favorite => "favoritar",
+        _ => "outra",
+    }
+}
+
+fn bind_action(k: &str) -> Option<prism_ui::input::NavAction> {
+    BINDABLE.into_iter().find(|a| bind_key(*a) == k)
 }

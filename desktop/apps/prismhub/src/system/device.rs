@@ -3,12 +3,23 @@
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS};
-use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
+/// Um disco do aparelho: letra, nome do volume e espaço em GB.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Disk {
+    pub letter: String,
+    pub label: String,
+    pub free_gb: f32,
+    pub total_gb: f32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct DeviceInfo {
+    /// Todos os discos fixos e removíveis, o do sistema primeiro.
+    pub disks: Vec<Disk>,
     pub cpu: String,
     pub threads: usize,
     pub gpu: String,
@@ -31,6 +42,7 @@ impl DeviceInfo {
             gpu: gpu.to_string(),
             ram_gb: ram_gb(),
             disk_gb: disk_gb(),
+            disks: disks(),
             display: display(),
             windows: windows_version(),
             app_version: env!("CARGO_PKG_VERSION"),
@@ -75,6 +87,40 @@ fn disk_gb() -> Option<(f32, f32)> {
     unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), None, Some(&mut total), Some(&mut free)) }.ok()?;
     let gb = |b: u64| b as f32 / 1_000_000_000.0;
     Some((gb(free), gb(total)))
+}
+
+fn disks() -> Vec<Disk> {
+    const DRIVE_REMOVABLE: u32 = 2;
+    const DRIVE_FIXED: u32 = 3;
+    let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()).to_uppercase();
+    let mask = unsafe { GetLogicalDrives() };
+    let mut out = Vec::new();
+    for i in 0..26u32 {
+        if mask & (1 << i) == 0 {
+            continue;
+        }
+        let letter = format!("{}:", (b'A' + i as u8) as char);
+        let root: Vec<u16> = format!("{letter}\\").encode_utf16().chain(std::iter::once(0)).collect();
+        let kind = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) };
+        if kind != DRIVE_FIXED && kind != DRIVE_REMOVABLE {
+            continue;
+        }
+        let (mut free, mut total) = (0u64, 0u64);
+        if unsafe { GetDiskFreeSpaceExW(PCWSTR(root.as_ptr()), None, Some(&mut total), Some(&mut free)) }.is_err() || total == 0 {
+            continue;
+        }
+        let mut name = [0u16; 261];
+        let label = if unsafe { GetVolumeInformationW(PCWSTR(root.as_ptr()), Some(&mut name), None, None, None, None) }.is_ok() {
+            let n = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+            String::from_utf16_lossy(&name[..n])
+        } else {
+            String::new()
+        };
+        let gb = |b: u64| b as f32 / 1_000_000_000.0;
+        out.push(Disk { letter, label, free_gb: gb(free), total_gb: gb(total) });
+    }
+    out.sort_by_key(|d| d.letter != system);
+    out
 }
 
 fn display() -> String {
