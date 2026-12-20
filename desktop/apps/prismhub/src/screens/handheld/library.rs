@@ -533,7 +533,10 @@ fn orbit(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         // Escurecido no canto de baixo à esquerda e borda clara de 1,75 px.
         p.gradient_xf(z, center, half, xf, r, GradientKind::Linear, [0.0, 0.0, 0.0, 0.55 * op], [0.0, 0.0, 0.0, 0.0], [0.34, -0.94]);
         // Como no Android: sombra suave embaixo (mais forte à esquerda) e a logo do jogo no canto, ou o nome.
-        p.gradient_xf(z, center, half, xf, r, GradientKind::Linear, [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.5 * op], [0.0, 1.0]);
+        if let Some(fade) = wide_art(g).and_then(|a| orbit_fade(&a)) {
+            p.image_cover_xf(z, &fade, center, half, xf, r, [op, op, op, op]);
+        }
+        p.gradient_xf(z, center, half, xf, r, GradientKind::Linear, [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.3 * op], [0.0, 1.0]);
         let logo = g.art.logo.as_deref().filter(|l| super::is_image(l));
         if !logo.is_some_and(|l| p.image_contain_lb_xf(z + 1, l, center, half, xf, [cw * 0.52, ch * 0.18], [f.s(20.0), f.s(18.0)], [op, op, op, op])) {
             let font = Font::new(DISPLAY, 24.0 * f.u, 700);
@@ -551,4 +554,50 @@ fn orbit(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         p.end_card();
         p.hit(z, card_box(center, half, xf), Hit::Card(k));
     }
+}
+
+/// Borrão progressivo da Espiral (como no Android): a própria arte borrada, visível só embaixo e
+/// mais forte à esquerda. Gerada uma vez por arte numa thread e guardada em disco; `None` até ficar pronta.
+fn orbit_fade(src: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<HashMap<PathBuf, Option<PathBuf>>>> = Mutex::new(None);
+    let mut guard = CACHE.lock().ok()?;
+    let map = guard.get_or_insert_with(HashMap::new);
+    if let Some(v) = map.get(src) {
+        return v.clone();
+    }
+    // Marca como em andamento (None) e gera fora do quadro.
+    map.insert(src.to_path_buf(), None);
+    let src = src.to_path_buf();
+    let _ = std::thread::Builder::new().name("prismhub-orbit-fade".into()).spawn(move || {
+        let out = (|| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            src.hash(&mut h);
+            std::fs::metadata(&src).ok()?.modified().ok().hash(&mut h);
+            let dir = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?.join("PrismHub").join("orbitfade");
+            std::fs::create_dir_all(&dir).ok()?;
+            let file = dir.join(format!("{:016x}.png", h.finish()));
+            if !file.is_file() {
+                let (w, hh) = (160u32, 121u32);
+                let img = image::open(&src).ok()?.resize_to_fill(w, hh, image::imageops::FilterType::Triangle);
+                let mut rgba = image::imageops::blur(&img.to_rgba8(), 5.0);
+                for (x, y, px) in rgba.enumerate_pixels_mut() {
+                    let v = ((y as f32 / hh as f32 - 0.62) / 0.38).clamp(0.0, 1.0);
+                    let hz = 1.0 - 0.65 * (x as f32 / w as f32);
+                    px[3] = (v * hz * 255.0) as u8;
+                }
+                rgba.save_with_format(&file, image::ImageFormat::Png).ok()?;
+            }
+            Some(file)
+        })();
+        if let Ok(mut g) = CACHE.lock() {
+            if let Some(m) = g.as_mut() {
+                m.insert(src, out.or(Some(PathBuf::new())));
+            }
+        }
+    });
+    None
 }
