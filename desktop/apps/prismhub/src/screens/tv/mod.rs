@@ -1088,6 +1088,18 @@ impl TvScreen {
         p.glass(19, sb, rail_h * 0.5, self.bg_cur.as_deref(), tint, 1.0, false);
         crate::screens::style_icon::draw(p, 21, crate::screens::handheld::paint::Rect::new(sb.x + 14.0, sb.y + 14.0, 24.0, 24.0), self.style, white(1.0));
         self.hits.push((sb, Hit::Style));
+        if let Some((a, b)) = crate::screens::style_icon::name_phase(self.style) {
+            let label = self.style.label();
+            let (_, th) = p.measure("tv.style.name", label, HEAD, 22.0, 600, Anchor::Start, 0.0);
+            let (x, y) = (sb.x + sb.w + 18.0, sb.y + sb.h * 0.5 - th * 0.5);
+            let spread = 7.0 * b;
+            if b > 0.02 {
+                for (dx, dy) in [(spread, 0.0), (-spread, 0.0), (0.0, spread), (0.0, -spread)] {
+                    p.text(21, "tv.style.name", label, HEAD, 22.0, 600, x + dx, y + dy, Anchor::Start, white(a * 0.22), 0.0);
+                }
+            }
+            p.text(21, "tv.style.name", label, HEAD, 22.0, 600, x, y, Anchor::Start, white(a * (1.0 - 0.6 * b)), 0.0);
+        }
 
         // Relógio e rede, à direita.
         let cx = w - EDGE;

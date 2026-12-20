@@ -87,6 +87,20 @@ fn header(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     let ib = Rect::new(c[0] - f.s(12.0), c[1] - f.s(12.0), f.s(24.0), f.s(24.0));
     crate::screens::style_icon::draw(p, z + 1, ib, hh.style(), WHITE);
     p.hit(z + 1, sb, Hit::StyleCycle);
+    // Nome do estilo ao lado do botão por 1,5 s, com fade e borrão ao entrar e sair.
+    if let Some((a, b)) = crate::screens::style_icon::name_phase(hh.style()) {
+        let font = Font::new(DISPLAY, 18.0 * f.u, 600);
+        let label = hh.style().label();
+        let w = p.measure("hh.style.name", label, font, 0.0).width;
+        let c = [sb.right() + f.s(16.0) + w * 0.5, sb.center()[1]];
+        let spread = f.s(7.0) * b;
+        if b > 0.02 {
+            for (dx, dy) in [(spread, 0.0), (-spread, 0.0), (0.0, spread), (0.0, -spread)] {
+                p.text_centered(z + 1, "hh.style.name", label, font, [c[0] + dx, c[1] + dy], alpha(WHITE, a * 0.22));
+            }
+        }
+        p.text_centered(z + 1, "hh.style.name", label, font, c, alpha(WHITE, a * (1.0 - 0.6 * b)));
+    }
 
     draw_status(p, z, &hh.dev, f.w - left, cy, f.u, SOFT);
 }
