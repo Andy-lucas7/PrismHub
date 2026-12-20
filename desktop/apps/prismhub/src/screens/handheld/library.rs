@@ -577,17 +577,31 @@ fn orbit_fade(src: &std::path::Path) -> Option<std::path::PathBuf> {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             src.hash(&mut h);
             std::fs::metadata(&src).ok()?.modified().ok().hash(&mut h);
-            let dir = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?.join("PrismHub").join("orbitfade");
+            let dir = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?.join("PrismHub").join("orbitfade2");
             std::fs::create_dir_all(&dir).ok()?;
             let file = dir.join(format!("{:016x}.png", h.finish()));
             if !file.is_file() {
                 let (w, hh) = (160u32, 121u32);
                 let img = image::open(&src).ok()?.resize_to_fill(w, hh, image::imageops::FilterType::Triangle);
-                let mut rgba = image::imageops::blur(&img.to_rgba8(), 5.0);
+                // Como no Android: 1) a arte com borrão de 10 dp aparece de 42% a 78% da altura;
+                // 2) a arte muito borrada cobre o fundo (62% a 100%), mais forte à esquerda.
+                let base = img.to_rgba8();
+                let mid = image::imageops::blur(&base, 11.0);
+                let heavy = image::imageops::blur(&base, 26.0);
+                let mut rgba = mid.clone();
                 for (x, y, px) in rgba.enumerate_pixels_mut() {
-                    let v = ((y as f32 / hh as f32 - 0.62) / 0.38).clamp(0.0, 1.0);
-                    let hz = 1.0 - 0.65 * (x as f32 / w as f32);
-                    px[3] = (v * hz * 255.0) as u8;
+                    let fy = y as f32 / hh as f32;
+                    let a1 = ((fy - 0.42) / 0.36).clamp(0.0, 1.0);
+                    let a2 = ((fy - 0.62) / 0.38).clamp(0.0, 1.0) * (1.0 - 0.65 * (x as f32 / w as f32));
+                    let hv = heavy.get_pixel(x, y);
+                    let m = mid.get_pixel(x, y);
+                    let out_a = a2 + a1 * (1.0 - a2);
+                    for c in 0..3 {
+                        let top = f32::from(hv[c]) * a2;
+                        let under = f32::from(m[c]) * a1 * (1.0 - a2);
+                        px[c] = if out_a > 0.001 { ((top + under) / out_a).clamp(0.0, 255.0) as u8 } else { m[c] };
+                    }
+                    px[3] = (out_a * 255.0) as u8;
                 }
                 rgba.save_with_format(&file, image::ImageFormat::Png).ok()?;
             }
