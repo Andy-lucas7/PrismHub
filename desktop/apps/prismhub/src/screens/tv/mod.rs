@@ -642,6 +642,10 @@ impl TvScreen {
             }
             Move(Direction::Up) if self.grid && self.zone == Zone::Row && self.i >= self.grid_cols => self.set_focus(self.i - self.grid_cols),
             // A Grade não tem a barra Jogar/★/⋯: embaixo da última linha não há para onde ir.
+            Move(Direction::Down) if self.grid && self.zone == Zone::Row && !self.view.is_empty() => {
+                self.zone = Zone::Buttons;
+                self.button = 1;
+            }
             Move(Direction::Down) if self.grid => {}
             Move(Direction::Down) if self.zone == Zone::Row && !self.view.is_empty() => {
                 self.zone = Zone::Buttons;
@@ -652,7 +656,7 @@ impl TvScreen {
             Move(Direction::Up) if self.zone == Zone::Row => {
                 self.set_header(Some(if self.tabs.len() > 1 { 1 + self.tab } else { 0 }));
             }
-            Move(Direction::Left) => self.button = self.button.saturating_sub(1),
+            Move(Direction::Left) => self.button = self.button.saturating_sub(1).max(if self.grid { 1 } else { 0 }),
             Move(Direction::Right) => self.button = (self.button + 1).min(3),
             PagePrev => self.set_focus(self.i.saturating_sub(6)),
             PageNext => self.set_focus((self.i + 6).min(self.view.len().saturating_sub(1))),
@@ -661,8 +665,8 @@ impl TvScreen {
                 self.select_tab(if a == TabNext { (self.tab + 1) % n } else { (self.tab + n - 1) % n });
             }
             Confirm => match (self.zone, self.button) {
-                (Zone::Buttons, 1) => self.toggle_fav(),
-                (Zone::Buttons, 2) => self.edit_focused(),
+                (Zone::Buttons, 1) => self.edit_focused(),
+                (Zone::Buttons, 2) => self.toggle_fav(),
                 (Zone::Buttons, 3) => self.expand_page(),
                 _ => self.launch(),
             },
@@ -851,13 +855,13 @@ impl TvScreen {
                 self.zone = Zone::Buttons;
                 self.button = 0;
             }
-            Some(Hit::Fav) if self.zone != Zone::Buttons || self.button != 1 => {
-                self.zone = Zone::Buttons;
-                self.button = 1;
-            }
-            Some(Hit::Edit) if self.zone != Zone::Buttons || self.button != 2 => {
+            Some(Hit::Fav) if self.zone != Zone::Buttons || self.button != 2 => {
                 self.zone = Zone::Buttons;
                 self.button = 2;
+            }
+            Some(Hit::Edit) if self.zone != Zone::Buttons || self.button != 1 => {
+                self.zone = Zone::Buttons;
+                self.button = 1;
             }
             Some(Hit::More) if self.zone != Zone::Buttons || self.button != 3 => {
                 self.zone = Zone::Buttons;
@@ -944,6 +948,7 @@ impl TvScreen {
         if self.grid {
             p.rect(5, R::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.55]);
             self.draw_grid(p);
+            self.draw_grid_bar(p);
         } else {
             self.draw_row(p);
         }
@@ -995,7 +1000,7 @@ impl TvScreen {
                 Zone::Header if self.hf == 0 => Some(Hit::HomeLogo),
                 Zone::Header if self.hf > self.tabs.len() => Some(Hit::Style),
                 Zone::Header => Some(Hit::Tab(self.hf - 1)),
-                Zone::Buttons if !self.grid => Some([Hit::Play, Hit::Fav, Hit::Edit, Hit::More][self.button.min(3)]),
+                Zone::Buttons => Some([Hit::Play, Hit::Edit, Hit::Fav, Hit::More][self.button.min(3)]),
                 _ => None,
             }
         };
@@ -1107,7 +1112,7 @@ impl TvScreen {
         let cols = (((w - 192.0 + gap) / (tw + gap)).floor() as usize).max(1);
         self.grid_cols = cols;
         let top = 140.0;
-        let rows_vis = (((h - top - 70.0 + gap) / (th + gap + 30.0)).floor() as usize).max(1);
+        let rows_vis = (((h - top - 160.0 + gap) / (th + gap + 30.0)).floor() as usize).max(1);
         let focus_row = self.i / cols;
         let first = focus_row.saturating_sub(rows_vis - 1);
         self.grid_rows = rows_vis;
@@ -1167,6 +1172,34 @@ impl TvScreen {
                 self.hits.push((base, Hit::Tile(vi)));
             }
         }
+    }
+
+    /// Grade: editar, favoritar e detalhes do jogo em foco, embaixo à direita (a mesma ordem do Destaque).
+    fn draw_grid_bar(&mut self, p: &mut Painter) {
+        let Some(g) = self.focused().cloned() else { return };
+        let fav = self.fav.contains(&g.id);
+        let y = p.h - 52.0 - 66.0;
+        let more = R::new(p.w - EDGE - 66.0, y, 66.0, 66.0);
+        let favr = R::new(more.x - 82.0, y, 66.0, 66.0);
+        let edit = R::new(favr.x - 82.0, y, 66.0, 66.0);
+        for r in [edit, favr, more] {
+            p.glass(40, r, 33.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, false);
+        }
+        if let Some(&(full, line)) = crate::ui::star::STARS.get() {
+            let c = if fav { rgb(0xffd76a, 1.0) } else { white(1.0) };
+            let r = R::new(favr.x + 18.0, favr.y + 18.0, 30.0, 30.0);
+            let q = p.quad(r).kind(prism_engine::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([c[0], c[1], c[2], 1.0]);
+            p.push(41, if fav { full } else { line }, q);
+        }
+        if let Some(&t) = crate::ui::star::PENCIL.get() {
+            let r = R::new(edit.x + 19.0, edit.y + 19.0, 28.0, 28.0);
+            let q = p.quad(r).kind(prism_engine::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([1.0; 4]);
+            p.push(41, t, q);
+        }
+        p.text(41, "tv.more", "⋯", SYM, 28.0, 700, more.x + 33.0, more.y + 13.0, Anchor::Center, white(1.0), 0.0);
+        self.hits.push((edit, Hit::Edit));
+        self.hits.push((favr, Hit::Fav));
+        self.hits.push((more, Hit::More));
     }
 
     fn draw_row(&mut self, p: &mut Painter) {
@@ -1281,7 +1314,16 @@ impl TvScreen {
         play_icon(p, 41, play.x + 46.0, play.y + 24.0, 18.0, [0.0, 0.0, 0.0, 1.0]);
         p.text(41, "tv.play", "Jogar", HEAD, 24.0, 700, play.x + 78.0, play.y + 16.0, Anchor::Start, [0.0, 0.0, 0.0, 1.0], 0.0);
         self.hits.push((play, Hit::Play));
-        let favr = R::new(play.x + play.w + 16.0, buttons_y, 66.0, 66.0);
+        let edit = R::new(play.x + play.w + 16.0, buttons_y, 66.0, 66.0);
+        p.glass(40, edit, 33.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, false);
+        if let Some(&t) = crate::ui::star::PENCIL.get() {
+            let sz = 28.0;
+            let r = R::new(edit.x + 33.0 - sz * 0.5, edit.y + 33.0 - sz * 0.5, sz, sz);
+            let q = p.quad(r).kind(prism_engine::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([1.0; 4]);
+            p.push(41, t, q);
+        }
+        self.hits.push((edit, Hit::Edit));
+        let favr = R::new(edit.x + 66.0 + 16.0, buttons_y, 66.0, 66.0);
         p.glass(40, favr, 33.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, false);
         let star_c = if fav { rgb(0xffd76a, 1.0) } else { white(1.0) };
         if let Some(&(full, line)) = crate::ui::star::STARS.get() {
@@ -1292,16 +1334,7 @@ impl TvScreen {
             p.push(41, if fav { full } else { line }, q);
         }
         self.hits.push((favr, Hit::Fav));
-        let edit = R::new(favr.x + 66.0 + 16.0, buttons_y, 66.0, 66.0);
-        p.glass(40, edit, 33.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, false);
-        if let Some(&t) = crate::ui::star::PENCIL.get() {
-            let sz = 28.0;
-            let r = R::new(edit.x + 33.0 - sz * 0.5, edit.y + 33.0 - sz * 0.5, sz, sz);
-            let q = p.quad(r).kind(prism_engine::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([1.0; 4]);
-            p.push(41, t, q);
-        }
-        self.hits.push((edit, Hit::Edit));
-        let more = R::new(edit.x + 66.0 + 16.0, buttons_y, 66.0, 66.0);
+        let more = R::new(favr.x + 66.0 + 16.0, buttons_y, 66.0, 66.0);
         p.glass(40, more, 33.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, false);
         p.text(41, "tv.more", "⋯", SYM, 28.0, 700, more.x + 33.0, more.y + 13.0, Anchor::Center, white(1.0), 0.0);
         self.hits.push((more, Hit::More));
