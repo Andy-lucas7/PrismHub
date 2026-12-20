@@ -223,17 +223,19 @@ fn grid(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     let n = hh.list.len();
     let first = ((hh.grid_row - 1.2).floor().max(0.0) as usize) * GRID_COLS;
     let last = (((hh.grid_row + 3.2).ceil() as usize) * GRID_COLS).min(n);
+    hh.grid_f.go(hh.index);
+    let fades = hh.grid_f.parts();
     for i in first..last {
         let g = &games[hh.list[i]];
         let (r, c) = ((i / GRID_COLS) as f32, (i % GRID_COLS) as f32);
-        let focus = if i == hh.index { 1.0 } else { 0.0 };
+        let focus = fades.iter().filter(|(k, _)| *k == i).map(|(_, a)| *a).fold(0.0_f32, f32::max);
         let cx = x0 + c * (cw + gap) + cw * 0.5;
         let cy = 96.0 + ch * 0.5 + (r - hh.grid_row) * row_h + 18.0;
         if cy < -ch || cy > 900.0 {
             continue;
         }
         let edge = ((cy - 60.0) / 60.0).clamp(0.0, 1.0).min(((690.0 - cy) / 100.0).clamp(0.0, 1.0));
-        let press = if focus > 0.0 { hh.press.value } else { 1.0 };
+        let press = if i == hh.index { hh.press.value } else { 1.0 };
         let sc = (1.0 + 0.06 * focus) * press;
         let center = [f.x(cx), f.y(cy)];
         let half = [f.s(cw * 0.5) * sc, f.s(ch * 0.5) * sc];
@@ -248,8 +250,8 @@ fn grid(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         } else {
             card_label(p, z, &format!("hh.l.{i}"), g, center, half, xf, rr, dim, f.u * 0.55);
         }
-        if focus > 0.0 {
-            p.stroke_xf(z, center, half, xf, rr + f.s(5.0), f.s(3.0), f.s(5.0), [1.0, 1.0, 1.0, 1.0]);
+        if focus > 0.01 {
+            p.stroke_xf(z, center, half, xf, rr + f.s(5.0), f.s(3.0), f.s(5.0), [1.0, 1.0, 1.0, focus]);
         }
         p.hit(z, card_box(center, half, xf), Hit::Card(i));
     }

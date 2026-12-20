@@ -917,7 +917,7 @@ impl App {
             self.handle_input(dt);
             self.sound_tick();
         }
-        let moving = self.overlay.tick(dt);
+        let mut moving = self.overlay.tick(dt);
         if self.ov_closing && !self.overlay.fading() {
             self.after_overlay_closed();
             return false;
@@ -929,6 +929,7 @@ impl App {
         let full = self.overlay.open || self.ov_closing;
         let (w, h) = ovw.size;
         ovw.canvas.begin(w, h);
+        crate::ui::paint::ring_begin(1);
         {
             let mut p = UiPainter {
                 canvas: &mut ovw.canvas,
@@ -948,10 +949,12 @@ impl App {
             if full {
                 crate::ui::paint::set_fade(self.overlay.alpha());
                 self.overlay.draw(&mut p);
+                moving |= p.ring_end();
                 crate::ui::paint::set_fade(1.0);
                 self.ov_hot = std::mem::take(&mut p.hot);
             } else {
                 let s = self.scale;
+                crate::ui::paint::ring_clear(1);
                 self.overlay.draw_hud_box(&mut p, s, w as f32, 0.0, false);
             }
         }
@@ -1012,7 +1015,7 @@ impl App {
             s.update(gain, vowel, pitch);
         }
 
-        self.build_frame();
+        moving |= self.build_frame();
         self.frame_token = self.frame_token.wrapping_add(1);
         let Some(scene) = self.scene.as_ref() else { return true };
         let compositor = &self.compositor;
@@ -1388,7 +1391,8 @@ impl App {
         }
     }
 
-    fn build_frame(&mut self) {
+    fn build_frame(&mut self) -> bool {
+        let mut rings_busy = false;
         self.ensure_scene();
         let size = self.size;
         let (w, h) = (size.0 as f32, size.1 as f32);
@@ -1448,6 +1452,7 @@ impl App {
         {
             let start = self.glass_layer.len() as u32;
             let s = self.scale;
+            crate::ui::paint::ring_begin(0);
             let mut p = UiPainter {
                 canvas: &mut self.front,
                 compositor: &mut self.compositor,
@@ -1487,6 +1492,7 @@ impl App {
             self.setup.draw(&mut p, VIEWS_Z + 400);
             let badge = self.setup.badge();
             self.toast.draw(&mut p, VIEWS_Z + 500, w * 0.5, h - 96.0 * s);
+            rings_busy = p.ring_end();
             self.ui_hot = std::mem::take(&mut p.hot);
             drop(p);
             if let Some((c, hgt)) = badge {
@@ -1534,6 +1540,7 @@ impl App {
             self.blit.flush(&self.compositor, device, queue);
         }
         self.glass.flush(&mut self.glass_layer, device, queue);
+        rings_busy
     }
 }
 

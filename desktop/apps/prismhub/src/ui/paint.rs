@@ -227,6 +227,60 @@ pub fn set_close_focus(on: bool) {
     CLOSE_FOCUS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Anel de foco/hover que nunca desliza: o do botão atual apaga e o do próximo acende, na mesma
+/// velocidade. Cada janela (canal) guarda os seus anéis; quem desenha chama `ring_begin` antes e
+/// `Painter::ring_end` depois do quadro.
+struct Ring {
+    r: Rect,
+    radius: f32,
+    bw: f32,
+    fill: f32,
+    z: u32,
+    fade: f32,
+    a: f32,
+    want: bool,
+}
+
+#[derive(Default)]
+struct RingSet {
+    rings: Vec<Ring>,
+    last: Option<std::time::Instant>,
+    busy: bool,
+}
+
+thread_local! {
+    static RINGS: std::cell::RefCell<[RingSet; 2]> = std::cell::RefCell::new(Default::default());
+    static RING_CH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Duração do fade de um anel (apagar ou acender).
+const RING_SECS: f32 = 0.16;
+
+/// Começa um quadro do canal `ch` (0 = janela principal, 1 = sobreposição).
+pub fn ring_begin(ch: usize) {
+    let ch = ch.min(1);
+    RING_CH.with(|c| c.set(ch));
+    RINGS.with(|r| {
+        for g in &mut r.borrow_mut()[ch].rings {
+            g.want = false;
+        }
+    });
+}
+
+/// Esquece os anéis do canal (a janela não está mostrando telas).
+pub fn ring_clear(ch: usize) {
+    RINGS.with(|r| r.borrow_mut()[ch.min(1)] = RingSet::default());
+}
+
+fn overlap(a: Rect, b: Rect) -> f32 {
+    let w = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
+    let h = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+    if w <= 0.0 || h <= 0.0 {
+        return 0.0;
+    }
+    w * h / (a.w * a.h).min(b.w * b.h).max(1.0)
+}
+
 /// Blur dos painéis (px lógicos), como o `backdrop-filter: blur(28px)` do canvas.
 pub const PANEL_BLUR: f32 = 28.0;
 
@@ -325,7 +379,7 @@ impl Painter<'_> {
         self.glass(z, r, r.h * 0.5);
         if CLOSE_FOCUS.load(std::sync::atomic::Ordering::Relaxed) {
             let o = 3.0 * s;
-            self.rect_border(z + 4, Rect::new(r.x - o, r.y - o, r.w + 2.0 * o, r.h + 2.0 * o), r.h * 0.5 + o, [0.0; 4], 2.5 * s, [1.0, 1.0, 1.0, 1.0]);
+            self.fade_ring(z + 4, Rect::new(r.x - o, r.y - o, r.w + 2.0 * o, r.h + 2.0 * o), r.h * 0.5 + o, 2.5 * s, 0.0);
         }
         self.icon(z + 2, "ui.close", glyph, 20.0 * s, TEXT, r.x + r.w * 0.5, r.y + r.h * 0.5);
         self.hot(z + 3, r, HOT_BACK);
@@ -540,13 +594,88 @@ impl Painter<'_> {
         self.text(z + 2, slot, label, st, x0 + icon_w, ty);
     }
 
-    /// Anel de foco branco (3px) em volta de `r`.
+    /// Anel de foco branco (3px) em volta de `r`, com fade ao trocar de botão.
     pub fn focus_ring(&mut self, z: u32, r: Rect, radius: f32) {
         let s = self.s;
         let g = 4.0 * s;
-        let rr = Rect::new(r.x - g, r.y - g, r.w + 2.0 * g, r.h + 2.0 * g);
-        let q = Self::quad(rr).radius(radius + g).color([0.0; 4]).border(3.0 * s, white(1.0));
-        self.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
+        self.fade_ring(z, Rect::new(r.x - g, r.y - g, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, 3.0 * s, 0.0);
+    }
+
+    /// Como `focus_ring`, com um enchimento branco leve (`fill` = opacidade) que acende junto.
+    pub fn focus_ring_fill(&mut self, z: u32, r: Rect, radius: f32, fill: f32) {
+        let s = self.s;
+        let g = 4.0 * s;
+        self.fade_ring(z, Rect::new(r.x - g, r.y - g, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, 3.0 * s, fill);
+    }
+
+    /// Registra um anel `rr` (já com a folga) pedido neste quadro; o desenho sai em `ring_end`.
+    pub fn fade_ring(&mut self, z: u32, rr: Rect, radius: f32, bw: f32, fill: f32) {
+        let fade = fade();
+        let ch = RING_CH.with(|c| c.get());
+        RINGS.with(|c| {
+            let set = &mut c.borrow_mut()[ch];
+            let mut best: Option<usize> = None;
+            let mut bo = 0.5;
+            for (i, g) in set.rings.iter().enumerate() {
+                if g.want {
+                    continue;
+                }
+                let o = overlap(g.r, rr);
+                if o > bo {
+                    bo = o;
+                    best = Some(i);
+                }
+            }
+            let ring = Ring { r: rr, radius, bw, fill, z, fade, a: 0.0, want: true };
+            match best {
+                Some(i) => {
+                    let a = set.rings[i].a;
+                    set.rings[i] = Ring { a, ..ring };
+                }
+                None => set.rings.push(ring),
+            }
+        });
+    }
+
+    /// Anda o fade dos anéis do canal atual e os desenha. `true` = ainda animando (pede outro quadro).
+    pub fn ring_end(&mut self) -> bool {
+        let ch = RING_CH.with(|c| c.get());
+        let (list, busy) = RINGS.with(|c| {
+            let set = &mut c.borrow_mut()[ch];
+            let now = std::time::Instant::now();
+            let dt = match set.last {
+                Some(t) if set.busy => now.duration_since(t).as_secs_f32().clamp(0.001, 0.05),
+                _ => 1.0 / 60.0,
+            };
+            set.last = Some(now);
+            let step = dt / RING_SECS;
+            let mut busy = false;
+            for g in &mut set.rings {
+                if g.want {
+                    if g.a < 1.0 {
+                        g.a = (g.a + step).min(1.0);
+                        busy |= g.a < 1.0;
+                    }
+                } else {
+                    g.a = (g.a - step).max(0.0);
+                    busy |= g.a > 0.0;
+                }
+            }
+            set.rings.retain(|g| g.want || g.a > 0.0);
+            set.busy = busy;
+            let list: Vec<(u32, Rect, f32, f32, f32, f32)> =
+                set.rings.iter().map(|g| (g.z, g.r, g.radius, g.bw, g.fill, g.fade * g.a * g.a * (3.0 - 2.0 * g.a))).collect();
+            (list, busy)
+        });
+        for (z, rr, radius, bw, fill, a) in list {
+            if a <= 0.002 {
+                continue;
+            }
+            let c = if fill > 0.0 { white(fill * a) } else { [0.0; 4] };
+            let q = Self::quad(rr).radius(radius).color(c).border(bw, white(a));
+            self.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
+        }
+        busy
     }
 
     /// Interruptor do canvas: trilho 60×32, bolinha 24.

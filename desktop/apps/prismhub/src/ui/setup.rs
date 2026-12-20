@@ -488,9 +488,9 @@ impl SetupView {
                 p.hot(z + 6, b, 100 + id as u32);
                 // Só um item parece selecionado: o foco do teclado fica no mesmo item aberto.
                 let focused = id == self.focus;
-                p.rect(z + 2, b, 20.0 * s, if on { white(1.0) } else if focused { white(0.1) } else { [0.0; 4] });
+                p.rect(z + 2, b, 20.0 * s, if on { white(1.0) } else { [0.0; 4] });
                 if focused && !on {
-                    p.focus_ring(z + 3, b, 20.0 * s);
+                    p.focus_ring_fill(z + 3, b, 20.0 * s, 0.1);
                 }
                 let fg = if on { BLACK } else { rgba(0.894, 0.894, 0.918, 1.0) };
                 p.text(z + 4, &format!("set.cat.{i}"), label, Txt::new(21.0 * s, 600, fg), b.x + 22.0 * s, b.y + 10.0 * s);

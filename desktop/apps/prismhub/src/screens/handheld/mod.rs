@@ -110,6 +110,8 @@ pub struct Handheld {
     pub(crate) cat_focus: bool,
     /// Linha da grade (animada) que o estilo Grade mostra no topo.
     pub(crate) grid_row: f32,
+    /// Foco da Grade: a capa anterior apaga e a nova acende, sem deslizar.
+    pub(crate) grid_f: PillFade,
     /// Foco no topo: 0 = gato, 1..=n = abas, n+1 = botão de estilo.
     hf: Option<usize>,
     /// Foco na barra de baixo: 0 = editar, 1 = favorito, 2 = mais.
@@ -226,6 +228,7 @@ impl Handheld {
             quick: false,
             cat_focus: false,
             grid_row: 0.0,
+            grid_f: PillFade::new(0),
             hf: None,
             bar: None,
             quick_t: Spring::expand(0.0),
@@ -1076,6 +1079,7 @@ impl Handheld {
         for s in [
             &mut self.pos,
             &mut self.tab_x.t,
+            &mut self.grid_f.t,
             &mut self.press,
             &mut self.fav_pop,
             &mut self.bg_t,
