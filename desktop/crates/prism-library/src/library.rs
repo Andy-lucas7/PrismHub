@@ -447,8 +447,11 @@ impl Library {
             })
             .filter(|g| match self.snap.art.iter().find(|e| e.id == g.id) {
                 // Concluído só com logo (sem capa nem fundo online) e arte local fraca: tenta de novo.
+                // Capa automática antiga, sem marcador (`.clean`/`.printed`): baixa de novo e marca,
+                // como o Android faz com as capas sem marcador.
                 Some(e) if e.online == crate::art::OnlineState::Done => {
                     !(e.auto.cover.is_some() || e.auto.hero.is_some() || e.auto.wide.is_some())
+                        || crate::art::Need::of_game(g).cover
                 }
                 Some(e) => match e.online {
                     crate::art::OnlineState::Miss(t) => now.saturating_sub(t) > crate::art::MISS_RETRY_SECS,

@@ -5,7 +5,7 @@ use prism_engine::compositor::{GradientKind, QuadInstance, QuadKind};
 use prism_library::Game;
 
 use super::library::Frame;
-use super::paint::{alpha, lerp, Font, GlassLook, Painter, Rect, BODY, DISPLAY};
+use super::paint::{alpha, lerp, Font, GlassLook, Painter, Rect, BODY, DISPLAY, FRONT_Z};
 use super::PowerAct;
 use super::{wide_art, Handheld, Hit, QuickItem, SECTIONS};
 use crate::screens::status::{cat_mark, draw_status};
@@ -93,13 +93,16 @@ fn header(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
         let label = hh.style().label();
         let w = p.measure("hh.style.name", label, font, 0.0).width;
         let c = [sb.right() + f.s(16.0) + w * 0.5, sb.center()[1]];
-        let spread = f.s(7.0) * b;
-        if b > 0.02 {
-            for (dx, dy) in [(spread, 0.0), (-spread, 0.0), (0.0, spread), (0.0, -spread)] {
-                p.text_centered(z + 1, "hh.style.name", label, font, [c[0] + dx, c[1] + dy], alpha(WHITE, a * 0.22));
-            }
+        // Borrão de verdade: o texto entra na cena (palco de trás) e uma placa de vidro sem tinta
+        // da frente borra a cena naquele retângulo, com o raio seguindo a animação (sem cópias).
+        p.text_centered(FRONT_Z - 20, "hh.style.name", label, font, c, alpha(WHITE, a));
+        let blur = f.s(14.0) * b;
+        if blur > 0.5 {
+            let pad = blur * 2.5 + f.s(8.0);
+            let r = Rect::new(c[0] - w * 0.5 - pad, c[1] - f.s(14.0) - pad, w + pad * 2.0, f.s(28.0) + pad * 2.0);
+            let look = GlassLook { blur, veil: 0.0, edge: 0.0, saturation: 1.0, tint: [0.0, 0.0, 0.0, 1.0], ..GlassLook::chrome(f.u) };
+            p.glass(FRONT_Z + 5, r, pad, look);
         }
-        p.text_centered(z + 1, "hh.style.name", label, font, c, alpha(WHITE, a * (1.0 - 0.6 * b)));
     }
 
     draw_status(p, z, &hh.dev, f.w - left, cy, f.u, SOFT);
