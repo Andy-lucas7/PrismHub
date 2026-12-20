@@ -63,6 +63,57 @@ pub struct ImageCache {
     last_use: HashMap<String, u64>,
     /// Bytes de textura vivos (RGBA + mips ≈ 4/3).
     bytes: u64,
+    /// Envios à GPU feitos no quadro atual (o limite evita um quadro longo ao abrir a biblioteca).
+    uploads: u32,
+    upload_ms: f32,
+    /// Sobrou imagem pronta esperando a vez de subir: pede outro quadro.
+    backlog: bool,
+}
+
+/// Envios à GPU por quadro e tempo máximo gasto neles: o resto fica para o quadro seguinte.
+const UPLOADS_PER_FRAME: u32 = 3;
+const UPLOAD_MS_PER_FRAME: f32 = 4.0;
+
+type Job = (std::path::PathBuf, u32, (u32, u32), mpsc::Sender<Option<DecodedImage>>, Arc<AtomicBool>);
+
+/// Fila de decodificação com poucas threads fixas. Antes cada imagem abria uma thread: uma
+/// biblioteca grande lançava dezenas de decodificações juntas, disputava a CPU com o loop de
+/// render e esgotava a RAM. O último pedido sai primeiro (é o que está na tela agora).
+struct Pool {
+    queue: std::sync::Mutex<Vec<Job>>,
+    ready: std::sync::Condvar,
+}
+
+fn pool() -> &'static Arc<Pool> {
+    static POOL: OnceLock<Arc<Pool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let pool = Arc::new(Pool { queue: std::sync::Mutex::new(Vec::new()), ready: std::sync::Condvar::new() });
+        let workers = std::thread::available_parallelism().map_or(2, |n| (n.get() / 4).clamp(2, 4));
+        for i in 0..workers {
+            let p = Arc::clone(&pool);
+            let _ = std::thread::Builder::new().name(format!("prism-image-decode-{i}")).spawn(move || loop {
+                let job = {
+                    let mut q = p.queue.lock().unwrap_or_else(|e| e.into_inner());
+                    loop {
+                        if let Some(j) = q.pop() {
+                            break j;
+                        }
+                        q = p.ready.wait(q).unwrap_or_else(|e| e.into_inner());
+                    }
+                };
+                let (path, max_dim, viewport, tx, done) = job;
+                let decoded = ImageCache::decode(&path, max_dim, viewport);
+                let delivered = tx.send(decoded).is_ok();
+                done.store(true, Ordering::Release);
+                if delivered {
+                    if let Some(wake) = IMAGE_WAKER.get() {
+                        wake();
+                    }
+                }
+            });
+        }
+        pool
+    })
 }
 
 /// Teto de memória de imagens na GPU/RAM: acima disso as menos usadas recentemente saem.
@@ -100,6 +151,11 @@ impl ImageCache {
             self.spawn_decode(path, key, compositor.max_texture_dim(), viewport);
             return None;
         };
+        if self.uploads >= UPLOADS_PER_FRAME || self.upload_ms >= UPLOAD_MS_PER_FRAME {
+            // Já subiu o bastante neste quadro: a imagem pronta espera o próximo.
+            self.backlog = true;
+            return None;
+        }
         let decoded = match rx.try_recv() {
             Ok(decoded) => decoded,
             Err(mpsc::TryRecvError::Empty) => return None,
@@ -107,11 +163,14 @@ impl ImageCache {
             Err(mpsc::TryRecvError::Disconnected) => None,
         };
         self.pending.remove(&key);
+        let t0 = std::time::Instant::now();
         let entry = decoded.and_then(|img| {
             compositor
                 .create_texture_rgba_mipped(device, queue, img.w, img.h, &img.rgba)
                 .map(|id| ImageEntry { id, w: img.w, h: img.h })
         });
+        self.uploads += 1;
+        self.upload_ms += t0.elapsed().as_secs_f32() * 1000.0;
         match entry {
             Some(entry) => {
                 self.bytes += entry.w as u64 * entry.h as u64 * 16 / 3;
@@ -148,29 +207,16 @@ impl ImageCache {
 
     fn spawn_decode(&mut self, path: &Path, key: String, max_dim: u32, viewport: (u32, u32)) {
         let (tx, rx) = mpsc::channel();
-        let completed = Arc::clone(&self.completed);
-        let path = path.to_path_buf();
-        let spawned = std::thread::Builder::new()
-            .name("prism-image-decode".into())
-            .spawn(move || {
-                let decoded = Self::decode(&path, max_dim, viewport);
-                let delivered = tx.send(decoded).is_ok();
-                completed.store(true, Ordering::Release);
-                if delivered {
-                    if let Some(wake) = IMAGE_WAKER.get() {
-                        wake();
-                    }
-                }
-            });
-        match spawned {
-            Ok(_) => {
-                self.pending.insert(key, rx);
-            }
-            Err(err) => {
-                eprintln!("[images] thread de imagem: {err}");
-                self.failed.insert(key);
-            }
-        }
+        let pool = pool();
+        pool.queue.lock().unwrap_or_else(|e| e.into_inner()).push((path.to_path_buf(), max_dim, viewport, tx, Arc::clone(&self.completed)));
+        pool.ready.notify_one();
+        self.pending.insert(key, rx);
+    }
+
+    /// Zera o orçamento de envios à GPU; chamar uma vez por quadro, antes de desenhar.
+    pub fn begin_frame(&mut self) {
+        self.uploads = 0;
+        self.upload_ms = 0.0;
     }
 
     /// Decodifica (CPU, fora do loop), limita ao máximo do device e pré-multiplica.
@@ -213,8 +259,9 @@ impl ImageCache {
     }
 
     /// `true` uma vez por lote de decodificações concluídas (o rebuild as envia à GPU).
-    pub fn take_completed(&self) -> bool {
-        !self.pending.is_empty() && self.completed.swap(false, Ordering::AcqRel)
+    pub fn take_completed(&mut self) -> bool {
+        let backlog = std::mem::take(&mut self.backlog);
+        backlog || (!self.pending.is_empty() && self.completed.swap(false, Ordering::AcqRel))
     }
 
     pub fn release_all(&mut self, compositor: &mut Compositor2D) {

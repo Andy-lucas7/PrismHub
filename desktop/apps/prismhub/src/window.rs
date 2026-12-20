@@ -11,14 +11,14 @@ use raw_window_handle::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, Wi
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
-use windows::Win32::Graphics::Gdi::{GetStockObject, InvalidateRect, ValidateRect, BLACK_BRUSH, HBRUSH};
+use windows::Win32::Graphics::Gdi::{GetStockObject, GetUpdateRect, UpdateWindow, InvalidateRect, ValidateRect, BLACK_BRUSH, HBRUSH};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW, LoadCursorW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, LoadCursorW, PeekMessageW, PM_REMOVE, WM_QUIT, WaitMessage,
     PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW,
     CS_VREDRAW, CW_USEDEFAULT, HMENU, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW,
     WINDOW_EX_STYLE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_PAINT, WM_SIZE, WM_TIMER, SetTimer,
@@ -167,9 +167,28 @@ pub fn run() -> Result<(), WindowError> {
 
         let mut msg = MSG::default();
         // 0 = WM_QUIT, -1 = erro: os dois encerram.
-        while GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+        // O WM_PAINT tem a menor prioridade da fila: com o mouse mandando mensagens sem parar
+        // (1000 Hz), `GetMessageW` só o entregava quando a fila esvaziava, e o fade ficava parado
+        // até o mouse parar. Aqui a fila é esvaziada (com teto) e o quadro é desenhado na hora
+        // com `UpdateWindow`, seguindo o ritmo do vsync; sem nada pedindo quadro, dorme.
+        'pump: loop {
+            let mut n = 0;
+            while n < 256 && PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    break 'pump;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+                n += 1;
+            }
+            let ov = HWND(crate::overlay::win::HWND_OVERLAY.load(std::sync::atomic::Ordering::Relaxed) as _);
+            let _ = UpdateWindow(hwnd);
+            if !ov.0.is_null() {
+                let _ = UpdateWindow(ov);
+            }
+            if n == 0 && !GetUpdateRect(hwnd, None, false).as_bool() && (ov.0.is_null() || !GetUpdateRect(ov, None, false).as_bool()) {
+                let _ = WaitMessage();
+            }
         }
         // A superfície precisa cair antes da janela sumir de vez (já destruída aqui, mas o
         // `WM_DESTROY` também solta o `App`; isto cobre a saída por erro do `GetMessageW`).

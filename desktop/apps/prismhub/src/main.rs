@@ -7,6 +7,7 @@
 mod app;
 #[cfg(windows)]
 mod launch;
+mod prof;
 #[cfg(windows)]
 mod saber;
 #[cfg(windows)]

@@ -28,6 +28,7 @@ use crate::launch;
 use crate::overlay::{self, Overlay};
 use crate::saber::SaberHum;
 use crate::sfx;
+use crate::prof;
 use crate::screens::cat::{CatLayer, CatOut};
 use crate::screens::handheld::paint::{Painter as HhPainter, Rect as HitRect};
 use crate::screens::handheld::{Command, Handheld, Hit};
@@ -528,9 +529,6 @@ impl App {
     fn view_click(&mut self, id: u32, act: bool) {
         if act {
             sfx::intent(prism_cat::sound::Sfx::Select);
-        } else if self.snd.hover_ui != Some(id) {
-            // Passou para outro botão: um "mover" (o mesmo botão em seguida não repete).
-            sfx::intent(prism_cat::sound::Sfx::Move);
         }
         if !act {
             self.snd.hover_ui = Some(id);
@@ -649,11 +647,8 @@ impl App {
                 self.tv_drag = None;
             }
             if self.tv_drag.is_none() {
-                let key = self.tv.hover_key(x / k, y / k);
-                if key.is_some() && key != self.snd.hover_tv {
-                    sfx::intent(prism_cat::sound::Sfx::Move);
-                }
-                self.snd.hover_tv = key;
+                // Passar o mouse não toca som: "mover" é só das setas e do controle.
+                self.snd.hover_tv = self.tv.hover_key(x / k, y / k);
             }
             if let Some(d) = &mut self.tv_drag {
                 let (dx, dy) = (x - d.last.0, y - d.last.1);
@@ -681,9 +676,6 @@ impl App {
                 .max_by_key(|(z, _, _)| *z)
                 .map(|(_, _, h)| *h)
                 .filter(|h| !matches!(h, Hit::Block | Hit::QuickSlider(..) | Hit::SetSlider(..)));
-            if hit.is_some() && hit != self.snd.hover_hh {
-                sfx::intent(prism_cat::sound::Sfx::Move);
-            }
             self.snd.hover_hh = hit;
         }
         if let Some(c) = self.handheld.pointer_move(x, y, &self.games) {
@@ -884,7 +876,6 @@ impl App {
             .map(|(_, r, id)| (*r, *id));
         match hit {
             Some(_) if down && !drag => sfx::intent(prism_cat::sound::Sfx::Select),
-            Some((_, id)) if !down && self.snd.hover_ov != Some(id) => sfx::intent(prism_cat::sound::Sfx::Move),
             _ => {}
         }
         self.snd.hover_ov = if down { self.snd.hover_ov } else { hit.map(|(_, id)| id) };
@@ -982,6 +973,8 @@ impl App {
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
+        prof::frame_start(now);
+        self.images.begin_frame();
 
         self.poll_library();
         let mut moving = false;
@@ -1016,6 +1009,7 @@ impl App {
         }
 
         moving |= self.build_frame();
+        prof::mark_built();
         self.frame_token = self.frame_token.wrapping_add(1);
         let Some(scene) = self.scene.as_ref() else { return true };
         let compositor = &self.compositor;
@@ -1063,6 +1057,7 @@ impl App {
                 compositor.render_with(encoder, view, CLEAR, front, |pass, marker| g.draw(l, pass, marker));
             }
         });
+        prof::frame_end();
         let retry = match status {
             FrameStatus::Presented => false,
             FrameStatus::Retry => true,
