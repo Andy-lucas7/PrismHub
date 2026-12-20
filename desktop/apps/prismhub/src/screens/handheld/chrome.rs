@@ -6,6 +6,7 @@ use prism_library::Game;
 
 use super::library::Frame;
 use super::paint::{alpha, lerp, Font, GlassLook, Painter, Rect, BODY, DISPLAY};
+use super::PowerAct;
 use super::{wide_art, Handheld, Hit, QuickItem, SECTIONS};
 use crate::screens::status::{cat_mark, draw_status};
 use crate::system::Connection;
@@ -293,7 +294,7 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     }
 }
 
-// ───────────────────────── Painel rápido ─────────────────────────
+// ───────────────────────── Painel PrismHub ─────────────────────────
 
 fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     let t = hh.quick_t.value;
@@ -317,7 +318,7 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
 
     // Cabeçalho.
     cat_mark(p, zi, [x0 + f.s(17.0), y + f.s(17.0)], f.s(34.0), WHITE);
-    p.text(zi, "hh.q.title", "Painel rápido", Font::new(DISPLAY, f.s(22.0), 700), [x0 + f.s(46.0), y + f.s(3.0)], WHITE);
+    p.text(zi, "hh.q.title", "PrismHub", Font::new(DISPLAY, f.s(22.0), 700), [x0 + f.s(46.0), y + f.s(3.0)], WHITE);
     if let Some(b) = hh.dev.battery {
         let txt = if b.charging {
             format!("{}% · carregando", b.percent)
@@ -429,31 +430,173 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
         y += f.s(42.0);
     }
 
-    // Suspender / Desktop / Desligar, presos embaixo.
-    let bw = (inner_w - f.s(20.0)) / 3.0;
-    let by = panel.bottom() - pad - f.s(52.0);
-    let armed = hh.shutdown_armed.is_some();
-    for (i, (item, label)) in [(QuickItem::Suspend, "Suspender"), (QuickItem::Desktop, "Desktop"), (QuickItem::Shutdown, if armed { "Confirmar" } else { "Desligar" })]
-        .iter()
-        .enumerate()
-    {
-        let r = Rect::new(x0 + i as f32 * (bw + f.s(10.0)), by, bw, f.s(52.0));
-        p.hit(zi, r, Hit::Quick(*item));
-        let r = if focus == Some(*item) { r.scaled(hh.press.value) } else { r };
-        let danger = *item == QuickItem::Shutdown && armed;
-        let fill = if danger { [1.0, 0.35, 0.32, 0.85 * op] } else { [1.0, 1.0, 1.0, 0.06 * op] };
-        pill_rect(p, zi, &format!("hh.q.b{i}"), r, f.s(16.0), label, Font::new(BODY, f.s(15.0), 600), fill, alpha(WHITE, op), [1.0, 1.0, 1.0, 0.16 * op]);
-        if focus == Some(*item) {
-            focus_ring(p, zi + 2, r, f.s(16.0), f.u, op);
+    footer(hh, p, f, panel, zi, x0, pad, op, focus);
+    confirm_popup(hh, p, f);
+}
+
+const ICON_POWER: &str = "\u{E7E8}";
+const ICON_CLOSE: &str = "\u{E711}";
+const ICON_UP: &str = "\u{E70E}";
+const ICON_SLEEP: &str = "\u{E708}";
+const ICON_HIBERNATE: &str = "\u{E823}";
+const ICON_LOCK: &str = "\u{E72E}";
+const ICON_RESTART: &str = "\u{E777}";
+
+fn lerp4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t), lerp(a[3], b[3], t)]
+}
+
+fn icon(p: &mut Painter<'_>, z: u32, slot: &str, glyph: &str, size: f32, center: [f32; 2], color: [f32; 4]) {
+    p.text_centered(z, slot, glyph, Font::new(crate::ui::paint::icon_font(), size, 400), center, color);
+}
+
+/// Rodapé: botão redondo de fechar o hub e o de desligar (ambos esticam ao passar o mouse),
+/// a seta '^' que pisca e o menu de energia que cresce para cima.
+#[allow(clippy::too_many_arguments)]
+fn footer(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame, panel: Rect, zi: u32, x0: f32, pad: f32, op: f32, focus: Option<QuickItem>) {
+    let bh = f.s(52.0);
+    let by = panel.bottom() - pad - bh;
+    let label = Font::new(BODY, f.s(15.0), 600);
+    let lw_close = p.measure("hh.q.fl.close", "Fechar o hub", label, 0.0).width;
+    let lw_pwr = p.measure("hh.q.fl.pwr", "Desligar", label, 0.0).width;
+    let ct = hh.close_t.value.clamp(0.0, 1.0);
+    let pt = hh.pwr_t.value.clamp(0.0, 1.0);
+    let gap = f.s(10.0);
+    let close_r = Rect::new(x0, by, bh + (lw_close + f.s(24.0)) * ct, bh);
+    let pwr_r = Rect::new(close_r.right() + gap, by, bh + (lw_pwr + f.s(24.0)) * pt, bh);
+    hh.foot.set([close_r, pwr_r]);
+    let half = bh * 0.5;
+    let text_a = |t: f32| ((t - 0.55) / 0.45).clamp(0.0, 1.0);
+
+    // Fechar o hub: vermelho ao passar o mouse.
+    p.hit(zi, close_r, Hit::Quick(QuickItem::Close));
+    let red = [1.0, 0.31, 0.29, 0.92];
+    p.panel(zi, close_r, half, alpha(lerp4([1.0, 1.0, 1.0, 0.07], red, ct), op), 0.0, [0.0; 4]);
+    icon(p, zi + 1, "hh.q.ic.close", ICON_CLOSE, f.s(18.0), [close_r.x + half, close_r.center()[1]], alpha(WHITE, op));
+    p.text_centered(zi + 1, "hh.q.fl.close", "Fechar o hub", label, [close_r.x + bh - f.s(2.0) + lw_close * 0.5, close_r.center()[1]], alpha(WHITE, op * text_a(ct)));
+    if focus == Some(QuickItem::Close) {
+        focus_ring(p, zi + 2, close_r, half, f.u, op);
+    }
+
+    // Desligar.
+    p.hit(zi, pwr_r, Hit::Quick(QuickItem::Shutdown));
+    p.panel(zi, pwr_r, half, alpha(lerp4([1.0, 1.0, 1.0, 0.07], [1.0, 1.0, 1.0, 0.17], pt), op), 0.0, [0.0; 4]);
+    icon(p, zi + 1, "hh.q.ic.pwr", ICON_POWER, f.s(20.0), [pwr_r.x + half, pwr_r.center()[1]], alpha(WHITE, op));
+    p.text_centered(zi + 1, "hh.q.fl.pwr", "Desligar", label, [pwr_r.x + bh - f.s(2.0) + lw_pwr * 0.5, pwr_r.center()[1]], alpha(WHITE, op * text_a(pt)));
+    if focus == Some(QuickItem::Shutdown) {
+        focus_ring(p, zi + 2, pwr_r, half, f.u, op);
+    }
+
+    let open = hh.power_t.value.clamp(0.0, 1.0);
+    // Seta '^' piscando em fade (some quando o menu abre).
+    if open < 0.99 {
+        let pulse = 0.5 + 0.5 * (hh.clock * 2.6).sin();
+        let a = op * (1.0 - open) * (0.22 + 0.78 * pulse);
+        let c = [pwr_r.x + half, by - f.s(17.0)];
+        if !hh.power_open {
+            p.hit(zi, Rect::new(pwr_r.x, by - f.s(34.0), bh, f.s(32.0)), Hit::PowerExpand);
+        }
+        icon(p, zi + 1, "hh.q.ic.up", ICON_UP, f.s(16.0), c, alpha(WHITE, a));
+    }
+
+    // Menu de energia: cresce para cima do botão de desligar.
+    if open > 0.01 {
+        let rows = [
+            (QuickItem::Suspend, "Suspender", ICON_SLEEP),
+            (QuickItem::Hibernate, "Hibernar", ICON_HIBERNATE),
+            (QuickItem::Lock, "Bloquear", ICON_LOCK),
+            (QuickItem::Restart, "Reiniciar", ICON_RESTART),
+        ];
+        let (rw, rh, rg, m) = (f.s(190.0), f.s(44.0), f.s(6.0), f.s(10.0));
+        let ch = m * 2.0 + rh * 4.0 + rg * 3.0;
+        let a = op * open;
+        let bx = Rect::new(x0 + bh + gap, by - f.s(12.0) - ch + (1.0 - open) * f.s(18.0), rw + m * 2.0, ch);
+        let z = zi + 6;
+        let zone_x = bx.x.min(pwr_r.x);
+        hh.power_zone.set(Rect::new(zone_x, bx.y, (bx.right().max(pwr_r.right())) - zone_x, pwr_r.bottom() - bx.y));
+        p.hit(z, bx, Hit::Block);
+        p.shadow(z - 1, Rect::new(bx.x, bx.y + f.s(10.0), bx.w, bx.h), f.s(24.0), f.s(30.0), 0.0, [0.0, 0.0, 0.0, 0.45 * a]);
+        p.panel(z, bx, f.s(24.0), [0.085, 0.085, 0.105, 0.97 * a], f.s(1.0), [1.0, 1.0, 1.0, 0.13 * a]);
+        for (k, (item, name, glyph)) in rows.iter().enumerate() {
+            let r = Rect::new(bx.x + m, bx.y + m + k as f32 * (rh + rg), rw, rh);
+            p.hit(z + 1, r, Hit::Quick(*item));
+            p.panel(z + 1, r, f.s(16.0), [1.0, 1.0, 1.0, 0.06 * a], 0.0, [0.0; 4]);
+            icon(p, z + 2, &format!("hh.q.pi{k}"), glyph, f.s(18.0), [r.x + f.s(26.0), r.center()[1]], alpha(WHITE, a));
+            p.text(z + 2, &format!("hh.q.pn{k}"), name, Font::new(BODY, f.s(15.0), 600), [r.x + f.s(52.0), r.center()[1] - f.s(10.0)], alpha(WHITE, a));
+            if focus == Some(*item) {
+                focus_ring(p, z + 3, r, f.s(16.0), f.u, a);
+            }
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn pill_rect(p: &mut Painter<'_>, z: u32, slot: &str, r: Rect, radius: f32, label: &str, font: Font, fill: [f32; 4], fg: [f32; 4], border: [f32; 4]) {
-    let _ = border;
-    p.panel(z, r, radius, fill, 0.0, [0.0; 4]);
-    p.text_centered(z + 1, slot, label, font, r.center(), fg);
+/// Pergunta "tem certeza?" no centro: tudo atrás (o painel também) fica borrado.
+fn confirm_popup(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
+    let t = hh.confirm_t.value.clamp(0.0, 1.0);
+    if t <= 0.005 {
+        return;
+    }
+    let act = hh.confirm_act;
+    let z = 700;
+    let full = Rect::new(0.0, 0.0, f.w, f.h);
+    // Um vidro quase invisível um pouco maior que a tela faz o de baixo ser "vidro dentro de
+    // vidro": ele borra o que já foi desenhado (o painel inclusive), não só a arte de fundo.
+    let ghost = GlassLook { blur: 0.0, veil: 0.0, edge: 0.0, opacity: 0.02, ..GlassLook::backdrop(1.0) };
+    p.glass(z - 2, Rect::new(-6.0, -6.0, f.w + 12.0, f.h + 12.0), 1.0, ghost);
+    let wash = GlassLook { blur: 30.0 * f.u, veil: 0.38, tint: [0.03, 0.03, 0.05, 1.0], saturation: 1.0, edge: 0.0, ..GlassLook::backdrop(1.0) };
+    p.glass(z, full, 1.0, wash.with_opacity(t));
+    if hh.confirm {
+        p.hit(z + 5, full, Hit::ConfirmScrim);
+    }
+
+    let pw = f.s(460.0);
+    let pad = f.s(30.0);
+    let ph = f.s(318.0);
+    let rise = (1.0 - t) * f.s(14.0);
+    let box_r = Rect::new((f.w - pw) * 0.5, (f.h - ph) * 0.5 + rise, pw, ph);
+    if hh.confirm {
+        p.hit(z + 11, box_r, Hit::Block);
+    }
+    p.shadow(z + 9, Rect::new(box_r.x, box_r.y + f.s(18.0), box_r.w, box_r.h), f.s(32.0), f.s(54.0), 0.0, [0.0, 0.0, 0.0, 0.5 * t]);
+    p.glass(z + 10, box_r, f.s(32.0), GlassLook::deep(f.u).with_opacity(t));
+    let zi = z + 12;
+    let cx = box_r.center()[0];
+    let ic = Rect::new(cx - f.s(30.0), box_r.y + pad, f.s(60.0), f.s(60.0));
+    p.panel(zi, ic, f.s(30.0), [1.0, 1.0, 1.0, 0.1 * t], 0.0, [0.0; 4]);
+    let glyph = match act {
+        PowerAct::Shutdown => ICON_POWER,
+        PowerAct::Suspend => ICON_SLEEP,
+        PowerAct::Hibernate => ICON_HIBERNATE,
+        PowerAct::Restart => ICON_RESTART,
+    };
+    icon(p, zi + 1, "hh.cf.ic", glyph, f.s(26.0), ic.center(), alpha(WHITE, t));
+    let ty = ic.bottom() + f.s(18.0);
+    p.text_centered(zi, &format!("hh.cf.t.{act:?}"), act.title(), Font::new(DISPLAY, f.s(25.0), 700), [cx, ty + f.s(15.0)], alpha(WHITE, t));
+    p.text_wrapped(zi, &format!("hh.cf.b.{act:?}"), act.body(), Font::new(BODY, f.s(15.0), 400), pw - pad * 2.0, [box_r.x + pad, ty + f.s(46.0)], alpha(MUTED, t));
+
+    // Cancelar e a ação; a ação já vem marcada para só confirmar.
+    let bh = f.s(52.0);
+    let bw = (pw - pad * 2.0 - f.s(12.0)) * 0.5;
+    let by = box_r.bottom() - pad - bh;
+    let cancel = Rect::new(box_r.x + pad, by, bw, bh);
+    let go = Rect::new(cancel.right() + f.s(12.0), by, bw, bh);
+    if hh.confirm {
+        p.hit(zi + 3, cancel, Hit::ConfirmNo);
+        p.hit(zi + 3, go, Hit::ConfirmYes);
+    }
+    p.panel(zi + 1, cancel, bh * 0.5, [1.0, 1.0, 1.0, 0.1 * t], 0.0, [0.0; 4]);
+    p.text_centered(zi + 2, "hh.cf.no", "Cancelar", Font::new(DISPLAY, f.s(17.0), 700), cancel.center(), alpha(WHITE, t));
+    p.panel(zi + 1, go, bh * 0.5, [1.0, 1.0, 1.0, 0.96 * t], 0.0, [0.0; 4]);
+    p.text_centered(zi + 2, &format!("hh.cf.go.{act:?}"), act.button(), Font::new(DISPLAY, f.s(17.0), 700), go.center(), [0.0, 0.0, 0.0, t]);
+    let sel = if hh.confirm_sel == 1 { go } else { cancel };
+    focus_ring(p, zi + 4, sel, bh * 0.5, f.u, t);
+}
+
+/// Sem o portátil na tela (Destaque, Grade...): só o painel PrismHub e os avisos por cima.
+pub(super) fn draw_overlay(hh: &mut Handheld, p: &mut Painter<'_>) {
+    let f = Frame::new(p);
+    quick(hh, p, &f);
+    toast(hh, p, &f);
 }
 
 // ───────────────────────── Splash e avisos ─────────────────────────

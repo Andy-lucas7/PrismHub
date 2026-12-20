@@ -68,6 +68,8 @@ pub enum Command {
     Add,
     /// Editar o visual (capa, logo, ícone) do jogo em foco.
     Edit,
+    /// Fecha o hub (o botão X do painel PrismHub).
+    Quit,
 }
 
 /// Teclas cruas além do vocabulário do prism-ui.
@@ -122,7 +124,23 @@ pub struct Handheld {
     brightness: Option<u8>,
     brightness_ctl: Option<controls::Brightness>,
     pending_brightness: Option<std::sync::mpsc::Receiver<Option<u8>>>,
-    shutdown_armed: Option<Instant>,
+    /// Menu de energia aberto para cima (Suspender, Hibernar, Bloquear, Reiniciar).
+    power_open: bool,
+    power_t: Spring,
+    /// Pergunta de confirmação no centro da tela, com tudo atrás borrado.
+    confirm: bool,
+    confirm_act: PowerAct,
+    /// 0 = cancelar, 1 = fazer a ação (já vem marcado).
+    confirm_sel: usize,
+    confirm_t: Spring,
+    /// Botões redondos do rodapé: esticam ao passar o mouse ou receber o foco.
+    close_t: Spring,
+    pwr_t: Spring,
+    /// Retângulos do rodapé no último quadro (fechar, desligar): base do hover.
+    foot: std::cell::Cell<[paint::Rect; 2]>,
+    /// Área do menu de energia somada ao botão de desligar, e se o mouse já entrou nela.
+    power_zone: std::cell::Cell<paint::Rect>,
+    power_seen: bool,
 
     // Configurações.
     pub(crate) settings: Option<Settings>,
@@ -174,6 +192,13 @@ pub enum Hit {
     Section(usize),
     QuickScrim,
     Quick(QuickItem),
+    /// Seta '^' acima do botão de desligar: abre o menu de energia.
+    PowerExpand,
+    /// Botões da pergunta de confirmação.
+    ConfirmYes,
+    ConfirmNo,
+    /// Fundo da pergunta: clicar fora cancela (sem destaque de hover).
+    ConfirmScrim,
     /// Slider do painel rápido: item, x e largura da trilha.
     QuickSlider(QuickItem, f32, f32),
     SetCat(usize),
@@ -237,7 +262,17 @@ impl Handheld {
             brightness: None,
             brightness_ctl: None,
             pending_brightness: None,
-            shutdown_armed: None,
+            power_open: false,
+            power_t: Spring::expand(0.0),
+            confirm: false,
+            confirm_act: PowerAct::Shutdown,
+            confirm_sel: 1,
+            confirm_t: Spring::expand(0.0),
+            close_t: Spring::expand(0.0),
+            pwr_t: Spring::expand(0.0),
+            foot: std::cell::Cell::new([paint::Rect::default(); 2]),
+            power_zone: std::cell::Cell::new(paint::Rect::default()),
+            power_seen: false,
             settings: None,
             settings_t: Spring::expand(0.0),
             launching: None,
@@ -312,7 +347,7 @@ impl Handheld {
             s.focus_key().hash(&mut h);
             1u8
         } else if self.quick {
-            self.quick_focus.hash(&mut h);
+            (self.quick_focus, self.power_open, self.confirm, self.confirm_sel).hash(&mut h);
             2
         } else if self.sheet {
             (self.sheet_focus, self.section).hash(&mut h);
@@ -379,7 +414,24 @@ impl Handheld {
         self.list.get(self.index).and_then(|&i| games.get(i))
     }
 
-    /// Teclas cruas: H abre o painel rápido, C as configurações.
+    /// O painel PrismHub está aberto (ele manda na entrada, em qualquer estilo).
+    pub fn quick_open(&self) -> bool {
+        self.quick
+    }
+
+    /// Abre o painel PrismHub (Esc, Home do controle, o gato do topo).
+    pub fn open_quick(&mut self) {
+        if self.settings.is_none() && !self.quick {
+            self.set_quick(true);
+        }
+    }
+
+    /// Biblioteca portátil sem nada por cima: é onde o Esc abre o painel.
+    pub fn at_root(&self) -> bool {
+        self.settings.is_none() && !self.quick && !self.sheet && self.launching.is_none() && self.hf.is_none() && self.bar.is_none()
+    }
+
+    /// Teclas cruas: H abre o painel PrismHub, C as configurações.
     pub fn raw_key(&mut self, vk: u32) -> bool {
         match vk {
             VK_H if self.settings.is_none() && !self.sheet => {
@@ -397,9 +449,13 @@ impl Handheld {
     fn set_quick(&mut self, open: bool) {
         self.quick = open;
         self.quick_t.set_target(if open { 1.0 } else { 0.0 });
+        self.power_open = false;
+        self.power_t.set_target(0.0);
+        self.confirm = false;
+        self.confirm_t.set_target(0.0);
         if open {
+            crate::ui::mark::wink();
             self.quick_focus = 0;
-            self.shutdown_armed = None;
             // Volume e brilho são lidos ao abrir (o brilho custa ~0,5 s: numa thread).
             self.volume = controls::volume();
             if self.radio_set_rx.is_none() {
@@ -448,6 +504,9 @@ impl Handheld {
             return None;
         }
         if self.quick {
+            if self.confirm {
+                return self.confirm_action(a);
+            }
             return self.quick_action(a);
         }
         if self.sheet {
@@ -644,7 +703,8 @@ impl Handheld {
         None
     }
 
-    /// Itens do painel rápido, na ordem do foco.
+    /// Itens do painel PrismHub, na ordem do foco: blocos, sliders, fechar, desligar e (aberto)
+    /// o menu de energia de cima para baixo.
     fn quick_items(&self) -> Vec<QuickItem> {
         let mut v = vec![QuickItem::Wifi, QuickItem::Bluetooth];
         v.push(if self.dev.power_mode.is_some() { QuickItem::Power } else { QuickItem::Settings });
@@ -655,46 +715,120 @@ impl Handheld {
         if self.brightness.is_some() {
             v.push(QuickItem::Brightness);
         }
-        v.extend([QuickItem::Suspend, QuickItem::Desktop, QuickItem::Shutdown]);
+        v.extend([QuickItem::Close, QuickItem::Shutdown]);
+        if self.power_open {
+            v.extend([QuickItem::Suspend, QuickItem::Hibernate, QuickItem::Lock, QuickItem::Restart]);
+        }
         v
+    }
+
+    fn focus_item(&mut self, item: QuickItem) {
+        if let Some(i) = self.quick_items().iter().position(|x| *x == item) {
+            self.quick_focus = i;
+        }
+    }
+
+    /// Abre ou fecha o menu de energia que cresce para cima do botão de desligar.
+    fn set_power(&mut self, open: bool) {
+        if self.power_open == open {
+            return;
+        }
+        self.power_open = open;
+        self.power_seen = false;
+        self.power_t.set_target(if open { 1.0 } else { 0.0 });
+        if !open {
+            self.focus_item(QuickItem::Shutdown);
+        }
+    }
+
+    fn open_confirm(&mut self, act: PowerAct) {
+        self.confirm_act = act;
+        self.confirm = true;
+        self.confirm_sel = 1;
+        self.confirm_t.set_target(1.0);
+    }
+
+    fn close_confirm(&mut self) {
+        self.confirm = false;
+        self.confirm_t.set_target(0.0);
+    }
+
+    /// Faz a ação de energia (já confirmada) e fecha o painel.
+    fn run_power(&mut self, act: PowerAct) {
+        self.set_quick(false);
+        match act {
+            PowerAct::Shutdown => controls::shutdown(),
+            PowerAct::Suspend => controls::suspend(),
+            PowerAct::Hibernate => controls::hibernate(),
+            PowerAct::Restart => controls::restart(),
+        }
+    }
+
+    fn confirm_action(&mut self, a: NavAction) -> Option<Command> {
+        match a {
+            NavAction::Back | NavAction::Home => self.close_confirm(),
+            NavAction::Move(Direction::Left) => self.confirm_sel = 0,
+            NavAction::Move(Direction::Right) => self.confirm_sel = 1,
+            NavAction::Confirm => {
+                if self.confirm_sel == 1 {
+                    self.run_power(self.confirm_act);
+                } else {
+                    self.close_confirm();
+                }
+            }
+            _ => {}
+        }
+        None
     }
 
     fn quick_action(&mut self, a: NavAction) -> Option<Command> {
         let items = self.quick_items();
         let cur = items.get(self.quick_focus).copied().unwrap_or(QuickItem::Wifi);
         match a {
+            NavAction::Back if self.power_open => self.set_power(false),
             NavAction::Back | NavAction::Home => self.set_quick(false),
             NavAction::Move(dir) => {
                 let tiles = 4usize;
                 let sliders: Vec<usize> = items.iter().enumerate().filter(|(_, x)| x.is_slider()).map(|(i, _)| i).collect();
-                let buttons = items.len() - 3;
+                let close = items.iter().position(|x| *x == QuickItem::Close).unwrap_or(tiles);
                 let f = self.quick_focus;
-                match (dir, cur.is_slider()) {
-                    (Direction::Left | Direction::Right, true) => {
-                        let step = if dir == Direction::Right { 0.05 } else { -0.05 };
-                        self.nudge_slider(cur, step);
+                let last_above = sliders.last().copied().unwrap_or(2);
+                match (cur, dir) {
+                    (c, Direction::Left | Direction::Right) if c.is_slider() => {
+                        self.nudge_slider(cur, if dir == Direction::Right { 0.05 } else { -0.05 });
                     }
-                    (Direction::Left, false) if f < tiles && f % 2 == 1 => self.quick_focus -= 1,
-                    (Direction::Right, false) if f < tiles && f % 2 == 0 => self.quick_focus += 1,
-                    (Direction::Left, false) if f > buttons => self.quick_focus -= 1,
-                    (Direction::Right, false) if f >= buttons && f + 1 < items.len() => self.quick_focus += 1,
-                    (Direction::Down, _) => {
+                    (_, Direction::Left) if f < tiles && f % 2 == 1 => self.quick_focus -= 1,
+                    (_, Direction::Right) if f < tiles && f % 2 == 0 => self.quick_focus += 1,
+                    (QuickItem::Close, Direction::Right) => self.focus_item(QuickItem::Shutdown),
+                    (QuickItem::Shutdown, Direction::Left) => self.focus_item(QuickItem::Close),
+                    // Seta para cima no botão de desligar: o menu de energia cresce para cima.
+                    (QuickItem::Shutdown, Direction::Up) => {
+                        self.set_power(true);
+                        self.focus_item(QuickItem::Restart);
+                    }
+                    (QuickItem::Suspend | QuickItem::Hibernate | QuickItem::Lock | QuickItem::Restart, Direction::Up) => {
+                        if cur != QuickItem::Suspend {
+                            self.quick_focus -= 1;
+                        }
+                    }
+                    (QuickItem::Suspend | QuickItem::Hibernate | QuickItem::Lock, Direction::Down) => self.quick_focus += 1,
+                    (QuickItem::Restart, Direction::Down) => self.focus_item(QuickItem::Shutdown),
+                    (QuickItem::Close | QuickItem::Shutdown, Direction::Up) => self.quick_focus = last_above,
+                    (_, Direction::Down) => {
                         self.quick_focus = if f < 2 {
                             f + 2
                         } else if f < tiles {
-                            sliders.first().copied().unwrap_or(buttons)
+                            sliders.first().copied().unwrap_or(close)
                         } else if cur.is_slider() {
-                            sliders.iter().copied().find(|&s| s > f).unwrap_or(buttons)
+                            sliders.iter().copied().find(|&s| s > f).unwrap_or(close)
                         } else {
                             f
                         };
                     }
-                    (Direction::Up, _) => {
-                        self.quick_focus = if f >= buttons {
-                            sliders.last().copied().unwrap_or(2)
-                        } else if cur.is_slider() {
+                    (_, Direction::Up) => {
+                        self.quick_focus = if cur.is_slider() {
                             sliders.iter().rev().copied().find(|&s| s < f).unwrap_or(2)
-                        } else if f >= 2 {
+                        } else if f >= 2 && f < tiles {
                             f - 2
                         } else {
                             f
@@ -730,21 +864,16 @@ impl Handheld {
                         }
                     }
                     QuickItem::Volume | QuickItem::Brightness => {}
-                    QuickItem::Suspend => {
+                    QuickItem::Close => return Some(Command::Quit),
+                    QuickItem::Shutdown => self.open_confirm(PowerAct::Shutdown),
+                    QuickItem::Suspend => self.open_confirm(PowerAct::Suspend),
+                    QuickItem::Hibernate => self.open_confirm(PowerAct::Hibernate),
+                    QuickItem::Restart => self.open_confirm(PowerAct::Restart),
+                    // Bloquear só volta para a tela de bloqueio: sem pergunta.
+                    QuickItem::Lock => {
                         self.set_quick(false);
-                        controls::suspend();
+                        controls::lock();
                     }
-                    QuickItem::Desktop => {
-                        self.set_quick(false);
-                        controls::go_to_desktop();
-                    }
-                    QuickItem::Shutdown => match self.shutdown_armed {
-                        Some(t) if t.elapsed() < Duration::from_secs(4) => controls::shutdown(),
-                        _ => {
-                            self.shutdown_armed = Some(Instant::now());
-                            self.toast("Aperte de novo para desligar");
-                        }
-                    },
                 }
             }
             _ => {}
@@ -815,6 +944,15 @@ impl Handheld {
             self.bar = None;
         }
         self.hover = Some([x, y]);
+        // O menu de energia fecha quando o mouse, que já esteve nele, sai da área.
+        if self.power_open && !self.confirm {
+            let z = self.power_zone.get();
+            if x >= z.x && x <= z.right() && y >= z.y && y <= z.bottom() {
+                self.power_seen = true;
+            } else if self.power_seen {
+                self.set_power(false);
+            }
+        }
         let modal = self.settings.is_some() || self.quick || self.sheet;
         let step = self.drag_step.max(1.0);
         let Some(d) = &mut self.drag else { return None };
@@ -830,6 +968,11 @@ impl Handheld {
         match d.hit {
             Some(Hit::QuickSlider(item, tx, tw)) => {
                 self.set_slider(item, (x - tx) / tw.max(1.0));
+                None
+            }
+            // Arrastar para cima a partir do botão de desligar abre o menu de energia.
+            Some(Hit::Quick(QuickItem::Shutdown) | Hit::PowerExpand) if dy < -14.0 && !self.power_open && !self.confirm => {
+                self.set_power(true);
                 None
             }
             Some(h @ Hit::SetSlider(..)) => self.settings_click(h, x, games),
@@ -892,7 +1035,7 @@ impl Handheld {
             Hit::Block | Hit::Card(_) | Hit::QuickSlider(..) | Hit::SetSlider(..) => {}
             Hit::Tab(_) | Hit::SetCat(_) | Hit::Section(_) => crate::sfx::intent(Sfx::Section),
             Hit::Fav | Hit::StyleCycle => crate::sfx::intent(Sfx::Layout),
-            Hit::SheetBack | Hit::SetClose | Hit::QuickScrim => crate::sfx::intent(Sfx::Back),
+            Hit::SheetBack | Hit::SetClose | Hit::QuickScrim | Hit::ConfirmNo | Hit::ConfirmScrim => crate::sfx::intent(Sfx::Back),
             _ => crate::sfx::intent(Sfx::Select),
         }
         if self.launching.is_some() {
@@ -901,7 +1044,24 @@ impl Handheld {
         self.press.snap(0.96);
         self.press.set_target(1.0);
         match hit {
-            Hit::Block => None,
+            Hit::Block => {
+                if self.power_open && !self.confirm {
+                    self.set_power(false);
+                }
+                None
+            }
+            Hit::PowerExpand => {
+                self.set_power(true);
+                None
+            }
+            Hit::ConfirmYes => {
+                self.confirm_sel = 1;
+                self.confirm_action(NavAction::Confirm)
+            }
+            Hit::ConfirmNo | Hit::ConfirmScrim => {
+                self.close_confirm();
+                None
+            }
             Hit::Card(k) => {
                 if k == self.index {
                     return Some(Command::Launch(usize::MAX));
@@ -951,7 +1111,11 @@ impl Handheld {
                 None
             }
             Hit::QuickScrim => {
-                self.set_quick(false);
+                if self.power_open {
+                    self.set_power(false);
+                } else {
+                    self.set_quick(false);
+                }
                 None
             }
             Hit::Quick(item) => {
@@ -1075,6 +1239,21 @@ impl Handheld {
                 moving = true;
             }
         }
+        if self.quick {
+            // Os botões redondos do rodapé esticam com o mouse em cima ou com o foco; a seta '^'
+            // pisca em fade enquanto o menu de energia está fechado.
+            let [cr, pr] = self.foot.get();
+            let over = |r: paint::Rect| self.hover.is_some_and(|[x, y]| x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom());
+            let focus = self.quick_items().get(self.quick_focus).copied();
+            let free = !self.confirm;
+            let (c, w) = (free && (over(cr) || focus == Some(QuickItem::Close)), free && (over(pr) || focus == Some(QuickItem::Shutdown)));
+            self.close_t.set_target(if c { 1.0 } else { 0.0 });
+            self.pwr_t.set_target(if w { 1.0 } else { 0.0 });
+            moving = true;
+        } else {
+            self.close_t.set_target(0.0);
+            self.pwr_t.set_target(0.0);
+        }
         let rm = self.prefs.reduced_motion;
         for s in [
             &mut self.pos,
@@ -1085,6 +1264,10 @@ impl Handheld {
             &mut self.bg_t,
             &mut self.sheet_t,
             &mut self.quick_t,
+            &mut self.power_t,
+            &mut self.confirm_t,
+            &mut self.close_t,
+            &mut self.pwr_t,
             &mut self.settings_t,
             &mut self.splash_t,
         ] {
@@ -1111,9 +1294,6 @@ impl Handheld {
                 self.toast = None;
             }
         }
-        if self.shutdown_armed.is_some_and(|t| t.elapsed() > Duration::from_secs(4)) {
-            self.shutdown_armed = None;
-        }
         moving
     }
 
@@ -1123,6 +1303,9 @@ impl Handheld {
         if self.is_active() {
             library::draw(self, p, games, scanning, scale);
             chrome::draw(self, p, games, scale);
+        } else {
+            // Em qualquer estilo o painel PrismHub é o mesmo, desenhado por cima da tela.
+            chrome::draw_overlay(self, p);
         }
         if self.settings_open() {
             let t = self.settings_t.value.clamp(0.0, 1.0);
@@ -1163,9 +1346,12 @@ impl Handheld {
                     let button = matches!(
                         h,
                         Hit::Tab(_) | Hit::Fav | Hit::More | Hit::Edit | Hit::StyleCycle | Hit::Menu | Hit::SheetBack | Hit::SheetStore | Hit::Section(_)
-                            | Hit::Quick(_) | Hit::SetCat(_) | Hit::SetClose | Hit::SetRow(_) | Hit::SetOption(..) | Hit::SetStyle(..)
+                            | Hit::ConfirmYes | Hit::ConfirmNo | Hit::SetCat(_) | Hit::SetClose | Hit::SetRow(_) | Hit::SetOption(..) | Hit::SetStyle(..)
                     );
-                    if button {
+                    // Fechar e desligar têm o próprio efeito (esticam, o X fica vermelho).
+                    let own = matches!(h, Hit::Quick(QuickItem::Close | QuickItem::Shutdown));
+                    let quick_row = matches!(h, Hit::Quick(_)) && !own;
+                    if (button || quick_row) && !own {
                         target = Some((hz, r, h));
                     }
                 }
@@ -1202,7 +1388,14 @@ impl Handheld {
             return;
         }
         let r = paint::Rect::new(cur[0], cur[1], cur[2], cur[3]);
-        let radius = if r.w < r.h * 3.5 { r.h.min(r.w) * 0.5 } else { 14.0 * u };
+        let fu = library::Frame::new(p).u;
+        let radius = match hit {
+            // O destaque tem o mesmo raio do bloco que ele cobre.
+            Some(Hit::Quick(QuickItem::Suspend | QuickItem::Hibernate | QuickItem::Lock | QuickItem::Restart)) => 16.0 * fu,
+            Some(Hit::Quick(_)) => 20.0 * fu,
+            _ if r.w < r.h * 3.5 => r.h.min(r.w) * 0.5,
+            _ => 14.0 * u,
+        };
         p.rect(z + 2, r, radius, [1.0, 1.0, 1.0, 0.13 * alpha]);
         p.stroke(z + 3, r, radius, 1.5 * u, [1.0, 1.0, 1.0, 0.5 * alpha]);
     }
@@ -1223,9 +1416,50 @@ pub enum QuickItem {
     NightLight,
     Volume,
     Brightness,
-    Suspend,
-    Desktop,
+    /// Fechar o hub (botão redondo com X).
+    Close,
+    /// Botão redondo de desligar (abre a pergunta; a seta '^' abre o menu de energia).
     Shutdown,
+    Suspend,
+    Hibernate,
+    Lock,
+    Restart,
+}
+
+/// Ações de energia que pedem confirmação.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerAct {
+    Shutdown,
+    Suspend,
+    Hibernate,
+    Restart,
+}
+
+impl PowerAct {
+    pub fn title(self) -> &'static str {
+        match self {
+            PowerAct::Shutdown => "Desligar o computador?",
+            PowerAct::Suspend => "Suspender o computador?",
+            PowerAct::Hibernate => "Hibernar o computador?",
+            PowerAct::Restart => "Reiniciar o computador?",
+        }
+    }
+    pub fn body(self) -> &'static str {
+        match self {
+            PowerAct::Shutdown => "O Windows fecha todos os apps e desliga. Salve o que estiver aberto antes.",
+            PowerAct::Suspend => "O computador entra em espera e volta de onde parou ao ser acordado.",
+            PowerAct::Hibernate => "Tudo é salvo no disco e o computador desliga. Ao ligar, o Windows volta como estava.",
+            PowerAct::Restart => "O Windows fecha todos os apps e reinicia. Salve o que estiver aberto antes.",
+        }
+    }
+    pub fn button(self) -> &'static str {
+        match self {
+            PowerAct::Shutdown => "Desligar",
+            PowerAct::Suspend => "Suspender",
+            PowerAct::Hibernate => "Hibernar",
+            PowerAct::Restart => "Reiniciar",
+        }
+    }
 }
 
 impl QuickItem {

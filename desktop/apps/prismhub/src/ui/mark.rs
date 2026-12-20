@@ -19,6 +19,8 @@ struct Anim {
     seq: Option<f32>,
     rect: [f32; 4],
     over: bool,
+    /// Piscadinha marcada para daqui a alguns instantes (o painel PrismHub abrindo).
+    wink_in: Option<f32>,
 }
 
 static M: Mutex<Option<Anim>> = Mutex::new(None);
@@ -34,6 +36,7 @@ fn with<R>(f: impl FnOnce(&mut Anim) -> R) -> Option<R> {
         seq: None,
         rect: [0.0; 4],
         over: false,
+        wink_in: None,
     });
     Some(f(a))
 }
@@ -44,6 +47,14 @@ fn advance(a: &mut Anim) {
     a.last = now;
     a.cat.update(real.min(0.25));
     a.since_blink += real;
+    if let Some(w) = a.wink_in.as_mut() {
+        *w -= real;
+        if *w <= 0.0 {
+            a.wink_in = None;
+            a.blink = Some(0.0);
+            a.since_blink = 0.0;
+        }
+    }
     if let Some(b) = a.blink.as_mut() {
         *b += real;
         if *b >= BLINK_SECS {
@@ -100,6 +111,14 @@ pub fn pointer(x: f32, y: f32) {
     });
 }
 
+/// O painel PrismHub abriu: o gato dá uma piscadinha quando ele termina de entrar.
+pub fn wink() {
+    with(|a| {
+        advance(a);
+        a.wink_in = Some(0.26);
+    });
+}
+
 /// Foco (seta/joystick) saiu do botão do gato: pisca.
 pub fn focus_left() {
     with(|a| {
@@ -123,7 +142,7 @@ pub fn home(on: bool) {
 
 /// Há movimento em curso (pede quadros).
 pub fn animating() -> bool {
-    with(|a| a.blink.is_some() || a.seq.is_some()).unwrap_or(false)
+    with(|a| a.blink.is_some() || a.seq.is_some() || a.wink_in.is_some()).unwrap_or(false)
 }
 
 /// Pose atual (avança o relógio).

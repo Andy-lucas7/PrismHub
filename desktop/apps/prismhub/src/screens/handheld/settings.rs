@@ -145,7 +145,7 @@ impl Settings {
                 ]
             }
             2 => vec![
-                Row::Toggle { id: "home_quick", title: "Botão Home abre o painel rápido", desc: "Guide no Xbox, PS no DualSense, Home no Switch".into(), on: prefs.home_opens_quick },
+                Row::Toggle { id: "home_quick", title: "Botão Home abre o PrismHub", desc: "Guide no Xbox, PS no DualSense, Home no Switch".into(), on: prefs.home_opens_quick },
                 Row::Toggle { id: "swap_ab", title: "Confirmar com o botão da direita", desc: "Troca A e B (B no Xbox, ○ no PlayStation, A no Switch confirma)".into(), on: prefs.swap_confirm },
                 Row::Toggle { id: "fullscreen", title: "Tela cheia ao abrir", desc: "Sem borda e por cima da barra de tarefas · F11 alterna".into(), on: prefs.fullscreen },
                 Row::Info { title: "Navegar", value: "Direcional ou setas".into() },
@@ -153,7 +153,7 @@ impl Settings {
                 Row::Info { title: "Voltar", value: if prefs.swap_confirm { "A ou Esc" } else { "B ou Esc" }.into() },
                 Row::Info { title: "Trocar aba", value: "LB/RB ou Q/E".into() },
                 Row::Info { title: "Favoritar", value: "Y ou F".into() },
-                Row::Info { title: "Painel rápido / configurações", value: "Home ou H · Start ou C".into() },
+                Row::Info { title: "Painel PrismHub / configurações", value: "Esc, Home ou H · Start ou C".into() },
                 Row::Info { title: "Editar o visual / buscar", value: "E ou X · Ctrl+F ou F3".into() },
                 Row::Info { title: "Adicionar jogos", value: "Ctrl+N ou Insert".into() },
                 Row::Info { title: "Ajuda", value: "F1".into() },

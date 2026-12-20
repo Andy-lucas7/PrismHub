@@ -20,7 +20,8 @@ use paint::{rgb, white, Anchor, Painter, BODY_FONT as BODY, HEAD_FONT as HEAD, S
 /// O que a tela pede ao app.
 pub enum TvRequest {
     Launch(Game),
-    Quit,
+    /// Abre o painel PrismHub (o menu único de todos os estilos).
+    Menu,
     /// Configurações (as do modo portátil, que abrem por cima de qualquer modo).
     Settings,
     /// Editar o jogo em foco.
@@ -29,8 +30,6 @@ pub enum TvRequest {
     Search,
     /// Próximo estilo da biblioteca (com transição).
     Style,
-    /// Biblioteca: fontes de jogos, pastas e contas (a tela de primeira abertura).
-    Library,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -55,14 +54,11 @@ enum Hit {
     /// Painel de uma seção da página com ação (abrir pasta, página da loja, configuração).
     Panel(usize),
     HomeLogo,
-    HomeItem(usize),
     HomeScrim,
-    HomeVol,
     CancelSplash,
 }
 
 const SECTIONS: [&str; 5] = ["Visão geral", "Conquistas", "Saves", "Controle", "Opções de início"];
-const HOME_ITEMS: [&str; 6] = ["Voltar ao jogo", "Biblioteca", "Configurações", "Capturas", "Área de trabalho", "Energia"];
 /// Alcance do puxão das luzes (fração da grade).
 const LIGHT_RANGE: f32 = 0.48;
 const SPLASH_SECS: f32 = 2.6;
@@ -120,11 +116,6 @@ pub struct TvScreen {
     expand: Spring,
     section: usize,
     store_pick: usize,
-    home: Spring,
-    home_i: usize,
-    /// Volume do Windows no Home e a trilha do slider (design).
-    vol: f32,
-    vol_track: R,
     splash: Option<Splash>,
     splash_op: Spring,
 
@@ -180,10 +171,6 @@ impl TvScreen {
             expand: Spring::expand(0.0).with_rest(0.002, 0.01),
             section: 0,
             store_pick: 0,
-            home: Spring::tactile(0.0).with_rest(0.002, 0.01),
-            home_i: 1,
-            vol: 0.5,
-            vol_track: R::new(0.0, 0.0, 1.0, 1.0),
             splash: None,
             splash_op: Spring::tactile(0.0).with_rest(0.002, 0.01),
             light: (Spring::new(LIGHT_SPRING, 0.0), Spring::new(LIGHT_SPRING, 0.0)),
@@ -302,10 +289,9 @@ impl TvScreen {
         }
     }
 
+    /// O menu é um só em todos os estilos: o painel PrismHub do canto (o app o abre).
     fn open_home(&mut self) {
-        self.home_i = 1;
-        self.vol = crate::overlay::sys::system_volume().unwrap_or(self.vol);
-        self.home.set_target(1.0);
+        self.requests.push(TvRequest::Menu);
     }
 
     /// Anda o destaque animado até o alvo do último quadro. `true` = ainda mexendo.
@@ -374,8 +360,8 @@ impl TvScreen {
     pub fn focus_key(&self) -> (u8, u64) {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (self.i, self.tab, std::mem::discriminant(&self.zone), self.hf, self.button, self.pf, self.section, self.home_i).hash(&mut h);
-        let layer = if self.home_open() { 2 } else if self.expanded() { 3 } else { 4 };
+        (self.i, self.tab, std::mem::discriminant(&self.zone), self.hf, self.button, self.pf, self.section).hash(&mut h);
+        let layer = if self.expanded() { 3 } else { 4 };
         (layer, h.finish())
     }
 
@@ -383,7 +369,7 @@ impl TvScreen {
     pub fn hover_key(&self, x: f32, y: f32) -> Option<u64> {
         use std::hash::{Hash, Hasher};
         let hit = self.hits.iter().rev().find(|(r, _)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h).map(|h| h.1)?;
-        if matches!(hit, Hit::HomeVol | Hit::HomeScrim) {
+        if matches!(hit, Hit::HomeScrim) {
             return None;
         }
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -391,39 +377,22 @@ impl TvScreen {
         Some(h.finish())
     }
 
-    /// Camadas abertas (bits): a página do jogo e o Home.
+    /// Camadas abertas (bits): a página do jogo.
     pub fn layer_bits(&self) -> u8 {
-        u8::from(self.expanded()) | u8::from(self.home_open()) << 1
+        u8::from(self.expanded())
     }
 
     fn expanded(&self) -> bool {
         self.expand.target > 0.5
     }
 
-    fn home_open(&self) -> bool {
-        self.home.target > 0.5
+    /// Sem página, busca nem splash na frente: é onde o Esc abre o painel PrismHub.
+    pub fn at_root(&self) -> bool {
+        !self.expanded() && !self.splash_up() && self.zone == Zone::Row
     }
 
     fn splash_up(&self) -> bool {
         self.splash.is_some() && self.splash_op.target > 0.5
-    }
-
-    fn home_activate(&mut self, k: usize) {
-        match k {
-            1 => {
-                self.home.set_target(0.0);
-                self.requests.push(TvRequest::Library);
-            }
-            4 => self.requests.push(TvRequest::Quit),
-            0 if self.last_launched.is_none() => self.say("Nenhum jogo aberto"),
-            0 => self.home.set_target(0.0),
-            2 => {
-                self.home.set_target(0.0);
-                self.requests.push(TvRequest::Settings);
-            }
-            3 => self.say("Capturas: Win + Alt + PrtScn"),
-            _ => self.say("Energia chega na próxima versão"),
-        }
     }
 
     /// Opacidade da splash (0 = fora), para o gato aparecer junto da grade de luzes.
@@ -478,7 +447,6 @@ impl TvScreen {
         moving |= self.row_scroll.step(dt);
         moving |= self.grid_scroll.step(dt);
         moving |= self.expand.step(dt);
-        moving |= self.home.step(dt);
         moving |= self.splash_op.step(dt);
         moving |= self.light.0.step(dt) | self.light.1.step(dt);
         moving |= self.step_highlight(dt);
@@ -514,30 +482,8 @@ impl TvScreen {
             }
             return;
         }
-        if self.home_open() {
-            match a {
-                Back | Home => self.home.set_target(0.0),
-                Move(d) => {
-                    let (c, r) = (self.home_i % 3, self.home_i / 3);
-                    self.home_i = match d {
-                        Direction::Left => r * 3 + (c + 2) % 3,
-                        Direction::Right => r * 3 + (c + 1) % 3,
-                        Direction::Up | Direction::Down => (1 - r) * 3 + c,
-                    };
-                }
-                Confirm => self.home_activate(self.home_i),
-                // L1/R1 (ou Q/E): volume do Windows em passos de 5%.
-                TabPrev | TabNext => {
-                    self.vol = (self.vol + if a == TabNext { 0.05 } else { -0.05 }).clamp(0.0, 1.0);
-                    crate::overlay::sys::set_system_volume(self.vol);
-                }
-                _ => {}
-            }
-            return;
-        }
         if a == Home {
-            self.home_i = 1;
-            self.home.set_target(1.0);
+            self.open_home();
             return;
         }
         if self.expanded() {
@@ -646,7 +592,7 @@ impl TvScreen {
     /// Arrasto com o dedo ou o mouse (unidades do desenho): a fileira anda um jogo a cada
     /// passo; na Grade, o arrasto vertical anda uma linha. Inércia vem do app (`fling`).
     pub fn drag(&mut self, dx: f32, dy: f32) -> bool {
-        if self.expanded() || self.home.value > 0.05 || self.view.is_empty() {
+        if self.expanded() || self.view.is_empty() {
             return false;
         }
         let (d, step, by) = if self.grid { (-dy, 300.0, self.grid_cols.max(1)) } else { (-dx, 124.0, 1) };
@@ -675,7 +621,7 @@ impl TvScreen {
 
     /// Toque longo (ou botão direito): abre a página do jogo sob o ponteiro.
     pub fn long_press(&mut self, x: f32, y: f32) {
-        if self.home_open() || self.expanded() {
+        if self.expanded() {
             return;
         }
         let hit = self.hits.iter().rev().find(|(r, _)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h).map(|h| h.1);
@@ -735,7 +681,7 @@ impl TvScreen {
             self.mouse_led = true;
         }
         self.hover_pt = Some((x, y));
-        if self.expanded() || self.home.value > 0.05 {
+        if self.expanded() {
             return;
         }
         let hit = self.hits.iter().rev().find(|(r, _)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h).map(|h| h.1);
@@ -768,7 +714,7 @@ impl TvScreen {
         {
             use prism_cat::sound::Sfx;
             match hit {
-                None | Some(Hit::HomeVol) => {}
+                None => {}
                 Some(Hit::Tab(_) | Hit::Section(_)) => crate::sfx::intent(Sfx::Section),
                 Some(Hit::Fav | Hit::Style) => crate::sfx::intent(Sfx::Layout),
                 Some(Hit::Collapse | Hit::HomeScrim | Hit::CancelSplash) => crate::sfx::intent(Sfx::Back),
@@ -793,18 +739,8 @@ impl TvScreen {
             Some(Hit::Section(s)) => self.section = s,
             Some(Hit::Panel(k)) => self.open_panel(k),
             Some(Hit::Style) => self.requests.push(TvRequest::Style),
-            Some(Hit::HomeLogo) if !self.home_open() => self.open_home(),
-            Some(Hit::HomeLogo) => {}
-            Some(Hit::HomeItem(k)) => {
-                self.home_i = k;
-                self.home_activate(k);
-            }
-            Some(Hit::HomeVol) => {
-                let t = self.vol_track;
-                self.vol = ((x - t.x) / t.w.max(1.0)).clamp(0.0, 1.0);
-                crate::overlay::sys::set_system_volume(self.vol);
-            }
-            Some(Hit::HomeScrim) => self.home.set_target(0.0),
+            Some(Hit::HomeLogo) => self.open_home(),
+            Some(Hit::HomeScrim) => {}
             Some(Hit::CancelSplash) => self.splash_op.set_target(0.0),
             None => {}
         }
@@ -867,10 +803,6 @@ impl TvScreen {
                 self.draw_page(p, g, e, &clock, input);
             }
         }
-        let hm = self.home.value.clamp(0.0, 1.2);
-        if hm > 0.002 {
-            self.draw_home(p, hm, &clock, input);
-        }
         if let Some((msg, t)) = &self.status {
             let a = t.clamp(0.0, 0.4) / 0.4;
             let msg = msg.clone();
@@ -888,7 +820,7 @@ impl TvScreen {
 
     /// Alvo do destaque: o botão com o foco do teclado/controle ou, sem ele, o botão sob o mouse.
     fn highlight_target(&self) -> Option<(R, u32, Hit)> {
-        if self.splash_up() || self.home_open() || self.home.value > 0.05 {
+        if self.splash_up() {
             return None;
         }
         let find = |want: Hit| self.hits.iter().rev().find(|(_, h)| *h == want).map(|(r, _)| *r);
@@ -1295,64 +1227,6 @@ impl TvScreen {
             p.text(z + 1, &format!("tv.pg.v{k}"), value, HEAD, vs, 700, pr.x + 28.0, pr.y + ph * 0.5 - vs * 0.6, Anchor::Start, white(a), pw - 56.0);
             p.text(z + 1, &format!("tv.pg.n{k}"), note, BODY, 17.0, 400, pr.x + 28.0, pr.y + ph - 28.0 - 22.0, Anchor::Start, [0.769, 0.769, 0.796, a], pw - 56.0);
         }
-    }
-
-    fn draw_home(&mut self, p: &mut Painter, hm: f32, clock: &str, input: &InputRouter) {
-        let (w, h) = (p.w, p.h);
-        let op = hm.clamp(0.0, 1.0);
-        let z = 200;
-        p.rect(z, R::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.55 * op]);
-        self.hits.push((R::new(0.0, 0.0, w, h), Hit::HomeScrim));
-        let top = 220.0 - 40.0 * hm;
-        let panel = R::new((w - 800.0) * 0.5, top, 800.0, 40.0 + 44.0 + 28.0 + 118.0 * 2.0 + 14.0 + 40.0 + 92.0);
-        p.shadow(z + 1, R::new(panel.x, panel.y + 30.0, panel.w, panel.h), 36.0, 80.0, [0.0, 0.0, 0.0, 0.5 * op]);
-        p.glass(z + 1, panel, 36.0, self.bg_cur.as_deref(), [0.07, 0.07, 0.086, 0.74], op, false);
-        self.hits.push((panel, Hit::HomeLogo));
-        let z = z + 2;
-        draw_mark(p, z, R::new(panel.x + 40.0, panel.y + 40.0, 44.0, 44.0), op);
-        p.text(z, "tv.hm.name", "PrismHub", HEAD, 30.0, 700, panel.x + 100.0, panel.y + 42.0, Anchor::Start, white(op), 0.0);
-        let pad = match input.pad_kind() {
-            prism_ui::input::PadKind::PlayStation => " · PlayStation",
-            prism_ui::input::PadKind::Nintendo => " · Nintendo",
-            prism_ui::input::PadKind::Generic => " · controle",
-            prism_ui::input::PadKind::Xbox => " · Xbox",
-        };
-        p.text(z, "tv.hm.clock", &format!("{clock}{pad}"), BODY, 19.0, 400, panel.x + panel.w - 40.0, panel.y + 52.0, Anchor::End, [0.769, 0.769, 0.8, op], 0.0);
-        let cw = (800.0 - 80.0 - 14.0 * 2.0) / 3.0;
-        let sources: HashSet<SourceKind> = self.games.iter().map(|g| g.source).collect();
-        for k in 0..6 {
-            let (c, rw) = (k % 3, k / 3);
-            let r = R::new(panel.x + 40.0 + c as f32 * (cw + 14.0), panel.y + 40.0 + 44.0 + 28.0 + rw as f32 * (118.0 + 14.0), cw, 118.0);
-            let on = k == self.home_i;
-            if on {
-                p.rect(z, r, 24.0, white(op));
-            } else {
-                let q = p.quad(r).radius(24.0 * p.k).color(white(0.06 * op)).border(p.k, white(0.16 * op));
-                p.push(z, prism_engine::compositor::TextureId::WHITE, q);
-            }
-            let fg = if on { [0.0, 0.0, 0.0, op] } else { white(op) };
-            let desc = match k {
-                0 => self.last_launched.clone().unwrap_or_else(|| "Nenhum jogo aberto".into()),
-                1 => format!("{} jogos · {} fontes", self.games.len(), sources.len()),
-                2 => "Aparência, controles, fontes".into(),
-                3 => "Win + Alt + PrtScn".into(),
-                4 => "Sai do modo console".into(),
-                _ => "Suspender, reiniciar, desligar".into(),
-            };
-            p.text(z + 1, &format!("tv.hm.t{k}"), HOME_ITEMS[k], HEAD, 22.0, 700, r.x + 22.0, r.y + 20.0, Anchor::Start, fg, cw - 44.0);
-            p.text(z + 1, &format!("tv.hm.d{k}"), &desc, BODY, 16.0, 400, r.x + 22.0, r.y + 118.0 - 20.0 - 22.0, Anchor::Start, [fg[0], fg[1], fg[2], 0.75 * op], cw - 44.0);
-            self.hits.push((r, Hit::HomeItem(k)));
-        }
-        // Volume do Windows, como o slider do protótipo.
-        let vy = panel.y + 40.0 + 44.0 + 28.0 + 2.0 * (118.0 + 14.0) + 20.0;
-        p.text(z + 1, "tv.hm.vl", "Volume  L1 R1", BODY, 16.0, 600, panel.x + 40.0, vy + 2.0, Anchor::Start, [0.769, 0.769, 0.8, op], 0.0);
-        let track = R::new(panel.x + 150.0, vy + 4.0, panel.w - 150.0 - 110.0, 12.0);
-        self.vol_track = track;
-        p.rect(z + 1, R::new(track.x, track.y + 3.0, track.w, 6.0), 3.0, white(0.18 * op));
-        p.rect(z + 1, R::new(track.x, track.y + 3.0, track.w * self.vol, 6.0), 3.0, white(op));
-        p.rect(z + 2, R::new(track.x + track.w * self.vol - 9.0, track.y - 3.0, 18.0, 18.0), 9.0, white(op));
-        p.text(z + 1, "tv.hm.vv", &format!("{}%", (self.vol * 100.0).round()), BODY, 16.0, 600, panel.x + panel.w - 40.0, vy + 2.0, Anchor::End, white(op), 0.0);
-        self.hits.push((R::new(track.x - 12.0, track.y - 12.0, track.w + 24.0, 36.0), Hit::HomeVol));
     }
 
     fn draw_splash(&mut self, p: &mut Painter, op: f32) {

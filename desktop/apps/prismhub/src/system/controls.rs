@@ -1,5 +1,5 @@
 //! Ações de sistema usadas pelo painel rápido e pelas configurações: volume, brilho, abrir
-//! páginas do Windows, iniciar com o Windows, suspender e ir para a área de trabalho.
+//! páginas do Windows, iniciar com o Windows, suspender, hibernar, bloquear e reiniciar.
 
 use std::process::Command;
 use std::sync::mpsc;
@@ -12,7 +12,6 @@ use windows::Win32::System::Power::SetSuspendState;
 use windows::Win32::System::Registry::{
     RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, ShowWindow, SW_MINIMIZE};
 
 const RUN_KEY: windows::core::PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_VALUE: windows::core::PCWSTR = w!("PrismHub");
@@ -115,15 +114,23 @@ pub fn suspend() {
     }
 }
 
-/// Minimiza o hub e mostra a área de trabalho.
-pub fn go_to_desktop() {
-    unsafe {
-        let _ = ShowWindow(GetForegroundWindow(), SW_MINIMIZE);
-    }
-}
-
 /// Desliga o PC (o Windows ainda avisa os apps abertos).
 pub fn shutdown() {
     let _ = hidden(Command::new("shutdown").args(["/s", "/t", "0"])).spawn();
 }
 
+
+/// Hiberna o PC (salva tudo em disco e desliga).
+pub fn hibernate() {
+    let _ = hidden(Command::new("shutdown").args(["/h"])).spawn();
+}
+
+/// Reinicia o PC (o Windows ainda avisa os apps abertos).
+pub fn restart() {
+    let _ = hidden(Command::new("shutdown").args(["/r", "/t", "0"])).spawn();
+}
+
+/// Bloqueia a sessão: volta para a tela de bloqueio do Windows.
+pub fn lock() {
+    let _ = hidden(Command::new("rundll32.exe").args(["user32.dll,LockWorkStation"])).spawn();
+}

@@ -388,7 +388,7 @@ impl App {
 
     /// Algo cobre o hub (a entrada, o tutorial, uma tela, as configurações)?
     fn covered(&self) -> bool {
-        self.covered_by_views() || self.handheld.settings_open()
+        self.covered_by_views() || self.handheld.settings_open() || self.handheld.quick_open()
     }
 
     fn covered_by_views(&self) -> bool {
@@ -414,8 +414,16 @@ impl App {
                 0x70 => return self.cat.open_tutorial(), // F1
                 _ => {}
             }
-            let hh = self.handheld.is_active() || self.handheld.settings_open();
-            if vk == 0x45 && self.handheld.is_active() && !self.handheld.settings_open() {
+            // Esc abre o painel PrismHub quando não há nada por cima (em qualquer estilo).
+            if vk == 0x1B && !self.handheld.settings_open() && !self.handheld.quick_open() {
+                let root = if self.handheld.is_active() { self.handheld.at_root() } else { self.tv.at_root() };
+                if root {
+                    self.handheld.open_quick();
+                    return;
+                }
+            }
+            let hh = self.handheld.is_active() || self.handheld.settings_open() || self.handheld.quick_open();
+            if vk == 0x45 && self.handheld.is_active() && !self.handheld.settings_open() && !self.handheld.quick_open() {
                 // E: editar o visual do jogo em foco (capa, logo e ícone).
                 if let Some(g) = self.handheld.focused(&self.games).cloned() {
                     self.edit.open(g);
@@ -513,7 +521,7 @@ impl App {
     }
 
     fn handheld_pointer(&self) -> bool {
-        self.handheld.is_active() || self.handheld.settings_open()
+        self.handheld.is_active() || self.handheld.settings_open() || self.handheld.quick_open()
     }
 
     /// Área clicável das telas por cima sob o ponteiro (a de maior z).
@@ -1147,7 +1155,7 @@ impl App {
             (4, 0, self.search.focus_key())
         } else if self.add.is_open() {
             (5, 0, self.add.focus_key())
-        } else if self.handheld.is_active() || self.handheld.settings_open() {
+        } else if self.handheld.is_active() || self.handheld.settings_open() || self.handheld.quick_open() {
             let (l, k) = self.handheld.focus_key();
             (6, l, k)
         } else {
@@ -1239,7 +1247,7 @@ impl App {
             if self.nav_views(a) {
                 continue;
             }
-            if self.handheld.is_active() || self.handheld.settings_open() {
+            if self.handheld.is_active() || self.handheld.settings_open() || self.handheld.quick_open() {
                 if let Some(cmd) = self.handheld.action(a, &self.games) {
                     self.run_command(cmd);
                 }
@@ -1260,12 +1268,11 @@ impl App {
                 TvRequest::Launch(g) => {
                     let _ = self.launch_game(&g);
                 }
-                TvRequest::Quit => self.quit = true,
+                TvRequest::Menu => self.handheld.open_quick(),
                 TvRequest::Settings => self.handheld.open_settings(),
                 TvRequest::Edit(g) => self.edit.open(g),
                 TvRequest::Search => self.search.open(),
                 TvRequest::Style => self.handheld.cycle_style(),
-                TvRequest::Library => self.handheld.open_settings_at(1),
             }
         }
         moving
@@ -1315,6 +1322,7 @@ impl App {
             Some(Command::Rescan) => self.svc.send(Cmd::Refresh),
             Some(Command::Setup) => self.setup.open_settings(&self.svc),
             Some(Command::Add) => self.add.open(&self.svc),
+            Some(Command::Quit) => self.quit = true,
             Some(Command::Edit) => {
                 if let Some(g) = self.handheld.focused(&self.games).cloned() {
                     self.edit.open(g);
