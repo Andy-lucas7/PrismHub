@@ -174,6 +174,19 @@ impl<'a> Painter<'a> {
         Some(r)
     }
 
+    /// Imagem inteira dentro de `max` (contain), ancorada embaixo e centrada na horizontal
+    /// (o `BottomCenter` da logo do card da Grade no Android). Devolve o retângulo ocupado.
+    pub fn image_contain_bc(&mut self, z: u32, path: &Path, max: R, opacity: f32) -> Option<R> {
+        let img = self.images.get(path, self.viewport, self.compositor, self.device, self.queue)?;
+        let (iw, ih) = (img.w as f32, img.h as f32);
+        let s = (max.w / iw).min(max.h / ih);
+        let (w, h) = (iw * s, ih * s);
+        let r = R::new(max.x + (max.w - w) * 0.5, max.y + max.h - h, w, h);
+        let q = self.quad(r).kind(QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([1.0, 1.0, 1.0, opacity]);
+        self.push(z, img.id, q);
+        Some(r)
+    }
+
     /// Vidro (GlassRenderer: só o blur Dual Kawase, sem efeitos de lente) sobre o fundo
     /// `backdrop`, que cobre a tela inteira, + véu de tinta e borda clara como o `.glass` do canvas.
     /// Sem fundo carregado, cai numa placa de tinta sólida.

@@ -1182,15 +1182,19 @@ impl TvScreen {
                 p.gradient(32, R::new(r.x, r.y + r.h * 0.45, r.w, r.h * 0.55), 18.0, [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.62 * op], [0.0, 1.0]);
                 let lb = R::new(r.x + r.w * 0.11, r.y + r.h - 16.0 - r.h * 0.2, r.w * 0.78, r.h * 0.2);
                 let logo = g.art.logo.clone().filter(|l| is_image(l));
-                if logo.map(|l| p.image_contain_lb(33, &l, lb, op).is_some()) != Some(true) && fc <= 0.01 {
+                if logo.map(|l| p.image_contain_bc(33, &l, lb, op).is_some()) != Some(true) && fc <= 0.01 {
                     let nm = crate::ui::paint::ellipsize(&g.title, 18);
-                    p.text(33, "tv.grid.in", &nm, HEAD, 16.0, 700, r.x + r.w * 0.5, r.y + r.h - 34.0, Anchor::Center, white(0.9 * op), 0.0);
+                    let slot = format!("{}.in", self.tile_slots[k]);
+                    p.text(33, &slot, &nm, HEAD, 16.0, 700, r.x + r.w * 0.5, r.y + r.h - 34.0, Anchor::Center, white(0.9 * op), 0.0);
                 }
             }
             if fc > 0.01 {
                 p.stroke(33, R::new(r.x - 5.0, r.y - 5.0, r.w + 10.0, r.h + 10.0), 22.0, 3.0, white(fc * edge));
                 let name = crate::ui::paint::ellipsize(&g.title, 22);
-                p.text(34, "tv.grid.name", &name, HEAD, 18.0, 700, r.x + r.w * 0.5, r.y + r.h + 18.0, Anchor::Center, white(fc * edge), 0.0);
+                // Um slot por card: com um só, o nome do card que sai e o do que entra disputavam o
+                // mesmo texto e o antigo aparecia distorcido durante a troca.
+                let slot = format!("{}.name", self.tile_slots[k]);
+                p.text(34, &slot, &name, HEAD, 18.0, 700, r.x + r.w * 0.5, r.y + r.h + 18.0, Anchor::Center, white(fc * edge), 0.0);
             }
             if edge > 0.5 {
                 self.hits.push((base, Hit::Tile(vi)));
