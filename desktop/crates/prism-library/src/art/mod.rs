@@ -248,19 +248,58 @@ fn write_mark(c: &Path, guess_clean: bool, title: &str) {
     let other = c.with_extension("printed");
     let (keep, drop) = if clean { (m, other) } else { (other, m) };
     let _ = std::fs::remove_file(drop);
-    let _ = std::fs::write(keep, if verified { "3" } else { "1" });
+    let _ = std::fs::write(keep, if verified { "4" } else { "1" });
 }
 
 /// Marcador que ainda não foi conferido pela imagem (ou ausente): precisa ser relido.
 pub fn cover_needs_check(cover: &Path) -> bool {
     let read = |e: &str| std::fs::read_to_string(cover.with_extension(e)).ok();
-    read("clean").or_else(|| read("printed")).map_or(true, |v| v.trim() != "3")
+    read("clean").or_else(|| read("printed")).map_or(true, |v| v.trim() != "4")
 }
 
 /// Relê a capa já baixada e regrava o marcador pela imagem (sem baixar de novo).
 pub fn verify_cover(cover: &Path, title: &str) {
     let guess = cover.with_extension("clean").exists();
     write_mark(cover, guess, title);
+}
+
+/// Escolha do usuário "Logo sobre a capa" (como o `gridLogoOverlay` do Android): `Some(true)` põe a
+/// logo, `Some(false)` não põe, `None` deixa o automático (marcador da capa). Um arquivo por jogo.
+pub fn logo_override(id: &str) -> Option<bool> {
+    let mut g = LOGO_OVER.lock().ok()?;
+    let map = g.get_or_insert_with(Default::default);
+    if let Some(v) = map.get(id) {
+        return *v;
+    }
+    let base = override_base(id);
+    let v = if base.with_extension("on").exists() {
+        Some(true)
+    } else if base.with_extension("off").exists() {
+        Some(false)
+    } else {
+        None
+    };
+    map.insert(id.to_string(), v);
+    v
+}
+
+static LOGO_OVER: std::sync::Mutex<Option<std::collections::HashMap<String, Option<bool>>>> = std::sync::Mutex::new(None);
+
+fn override_base(id: &str) -> PathBuf {
+    crate::Library::default_dir().join("art").join(format!("logo_over_{:016x}", fnv(id.as_bytes())))
+}
+
+pub fn set_logo_override(id: &str, v: Option<bool>) {
+    let base = override_base(id);
+    let _ = std::fs::create_dir_all(base.parent().unwrap_or(Path::new(".")));
+    let _ = std::fs::remove_file(base.with_extension("on"));
+    let _ = std::fs::remove_file(base.with_extension("off"));
+    if let Some(on) = v {
+        let _ = std::fs::write(base.with_extension(if on { "on" } else { "off" }), "1");
+    }
+    if let Ok(mut g) = LOGO_OVER.lock() {
+        g.get_or_insert_with(Default::default).insert(id.to_string(), v);
+    }
 }
 
 /// A capa tem o logo impresso (marcada `.printed`)? Sem marca, não se sabe.

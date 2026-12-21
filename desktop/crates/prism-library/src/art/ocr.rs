@@ -130,7 +130,8 @@ fn mentions_title(text: &str, title: &str) -> bool {
     let read: Vec<String> = crate::text::fold(text).split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect();
     let total: usize = words.iter().map(String::len).sum();
     let hit: usize = words.iter().filter(|w| (w.len() >= 3 && joined.contains(w.as_str())) || read.iter().any(|r| near(r, w))).map(String::len).sum();
-    hit * 2 > total
+    // 40%: o OCR perde palavras em fontes estilizadas ("THERE VET?" para "RV There Yet").
+    hit * 5 >= total * 2
 }
 
 /// O OCR achou o nome do jogo impresso na capa? `Some(true)` é prova. `Some(false)` só diz que o OCR

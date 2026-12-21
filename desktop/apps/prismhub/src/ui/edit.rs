@@ -23,14 +23,16 @@ enum Opt {
     SearchArt,
     PickCover,
     ResetArt,
+    LogoOver,
     Rename,
     Hide,
 }
 
-const OPTS: [(Opt, char, &str, &str); 5] = [
+const OPTS: [(Opt, char, &str, &str); 6] = [
     (Opt::SearchArt, ic::SEARCH, "Buscar capa online", "Steam, SteamGridDB e Wikipedia"),
     (Opt::PickCover, ic::FOLDER, "Escolher imagem do PC", "Uma capa vertical (png, jpg ou webp)"),
     (Opt::ResetArt, ic::BACK, "Voltar à arte automática", "Desfaz as escolhas de arte"),
+    (Opt::LogoOver, ic::EDIT, "Logo sobre a capa", "Mostra o nome ou a logo do jogo por cima"),
     (Opt::Rename, ic::EDIT, "Renomear", "O nome que aparece no hub"),
     (Opt::Hide, ic::WARN, "Tirar da biblioteca", "Não volta no próximo scan"),
 ];
@@ -254,7 +256,15 @@ impl EditView {
                             cx.svc.send(Cmd::SetArtFile { id: game.id.clone(), file: p });
                         }
                     }
-                    Opt::ResetArt => cx.svc.send(Cmd::ResetArt(game.id.clone())),
+                    Opt::ResetArt => {
+                        prism_library::art::set_logo_override(&game.id, None);
+                        cx.svc.send(Cmd::ResetArt(game.id.clone()));
+                    }
+                    Opt::LogoOver => {
+                        let now = crate::screens::handheld::logo_overlay(&game);
+                        prism_library::art::set_logo_override(&game.id, Some(!now));
+                        self.toast.show(if now { "Logo sobre a capa: desligada" } else { "Logo sobre a capa: ligada" }.to_string());
+                    }
                     Opt::Rename => {
                         let mut n = TextField::new(80);
                         n.paste(&game.title);
@@ -299,12 +309,12 @@ impl EditView {
                 }
             }
             Page::Rename { name } => match a {
-                NavAction::Back => self.page = Page::Menu { cur: 3, confirm_hide: false },
+                NavAction::Back => self.page = Page::Menu { cur: 4, confirm_hide: false },
                 NavAction::Confirm => {
                     if !name.is_empty() {
                         cx.svc.send(Cmd::Rename { id: game.id.clone(), title: name.text.trim().to_string() });
                     }
-                    self.page = Page::Menu { cur: 3, confirm_hide: false };
+                    self.page = Page::Menu { cur: 4, confirm_hide: false };
                 }
                 _ => {}
             },
@@ -366,6 +376,8 @@ impl EditView {
                     p.icon(z + 3, &format!("edit.o.{i}.i"), *glyph, 20.0 * s, fg, b.x + 30.0 * s, b.y + b.h * 0.5);
                     let (l, d) = if *opt == Opt::Hide && *confirm_hide && on {
                         ("Confirmar: tirar da biblioteca", "A de novo para confirmar, B cancela")
+                    } else if *opt == Opt::LogoOver {
+                        (*label, if crate::screens::handheld::logo_overlay(&game) { "Ligada: a logo aparece sobre a capa" } else { "Desligada: só a capa" })
                     } else {
                         (*label, *detail)
                     };

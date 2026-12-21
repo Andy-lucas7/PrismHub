@@ -181,12 +181,14 @@ pub fn sgdb_game_id(query: &str, key: &str) -> Option<u32> {
     let v = get_json(&format!("{SGDB_API}/search/autocomplete/{}", enc(query)), Some(key))?;
     let wanted = alnum(query);
     let hits: Vec<&Value> = v.get("data")?.as_array()?.iter().filter(|o| sequel_number(o["name"].as_str().unwrap_or("")) == sequel_number(query)).collect();
+    // Sem nome igual, só vale um resultado que contenha todas as palavras da consulta: o primeiro
+    // da lista pode ser outro jogo com nome parecido (Demon Slayer pixel art x Hinokami Chronicles).
     hits.iter()
         .find(|o| {
             let n = o["name"].as_str().unwrap_or("");
             alnum(n) == wanted || same_game(query, n)
         })
-        .or(hits.first())
+        .or_else(|| hits.iter().find(|o| relevant(query, o["name"].as_str().unwrap_or(""))))
         .and_then(|o| o["id"].as_u64())
         .map(|i| i as u32)
 }
@@ -550,7 +552,14 @@ fn rank(m: &ArtMatch, q: &str) -> (bool, bool, usize) {
 /// Melhor jogo para a busca automática: o mesmo corte progressivo do nome que a busca manual.
 pub fn best_match(title: &str, sgdb_key: Option<&str>) -> Option<ArtMatch> {
     let key = sgdb_key.filter(|k| !k.trim().is_empty());
+    let sig = |t: &str| tokens(t).into_iter().filter(|w| !STOP.contains(&w.as_str())).count();
+    let total = sig(title);
     for v in search_variants(title) {
+        // Cortar palavras só vale enquanto sobra metade do nome: "Demon Slayer Kimetsu no Yaiba
+        // Hinokami Chronicles 2" nunca vira "Demon Slayer" (outro jogo).
+        if sig(&v) * 2 < total {
+            continue;
+        }
         let mut r = search_catalogs(&v, key);
         r.sort_by_key(|m| rank(m, &v));
         // automático só aceita o jogo certo: nome igual, ou só com o ano a mais ("Minecraft (2011)")

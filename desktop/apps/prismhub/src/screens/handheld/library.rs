@@ -156,6 +156,10 @@ fn placeholder(p: &mut Painter<'_>, z: u32, slot: &str, title: &str, center: [f3
 /// ao baixar a capa): só quando a capa é limpa (`.clean`). Capa com logo impresso ou sem marca
 /// (antiga: o Android a descarta e baixa de novo) não leva nada por cima.
 pub(crate) fn logo_overlay(g: &Game) -> bool {
+    // A escolha do usuário no editor ("Logo sobre a capa") vale mais que o automático.
+    if let Some(v) = prism_library::art::logo_override(&g.id) {
+        return v;
+    }
     match g.art.cover.as_deref().filter(|c| super::is_image(c)) {
         Some(c) => prism_library::art::cover_is_clean(c),
         // Sem capa: fundo/arte procedural, e o nome entra por cima.
