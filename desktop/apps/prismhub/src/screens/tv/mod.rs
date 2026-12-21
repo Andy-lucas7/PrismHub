@@ -1118,6 +1118,13 @@ impl TvScreen {
         );
     }
 
+    /// Alguma rolagem ainda não chegou ao alvo? O alvo é definido durante o desenho (depois do passo
+    /// do quadro), então só depois do `draw` dá para saber: o app pede outro quadro enquanto isto for
+    /// verdade, senão a rolagem só avançaria um passo por evento do mouse.
+    pub fn scroll_pending(&self) -> bool {
+        !self.grid_scroll.is_settled() || !self.row_scroll.is_settled()
+    }
+
     /// Estilo Grade: capas verticais em colunas, a do foco com anel e o nome embaixo.
     fn draw_grid(&mut self, p: &mut Painter) {
         let (w, h) = (p.w, p.h);
@@ -1138,6 +1145,9 @@ impl TvScreen {
         }
         self.grid_scroll.set_target(self.grid_top);
         let sc = self.grid_scroll.value;
+        if self.grid_scroll.target != self.grid_scroll.value && std::env::var_os("PRISM_PROF").is_some() {
+            eprintln!("[scroll] alvo {:.3} posicao {:.4}", self.grid_scroll.target, sc);
+        }
         let total_w = cols as f32 * tw + (cols - 1) as f32 * gap;
         let x0 = (w - total_w) * 0.5;
         for (vi, &k) in self.view.iter().enumerate() {

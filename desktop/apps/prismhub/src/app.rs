@@ -1460,6 +1460,7 @@ impl App {
             let zoom = self.handheld.prefs.ui_scale.clamp(0.5, 2.0);
             let mut p = Self::tv_painter(&mut self.canvas, &mut self.compositor, &mut self.text, &mut self.tv_text, &mut self.images, &mut self.glass_layer, &self.gpu, size, zoom);
             self.tv.draw(&mut p, &self.input, self.scanning);
+            rings_busy |= self.tv.scroll_pending();
             let end = self.glass_layer.len() as u32;
             self.back_markers.extend(start..end);
         }
@@ -1531,7 +1532,7 @@ impl App {
             self.setup.draw(&mut p, VIEWS_Z + 400);
             let badge = self.setup.badge();
             self.toast.draw(&mut p, VIEWS_Z + 500, w * 0.5, h - 96.0 * s);
-            rings_busy = p.ring_end();
+            rings_busy |= p.ring_end();
             self.ui_hot = std::mem::take(&mut p.hot);
             drop(p);
             if let Some((c, hgt)) = badge {
