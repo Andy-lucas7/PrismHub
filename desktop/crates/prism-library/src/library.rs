@@ -463,6 +463,30 @@ impl Library {
             .collect()
     }
 
+    /// Confere pela imagem (OCR) as capas baixadas cujo marcador ainda não foi verificado.
+    /// Devolve quantas mudaram de decisão, para a tela redesenhar.
+    pub fn verify_covers(&mut self) -> usize {
+        let dir = self.art_dir();
+        let jobs: Vec<(PathBuf, String, bool)> = self
+            .view
+            .iter()
+            .filter_map(|g| {
+                let c = g.art.cover.clone()?;
+                let own = c.starts_with(&dir) && crate::art::is_image(&c);
+                (own && crate::art::cover_needs_check(&c)).then(|| (c.clone(), g.title.clone(), crate::art::cover_is_clean(&c)))
+            })
+            .collect();
+        let n = jobs.len();
+        if n == 0 {
+            return 0;
+        }
+        let results = crate::par::map(jobs, |(c, title, was)| {
+            crate::art::verify_cover(&c, &title);
+            crate::art::cover_is_clean(&c) != was
+        });
+        results.into_iter().flatten().filter(|&b| b).count()
+    }
+
     /// Busca capa, fundo e logo online para até `budget` jogos sem arte (em paralelo).
     /// Devolve quantos ganharam alguma imagem. Respeita `Config::online_art`.
     pub fn fetch_online_art(&mut self, budget: usize) -> usize {

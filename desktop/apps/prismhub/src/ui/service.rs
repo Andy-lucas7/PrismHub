@@ -141,6 +141,10 @@ fn run(lib: &mut Library, cmd: Cmd, send: &impl Fn(Reply), again: &impl Fn(Cmd))
             if lib.fetch_icons() > 0 {
                 send(games(lib));
             }
+            // Capas já baixadas: o marcador de logo impresso é conferido pela imagem (OCR).
+            if lib.verify_covers() > 0 {
+                send(games(lib));
+            }
             // Arte online em lotes pequenos; o resto volta para a fila depois dos outros pedidos.
             let pending = lib.art_missing().len();
             if pending > 0 {

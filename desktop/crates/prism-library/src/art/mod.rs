@@ -7,6 +7,7 @@
 
 pub mod http;
 pub mod icon;
+pub mod ocr;
 pub mod online;
 
 pub use online::ArtMatch;
@@ -229,14 +230,37 @@ pub fn cover_is_clean(cover: &Path) -> bool {
 }
 
 /// Grava ao lado da capa se o logo do jogo está impresso nela (`.printed`) ou não (`.clean`).
-fn mark_cover(cover: &Option<PathBuf>, clean: bool) {
+/// `clean` é o palpite da origem. Se o OCR lê o nome do jogo impresso na imagem, isso é prova e vale
+/// `.printed` (conteúdo "3" = confirmado pela imagem). Sem prova, o palpite da origem fica.
+fn mark_cover(cover: &Option<PathBuf>, clean: bool, title: &str) {
     if let Some(c) = cover {
-        let m = c.with_extension("clean");
-        let other = c.with_extension("printed");
-        let (keep, drop) = if clean { (m, other) } else { (other, m) };
-        let _ = std::fs::remove_file(drop);
-        let _ = std::fs::write(keep, "1");
+        write_mark(c, clean, title);
     }
+}
+
+fn write_mark(c: &Path, guess_clean: bool, title: &str) {
+    let (clean, verified) = match ocr::title_printed(c, title) {
+        Some(true) => (false, true),
+        Some(false) => (guess_clean, true),
+        None => (guess_clean, false),
+    };
+    let m = c.with_extension("clean");
+    let other = c.with_extension("printed");
+    let (keep, drop) = if clean { (m, other) } else { (other, m) };
+    let _ = std::fs::remove_file(drop);
+    let _ = std::fs::write(keep, if verified { "3" } else { "1" });
+}
+
+/// Marcador que ainda não foi conferido pela imagem (ou ausente): precisa ser relido.
+pub fn cover_needs_check(cover: &Path) -> bool {
+    let read = |e: &str| std::fs::read_to_string(cover.with_extension(e)).ok();
+    read("clean").or_else(|| read("printed")).map_or(true, |v| v.trim() != "3")
+}
+
+/// Relê a capa já baixada e regrava o marcador pela imagem (sem baixar de novo).
+pub fn verify_cover(cover: &Path, title: &str) {
+    let guess = cover.with_extension("clean").exists();
+    write_mark(cover, guess, title);
 }
 
 /// A capa tem o logo impresso (marcada `.printed`)? Sem marca, não se sabe.
@@ -323,18 +347,18 @@ pub fn fetch_auto(g: &Game, need: Need, dir: &Path, sgdb_key: Option<&str>) -> (
         // da Steam (logo impresso), depois as capas do SteamGridDB com logo.
         if let Some((sid, k)) = sgdb {
             art.cover = first_saved(&online::sgdb_assets("grids_clean", sid, k), dir, &stem("cover", id), portrait);
-            mark(&art.cover, true);
+            mark(&art.cover, true, &g.title);
         }
         if art.cover.is_none() {
             if let Some(s) = &steam {
                 art.cover = first_saved(&s.portrait, dir, &stem("cover", id), portrait);
-                mark(&art.cover, false);
+                mark(&art.cover, false, &g.title);
             }
         }
         if art.cover.is_none() {
             if let Some((sid, k)) = sgdb {
                 art.cover = first_saved(&online::sgdb_assets("grids", sid, k), dir, &stem("cover", id), portrait);
-                mark(&art.cover, false);
+                mark(&art.cover, false, &g.title);
             }
         }
     }
@@ -424,7 +448,7 @@ pub fn fetch_match(m: &ArtMatch, game_id: &str, dir: &Path, sgdb_key: Option<&st
     for (urls, clean) in groups {
         art.cover = first_saved(&urls, dir, &stem("pick_cover", &tag), portrait);
         if art.cover.is_some() {
-            mark_cover(&art.cover, clean);
+            mark_cover(&art.cover, clean, &m.name);
             break;
         }
     }
