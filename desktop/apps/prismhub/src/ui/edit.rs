@@ -383,6 +383,15 @@ impl EditView {
                     };
                     p.text(z + 3, &format!("edit.o.{i}.t"), l, Txt::new(18.0 * s, 600, fg), b.x + 58.0 * s, b.y + b.h * 0.5 - 23.0 * s);
                     p.text(z + 3, &format!("edit.o.{i}.d"), d, Txt::new(13.0 * s, 500, if on { gray(0.0, 0.7) } else { white(0.7) }), b.x + 58.0 * s, b.y + b.h * 0.5 + 6.0 * s);
+                    if *opt == Opt::LogoOver {
+                        // Botão liga/desliga: o estado fica visível sem ler o texto.
+                        let lit = crate::screens::handheld::logo_overlay(&game);
+                        let tr = Rect::new(b.right() - 20.0 * s - 52.0 * s, b.y + (b.h - 28.0 * s) * 0.5, 52.0 * s, 28.0 * s);
+                        let (track, knob) = if lit { (rgba(0.30, 0.78, 0.45, 1.0), white(1.0)) } else if on { (gray(0.0, 0.25), white(1.0)) } else { (white(0.22), white(0.9)) };
+                        p.rect(z + 3, tr, 14.0 * s, track);
+                        let kx = if lit { tr.right() - 24.0 * s } else { tr.x + 4.0 * s };
+                        p.rect(z + 4, Rect::new(kx, tr.y + 4.0 * s, 20.0 * s, 20.0 * s), 10.0 * s, knob);
+                    }
                     y += step;
                 }
             }
