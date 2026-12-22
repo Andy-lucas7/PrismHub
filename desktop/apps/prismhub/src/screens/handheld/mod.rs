@@ -1590,8 +1590,13 @@ impl Handheld {
             // O destaque tem o mesmo raio do bloco que ele cobre.
             Some(Hit::Quick(QuickItem::Suspend | QuickItem::Hibernate | QuickItem::Lock | QuickItem::Restart)) => 16.0 * fu,
             Some(Hit::Quick(_)) => 20.0 * fu,
-            _ if r.w < r.h * 3.5 => r.h.min(r.w) * 0.5,
-            _ => 14.0 * u,
+            // Blocos quadrados: a curva do próprio bloco (nada de virar pílula ou círculo).
+            Some(Hit::Panel(_)) => 18.0 * fu,
+            Some(Hit::SetStyle(..)) => r.h * (24.0 / 220.0),
+            Some(Hit::SetCat(_)) => r.h * (20.0 / 64.0),
+            Some(Hit::SetRow(_)) => 14.0 * u,
+            // O resto é redondo ou pílula.
+            _ => r.h.min(r.w) * 0.5,
         };
         p.rect(z + 2, r, radius, [1.0, 1.0, 1.0, 0.13 * alpha]);
         p.stroke(z + 3, r, radius, 1.5 * u, [1.0, 1.0, 1.0, 0.5 * alpha]);

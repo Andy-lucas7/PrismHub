@@ -41,11 +41,8 @@ fn shapes(style: LibraryStyle) -> Vec<Shape> {
             (0.37, 0.6, 0.26, 0.4, 0.1, false),
             (0.74, 0.6, 0.26, 0.4, 0.1, false),
         ],
-        // Anel com uma capa cheia na frente.
-        LibraryStyle::Orbit => vec![
-            (0.0, 0.14, 1.0, 0.72, 0.36, false),
-            (0.36, 0.3, 0.28, 0.4, 0.12, true),
-        ],
+        // Espiral: desenhada à parte (cards girados).
+        LibraryStyle::Orbit => Vec::new(),
         // Fileira de capas planas, a do meio cheia.
         LibraryStyle::Row => vec![
             (0.0, 0.22, 0.28, 0.56, 0.1, false),
@@ -65,11 +62,49 @@ fn shapes(style: LibraryStyle) -> Vec<Shape> {
     }
 }
 
+/// Cards numa espiral (o ícone da Espiral): `n` cards, `step` rad entre eles, o raio caindo para
+/// `per_turn` a cada volta, esticada `stretch` na horizontal. Devolve `(x, y, larg, alt, ângulo)`
+/// em unidades do raio externo, já centrados; o primeiro é o maior.
+pub fn spiral(n: usize, step: f32, per_turn: f32, stretch: f32) -> Vec<(f32, f32, f32, f32, f32)> {
+    let k = -per_turn.ln() / std::f32::consts::TAU;
+    let mut v: Vec<(f32, f32, f32, f32, f32)> = (0..n)
+        .map(|i| {
+            let th = i as f32 * step;
+            let r = (-k * th).exp();
+            let (s, c) = (th + 2.4).sin_cos();
+            // Tangente da espiral (já esticada): o card acompanha a curva.
+            let angle = (-k * s + c).atan2((-k * c - s) * stretch);
+            (r * c * stretch, r * s, r * step * 0.78, r * (1.0 - per_turn) * 0.62, angle)
+        })
+        .collect();
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for &(x, y, w, h, a) in &v {
+        let (s, c) = a.sin_cos();
+        let e = [(c * w).abs() * 0.5 + (s * h).abs() * 0.5, (s * w).abs() * 0.5 + (c * h).abs() * 0.5];
+        lo = [lo[0].min(x - e[0]), lo[1].min(y - e[1])];
+        hi = [hi[0].max(x + e[0]), hi[1].max(y + e[1])];
+    }
+    for q in &mut v {
+        q.0 -= (lo[0] + hi[0]) * 0.5;
+        q.1 -= (lo[1] + hi[1]) * 0.5;
+    }
+    v
+}
+
 /// Desenha o ícone do estilo dentro de `box_` (quadrada, centralizada).
 pub fn draw<P: StatusPaint>(p: &mut P, z: u32, box_: Rect, style: LibraryStyle, color: [f32; 4]) {
     let s = box_.w.min(box_.h);
     let (ox, oy) = (box_.x + (box_.w - s) * 0.5, box_.y + (box_.h - s) * 0.5);
     let line = (s * 0.075).max(1.2);
+    if style == LibraryStyle::Orbit {
+        for (i, (x, y, w, h, a)) in spiral(8, 0.82, 0.36, 1.0).into_iter().enumerate() {
+            let k = s * 0.52;
+            let rect = Rect::new(ox + s * 0.5 + (x - w * 0.5) * k, oy + s * 0.5 + (y - h * 0.5) * k, w * k, h * k);
+            let fade = if i == 0 { 1.0 } else { 0.85 - i as f32 * 0.07 };
+            p.s_rect_rot(z, rect, k * h * 0.2, [color[0], color[1], color[2], color[3] * fade], a);
+        }
+        return;
+    }
     for (x, y, w, h, r, fill) in shapes(style) {
         let rect = Rect::new(ox + x * s, oy + y * s, w * s, h * s);
         if fill {

@@ -1102,15 +1102,13 @@ fn style_icon(p: &mut Painter<'_>, z: u32, style: LibraryStyle, img: Rect, u: f3
             }
         }
         LibraryStyle::Orbit => {
-            // Espiral de capas: crescem e acendem ao se aproximar do centro de foco.
-            for i in 0..8 {
-                let t = i as f32;
-                let ang = t * 0.82 - 0.4;
-                let rad = 0.10 + t * 0.045;
-                let (x, y) = (0.5 + ang.cos() * rad * 1.25, 0.5 + ang.sin() * rad * 0.95);
-                let sz = 0.05 + (8.0 - t) * 0.006;
-                let al = 0.95 - t * 0.075;
-                p.rect(z, Rect::new(w(x - sz * 0.9), h(y - sz * 1.2), img.w * sz * 1.8, img.h * sz * 2.4), s(3.0), [1.0, 1.0, 1.0, al.max(0.2) * a]);
+            // Cards numa espiral de verdade: cada um segue a curva e encolhe rumo ao centro.
+            let r = img.h * 0.47;
+            let c0 = img.center();
+            for (i, (x, y, cw, ch, ang)) in crate::screens::style_icon::spiral(12, 0.62, 0.36, 1.3).into_iter().enumerate() {
+                let rect = Rect::new(c0[0] + (x - cw * 0.5) * r, c0[1] + (y - ch * 0.5) * r, cw * r, ch * r);
+                let al = if i == 0 { 0.95 } else { 0.75 - i as f32 * 0.03 };
+                p.rect_rot(z, rect, (ch * r * 0.22).min(s(5.0)), [1.0, 1.0, 1.0, al * a], ang);
             }
         }
         LibraryStyle::Row => {

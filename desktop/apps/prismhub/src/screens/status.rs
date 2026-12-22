@@ -75,6 +75,8 @@ pub fn battery_icon(p: &mut Painter<'_>, z: u32, r: Rect, percent: u8, charging:
 pub trait StatusPaint {
     fn s_rect(&mut self, z: u32, r: Rect, radius: f32, color: [f32; 4]);
     fn s_stroke(&mut self, z: u32, r: Rect, radius: f32, width: f32, color: [f32; 4]);
+    /// Retângulo girado em torno do centro (`angle` em rad).
+    fn s_rect_rot(&mut self, z: u32, r: Rect, radius: f32, color: [f32; 4], angle: f32);
     /// Barra inclinada (o risco do "sem rede").
     fn s_slash(&mut self, z: u32, center: [f32; 2], w: f32, h: f32, radius: f32, color: [f32; 4]);
     /// Arco de Wi-Fi: contorno de círculo de raio `rad` em `base`, recortado ao retângulo dado.
@@ -87,6 +89,9 @@ impl StatusPaint for Painter<'_> {
     }
     fn s_stroke(&mut self, z: u32, r: Rect, radius: f32, width: f32, color: [f32; 4]) {
         self.stroke(z, r, radius, width, color);
+    }
+    fn s_rect_rot(&mut self, z: u32, r: Rect, radius: f32, color: [f32; 4], angle: f32) {
+        self.rect_rot(z, r, radius, color, angle);
     }
     fn s_slash(&mut self, z: u32, c: [f32; 2], w: f32, h: f32, radius: f32, color: [f32; 4]) {
         let q = QuadInstance::new(c, [w, h], basis(1.0, 1.0, -0.8), 1.0).radius(radius).color(color);
@@ -104,6 +109,12 @@ impl StatusPaint for crate::screens::tv::paint::Painter<'_> {
     }
     fn s_stroke(&mut self, z: u32, r: Rect, radius: f32, width: f32, color: [f32; 4]) {
         self.stroke(z, crate::screens::tv::paint::R::new(r.x, r.y, r.w, r.h), radius, width, color);
+    }
+    fn s_rect_rot(&mut self, z: u32, r: Rect, radius: f32, color: [f32; 4], angle: f32) {
+        let k = self.k;
+        let c = r.center();
+        let q = QuadInstance::new([c[0] * k, c[1] * k], [r.w * 0.5 * k, r.h * 0.5 * k], basis(1.0, 1.0, angle), 1.0).radius(radius * k).color(color);
+        self.push(z, TextureId::WHITE, q);
     }
     fn s_slash(&mut self, z: u32, c: [f32; 2], w: f32, h: f32, radius: f32, color: [f32; 4]) {
         let k = self.k;
