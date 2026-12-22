@@ -475,7 +475,11 @@ impl EditView {
                 match *item {
                     Item::Tab(t) => {
                         let b = Rect::new(r.x + t as f32 * 152.0 * s, r.y + 52.0 * s, 140.0 * s, 44.0 * s);
-                        p.rect(z, b, 22.0 * s, if t == tab { white(1.0) } else { white(0.08) });
+                        if t == tab {
+                            p.rect(z, b, 22.0 * s, white(1.0));
+                        } else {
+                            p.rect_border(z, b, 22.0 * s, white(0.14), 1.5 * s, white(0.45));
+                        }
                         if on {
                             p.focus_ring(z + 1, b, 22.0 * s);
                         }
@@ -486,8 +490,8 @@ impl EditView {
                         let k = SLOTS.iter().position(|x| x.0 == kind).unwrap_or(0);
                         let (_, label, use_, ratio) = SLOTS[k];
                         let cw = (r.w - 4.0 * 14.0 * s) / 5.0;
-                        let b = Rect::new(r.x + ci as f32 * (cw + 14.0 * s), r.y + 120.0 * s, cw, 250.0 * s);
-                        p.rect(z, b, 20.0 * s, white(0.06));
+                        let b = Rect::new(r.x + ci as f32 * (cw + 14.0 * s), r.y + 120.0 * s, cw, 272.0 * s);
+                        p.rect_border(z, b, 20.0 * s, white(0.07), 1.5 * s, white(0.36));
                         if on {
                             p.focus_ring(z + 1, b, 20.0 * s);
                         }
@@ -509,13 +513,17 @@ impl EditView {
                         p.text(z + 2, &slot, label, Txt::new(17.0 * s, 600, TEXT), b.x + 12.0 * s, b.y + 178.0 * s);
                         p.text(z + 2, &format!("{slot}.u"), use_, Txt::new(12.0 * s, 500, TEXT2), b.x + 12.0 * s, b.y + 204.0 * s);
                         let user = path.is_some_and(|p| is_user_art(p));
-                        let state = if user { "Sua escolha" } else if path.is_some() { "Automática" } else { "Escolher" };
-                        p.text(z + 2, &format!("{slot}.s"), state, Txt::new(12.0 * s, 500, TEXT3), b.x + 12.0 * s, b.y + 224.0 * s);
+                        // Botão visível em cada espaço; "Limpar" só existe quando há escolha sua.
+                        let verb = if path.is_some() { "Trocar" } else { "Escolher" };
+                        let w = if user { (b.w - 28.0 * s) * 0.5 } else { b.w - 20.0 * s };
+                        let go = Rect::new(b.x + 10.0 * s, b.bottom() - 42.0 * s, w, 32.0 * s);
+                        p.rect(z + 3, go, 16.0 * s, white(1.0));
+                        p.text(z + 4, &format!("{slot}.s"), verb, Txt::new(14.0 * s, 700, BLACK), go.x + (go.w - verb.len() as f32 * 7.6 * s) * 0.5, go.y + 7.0 * s);
                         p.hot(z + 5, b, id);
                         if user {
-                            let x = Rect::new(b.right() - 62.0 * s, b.y + 218.0 * s, 54.0 * s, 26.0 * s);
-                            p.rect(z + 3, x, 13.0 * s, white(0.14));
-                            p.text(z + 4, &format!("{slot}.x"), "Limpar", Txt::new(12.0 * s, 600, TEXT), x.x + 8.0 * s, x.y + 4.0 * s);
+                            let x = Rect::new(go.right() + 8.0 * s, go.y, w, go.h);
+                            p.rect_border(z + 3, x, 16.0 * s, white(0.14), 1.5 * s, white(0.45));
+                            p.text(z + 4, &format!("{slot}.x"), "Limpar", Txt::new(14.0 * s, 600, TEXT), x.x + (x.w - 46.0 * s) * 0.5, x.y + 7.0 * s);
                             p.hot(z + 6, x, 150 + k as u32);
                         }
                     }
@@ -532,27 +540,52 @@ impl EditView {
                             _ if confirm_hide => ("Confirmar: tirar da biblioteca", "Toque de novo para confirmar".to_string()),
                             _ => ("Tirar da biblioteca", "Não volta no próximo scan".to_string()),
                         };
-                        p.rect(z, b, 20.0 * s, if on { white(1.0) } else { white(0.06) });
+                        if on {
+                            p.rect(z, b, 20.0 * s, white(1.0));
+                        } else {
+                            p.rect_border(z, b, 20.0 * s, white(0.12), 1.5 * s, white(0.42));
+                        }
                         let fg = if on { BLACK } else { TEXT };
+                        // Pílula com o verbo: diz que a linha é um botão e o que ele faz.
+                        let verb = match item {
+                            Item::Name => "Renomear",
+                            Item::Location => "Alterar",
+                            Item::OpenFolder => "Abrir",
+                            _ if confirm_hide => "Confirmar",
+                            _ => "Tirar",
+                        };
+                        let pill = Rect::new(b.right() - 148.0 * s, b.y + (b.h - 40.0 * s) * 0.5, 128.0 * s, 40.0 * s);
+                        p.rect(z + 1, pill, 20.0 * s, if on { BLACK } else { white(1.0) });
+                        p.text(z + 2, &format!("{slot}.b"), verb, Txt::new(15.0 * s, 700, if on { TEXT } else { BLACK }), pill.x + (pill.w - verb.chars().count() as f32 * 8.0 * s) * 0.5, pill.y + 10.0 * s);
                         p.text(z + 1, &slot, label, Txt::new(18.0 * s, 600, fg), b.x + 24.0 * s, b.y + 16.0 * s);
                         p.text(z + 1, &format!("{slot}.v"), &ellipsize(&value, 90), Txt::new(14.0 * s, 500, if on { gray(0.0, 0.7) } else { white(0.7) }), b.x + 24.0 * s, b.y + 46.0 * s);
                         p.hot(z + 5, b, id);
                     }
                     Item::Search | Item::LogoOver | Item::Reset => {
                         let cw = (r.w - 2.0 * 14.0 * s) / 3.0;
-                        let b = Rect::new(r.x + ci as f32 * (cw + 14.0 * s), r.y + 392.0 * s, cw, 64.0 * s);
-                        p.rect(z, b, 32.0 * s, if on { white(1.0) } else { white(0.08) });
+                        let b = Rect::new(r.x + ci as f32 * (cw + 14.0 * s), r.y + 412.0 * s, cw, 60.0 * s);
+                        if on {
+                            p.rect(z, b, 16.0 * s, white(1.0));
+                        } else {
+                            p.rect_border(z, b, 16.0 * s, white(0.16), 1.5 * s, white(0.42));
+                        }
                         let fg = if on { BLACK } else { TEXT };
-                        let label = match item {
-                            Item::Search => "Buscar capa online",
-                            Item::LogoOver => "Logo sobre a capa",
-                            _ => "Voltar à arte automática",
+                        let (label, glyph) = match item {
+                            Item::Search => ("Buscar capa online", Some(ic::SEARCH)),
+                            Item::LogoOver => ("Logo sobre a capa", None),
+                            _ => ("Restaurar automática", Some(ic::BACK)),
                         };
-                        p.text(z + 1, &slot, label, Txt::new(17.0 * s, 600, fg), b.x + 26.0 * s, b.y + 20.0 * s);
+                        let tx = if let Some(g) = glyph {
+                            p.icon(z + 1, &format!("{slot}.i"), g, 19.0 * s, fg, b.x + 34.0 * s, b.y + b.h * 0.5);
+                            b.x + 60.0 * s
+                        } else {
+                            b.x + 22.0 * s
+                        };
+                        p.text(z + 1, &slot, label, Txt::new(17.0 * s, 600, fg), tx, b.y + 18.0 * s);
                         if *item == Item::LogoOver {
                             let lit = crate::screens::handheld::logo_overlay(game);
-                            let tr = Rect::new(b.right() - 70.0 * s, b.y + 18.0 * s, 52.0 * s, 28.0 * s);
-                            p.rect(z + 1, tr, 14.0 * s, if lit { rgba(0.30, 0.78, 0.45, 1.0) } else if on { gray(0.0, 0.25) } else { white(0.22) });
+                            let tr = Rect::new(b.right() - 70.0 * s, b.y + 16.0 * s, 52.0 * s, 28.0 * s);
+                            p.rect(z + 1, tr, 14.0 * s, if lit { rgba(0.30, 0.78, 0.45, 1.0) } else if on { gray(0.0, 0.35) } else { white(0.28) });
                             let kx = if lit { tr.right() - 24.0 * s } else { tr.x + 4.0 * s };
                             p.rect(z + 2, Rect::new(kx, tr.y + 4.0 * s, 20.0 * s, 20.0 * s), 10.0 * s, white(1.0));
                         }
