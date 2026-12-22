@@ -1,5 +1,5 @@
 //! Gamepad input through SDL3 (feature `sdl3`). SDL is used only for
-//! gamepads here; the window and GPU stay with `prism-engine`.
+//! gamepads here; the window and GPU stay with `nivra`.
 //!
 //! Create [`SdlGamepads`] on the UI thread and call [`SdlGamepads::pump`]
 //! once per frame (or when woken) before [`InputRouter::poll`].

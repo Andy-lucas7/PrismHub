@@ -6,6 +6,7 @@
 //!
 //! | Módulo | O que faz |
 //! |---|---|
+//! | [`renderer`] | O quadro inteiro pronto: comece por aqui |
 //! | [`gpu`] | Contexto wgpu (DX12), superfícies de janela, perda de device |
 //! | [`compositor`] | Quads SDF instanciados: cantos, bordas, gradientes, sombras, perspectiva |
 //! | [`painter`] | Pincel de alto nível: retângulo, imagem, texto e vidro num só lugar |
@@ -17,8 +18,8 @@
 //! | [`mipgen`] | Geração de mips |
 //! | [`governor`] | fps dinâmico e economia de energia |
 //!
-//! Caminho de um quadro: `Canvas::begin` → desenhar com o [`Painter`] → `TextSystem::flush` →
-//! `Canvas::flush` → `GlassRenderer::flush` → `WindowSurface::render_with`.
+//! Caminho de um quadro: [`Renderer::begin`] → desenhar com o [`Painter`] → [`Renderer::finish`] →
+//! [`Renderer::present`].
 //!
 //! Regras: nada de `unwrap`/`expect` no caminho do quadro, nada de alocar por quadro quando nada
 //! mudou, e nenhum código de sistema operacional fora de [`system_fonts`]. Cores são RGBA com alpha
@@ -33,6 +34,7 @@ pub mod gpu;
 pub mod images;
 pub mod mipgen;
 pub mod painter;
+pub mod renderer;
 pub mod stages;
 #[cfg(windows)]
 pub mod system_fonts;
@@ -40,3 +42,4 @@ pub mod text;
 
 pub use geom::Rect;
 pub use painter::{Font, GlassLook, Painter, TextTextures, Tools};
+pub use renderer::Renderer;

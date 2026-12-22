@@ -1,4 +1,4 @@
-//! Estado do hub: GPU + compositor (prism-engine), biblioteca (prism-library), entrada
+//! Estado do hub: GPU + compositor (Nivra), biblioteca (prism-library), entrada
 //! (prism-ui) e as telas.
 //!
 //! Dois palcos por quadro:
@@ -15,14 +15,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nivra::bake::BackdropBlur;
-use nivra::compositor::{BlendKind, Canvas, Compositor2D, QuadInstance, QuadKind, TextureId};
-use nivra::glass::{hash_str, GlassBackdrop, GlassLayer, GlassRenderer};
+use nivra::compositor::Canvas;
 use nivra::gpu::{FrameStatus, GpuContext, NativeHandles, WindowSurface};
-use nivra::images::ImageCache;
-use nivra::system_fonts::resolve_font_files;
-use nivra::stages::{GlassStages, StageGpu, StageTarget};
-use nivra::text::TextSystem;
-use nivra::{TextTextures, Tools};
+use nivra::Renderer;
 use prism_library::{Game, Library};
 use prism_ui::input::{InputRouter, NavAction};
 use prism_ui::Direction;
@@ -49,7 +44,6 @@ use crate::ui::Toast;
 
 /// Fundo da janela.
 const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
-const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 /// Tamanho do design do modo tela.
 const DESIGN: (f32, f32) = (1920.0, 1080.0);
 /// As telas por cima (adicionar, busca…) ficam acima das configurações do modo portátil.
@@ -73,20 +67,6 @@ const FONTS: [&[u8]; 10] = [
 /// Fundo da sobreposição: a captura da tela reduzida a 1/4, desfocada e com brilho 0,5.
 const OVERLAY_BLUR: BackdropBlur = BackdropBlur { divisor: 4, sigma: 8.0, brightness: 0.5 };
 
-/// O que o pincel pega emprestado do `App` durante o desenho (campos separados do canvas).
-macro_rules! tools {
-    ($app:ident) => {
-        Tools {
-            gpu: &$app.gpu,
-            compositor: &mut $app.compositor,
-            text: &mut $app.text,
-            text_tex: &mut $app.text_tex,
-            images: &mut $app.images,
-            glass: &mut $app.glass_layer,
-        }
-    };
-}
-
 /// Acorda o laço da janela (InvalidateRect) a partir de qualquer thread.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
@@ -107,21 +87,6 @@ enum Shown {
     Full,
 }
 
-struct Scene {
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
-    id: TextureId,
-    size: (u32, u32),
-    /// Cópia do que já foi desenhado: backdrop do vidro que fica dentro de outro vidro.
-    snap_tex: wgpu::Texture,
-    snap_view: wgpu::TextureView,
-    snap_id: TextureId,
-    /// Alvo do palco da frente quando há vidro dentro de vidro (depois vai para a tela).
-    front_tex: wgpu::Texture,
-    front_view: wgpu::TextureView,
-    front_id: TextureId,
-}
-
 /// Portal de lançamento (como no Android): a capa do jogo cresce do cartão até a tela inteira,
 /// o jogo abre por baixo e o preto some.
 struct Portal {
@@ -136,13 +101,6 @@ struct Portal {
 
 pub struct App {
     // Ordem de queda: recursos da GPU antes do contexto.
-    canvas: Canvas,
-    front: Canvas,
-    blit: Canvas,
-    scene: Option<Scene>,
-    /// Vidro dentro de vidro em cada palco.
-    back_glass: GlassStages,
-    front_glass: GlassStages,
     /// Áreas clicáveis do modo portátil no último quadro.
     hits: Vec<(u32, HitRect, Hit)>,
     /// Áreas clicáveis das telas por cima (adicionar, busca, editar, primeira abertura).
@@ -153,20 +111,13 @@ pub struct App {
     pending: Option<u64>,
     ov_pending: Option<u64>,
     down_at: (f32, f32),
-    glass_layer: GlassLayer,
-    glass: GlassRenderer,
-    compositor: Compositor2D,
-    text: TextSystem,
-    text_tex: TextTextures,
-    images: ImageCache,
     ov: Option<OverlayWindow>,
     surface: WindowSurface,
-    gpu: GpuContext,
+    gfx: Renderer,
     size: (u32, u32),
     scale: f32,
     /// Escala do Windows (DPI); `scale` é ela vezes a escala escolhida nas configurações.
     dpi_scale: f32,
-    frame_token: u64,
 
     games: Vec<Game>,
     scanning: bool,
@@ -215,16 +166,10 @@ impl App {
     ) -> Result<Self, String> {
         let (gpu, surface) = GpuContext::new(handles, width.max(1), height.max(1)).map_err(|e| e.to_string())?;
         eprintln!("[prismhub] adapter: {}", gpu.adapter_name());
-        let mut compositor = Compositor2D::new(gpu.device(), gpu.queue(), surface.format());
-        let canvas = compositor.create_canvas(gpu.device());
-        let front = compositor.create_canvas(gpu.device());
-        let blit = compositor.create_canvas(gpu.device());
-        let glass = GlassRenderer::new(gpu.device(), surface.format());
-        let glass_layer = glass.create_layer(gpu.device());
-        let mut text = TextSystem::new(gpu.device(), gpu.queue());
-        text.set_font_resolver(Box::new(|family: &str| resolve_font_files(family)));
+        let mut gfx = Renderer::new(gpu, surface.format());
+        crate::ui::baked::register(&mut gfx.images);
         for data in FONTS {
-            text.register_font_data(data.to_vec());
+            gfx.text.register_font_data(data.to_vec());
         }
 
         let image_waker = Arc::clone(&waker);
@@ -239,7 +184,7 @@ impl App {
 
         let status_waker = Arc::clone(&waker);
         let monitor = StatusMonitor::start(Duration::from_secs(3), Arc::new(move || status_waker()));
-        let mut handheld = Handheld::new(monitor, gpu.adapter_name());
+        let mut handheld = Handheld::new(monitor, gfx.gpu.adapter_name());
         handheld.sync_games(&games);
 
         let mut overlay = Overlay::new();
@@ -247,10 +192,10 @@ impl App {
         overlay.restore_gamma();
         let ov = overlay_handles.and_then(|(h, nh)| {
             let (w, hgt) = (640, 360);
-            match gpu.create_surface(nh, w, hgt) {
+            match gfx.gpu.create_surface(nh, w, hgt) {
                 Ok(surface) => Some(OverlayWindow {
                     hwnd: h,
-                    canvas: compositor.create_canvas(gpu.device()),
+                    canvas: gfx.create_canvas(),
                     surface,
                     size: (w, hgt),
                     last: Instant::now(),
@@ -265,9 +210,9 @@ impl App {
         let mut setup = SetupView::new();
         setup.open_first_run_if_needed();
 
-        crate::ui::star::init(&mut compositor, gpu.device(), gpu.queue());
-        crate::ui::star::init_pencil(&mut compositor, gpu.device(), gpu.queue());
-        let assets = prism_cat::CatAssets::new(&mut compositor, gpu.device(), gpu.queue());
+        crate::ui::star::init(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
+        crate::ui::star::init_pencil(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
+        let assets = prism_cat::CatAssets::new(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
         if assets.is_none() {
             eprintln!("[prismhub] texturas do gato recusadas pela GPU");
         }
@@ -293,35 +238,18 @@ impl App {
         sfx::prepare(handheld.prefs.sound);
 
         Ok(Self {
-            canvas,
-            front,
-            blit,
-            scene: None,
-            back_glass: GlassStages::new(),
-            front_glass: GlassStages::new(),
             hits: Vec::new(),
             ui_hot: Vec::new(),
             ov_hot: Vec::new(),
             pending: None,
             ov_pending: None,
             down_at: (0.0, 0.0),
-            glass_layer,
-            glass,
-            compositor,
-            text,
-            text_tex: TextTextures::default(),
-            images: {
-                let mut images = ImageCache::new();
-                crate::ui::baked::register(&mut images);
-                images
-            },
             ov,
             surface,
-            gpu,
+            gfx,
             size: (width, height),
             scale,
             dpi_scale: scale,
-            frame_token: 0,
             tv: TvScreen::new(games.clone(), true),
             games,
             scanning: true,
@@ -826,10 +754,13 @@ impl App {
         }
         let fg = self.overlay.open(&own);
         if let Some(old) = self.overlay.take_backdrop_texture() {
-            self.compositor.release_texture(old);
+            self.gfx.compositor.release_texture(old);
         }
         if let Some(f) = self.overlay.backdrop_frame() {
-            if let Some(id) = self.images.blurred_backdrop(f.w, f.h, &f.rgba, OVERLAY_BLUR, &mut self.compositor, self.gpu.device(), self.gpu.queue()) {
+            if let Some(id) = {
+                let g = &mut self.gfx;
+                g.images.blurred_backdrop(f.w, f.h, &f.rgba, OVERLAY_BLUR, &mut g.compositor, g.gpu.device(), g.gpu.queue())
+            } {
                 self.overlay.set_backdrop_texture(id);
             }
         }
@@ -886,7 +817,7 @@ impl App {
         }
         // O fundo capturado não serve para a próxima vez: libera a memória da GPU.
         if let Some(old) = self.overlay.take_backdrop_texture() {
-            self.compositor.release_texture(old);
+            self.gfx.compositor.release_texture(old);
         }
     }
 
@@ -1062,7 +993,7 @@ impl App {
         fx::frame(1);
         crate::ui::paint::ring_begin(1);
         {
-            let mut p = UiPainter::new(nivra::Painter::new(&mut ovw.canvas, tools!(self), (w, h), 1.0), self.scale);
+            let mut p = UiPainter::new(self.gfx.on(&mut ovw.canvas, (w, h), 1.0), self.scale);
             self.overlay.zoom = self.handheld.prefs.ui_scale;
             if full {
                 p.set_opacity(self.overlay.alpha());
@@ -1087,13 +1018,9 @@ impl App {
                 None => fx::drop_press(1),
             }
         }
-        self.text.flush(self.gpu.device(), self.gpu.queue());
-        ovw.canvas.flush(&self.compositor, self.gpu.device(), self.gpu.queue());
-        let compositor = &self.compositor;
-        let canvas = &ovw.canvas;
-        let status = ovw.surface.render_with(&self.gpu, |encoder, view| compositor.render(encoder, view, [0.0, 0.0, 0.0, 1.0], canvas));
+        let status = self.gfx.present_canvas(&mut ovw.canvas, &mut ovw.surface, [0.0, 0.0, 0.0, 1.0]);
         let open = full;
-        (open && (moving || self.input.wants_tick() || self.images.take_completed())) || status == FrameStatus::Retry
+        (open && (moving || self.input.wants_tick() || self.gfx.images.take_completed())) || status == FrameStatus::Retry
     }
 
     // ───────────────────────── Quadro ─────────────────────────
@@ -1114,7 +1041,6 @@ impl App {
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
         prof::frame_start(now);
-        self.images.begin_frame();
 
         self.poll_library();
         let mut moving = false;
@@ -1150,50 +1076,7 @@ impl App {
 
         moving |= self.build_frame();
         prof::mark_built();
-        self.frame_token = self.frame_token.wrapping_add(1);
-        let Some(scene) = self.scene.as_ref() else { return true };
-        let compositor = &self.compositor;
-        let canvas = &self.canvas;
-        let front = &self.front;
-        let glass = &mut self.glass;
-        let layer = &mut self.glass_layer;
-        let (back_glass, front_glass) = (&self.back_glass, &self.front_glass);
-        let gpu = StageGpu { device: self.gpu.device(), queue: self.gpu.queue(), frame_token: self.frame_token };
-        let blit = &self.blit;
-        let size = scene.size;
-        let (scene_view, snap_view, snap_id) = (&scene.view, &scene.snap_view, scene.snap_id);
-        let target = |texture, view| StageTarget { texture, view, snapshot: &scene.snap_tex, size, clear: CLEAR };
-        let back_target = target(&scene.texture, &scene.view);
-        let front_target = target(&scene.front_tex, &scene.front_view);
-        let scene_id = scene.id;
-        let scene_version = compositor.texture_version(scene_id);
-        let snap_version = compositor.texture_version(snap_id);
-        let status = self.surface.render_with(&self.gpu, |encoder, view| {
-            let backdrop = |id: TextureId| {
-                if id == scene_id {
-                    Some((scene_view, scene_version))
-                } else if id == snap_id {
-                    Some((snap_view, snap_version))
-                } else {
-                    compositor.texture_view(id).map(|v| (v, compositor.texture_version(id)))
-                }
-            };
-            // 1) Cena numa textura; o vidro dela usa a arte do jogo (e a cópia, quando aninhado).
-            glass.begin_prepare();
-            back_glass.prepare_base(glass, layer, encoder, gpu, &backdrop);
-            back_glass.render(compositor, glass, layer, encoder, gpu, canvas, back_target, &backdrop);
-            // 2) Frente: a cena composta e o vidro que borra o que já está pronto neste quadro.
-            front_glass.prepare_base(glass, layer, encoder, gpu, &backdrop);
-            if front_glass.nested() {
-                front_glass.render(compositor, glass, layer, encoder, gpu, front, front_target, &backdrop);
-                glass.finish_prepare();
-                compositor.render(encoder, view, CLEAR, blit);
-            } else {
-                glass.finish_prepare();
-                let (g, l) = (&*glass, &*layer);
-                compositor.render_with(encoder, view, CLEAR, front, |pass, marker| g.draw(l, pass, marker));
-            }
-        });
+        let status = self.gfx.present(&mut self.surface, CLEAR);
         prof::frame_end();
         let retry = match status {
             FrameStatus::Presented => false,
@@ -1209,7 +1092,7 @@ impl App {
                 false
             }
         };
-        retry || moving || self.input.wants_tick() || self.images.take_completed()
+        retry || moving || self.input.wants_tick() || self.gfx.images.take_completed()
     }
 
     fn poll_library(&mut self) {
@@ -1489,59 +1372,13 @@ impl App {
         }
     }
 
-    /// Textura da cena no tamanho da janela (recriada só quando o tamanho muda).
-    fn ensure_scene(&mut self) {
-        let size = (self.size.0.max(1), self.size.1.max(1));
-        if self.scene.as_ref().is_some_and(|s| s.size == size) {
-            return;
-        }
-        let device = self.gpu.device();
-        let format = self.surface.format();
-        let make = |label: &str, usage: wgpu::TextureUsages| {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            (texture, view)
-        };
-        let rt = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC;
-        let (texture, view) = make("prismhub_scene", rt);
-        let (snap_tex, snap_view) = make("prismhub_snap", wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
-        let (front_tex, front_view) = make("prismhub_front", rt);
-        let old = self.scene.as_ref();
-        let id = self.compositor.bind_view(device, old.map(|s| s.id), &view);
-        let snap_id = self.compositor.bind_view(device, old.map(|s| s.snap_id), &snap_view);
-        let front_id = self.compositor.bind_view(device, old.map(|s| s.front_id), &front_view);
-        self.scene = Some(Scene { texture, view, id, size, snap_tex, snap_view, snap_id, front_tex, front_view, front_id });
-    }
-
     fn build_frame(&mut self) -> bool {
         fx::frame(0);
         let mut rings_busy = false;
-        self.ensure_scene();
         let size = self.size;
         let (w, h) = (size.0 as f32, size.1 as f32);
-        self.canvas.begin(size.0, size.1);
-        self.front.begin(size.0, size.1);
         self.hits.clear();
-        self.glass.begin_build();
-        self.glass_layer.begin(size.0, size.1);
-        let scene_backdrop = self.scene.as_ref().map(|s| GlassBackdrop {
-            texture: s.id,
-            size,
-            uv_rect: [0.0, 0.0, 1.0, 1.0],
-            src_per_screen_px: 1.0,
-            content_hash: hash_str("prismhub.scene"),
-            live: true,
-            opaque: true,
-        });
+        self.gfx.begin(size);
 
         // 1) Modo tela (Destaque) na cena, quando o portátil não está ativo.
         if !self.handheld.is_active() {
@@ -1549,14 +1386,14 @@ impl App {
             self.tv.style = self.handheld.style();
             self.tv.dev = self.handheld.dev.clone();
             let zoom = self.handheld.prefs.ui_scale.clamp(0.5, 2.0);
-            let mut p = TvPainter::new(nivra::Painter::new(&mut self.canvas, tools!(self), size, tv_scale(size) * zoom));
+            let mut p = TvPainter::new(self.gfx.back(tv_scale(size) * zoom));
             self.tv.draw(&mut p, &self.input, self.scanning);
             rings_busy |= self.tv.scroll_pending();
         }
 
         // 2) Modo portátil (ou só as configurações por cima do modo tela).
         {
-            let mut pen = nivra::Painter::new(&mut self.canvas, tools!(self), size, 1.0).with_front(&mut self.front, FRONT_Z, scene_backdrop);
+            let mut pen = self.gfx.both(1.0, FRONT_Z);
             pen.skip_hidden = true;
             let mut p = HhPainter::new(pen, &mut self.hits);
             rings_busy |= self.handheld.draw(&mut p, &self.games, self.scanning, self.scale);
@@ -1566,9 +1403,7 @@ impl App {
         {
             let s = self.scale;
             crate::ui::paint::ring_begin(0);
-            let mut pen = nivra::Painter::new(&mut self.front, tools!(self), size, 1.0);
-            pen.backdrop = scene_backdrop;
-            let mut p = UiPainter::new(pen, s);
+            let mut p = UiPainter::new(self.gfx.front(1.0), s);
             if self.handheld.style_fade > 0.01 {
                 // Desfoque que sobe, troca o estilo no pico e desce, com curva suave.
                 let f = self.handheld.style_fade.clamp(0.0, 1.0);
@@ -1601,15 +1436,15 @@ impl App {
             self.ui_hot = std::mem::take(&mut p.hot);
             drop(p);
             if let Some((c, hgt)) = badge {
-                self.cat.draw_badge(&mut self.front, VIEWS_Z + 405, c, hgt);
+                self.cat.draw_badge(self.gfx.front_canvas(), VIEWS_Z + 405, c, hgt);
             }
         }
 
         // 4) O gato: entrada, splash e tutorial, acima de tudo.
         {
-            let scene_id = self.scene.as_ref().map(|s| s.id);
+            let scene_id = self.gfx.scene_texture();
             let splash = if self.handheld.is_active() { 0.0 } else { self.tv.splash_alpha() };
-            let mut p = TvPainter::new(nivra::Painter::new(&mut self.front, tools!(self), size, tv_scale(size)));
+            let mut p = TvPainter::new(self.gfx.front(tv_scale(size)));
             self.cat.draw(&mut p, scene_id, splash);
         }
 
@@ -1618,12 +1453,7 @@ impl App {
             match self.targets().into_iter().find(|t| t.0 == key) {
                 Some((_, z, r)) => {
                     if let Some((scale, veil, busy)) = fx::press_step(0) {
-                        let rect = [r.x, r.y, r.w, r.h];
-                        let m = 10.0 * self.scale;
-                        for c in [&mut self.canvas, &mut self.front] {
-                            c.press(rect, (z.saturating_sub(12), z + 8), m, scale, veil);
-                        }
-                        self.glass_layer.press(rect, m, scale);
+                        self.gfx.press([r.x, r.y, r.w, r.h], (z.saturating_sub(12), z + 8), 10.0 * self.scale, scale, veil);
                         rings_busy |= busy;
                     }
                 }
@@ -1631,34 +1461,7 @@ impl App {
             }
         }
 
-        // A cena entra no palco da frente como um quad de tela cheia, por baixo de tudo.
-        if let Some(scene) = &self.scene {
-            let q = QuadInstance::new([w * 0.5, h * 0.5], [w * 0.5, h * 0.5], IDENTITY, 1.0).kind(QuadKind::Opaque);
-            self.front.push(0, BlendKind::Normal, scene.id, q);
-        }
-        let (device, queue) = (self.gpu.device(), self.gpu.queue());
-        self.text.flush(device, queue);
-        self.canvas.flush(&self.compositor, device, queue);
-        self.front.flush(&self.compositor, device, queue);
-        // Vidro dentro de vidro: quem borra deve pegar o que está logo atrás (o painel), não a arte.
-        if let Some(scene) = &self.scene {
-            let snap = |tag: &str, lvl: u32| GlassBackdrop {
-                texture: scene.snap_id,
-                size,
-                uv_rect: [0.0, 0.0, 1.0, 1.0],
-                src_per_screen_px: 1.0,
-                content_hash: hash_str(&format!("prismhub.snap.{tag}.{lvl}")),
-                live: true,
-                opaque: true,
-            };
-            self.back_glass.assign(&mut self.glass_layer, &self.canvas, |l| snap("back", l));
-            self.front_glass.assign(&mut self.glass_layer, &self.front, |l| snap("front", l));
-            let q = QuadInstance::new([w * 0.5, h * 0.5], [w * 0.5, h * 0.5], IDENTITY, 1.0).kind(QuadKind::Opaque);
-            self.blit.begin(size.0, size.1);
-            self.blit.push(0, BlendKind::Normal, scene.front_id, q);
-            self.blit.flush(&self.compositor, device, queue);
-        }
-        self.glass.flush(&mut self.glass_layer, device, queue);
+        self.gfx.finish();
         rings_busy
     }
 }

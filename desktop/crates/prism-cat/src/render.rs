@@ -1,4 +1,4 @@
-//! Desenho do gato no `Canvas` do prism-engine: texturas assadas uma vez ([`CatAssets`]) e, por
+//! Desenho do gato no `Canvas` da Nivra: texturas assadas uma vez ([`CatAssets`]) e, por
 //! frame, só quads (sem alocação).
 
 use nivra::compositor::{

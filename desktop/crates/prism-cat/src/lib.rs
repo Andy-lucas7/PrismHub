@@ -1,4 +1,4 @@
-//! O mascote do PrismHub: o gato vivo, nativo no prism-engine.
+//! O mascote do PrismHub: o gato vivo, nativo no Nivra.
 //!
 //! Branco, com a orelha da nossa direita em vidro translúcido, squash & stretch, olhos em
 //! pseudo-3D, brilho desfocado (Kawase) e piscadela só do olho direito. Fiel ao canvas de design
