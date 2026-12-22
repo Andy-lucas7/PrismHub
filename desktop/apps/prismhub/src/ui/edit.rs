@@ -23,6 +23,7 @@ enum Item {
     Tab(usize),
     Name,
     Location,
+    OpenFolder,
     Hide,
     Slot(ArtKind),
     Search,
@@ -39,11 +40,15 @@ const SLOTS: [(ArtKind, &str, &str, f32); 5] = [
     (ArtKind::Icon, "Ícone", "Listas e atalhos", 1.0),
 ];
 
+const TABS: [&str; 3] = ["Jogo", "Instalação", "Capas"];
+
 /// Linhas focáveis do popup em cada aba.
 fn rows(tab: usize) -> Vec<Vec<Item>> {
-    let mut v = vec![vec![Item::Tab(0), Item::Tab(1)]];
+    let mut v = vec![(0..TABS.len()).map(Item::Tab).collect::<Vec<_>>()];
     if tab == 0 {
-        v.extend([vec![Item::Name], vec![Item::Location], vec![Item::Hide]]);
+        v.extend([vec![Item::Name], vec![Item::Hide]]);
+    } else if tab == 1 {
+        v.extend([vec![Item::Location], vec![Item::OpenFolder]]);
     } else {
         v.push(SLOTS.iter().map(|s| Item::Slot(s.0)).collect());
         v.push(vec![Item::Search, Item::LogoOver, Item::Reset]);
@@ -150,6 +155,13 @@ impl EditView {
                 let pick = if matches!(game.launch, Launch::Emulator { .. }) { Pick::Rom } else { Pick::Exe };
                 if let Some(file) = dialogs::pick(cx.hwnd, pick, "Onde está o jogo") {
                     cx.svc.send(Cmd::SetLocation { id: game.id.clone(), file });
+                }
+            }
+            Item::OpenFolder => {
+                if let Some(d) = &game.install_dir {
+                    if let Err(e) = crate::launch::shell_open(&d.display().to_string()) {
+                        self.toast.show(format!("Não abriu: {e}"));
+                    }
                 }
             }
             Item::Hide => {
@@ -342,7 +354,10 @@ impl EditView {
                 let item = grid[r][c.min(grid[r].len() - 1)];
                 match a {
                     NavAction::Back => self.close(),
-                    NavAction::TabPrev | NavAction::TabNext => self.page = main_page(1 - tab, 0, 1 - tab),
+                    NavAction::TabPrev | NavAction::TabNext => {
+                        let t = (tab + if a == NavAction::TabNext { 1 } else { TABS.len() - 1 }) % TABS.len();
+                        self.page = main_page(t, 0, t);
+                    }
                     NavAction::Options => {
                         if let Item::Slot(kind) = item {
                             cx.svc.send(Cmd::ClearArt { id: game.id.clone(), kind });
@@ -365,7 +380,7 @@ impl EditView {
                 let n = results.as_ref().map_or(0, Vec::len);
                 match a {
                     NavAction::Back if *in_field => *in_field = false,
-                    NavAction::Back => self.page = main_page(1, 2, 0),
+                    NavAction::Back => self.page = main_page(2, 2, 0),
                     NavAction::Confirm if *in_field => {
                         *in_field = false;
                         self.send_search(cx.svc);
@@ -381,7 +396,7 @@ impl EditView {
                         if let Some((m, _)) = results.as_ref().and_then(|v| v.get(*cur)) {
                             cx.svc.send(Cmd::ApplyArt { id: game.id.clone(), choice: m.clone() });
                             self.toast.show(format!("Baixando a arte de {}…", m.name));
-                            self.page = main_page(1, 2, 0);
+                            self.page = main_page(2, 2, 0);
                         }
                     }
                     _ => {}
@@ -420,16 +435,17 @@ impl EditView {
         crate::ui::paint::set_close_focus(self.close_f);
         p.close_button(z + 30, Rect::new(w - 48.0 * s - 52.0 * s, 48.0 * s, 52.0 * s, 52.0 * s), ic::CLOSE);
         let key = match &self.page {
-            Page::Main { tab, .. } => *tab,
-            Page::Art { .. } => 2,
-            _ => 3,
+            Page::Main { .. } => 0,
+            Page::Art { .. } => 1,
+            _ => 2,
         };
-        crate::ui::paint::set_fade(self.pf.level(key as u32) * k);
         // Popup central.
         let pw = (1040.0 * s).min(w - 96.0 * s);
         let ph = (640.0 * s).min(h - 96.0 * s);
         let pop = Rect::new((w - pw) * 0.5, (h - ph) * 0.5, pw, ph);
         p.glass_alpha(z + 1, pop, 32.0 * s, 0.93);
+        // Só o conteúdo faz a transição entre subtelas; o vidro do popup fica parado.
+        crate::ui::paint::set_fade(self.pf.level(key as u32) * k);
         let main = Rect::new(pop.x + 36.0 * s, pop.y + 30.0 * s, pop.w - 72.0 * s, pop.h - 60.0 * s);
         match &self.page {
             Page::Main { tab, row, col, confirm_hide } => self.draw_main(p, z + 2, main, &game, *tab, (*row, *col), *confirm_hide),
@@ -458,12 +474,12 @@ impl EditView {
                 let slot = format!("edit.m.{tab}.{ri}.{ci}");
                 match *item {
                     Item::Tab(t) => {
-                        let b = Rect::new(r.x + t as f32 * 132.0 * s, r.y + 52.0 * s, 120.0 * s, 44.0 * s);
+                        let b = Rect::new(r.x + t as f32 * 152.0 * s, r.y + 52.0 * s, 140.0 * s, 44.0 * s);
                         p.rect(z, b, 22.0 * s, if t == tab { white(1.0) } else { white(0.08) });
                         if on {
                             p.focus_ring(z + 1, b, 22.0 * s);
                         }
-                        p.text(z + 1, &slot, ["Jogo", "Capas"][t], Txt::new(17.0 * s, 600, if t == tab { BLACK } else { TEXT }), b.x + 36.0 * s, b.y + 10.0 * s);
+                        p.text(z + 1, &slot, TABS[t], Txt::new(17.0 * s, 600, if t == tab { BLACK } else { TEXT }), b.x + 36.0 * s, b.y + 10.0 * s);
                         p.hot(z + 5, b, id);
                     }
                     Item::Slot(kind) => {
@@ -503,11 +519,16 @@ impl EditView {
                             p.hot(z + 6, x, 150 + k as u32);
                         }
                     }
-                    Item::Name | Item::Location | Item::Hide => {
+                    Item::Name | Item::Location | Item::OpenFolder | Item::Hide => {
                         let b = Rect::new(r.x, r.y + 120.0 * s + (ri - 1) as f32 * 96.0 * s, r.w, 82.0 * s);
                         let (label, value) = match item {
                             Item::Name => ("Nome", game.title.clone()),
                             Item::Location => ("Localização", location(game)),
+                            Item::OpenFolder => {
+                                let size = game.size.map(|b| format!(" · {:.1} GB", b as f64 / 1e9)).unwrap_or_default();
+                                let dir = game.install_dir.as_ref().map_or_else(|| "Pasta não informada pela loja".into(), |d| d.display().to_string());
+                                ("Abrir pasta de instalação", format!("{dir}{size}"))
+                            }
                             _ if confirm_hide => ("Confirmar: tirar da biblioteca", "Toque de novo para confirmar".to_string()),
                             _ => ("Tirar da biblioteca", "Não volta no próximo scan".to_string()),
                         };
@@ -540,7 +561,7 @@ impl EditView {
                 }
             }
         }
-        let hint = if tab == 1 { "A escolhe imagem    X limpa    LB/RB troca de aba    B fecha" } else { "A altera    LB/RB troca de aba    B fecha" };
+        let hint = if tab == 2 { "A escolhe imagem    X limpa    LB/RB troca de aba    B fecha" } else { "A altera    LB/RB troca de aba    B fecha" };
         p.text(z, "edit.k", hint, Txt::new(13.0 * s, 600, TEXT3), r.x, r.bottom() - 16.0 * s);
     }
 

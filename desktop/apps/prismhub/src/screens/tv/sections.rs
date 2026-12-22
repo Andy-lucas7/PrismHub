@@ -30,7 +30,7 @@ pub fn panels(g: &Game, section: usize) -> Vec<Panel> {
     }
 }
 
-/// Os painéis da página do jogo: só o que serve num hub. Origem e instalação sempre; saves,
+/// Os painéis da página do jogo: só o que serve num hub. Plataforma sempre; saves,
 /// controle e conquistas só quando há algo para abrir.
 pub fn details(g: &Game) -> Vec<Panel> {
     let store = match &g.launch {
@@ -38,12 +38,7 @@ pub fn details(g: &Game) -> Vec<Panel> {
         _ => g.source.label().to_string(),
     };
     let plat = if g.platform.key() == "pc" { "PC".to_string() } else { g.platform.label().to_string() };
-    let dir = g.install_dir.as_ref().map(|d| d.display().to_string());
-    let size = g.size.map(|b| format!("{:.1} GB", b as f64 / 1e9));
-    let mut v = vec![
-        panel("Plataforma", plat, store, None),
-        panel("Instalação", size.unwrap_or_else(|| if dir.is_some() { "Abrir pasta".into() } else { "—".into() }), dir.clone().unwrap_or_else(|| "Pasta não informada pela loja".into()), dir),
-    ];
+    let mut v = vec![panel("Plataforma", plat, store, None)];
     let mut extra = |list: Vec<Panel>| v.extend(list.into_iter().find(|p| p.open.is_some() && p.cap != "Pasta do jogo"));
     extra(saves(g));
     extra(controller(g));
