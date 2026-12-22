@@ -174,46 +174,6 @@ pub fn capture(r: RECT) -> Option<Frame> {
 }
 
 impl Frame {
-    /// Fundo da sobreposição: reduz ~16×, desfoca e escurece (o "blur 22px, brilho .5" do canvas).
-    pub fn backdrop(&self) -> Frame {
-        let f = 16u32;
-        let (w, h) = ((self.w / f).max(1), (self.h / f).max(1));
-        let mut small = vec![0u8; (w * h * 4) as usize];
-        for y in 0..h {
-            for x in 0..w {
-                let mut acc = [0u32; 3];
-                let mut n = 0u32;
-                // Média de 4×4 amostras do bloco.
-                for sy in 0..4 {
-                    for sx in 0..4 {
-                        let px = (x * f + sx * f / 4).min(self.w - 1);
-                        let py = (y * f + sy * f / 4).min(self.h - 1);
-                        let i = ((py * self.w + px) * 4) as usize;
-                        acc[0] += self.rgba[i] as u32;
-                        acc[1] += self.rgba[i + 1] as u32;
-                        acc[2] += self.rgba[i + 2] as u32;
-                        n += 1;
-                    }
-                }
-                let o = ((y * w + x) * 4) as usize;
-                for c in 0..3 {
-                    small[o + c] = (acc[c] / n) as u8;
-                }
-                small[o + 3] = 255;
-            }
-        }
-        // Duas passadas de caixa 5×5 e brilho a 50%.
-        for _ in 0..2 {
-            small = box_blur(&small, w, h, 2);
-        }
-        for px in small.chunks_exact_mut(4) {
-            for c in &mut px[..3] {
-                *c = (*c as f32 * 0.5) as u8;
-            }
-        }
-        Frame { w, h, rgba: small }
-    }
-
     pub fn save_png(&self, path: &Path) -> bool {
         if let Some(d) = path.parent() {
             let _ = std::fs::create_dir_all(d);
@@ -222,31 +182,6 @@ impl Frame {
     }
 }
 
-fn box_blur(src: &[u8], w: u32, h: u32, r: i32) -> Vec<u8> {
-    let mut out = src.to_vec();
-    let (wi, hi) = (w as i32, h as i32);
-    for y in 0..hi {
-        for x in 0..wi {
-            let mut acc = [0u32; 3];
-            let mut n = 0;
-            for dy in -r..=r {
-                for dx in -r..=r {
-                    let (sx, sy) = ((x + dx).clamp(0, wi - 1), (y + dy).clamp(0, hi - 1));
-                    let i = ((sy * wi + sx) * 4) as usize;
-                    acc[0] += src[i] as u32;
-                    acc[1] += src[i + 1] as u32;
-                    acc[2] += src[i + 2] as u32;
-                    n += 1;
-                }
-            }
-            let o = ((y * wi + x) * 4) as usize;
-            for c in 0..3 {
-                out[o + c] = (acc[c] / n) as u8;
-            }
-        }
-    }
-    out
-}
 
 /// Pasta das capturas: Imagens\PrismHub.
 pub fn screenshots_dir() -> PathBuf {

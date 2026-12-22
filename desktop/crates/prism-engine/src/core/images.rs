@@ -3,10 +3,11 @@
 //! `ImageCache::get` a cada frame e recebe `None` enquanto a decodificação não terminou.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
 
+use super::bake::Baker;
 use super::compositor::{Compositor2D, TextureId};
 
 #[derive(Clone, Copy)]
@@ -75,13 +76,28 @@ pub struct ImageCache {
     upload_ms: f32,
     /// Sobrou imagem pronta esperando a vez de subir: pede outro quadro.
     backlog: bool,
+    baker: Option<Baker>,
+}
+
+/// Prefixo dos "caminhos" que não são arquivo: a imagem é desenhada na GPU no primeiro pedido.
+const BAKED: &str = "prism-bake:";
+
+/// Sombra borrada da arte `src` (cartão 520×394 da Espiral), pronta para desenhar por cima dela.
+pub fn fade_path(src: &Path) -> PathBuf {
+    PathBuf::from(format!("{BAKED}fade|{}", src.display()))
+}
+
+/// Arte de um console sem capa: duas cores (0xRRGGBB), tamanho e o arquivo do logo.
+pub fn console_path(colors: (u32, u32), size: (u32, u32), logo: Option<&Path>) -> PathBuf {
+    let logo = logo.map(|l| l.display().to_string()).unwrap_or_default();
+    PathBuf::from(format!("{BAKED}console|{}|{}|{}|{}|{logo}", colors.0, colors.1, size.0, size.1))
 }
 
 /// Envios à GPU por quadro e tempo máximo gasto neles: o resto fica para o quadro seguinte.
 const UPLOADS_PER_FRAME: u32 = 3;
 const UPLOAD_MS_PER_FRAME: f32 = 4.0;
 
-type Job = (std::path::PathBuf, u32, (u32, u32), mpsc::Sender<Option<DecodedImage>>, Arc<AtomicBool>);
+type Job = (PathBuf, u32, (u32, u32), mpsc::Sender<Option<DecodedImage>>, Arc<AtomicBool>);
 
 /// Fila de decodificação com poucas threads fixas. Antes cada imagem abria uma thread: uma
 /// biblioteca grande lançava dezenas de decodificações juntas, disputava a CPU com o loop de
@@ -154,6 +170,10 @@ impl ImageCache {
             return None;
         }
         let key = key.into_owned();
+        if let Some(spec) = key.strip_prefix(BAKED) {
+            let spec = spec.to_string();
+            return self.bake(key, &spec, viewport, compositor, device, queue);
+        }
         let Some(rx) = self.pending.get(&key) else {
             self.spawn_decode(path, key, compositor.max_texture_dim(), viewport);
             return None;
@@ -179,19 +199,74 @@ impl ImageCache {
         self.uploads += 1;
         self.upload_ms += t0.elapsed().as_secs_f32() * 1000.0;
         match entry {
-            Some(entry) => {
-                self.bytes += entry.w as u64 * entry.h as u64 * 16 / 3;
-                self.last_use.insert(key.clone(), self.tick);
-                self.loaded.insert(key, entry);
-                self.evict(compositor);
-                Some(entry)
-            }
+            Some(entry) => Some(self.keep(key, entry, compositor)),
             None => {
                 eprintln!("[images] imagem não carregou: {}", path.display());
                 self.failed.insert(key);
                 None
             }
         }
+    }
+
+    fn keep(&mut self, key: String, entry: ImageEntry, compositor: &mut Compositor2D) -> ImageEntry {
+        self.bytes += entry.w as u64 * entry.h as u64 * 16 / 3;
+        self.last_use.insert(key.clone(), self.tick);
+        self.loaded.insert(key, entry);
+        self.evict(compositor);
+        entry
+    }
+
+    /// Desenha uma imagem `prism-bake:` (a fonte dela decodifica como qualquer outra).
+    fn bake(&mut self, key: String, spec: &str, viewport: (u32, u32), compositor: &mut Compositor2D, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<ImageEntry> {
+        let (kind, args) = spec.split_once('|')?;
+        let src_path = match kind {
+            "fade" => Some(PathBuf::from(args)),
+            _ => args.splitn(5, '|').nth(4).filter(|p| !p.is_empty()).map(PathBuf::from),
+        };
+        let src = match &src_path {
+            Some(p) => match self.get(p, viewport, compositor, device, queue) {
+                Some(e) => Some(e),
+                // Logo que não abre: a arte sai sem ele.
+                None if kind != "fade" && self.failed.contains(&*p.to_string_lossy()) => None,
+                None => {
+                    if self.failed.contains(&*p.to_string_lossy()) {
+                        self.failed.insert(key);
+                    }
+                    return None;
+                }
+            },
+            None => None,
+        };
+        if self.uploads >= UPLOADS_PER_FRAME {
+            self.backlog = true;
+            return None;
+        }
+        self.uploads += 1;
+        let baker = self.baker.get_or_insert_with(|| Baker::new(device));
+        let out = if kind == "fade" {
+            let e = src?;
+            // Recorte "cover" da arte no cartão.
+            let (img, dst) = (e.w as f32 / e.h.max(1) as f32, 520.0 / 394.0);
+            let (u, v) = ((dst / img).min(1.0), (img / dst).min(1.0));
+            let uv = [(1.0 - u) * 0.5, (1.0 - v) * 0.5, (1.0 + u) * 0.5, (1.0 + v) * 0.5];
+            baker.fade(e.id, uv, compositor, device, queue)
+        } else {
+            let mut n = args.split('|').map(|v| v.parse::<u32>().unwrap_or(0));
+            let colors = (n.next()?, n.next()?);
+            let size = (n.next()?.max(1), n.next()?.max(1));
+            baker.console(colors, size, src.map(|e| (e.id, e.w, e.h)), compositor, device, queue)
+        };
+        let (id, w, h) = out?;
+        Some(self.keep(key, ImageEntry { id, w, h }, compositor))
+    }
+
+    /// Fundo da sobreposição a partir da captura da tela (RGBA opaco), desfocado na GPU. A textura
+    /// devolvida é de quem chama: solte com `Compositor2D::release_texture`.
+    pub fn blurred_backdrop(&mut self, w: u32, h: u32, rgba: &[u8], compositor: &mut Compositor2D, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<TextureId> {
+        let full = compositor.create_texture_rgba_mipped(device, queue, w, h, rgba)?;
+        let out = self.baker.get_or_insert_with(|| Baker::new(device)).backdrop(full, w, h, compositor, device, queue);
+        compositor.release_texture(full);
+        out.map(|o| o.0)
     }
 
     /// Solta as imagens mais antigas enquanto passar do teto (as da tela agora ficam).

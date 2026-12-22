@@ -82,7 +82,7 @@ pub struct Overlay {
     game: Option<Game>,
     emu: Option<EmuKeys>,
     shot: Option<Frame>,
-    backdrop: Option<(TextureId, Frame)>,
+    backdrop: Option<TextureId>,
     pub backdrop_dirty: bool,
     section: usize,
     zone: usize,
@@ -196,21 +196,20 @@ impl Overlay {
         }
     }
 
+    /// A captura desta abertura, para o motor desfocar.
     pub fn backdrop_frame(&self) -> Option<&Frame> {
-        self.backdrop.as_ref().map(|(_, f)| f)
+        self.shot.as_ref()
     }
     pub fn set_backdrop_texture(&mut self, id: TextureId) {
-        if let Some(b) = &mut self.backdrop {
-            b.0 = id;
-        }
+        self.backdrop = Some(id);
         self.backdrop_dirty = false;
     }
     pub fn backdrop_texture(&self) -> Option<TextureId> {
-        self.backdrop.as_ref().map(|b| b.0).filter(|id| *id != TextureId::WHITE)
+        self.backdrop
     }
     /// Textura antiga a liberar (antes de trocar o fundo).
     pub fn take_backdrop_texture(&mut self) -> Option<TextureId> {
-        self.backdrop.as_mut().map(|b| std::mem::replace(&mut b.0, TextureId::WHITE)).filter(|id| *id != TextureId::WHITE)
+        self.backdrop.take()
     }
 
     /// Abre sobre o que está em primeiro plano. `own` = janelas do próprio hub (sem jogo).
@@ -218,8 +217,7 @@ impl Overlay {
         let fg = sys::foreground().filter(|f| !own.contains(&f.hwnd));
         let rect = sys::monitor_rect(fg.as_ref().map_or(own.first().copied().unwrap_or(0), |f| f.hwnd));
         self.shot = sys::capture(rect);
-        self.backdrop = self.shot.as_ref().map(|s| (TextureId::WHITE, s.backdrop()));
-        self.backdrop_dirty = self.backdrop.is_some();
+        self.backdrop_dirty = self.shot.is_some();
         if fg.as_ref().map(|f| f.pid) != self.fg.as_ref().map(|f| f.pid) {
             // Outro jogo na frente: o lembrete de pausa vale de novo.
             self.break_warned = false;

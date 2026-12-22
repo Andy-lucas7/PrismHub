@@ -818,9 +818,7 @@ impl App {
             self.compositor.release_texture(old);
         }
         if let Some(f) = self.overlay.backdrop_frame() {
-            let px = f.rgba.clone();
-            let (w, h) = (f.w, f.h);
-            if let Some(id) = self.compositor.create_texture_rgba(self.gpu.device(), self.gpu.queue(), w, h, &px) {
+            if let Some(id) = self.images.blurred_backdrop(f.w, f.h, &f.rgba, &mut self.compositor, self.gpu.device(), self.gpu.queue()) {
                 self.overlay.set_backdrop_texture(id);
             }
         }

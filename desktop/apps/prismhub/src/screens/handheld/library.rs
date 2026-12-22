@@ -537,7 +537,7 @@ fn orbit(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         // Escurecido no canto de baixo à esquerda e borda clara de 1,75 px.
         p.gradient_xf(z, center, half, xf, r, GradientKind::Linear, [0.0, 0.0, 0.0, 0.55 * op], [0.0, 0.0, 0.0, 0.0], [0.34, -0.94]);
         // Como no Android: sombra suave embaixo (mais forte à esquerda) e a logo do jogo no canto, ou o nome.
-        if let Some(fade) = wide_art(g).and_then(|a| orbit_fade(&a)).filter(|f| !f.as_os_str().is_empty()) {
+        if let Some(fade) = wide_art(g).map(|a| prism_engine::images::fade_path(&a)) {
             p.image_cover_xf(z, &fade, center, half, xf, r, [op, op, op, op]);
         }
         p.gradient_xf(z, center, half, xf, r, GradientKind::Linear, [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.3 * op], [0.0, 1.0]);
@@ -558,71 +558,4 @@ fn orbit(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         p.end_card();
         p.hit(z, card_box(center, half, xf), Hit::Card(k));
     }
-}
-
-/// Borrão progressivo da Espiral (como no Android): a própria arte borrada, visível só embaixo e
-/// mais forte à esquerda. Gerada uma vez por arte numa thread e guardada em disco; `None` até ficar pronta.
-fn orbit_fade(src: &std::path::Path) -> Option<std::path::PathBuf> {
-    use std::collections::HashMap;
-    use std::path::PathBuf;
-    use std::sync::Mutex;
-    static CACHE: Mutex<Option<HashMap<PathBuf, Option<PathBuf>>>> = Mutex::new(None);
-    let mut guard = CACHE.lock().ok()?;
-    let map = guard.get_or_insert_with(HashMap::new);
-    if let Some(v) = map.get(src) {
-        return v.clone();
-    }
-    // Marca como em andamento (None) e gera fora do quadro.
-    map.insert(src.to_path_buf(), None);
-    let src = src.to_path_buf();
-    let _ = std::thread::Builder::new().name("prismhub-orbit-fade".into()).spawn(move || {
-        // Uma arte por vez: abrir a Espiral pedia várias de uma vez e disputava a CPU com a tela.
-        static ONE: Mutex<()> = Mutex::new(());
-        let _turn = ONE.lock();
-        let out = (|| {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            src.hash(&mut h);
-            std::fs::metadata(&src).ok()?.modified().ok().hash(&mut h);
-            let dir = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?.join("PrismHub").join("orbitfade3");
-            std::fs::create_dir_all(&dir).ok()?;
-            let file = dir.join(format!("{:016x}.png", h.finish()));
-            if !file.is_file() {
-                let (w, hh) = (160u32, 121u32);
-                let img = image::open(&src).ok()?.resize_to_fill(w, hh, image::imageops::FilterType::Triangle);
-                // Como no Android: 1) a arte com borrão de 10 dp aparece de 42% a 78% da altura;
-                // 2) a arte muito borrada cobre o fundo (62% a 100%), mais forte à esquerda.
-                let base = img.to_rgba8();
-                let mid = image::imageops::blur(&base, 11.0);
-                let heavy = image::imageops::blur(&base, 26.0);
-                let mut rgba = mid.clone();
-                for (x, y, px) in rgba.enumerate_pixels_mut() {
-                    let fy = y as f32 / hh as f32;
-                    let fx = x as f32 / w as f32;
-                    // Só o canto de baixo à esquerda: o borrão some para a direita e para cima.
-                    let corner = (1.0 - fx / 0.62).clamp(0.0, 1.0);
-                    let a1 = ((fy - 0.45) / 0.33).clamp(0.0, 1.0) * corner;
-                    let a2 = ((fy - 0.6) / 0.4).clamp(0.0, 1.0) * corner;
-                    let hv = heavy.get_pixel(x, y);
-                    let m = mid.get_pixel(x, y);
-                    let out_a = a2 + a1 * (1.0 - a2);
-                    for c in 0..3 {
-                        let top = f32::from(hv[c]) * a2;
-                        let under = f32::from(m[c]) * a1 * (1.0 - a2);
-                        px[c] = if out_a > 0.001 { ((top + under) / out_a).clamp(0.0, 255.0) as u8 } else { m[c] };
-                    }
-                    px[3] = (out_a * 255.0) as u8;
-                }
-                rgba.save_with_format(&file, image::ImageFormat::Png).ok()?;
-            }
-            Some(file)
-        })();
-        if let Ok(mut g) = CACHE.lock() {
-            if let Some(m) = g.as_mut() {
-                m.insert(src, out.or(Some(PathBuf::new())));
-            }
-        }
-        prism_engine::images::wake();
-    });
-    None
 }
