@@ -52,7 +52,6 @@ enum Hit {
     More,
     Collapse,
     Style,
-    Store,
     /// Painel de uma seção da página com ação (abrir pasta, página da loja, configuração).
     Panel(usize),
     HomeLogo,
@@ -136,7 +135,6 @@ pub struct TvScreen {
     expand: Spring,
     /// Painel em foco na página (quando `pf == 4`).
     panel: usize,
-    store_pick: usize,
     splash: Option<Splash>,
     splash_op: Spring,
 
@@ -194,7 +192,6 @@ impl TvScreen {
             sec_cache: None,
             expand: Spring::expand(0.0).with_rest(0.002, 0.01),
             panel: 0,
-            store_pick: 0,
             splash: None,
             splash_op: Spring::tactile(0.0).with_rest(0.002, 0.01),
             light: (Spring::new(LIGHT_SPRING, 0.0), Spring::new(LIGHT_SPRING, 0.0)),
@@ -330,7 +327,6 @@ impl TvScreen {
             self.bg_cur = next;
             self.bg_fade = 0.0;
         }
-        self.store_pick = 0;
     }
 
     fn select_tab(&mut self, t: usize) {
@@ -579,20 +575,24 @@ impl TvScreen {
             return;
         }
         if self.expanded() {
-            // Botões (Jogar, favorito, editar, loja) no meio; painéis embaixo; Recolher no alto.
-            const BTNS: [usize; 4] = [1, 5, 6, 2];
-            let n = if self.multi_store() { 4 } else { 3 };
+            // Botões (Jogar, favorito, editar) no meio; painéis que abrem algo embaixo; Recolher no alto.
+            const BTNS: [usize; 3] = [1, 5, 6];
             let at = BTNS.iter().position(|&b| b == self.pf);
             match a {
                 Back | Favorite => self.collapse(),
-                Move(Direction::Left) if self.pf == 4 => self.panel = self.panel.saturating_sub(1),
-                Move(Direction::Right) if self.pf == 4 => self.panel = (self.panel + 1).min(self.panel_count().saturating_sub(1)),
+                Move(Direction::Left) if self.pf == 4 => self.panel = sections::next_open(&self.section_panels(), self.panel, false).unwrap_or(self.panel),
+                Move(Direction::Right) if self.pf == 4 => self.panel = sections::next_open(&self.section_panels(), self.panel, true).unwrap_or(self.panel),
                 Move(Direction::Left) => self.pf = BTNS[at.map_or(0, |i| i.saturating_sub(1))],
-                Move(Direction::Right) => self.pf = BTNS[at.map_or(0, |i| (i + 1).min(n - 1))],
+                Move(Direction::Right) => self.pf = BTNS[at.map_or(0, |i| (i + 1).min(BTNS.len() - 1))],
                 Move(Direction::Up) => self.pf = match self.pf { 4 | 0 => 1, _ => 3 },
-                Move(Direction::Down) => self.pf = match self.pf { 3 => 1, _ => 4 },
+                Move(Direction::Down) if self.pf == 3 => self.pf = 1,
+                Move(Direction::Down) if self.pf == 4 => {}
+                Move(Direction::Down) => match sections::first_open(&self.section_panels()) {
+                    Some(k) => (self.pf, self.panel) = (4, k),
+                    None if self.pf == 0 => self.pf = 1,
+                    None => {}
+                },
                 Confirm => match self.pf {
-                    2 => self.store_pick += 1,
                     3 => self.collapse(),
                     4 => self.open_panel(self.panel),
                     5 => self.toggle_fav(),
@@ -813,14 +813,6 @@ impl TvScreen {
         }
     }
 
-    fn multi_store(&self) -> bool {
-        self.focused().is_some_and(|g| !g.also_in.is_empty())
-    }
-
-    fn panel_count(&self) -> usize {
-        self.sec_cache.as_ref().map_or(0, |(_, v)| v.len())
-    }
-
     fn expand_page(&mut self) {
         self.pf = 1;
         self.panel = 0;
@@ -881,7 +873,8 @@ impl TvScreen {
                 None => {}
                 Some(Hit::Tab(_)) => crate::sfx::intent(Sfx::Section),
                 Some(Hit::Fav | Hit::Style) => crate::sfx::intent(Sfx::Layout),
-                Some(Hit::Collapse | Hit::HomeScrim | Hit::CancelSplash) => crate::sfx::intent(Sfx::Back),
+                Some(Hit::HomeScrim) => {}
+                Some(Hit::Collapse | Hit::CancelSplash) => crate::sfx::intent(Sfx::Back),
                 Some(_) => crate::sfx::intent(Sfx::Select),
             }
         }
@@ -900,7 +893,6 @@ impl TvScreen {
             Some(Hit::More) => self.expand_page(),
             Some(Hit::Edit) => self.edit_focused(),
             Some(Hit::Collapse) => self.collapse(),
-            Some(Hit::Store) => self.store_pick += 1,
             Some(Hit::Panel(k)) => self.open_panel(k),
             Some(Hit::Style) => self.requests.push(TvRequest::Style),
             Some(Hit::HomeLogo) => self.open_home(),
@@ -992,7 +984,6 @@ impl TvScreen {
         let keyboard = if page {
             match self.pf {
                 1 => Some(Hit::Play),
-                2 => Some(Hit::Store),
                 3 => Some(Hit::Collapse),
                 5 => Some(Hit::Fav),
                 6 => Some(Hit::Edit),
@@ -1008,7 +999,7 @@ impl TvScreen {
             }
         };
         let z = |h: Hit| match h {
-            Hit::Play | Hit::Store | Hit::Collapse | Hit::Fav | Hit::Edit if page => 110,
+            Hit::Play | Hit::Collapse | Hit::Fav | Hit::Edit if page => 110,
             Hit::Play | Hit::Fav | Hit::More => 42,
             _ => 22,
         };
@@ -1021,7 +1012,7 @@ impl TvScreen {
         let (x, y) = self.hover_pt?;
         let (r, h) = *self.hits.iter().rev().find(|(r, _)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)?;
         let button = if page {
-            matches!(h, Hit::Play | Hit::Store | Hit::Collapse | Hit::Fav | Hit::Edit)
+            matches!(h, Hit::Play | Hit::Collapse | Hit::Fav | Hit::Edit)
         } else {
             matches!(h, Hit::Play | Hit::Fav | Hit::More | Hit::Tab(_) | Hit::Style | Hit::HomeLogo)
         };
@@ -1376,7 +1367,6 @@ impl TvScreen {
         p.gradient(z + 3, R::new(r.x, r.y, r.w * 0.6, hero_h), 0.0, [base[0], base[1], base[2], 0.75 * op], [base[0], base[1], base[2], 0.0], [1.0, 0.0]);
         p.stroke(z + 4, r, rad, 1.0, white(0.16 * op));
         self.hits.push((r, Hit::HomeScrim)); // bloqueia cliques atrás da página (sem ação própria)
-        self.hits.pop();
         if inner <= 0.01 {
             return;
         }
@@ -1392,7 +1382,7 @@ impl TvScreen {
         self.hits.push((col, Hit::Collapse));
         p.text(z, "tv.pg.clock", clock, HEAD, 22.0, 600, ox + r.w - 72.0, oy + 50.0, Anchor::End, white(a), 0.0);
 
-        // Logo/nome + Jogar + loja.
+        // Logo/nome + Jogar.
         let lb = R::new(ox + 72.0, oy + 250.0 - 150.0 + 60.0, 560.0, 150.0);
         let drew = g.art.logo.as_deref().filter(|p| is_image(p)).and_then(|l| p.image_contain_lb(z, l, lb, a)).is_some();
         if !drew {
@@ -1416,26 +1406,16 @@ impl TvScreen {
         if let Some(&(full, line)) = crate::ui::star::STARS.get() {
             let c = if fav { rgb(0xffd76a, 1.0) } else { white(1.0) };
             let r = R::new(favr.x + 16.0, favr.y + 16.0, 30.0, 30.0);
-            let q = p.quad(r).kind(prism_engine::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([c[0] * a, c[1] * a, c[2] * a, a]);
+            let q = p.quad(r).kind(prism_engine::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([c[0], c[1], c[2], a]);
             p.push(z + 1, if fav { full } else { line }, q);
         }
         if let Some(&t) = crate::ui::star::PENCIL.get() {
             let r = R::new(edit.x + 17.0, edit.y + 17.0, 28.0, 28.0);
-            let q = p.quad(r).kind(prism_engine::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([a; 4]);
+            let q = p.quad(r).kind(prism_engine::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([1.0, 1.0, 1.0, a]);
             p.push(z + 1, t, q);
         }
         self.hits.push((favr, Hit::Fav));
         self.hits.push((edit, Hit::Edit));
-        if !g.also_in.is_empty() {
-            let stores = store_options(g);
-            let store = stores[self.store_pick % stores.len()].clone();
-            let (sw, _) = measure(&store, 19.0);
-            let sr = R::new(edit.x + edit.w + 14.0, by, sw + 24.0 * 2.0 + 24.0, 62.0);
-            p.glass(z, sr, 31.0, None, [0.11, 0.11, 0.13, 0.42], a, false);
-            let (stw, _) = p.text(z + 1, "tv.pg.store", &store, HEAD, 19.0, 600, sr.x + 24.0, sr.y + 18.0, Anchor::Start, white(a), 0.0);
-            p.text(z + 1, "tv.pg.caret", "▾", SYM, 16.0, 400, sr.x + 24.0 + stw + 12.0, sr.y + 19.0, Anchor::Start, white(a), 0.0);
-            self.hits.push((sr, Hit::Store));
-        }
 
         // Painéis de vidro com dados reais.
         let top = oy + 620.0;
@@ -1466,8 +1446,8 @@ impl TvScreen {
         let z = 300;
         p.rect(z, R::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, op]);
         p.radial(z + 1, R::new(w * 0.1, h * 0.06, w * 0.8, h * 0.8), white(0.08 * op), white(0.0));
-        self.hits.push((R::new(0.0, 0.0, w, h), Hit::CancelSplash));
-        self.hits.pop();
+        // Nada atrás da splash recebe clique; quem cancela é só o botão do canto.
+        self.hits.push((R::new(0.0, 0.0, w, h), Hit::HomeScrim));
         let Some(s) = &self.splash else { return };
         let (title, sub, t) = (s.title.clone(), s.subtitle.clone(), s.t);
         let cy = h * 0.5;
@@ -1540,39 +1520,9 @@ fn store_name(g: &Game) -> String {
     }
 }
 
-/// Lojas onde o jogo está (a união de duplicatas guarda as outras em `also_in`).
-fn store_options(g: &Game) -> Vec<String> {
-    let mut v = vec![store_name(g)];
-    for id in &g.also_in {
-        let label = id.split(':').next().unwrap_or(id).to_string();
-        let label = match label.as_str() {
-            "steam" => "Steam".to_string(),
-            "epic" => "Epic Games".to_string(),
-            "gog" => "GOG".to_string(),
-            "xbox" => "Xbox".to_string(),
-            other => other.to_string(),
-        };
-        if !v.contains(&label) {
-            v.push(label);
-        }
-    }
-    v
-}
-
-
-
-
 /// Largura aproximada de um texto (para posicionar antes de desenhar).
 fn measure(s: &str, size: f32) -> (f32, f32) {
     (s.chars().count() as f32 * size * 0.56, size * 1.3)
-}
-
-/// Chip com contorno (L1/R1) centrado verticalmente em `mid`. Devolve a largura.
-fn chip(p: &mut Painter, z: u32, slot: &str, s: &str, x: f32, mid: f32, color: [f32; 4]) -> f32 {
-    let w = measure(s, 13.0).0 + 18.0;
-    p.stroke(z, R::new(x, mid - 14.0, w, 28.0), 7.0, 1.0, white(0.35));
-    p.text(z, slot, s, BODY, 13.0, 600, x + w * 0.5, mid - 9.0, Anchor::Center, color, 0.0);
-    w
 }
 
 /// Triângulo de "play" feito de três quads finos girados não existe no motor: usa o glifo.

@@ -83,12 +83,12 @@ impl TextField {
     }
 }
 
-/// Aviso curto no rodapé ("3 jogos adicionados"), some sozinho.
 /// Junta números numa chave de foco (só precisa mudar quando o foco muda).
 pub fn focus_hash(parts: &[usize]) -> u64 {
     parts.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, p| (h ^ *p as u64).wrapping_mul(0x0000_0100_0000_01b3))
 }
 
+/// Aviso curto no rodapé ("3 jogos adicionados"), some sozinho.
 #[derive(Debug, Default)]
 pub struct Toast {
     text: String,

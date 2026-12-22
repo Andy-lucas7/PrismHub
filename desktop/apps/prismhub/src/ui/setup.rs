@@ -69,7 +69,7 @@ impl SetupState {
             if let Some(d) = p.parent() {
                 let _ = std::fs::create_dir_all(d);
             }
-            let _ = std::fs::write(p, b);
+            let _ = crate::write_whole(&p, &b);
         }
     }
     /// Passos da primeira abertura que faltam.
@@ -461,7 +461,7 @@ impl SetupView {
             p.rect(z, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, k]);
             // Brilho suave atrás do texto, como o protótipo (gradiente radial branco 7%).
             let glow = Rect::new(-w * 0.1, h * 0.1, w * 0.8, h * 0.8);
-            p.rect(z, glow, glow.h * 0.5, white(0.045 * k));
+            p.radial(z, glow, white(0.07 * k), white(0.0));
         } else {
             p.scrim(z, k, 0.3);
             crate::ui::paint::set_fade(k);
@@ -765,7 +765,7 @@ impl SetupView {
     }
 }
 
-/// Multiplica uma cor pré-multiplicada por `a` (entrada gradual).
+/// A cor com a opacidade multiplicada por `a` (entrada gradual).
 fn fa(c: [f32; 4], a: f32) -> [f32; 4] {
-    [c[0] * a, c[1] * a, c[2] * a, c[3] * a]
+    [c[0], c[1], c[2], c[3] * a]
 }

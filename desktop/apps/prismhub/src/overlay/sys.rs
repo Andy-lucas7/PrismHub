@@ -23,7 +23,7 @@ use windows::Win32::System::Performance::{
     PdhAddEnglishCounterW, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW, PDH_FMT_COUNTERVALUE_ITEM_W,
     PDH_FMT_DOUBLE,
 };
-use windows::Win32::System::Power::{PowerGetActiveScheme, PowerSetActiveScheme};
+use windows::Win32::System::Power::PowerSetActiveScheme;
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{
     GetProcessTimes, GetSystemTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
@@ -368,19 +368,6 @@ pub fn set_app_volume(pid: u32, v: f32) -> bool {
 pub const POWER_SAVER: GUID = GUID::from_u128(0xa1841308_3541_4fab_bc81_f71556f20b4a);
 pub const POWER_BALANCED: GUID = GUID::from_u128(0x381b4222_f694_41f0_9685_ff5bb260df2e);
 pub const POWER_HIGH: GUID = GUID::from_u128(0x8c5e7fda_e8bf_4a96_9a85_a6e23a8c635c);
-
-#[allow(dead_code)]
-pub fn power_scheme() -> Option<GUID> {
-    unsafe {
-        let mut p: *mut GUID = std::ptr::null_mut();
-        if PowerGetActiveScheme(None, &mut p).0 != 0 || p.is_null() {
-            return None;
-        }
-        let g = *p;
-        let _ = windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(p.cast()));
-        Some(g)
-    }
-}
 
 /// Troca o plano. `false` se o plano não existe neste PC (ex.: notebooks com só "Equilibrado").
 pub fn set_power_scheme(g: &GUID) -> bool {

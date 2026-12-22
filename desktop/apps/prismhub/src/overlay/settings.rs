@@ -81,7 +81,7 @@ impl OverlaySettings {
             if let Some(d) = p.parent() {
                 let _ = std::fs::create_dir_all(d);
             }
-            let _ = std::fs::write(p, b);
+            let _ = crate::write_whole(&p, &b);
         }
     }
     pub fn game(&self, id: &str) -> PerGame {
@@ -125,7 +125,6 @@ const F1: u16 = vk::F1;
 const F2: u16 = vk::F1 + 1;
 const F3: u16 = vk::F1 + 2;
 const F4: u16 = vk::F1 + 3;
-const F6: u16 = vk::F1 + 5;
 const F7: u16 = vk::F1 + 6;
 const F11: u16 = vk::F1 + 10;
 
@@ -192,6 +191,5 @@ pub fn emu_keys(id: &str) -> Option<EmuKeys> {
         },
         _ => return None,
     };
-    let _ = F6;
     Some(k)
 }

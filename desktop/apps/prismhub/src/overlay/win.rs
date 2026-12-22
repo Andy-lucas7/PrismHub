@@ -125,8 +125,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
             let mut again = false;
-            with_app(|a| again = a.render_overlay());
             let _ = ValidateRect(hwnd, None);
+            with_app(|a| again = a.render_overlay());
             if again {
                 let _ = InvalidateRect(hwnd, None, false);
             }

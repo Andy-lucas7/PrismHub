@@ -1,7 +1,7 @@
 //! Desenho imediato para as telas novas (menu de adicionar, busca, sobreposição).
 //!
 //! `Painter` empresta o canvas, o compositor e o texto do `App` só durante o quadro. Cores em
-//! RGBA com alpha **pré-multiplicado** (use [`rgba`], [`white`], [`gray`]). Tamanhos já em px
+//! RGBA com alpha **direto** (o shader é quem multiplica; use [`rgba`], [`white`], [`gray`]). Tamanhos já em px
 //! físicos: quem chama multiplica pela escala (`p.s`).
 
 use std::collections::HashMap;
@@ -22,13 +22,13 @@ pub const FONT: &str = "Inter";
 pub type TextTex = HashMap<String, (TextureId, u64)>;
 
 pub fn rgba(r: f32, g: f32, b: f32, a: f32) -> [f32; 4] {
-    [r * a, g * a, b * a, a]
+    [r, g, b, a]
 }
 pub fn white(a: f32) -> [f32; 4] {
-    [a, a, a, a]
+    [1.0, 1.0, 1.0, a]
 }
 pub fn gray(v: f32, a: f32) -> [f32; 4] {
-    [v * a, v * a, v * a, a]
+    [v, v, v, a]
 }
 /// Cinzas do canvas: texto secundário (#b4b4bc), terciário (#8e8e96).
 pub const TEXT: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
@@ -74,11 +74,9 @@ pub mod ic {
     pub const ACCEPT: char = '\u{E73E}';
     pub const SAVE: char = '\u{E74E}';
     pub const FAST: char = '\u{EB9D}';
-    pub const EDIT: char = '\u{E70F}';
     pub const GLOBE: char = '\u{E774}';
     pub const CLOCK: char = '\u{E823}';
     pub const HOME: char = '\u{E80F}';
-    pub const WARN: char = '\u{E7BA}';
     pub const BACK: char = '\u{E72B}';
     pub const CLOSE: char = '\u{E711}';
 }
@@ -156,6 +154,10 @@ fn fa(mut c: [f32; 4]) -> [f32; 4] {
     c
 }
 
+/// Alguma página ainda está entrando neste quadro. O fade começa durante o desenho, depois do passo
+/// das animações; `ring_end` lê isto e pede o próximo quadro, senão ele só andaria com o mouse.
+static PAGE_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Entrada suave de página: ao mudar a chave, o conteúdo sobe de 0 a 1 em 0,22 s.
 #[derive(Default)]
 pub struct PageFade {
@@ -176,6 +178,8 @@ impl PageFade {
                 let e = (t.elapsed().as_secs_f32() / 0.22).clamp(0.0, 1.0);
                 if e >= 1.0 {
                     self.start = None;
+                } else {
+                    PAGE_BUSY.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
                 e * e * (3.0 - 2.0 * e)
             }
@@ -400,6 +404,12 @@ impl Painter<'_> {
         self.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
     }
 
+    /// Brilho que some do centro (`from`) para as pontas de `r` (`to`).
+    pub fn radial(&mut self, z: u32, r: Rect, from: [f32; 4], to: [f32; 4]) {
+        let q = Self::quad(r).color(fa(from)).gradient(GradientKind::Radial, fa(to), [1.0, 0.0]);
+        self.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
+    }
+
     #[allow(dead_code)]
     pub fn shadow(&mut self, z: u32, r: Rect, radius: f32, alpha: f32, blur: f32) {
         let q = Self::quad(r).radius(radius).color([0.0, 0.0, 0.0, alpha * fade()]).shadow(blur);
@@ -449,9 +459,9 @@ impl Painter<'_> {
         self.rect_border(z, r, radius, fill, 1.0 * self.s, white(0.14));
     }
 
-    /// Textura inteira em `r` com tinta `tint` (pré-multiplicada).
+    /// Textura inteira em `r` com tinta `tint`.
     pub fn texture(&mut self, z: u32, id: TextureId, r: Rect, uv: [f32; 4], tint: [f32; 4], radius: f32) {
-        let q = Self::quad(r).kind(QuadKind::Texture).uv(uv).color(tint.map(|c| c * fade())).radius(radius);
+        let q = Self::quad(r).kind(QuadKind::Texture).uv(uv).color(fa(tint)).radius(radius);
         self.canvas.push(z, BlendKind::Normal, id, q);
     }
 
@@ -675,7 +685,7 @@ impl Painter<'_> {
             let q = Self::quad(rr).radius(radius).color(c).border(bw, white(a));
             self.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
         }
-        busy
+        busy | PAGE_BUSY.swap(false, std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Interruptor do canvas: trilho 60×32, bolinha 24.

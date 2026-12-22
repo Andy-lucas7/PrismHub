@@ -42,7 +42,7 @@ impl CatLayer {
         // O som é gerado numa thread (alguns ms) e toca junto com a entrada.
         let _ = std::thread::Builder::new().name("prismhub-intro-sound".into()).spawn(|| {
             let prefs = crate::screens::handheld::prefs::Prefs::load();
-            if prefs.sounds_on && prefs.sound != prism_cat::sound::Theme::Off {
+            if prefs.sound != prism_cat::sound::Theme::Off {
                 prism_cat::sound::play_intro_gain(prefs.sound_volume * 1.5);
             }
             crate::sfx::prepare(prefs.sound);

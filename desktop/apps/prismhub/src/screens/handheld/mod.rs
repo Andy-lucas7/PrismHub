@@ -56,7 +56,7 @@ use crate::system::controls;
 use crate::system::radios::{self, RadioWhich, Radios};
 use crate::system::{DeviceStatus, StatusMonitor};
 use paint::Painter;
-pub use prefs::{Family, LibraryStyle, Prefs};
+pub use prefs::{LibraryStyle, Prefs};
 pub(crate) use library::logo_overlay;
 use settings::Settings;
 
@@ -157,12 +157,16 @@ pub struct Handheld {
 
     // Configurações.
     pub(crate) settings: Option<Settings>,
+    /// As configurações que acabaram de fechar, ainda na tela até o fade terminar.
+    settings_out: Option<Settings>,
     settings_t: Spring,
 
     // Splash de abertura do jogo.
     launching: Option<(String, Instant)>,
     splash_t: Spring,
     clock: f32,
+    /// Duração do último quadro (s), para o que anda durante o desenho.
+    pub(crate) dt: f32,
 
     toast: Option<(String, Instant)>,
 
@@ -202,10 +206,8 @@ pub enum Hit {
     More,
     Edit,
     Panel(usize),
-    Play,
     SheetBack,
     SheetPlay,
-    SheetStore,
     QuickScrim,
     Quick(QuickItem),
     /// Seta '^' acima do botão de desligar: abre o menu de energia.
@@ -299,10 +301,12 @@ impl Handheld {
             power_seen: false,
             power_enter_y: None,
             settings: None,
+            settings_out: None,
             settings_t: Spring::expand(0.0),
             launching: None,
             splash_t: Spring::expand(0.0),
             clock: 0.0,
+            dt: 0.016,
             toast: None,
             radios: Radios::default(),
             radios_rx: None,
@@ -409,6 +413,7 @@ impl Handheld {
     pub fn open_settings_at(&mut self, cat: usize) {
         if self.settings.is_none() {
             self.settings = Some(Settings::new(&self.gpu_name).with_cat(cat));
+            self.settings_out = None;
             self.settings_t.set_target(1.0);
         }
     }
@@ -416,6 +421,7 @@ impl Handheld {
     /// Recalcula abas e a lista filtrada quando a biblioteca muda.
     pub fn sync_games(&mut self, games: &[Game]) {
         let keep = self.list.get(self.index).and_then(|&i| games.get(i)).map(|g| g.id.clone());
+        let on = self.tabs.get(self.tab).and_then(|t| t.1.clone());
         let mut tabs: Vec<(String, Option<Platform>)> = vec![("Tudo".into(), None)];
         if !self.prefs.all_together {
             for g in games {
@@ -437,7 +443,16 @@ impl Handheld {
             self.tab_x.snap(0);
         }
         self.tabs = tabs;
-        self.tab = self.tab.min(self.tabs.len() - 1);
+        // A aba escolhida é a plataforma, não a posição: uma nova que entre antes não troca o filtro.
+        let keep_tab = if on_fav && self.fav_tab {
+            self.tabs.len() - 1
+        } else {
+            on.and_then(|p| self.tabs.iter().position(|t| t.1.as_ref() == Some(&p))).unwrap_or(0)
+        };
+        if keep_tab != self.tab {
+            self.tab = keep_tab;
+            self.tab_x.snap(keep_tab);
+        }
         self.refilter(games);
         if let Some(id) = keep {
             if let Some(k) = self.list.iter().position(|&i| games[i].id == id) {
@@ -510,6 +525,9 @@ impl Handheld {
             }
             if self.brightness_ctl.is_none() {
                 self.brightness_ctl = Some(controls::Brightness::start());
+            }
+            // Relido a cada abertura: o brilho pode ter mudado pelo monitor ou pelo Windows.
+            if self.pending_brightness.is_none() {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let _ = std::thread::Builder::new()
                     .name("prismhub-read-brightness".into())
@@ -529,23 +547,7 @@ impl Handheld {
     pub fn action(&mut self, a: NavAction, games: &[Game]) -> Option<Command> {
         if let Some(s) = &mut self.settings {
             let out = s.action(a, &mut self.prefs, &self.status, &mut self.dev, games);
-            match out {
-                settings::Outcome::Stay => {}
-                settings::Outcome::Close => {
-                    self.prefs.save();
-                    self.settings = None;
-                    self.settings_t.set_target(0.0);
-                    self.sync_games(games);
-                }
-                settings::Outcome::Rescan => return Some(Command::Rescan),
-                settings::Outcome::Setup => return Some(Command::Setup),
-                settings::Outcome::Add => return Some(Command::Add),
-                settings::Outcome::PrefsChanged => {
-                    self.prefs.save();
-                    self.sync_games(games);
-                }
-            }
-            return None;
+            return self.settings_outcome(out, games);
         }
         if self.launching.is_some() {
             return None;
@@ -611,11 +613,8 @@ impl Handheld {
                 self.press.set_target(1.0);
                 return Some(Command::Launch(usize::MAX));
             }
-            NavAction::Options if !self.list.is_empty() => {
-                self.press.snap(0.96);
-                self.press.set_target(1.0);
-                self.open_sheet();
-            }
+            // Como no Android (e no Destaque): X edita o visual do jogo.
+            NavAction::Options if !self.list.is_empty() => return Some(Command::Edit),
             NavAction::Favorite => self.toggle_favorite(games),
             NavAction::Home => self.set_quick(true),
             NavAction::Start => self.open_settings(),
@@ -745,21 +744,21 @@ impl Handheld {
         Some(Command::Launch(i))
     }
 
-    /// Detalhes: Jogar (0), favorito (1), editar (2), loja (3); embaixo, os painéis.
+    /// Detalhes: Jogar (0), favorito (1), editar (2); embaixo, os painéis que abrem algo.
     fn sheet_action(&mut self, a: NavAction, games: &[Game]) -> Option<Command> {
-        let multi = self.focused(games).is_some_and(|g| !g.also_in.is_empty());
-        let count = self.focused(games).map_or(0, |g| crate::screens::tv::sections::details(g).len());
+        let panels = self.focused(games).map(crate::screens::tv::sections::details).unwrap_or_default();
+        let step = |from: usize, fwd: bool| crate::screens::tv::sections::next_open(&panels, from, fwd);
         match a {
             NavAction::Back => self.close_sheet(),
             NavAction::Move(Direction::Left) => match &mut self.sheet_panel {
-                Some(k) => *k = k.saturating_sub(1),
+                Some(k) => *k = step(*k, false).unwrap_or(*k),
                 None => self.sheet_focus = self.sheet_focus.saturating_sub(1),
             },
             NavAction::Move(Direction::Right) => match &mut self.sheet_panel {
-                Some(k) => *k = (*k + 1).min(count.saturating_sub(1)),
-                None => self.sheet_focus = (self.sheet_focus + 1).min(if multi { 3 } else { 2 }),
+                Some(k) => *k = step(*k, true).unwrap_or(*k),
+                None => self.sheet_focus = (self.sheet_focus + 1).min(2),
             },
-            NavAction::Move(Direction::Down) => self.sheet_panel = Some(self.sheet_panel.unwrap_or(0)),
+            NavAction::Move(Direction::Down) => self.sheet_panel = self.sheet_panel.or_else(|| crate::screens::tv::sections::first_open(&panels)),
             NavAction::Move(Direction::Up) => self.sheet_panel = None,
             NavAction::Confirm => {
                 if let Some(k) = self.sheet_panel {
@@ -771,10 +770,11 @@ impl Handheld {
                 match self.sheet_focus {
                     0 => return Some(Command::Launch(usize::MAX)), // resolvido em `resolve`
                     1 => self.toggle_favorite(games),
-                    2 => return Some(Command::Edit),
-                    _ => self.toast("Este jogo abre só por esta loja"),
+                    _ => return Some(Command::Edit),
                 }
             }
+            NavAction::Options => return Some(Command::Edit),
+            NavAction::Favorite => self.toggle_favorite(games),
             _ => {}
         }
         None
@@ -890,7 +890,7 @@ impl Handheld {
                     }
                     (QuickItem::Suspend | QuickItem::Hibernate | QuickItem::Lock, Direction::Down) => self.quick_focus += 1,
                     (QuickItem::Restart, Direction::Down) => self.focus_item(QuickItem::Shutdown),
-                    (QuickItem::Close | QuickItem::Shutdown, Direction::Up) => self.quick_focus = last_above,
+                    (QuickItem::Close, Direction::Up) => self.quick_focus = last_above,
                     (_, Direction::Down) => {
                         self.quick_focus = if f < 2 {
                             f + 2
@@ -969,6 +969,7 @@ impl Handheld {
             QuickItem::Brightness => {
                 let b = (self.brightness.unwrap_or(50) as f32 + step * 100.0).clamp(0.0, 100.0) as u8;
                 self.brightness = Some(b);
+                self.pending_brightness = None;
                 if let Some(c) = &self.brightness_ctl {
                     c.set(b);
                 }
@@ -1138,7 +1139,8 @@ impl Handheld {
             return None;
         }
         if self.sheet {
-            self.sheet_panel = down.then_some(0);
+            let panels = self.focused(games).map(crate::screens::tv::sections::details).unwrap_or_default();
+            self.sheet_panel = if down { crate::screens::tv::sections::first_open(&panels) } else { None };
             return None;
         }
         if self.style() == prefs::LibraryStyle::Gallery && !self.list.is_empty() {
@@ -1147,6 +1149,19 @@ impl Handheld {
         }
         self.step_focus(if down { 1 } else { -1 });
         None
+    }
+
+    /// Leva o foco para a capa sob (x, y), se houver (botão direito e toque longo).
+    pub fn focus_card_at(&mut self, x: f32, y: f32, hits: &[(u32, paint::Rect, Hit)]) {
+        if self.sheet {
+            return;
+        }
+        if let Some(Hit::Card(k)) = Self::topmost(hits, x, y) {
+            if k < self.list.len() && k != self.index {
+                self.index = k;
+                self.pos.set_target(k as f32);
+            }
+        }
     }
 
     /// Galeria: passar o mouse sobre uma capa a seleciona, sem rolar a grade.
@@ -1268,15 +1283,10 @@ impl Handheld {
                 None
             }
             Hit::Edit => Some(Command::Edit),
-            Hit::Play | Hit::SheetPlay => Some(Command::Launch(usize::MAX)),
+            Hit::SheetPlay => Some(Command::Launch(usize::MAX)),
             Hit::SheetBack => {
                 self.close_sheet();
                 None
-            }
-            Hit::SheetStore => {
-                self.sheet_focus = 3;
-                self.sheet_panel = None;
-                self.sheet_action(NavAction::Confirm, games)
             }
             Hit::QuickScrim => {
                 if self.power_open {
@@ -1312,7 +1322,7 @@ impl Handheld {
             settings::Outcome::Stay => None,
             settings::Outcome::Close => {
                 self.prefs.save();
-                self.settings = None;
+                self.settings_out = self.settings.take();
                 self.settings_t.set_target(0.0);
                 self.sync_games(games);
                 None
@@ -1355,10 +1365,10 @@ impl Handheld {
 
     /// O app abriu (ou não) o jogo pedido em `Command::Launch`.
     pub fn launch_result(&mut self, result: Result<(), String>) {
-        if let Err(e) = result {
+        // O aviso do erro é do app (vale para todos os estilos); aqui só a tela de abertura sai.
+        if result.is_err() {
             self.launching = None;
             self.splash_t.set_target(0.0);
-            self.toast(format!("Não abriu: {e}"));
         }
     }
 
@@ -1380,6 +1390,7 @@ impl Handheld {
     /// Avança molas e relógios. `true` = ainda animando (pedir outro quadro).
     pub fn step(&mut self, dt: f32) -> bool {
         self.clock += dt;
+        self.dt = dt;
         let new_dev = self.status.get();
         let mut moving = new_dev != self.dev;
         self.dev = new_dev;
@@ -1451,6 +1462,8 @@ impl Handheld {
         }
         if let Some(st) = &mut self.settings {
             moving |= st.step(dt, rm, &mut self.prefs);
+        } else if self.settings_t.value <= 0.01 {
+            self.settings_out = None;
         }
         // Splash: some depois de 1,8 s (o jogo já está subindo por cima).
         if let Some((_, t)) = &self.launching {
@@ -1470,7 +1483,8 @@ impl Handheld {
     }
 
     /// Desenha o modo portátil inteiro (ou só as configurações, se o modo tela as abriu).
-    pub fn draw(&mut self, p: &mut Painter<'_>, games: &[Game], scanning: bool, scale: f32) {
+    /// `true` = algo que anda durante o desenho ainda não chegou ao fim (pedir outro quadro).
+    pub fn draw(&mut self, p: &mut Painter<'_>, games: &[Game], scanning: bool, scale: f32) -> bool {
         library::UI_SCALE.store(self.prefs.ui_scale.to_bits(), std::sync::atomic::Ordering::Relaxed);
         if self.is_active() {
             library::draw(self, p, games, scanning, scale);
@@ -1481,16 +1495,18 @@ impl Handheld {
         }
         if self.settings_open() {
             let t = self.settings_t.value.clamp(0.0, 1.0);
-            if let Some(s) = &mut self.settings {
+            if let Some(s) = self.settings.as_mut().or(self.settings_out.as_mut()) {
                 s.draw(p, &self.prefs, &self.dev, games, t, scale);
             }
         }
-        self.draw_highlight(p);
+        let hl = self.draw_highlight(p);
+        let rows = self.style() == LibraryStyle::Gallery && (self.grid_row - self.grid_top).abs() > 0.002;
+        hl || rows
     }
 
     /// Destaque único e animado: segue o foco do teclado/controle ou o botão sob o mouse,
-    /// apagando no botão atual e acendendo no próximo (fade, sem deslizar).
-    fn draw_highlight(&self, p: &mut Painter<'_>) {
+    /// apagando no botão atual e acendendo no próximo (fade, sem deslizar). `true` = ainda mudando.
+    fn draw_highlight(&self, p: &mut Painter<'_>) -> bool {
         let now = Instant::now();
         let dt = self.hl_t.get().map_or(0.016, |t| now.duration_since(t).as_secs_f32()).clamp(0.001, 0.1);
         self.hl_t.set(Some(now));
@@ -1517,7 +1533,7 @@ impl Handheld {
                 if let Some((hz, r, h)) = best {
                     let button = matches!(
                         h,
-                        Hit::Tab(_) | Hit::Fav | Hit::More | Hit::Panel(_) | Hit::Edit | Hit::StyleCycle | Hit::Menu | Hit::SheetBack | Hit::SheetStore
+                        Hit::Tab(_) | Hit::Fav | Hit::More | Hit::Panel(_) | Hit::Edit | Hit::StyleCycle | Hit::Menu | Hit::SheetBack
                             | Hit::ConfirmYes | Hit::ConfirmNo | Hit::SetCat(_) | Hit::SetClose | Hit::SetRow(_) | Hit::SetOption(..) | Hit::SetStyle(..)
                     );
                     // Fechar e desligar têm o próprio efeito (esticam, o X fica vermelho).
@@ -1552,12 +1568,18 @@ impl Handheld {
             }
             None => alpha -= alpha * k,
         }
+        if target.is_none() && alpha < 0.02 {
+            alpha = 0.0;
+        } else if target.is_some() && alpha > 0.995 {
+            alpha = 1.0;
+        }
+        let busy = alpha != self.hl_a.get();
         self.hl_hit.set(hit);
         self.hl.set(cur);
         self.hl_a.set(alpha);
         self.hl_z.set(z);
         if alpha < 0.02 {
-            return;
+            return busy;
         }
         let r = paint::Rect::new(cur[0], cur[1], cur[2], cur[3]);
         let fu = library::Frame::new(p).u;
@@ -1570,6 +1592,7 @@ impl Handheld {
         };
         p.rect(z + 2, r, radius, [1.0, 1.0, 1.0, 0.13 * alpha]);
         p.stroke(z + 3, r, radius, 1.5 * u, [1.0, 1.0, 1.0, 0.5 * alpha]);
+        busy
     }
 
     /// Arte de fundo do jogo em foco (hero, larga ou capa).

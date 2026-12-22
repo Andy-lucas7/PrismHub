@@ -270,7 +270,7 @@ impl App {
         let sfx_engine = pads
             .as_ref()
             .and_then(|p| p.audio().and_then(|a| sfx::Engine::new(&a)).map_err(|e| eprintln!("[prismhub] sons da interface: {e}")).ok());
-        sfx::configure(handheld.prefs.sound, handheld.prefs.sound_volume, handheld.prefs.sounds_on);
+        sfx::configure(handheld.prefs.sound, handheld.prefs.sound_volume);
         sfx::prepare(handheld.prefs.sound);
 
         Ok(Self {
@@ -404,12 +404,16 @@ impl App {
         }
         if self.wants_text() {
             if vk == 0x08 {
-                let ctrl = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) } < 0;
-                self.backspace(ctrl);
+                self.backspace(ctrl_down());
                 return;
             }
             // Com texto, só setas, Enter, Esc e PgUp/PgDn navegam; letras e espaço viram texto.
             if !matches!(vk, 0x0D | 0x1B | 0x21 | 0x22 | 0x25..=0x28 | 0x5D) {
+                return;
+            }
+        } else if vk != 0x11 && ctrl_down() {
+            // Ctrl+letra é atalho (chega em `char_in`): a letra sozinha não vira outra ação junto.
+            if (0x41..=0x5A).contains(&vk) {
                 return;
             }
         } else if !repeat && !self.overlay.open && !self.covered_by_views() {
@@ -428,13 +432,6 @@ impl App {
                 }
             }
             let hh = self.handheld.is_active() || self.handheld.settings_open() || self.handheld.quick_open();
-            if vk == 0x45 && self.handheld.is_active() && !self.handheld.settings_open() && !self.handheld.quick_open() {
-                // E: editar o visual do jogo em foco (capa, logo e ícone).
-                if let Some(g) = self.handheld.focused(&self.games).cloned() {
-                    self.edit.open(g);
-                    return;
-                }
-            }
             if (hh || vk == 0x43) && self.handheld.raw_key(vk) {
                 return; // H (painel rápido do portátil) e C (configurações em qualquer modo)
             }
@@ -459,7 +456,7 @@ impl App {
         }
         match c {
             '\u{0E}' if !self.any_view_open() => return self.add.open(svc),
-            '\u{06}' if !self.wants_text() => return self.search.open(),
+            '\u{06}' if !self.any_view_open() => return self.search.open(),
             '\u{08}' | '\r' | '\u{1B}' | '\t' => return,
             _ => {}
         }
@@ -606,7 +603,11 @@ impl App {
         }
         self.tv_drag = None;
         if self.handheld_pointer() {
-            // Portátil: editar o visual do jogo em foco, como a tecla E.
+            // Portátil: editar o visual do jogo sob o ponteiro (ou do que está em foco).
+            if self.handheld.settings_open() || self.handheld.quick_open() {
+                return false;
+            }
+            self.handheld.focus_card_at(x, y, &self.hits);
             if let Some(g) = self.handheld.focused(&self.games).cloned() {
                 self.edit.open(g);
             }
@@ -874,6 +875,7 @@ impl App {
                 self.show_hub();
             }
             overlay::Out::Launch(g) => {
+                self.overlay.launched(&g);
                 self.after_overlay_closed();
                 // O jogo atual recebeu WM_CLOSE; dá um instante para ele salvar e fechar.
                 std::thread::spawn(move || {
@@ -910,9 +912,11 @@ impl App {
     }
 
     pub fn show_hub(&self) {
-        use windows::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, ShowWindow, SW_RESTORE};
+        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW};
         unsafe {
-            let _ = ShowWindow(HWND(self.hwnd as _), SW_RESTORE);
+            // Restaurar só a minimizada: numa maximizada, SW_RESTORE a encolheria.
+            let min = IsIconic(HWND(self.hwnd as _)).as_bool();
+            let _ = ShowWindow(HWND(self.hwnd as _), if min { SW_RESTORE } else { SW_SHOW });
             let _ = SetForegroundWindow(HWND(self.hwnd as _));
         }
     }
@@ -1085,7 +1089,13 @@ impl App {
         let retry = match status {
             FrameStatus::Presented => false,
             FrameStatus::Retry => true,
-            FrameStatus::Unavailable | FrameStatus::DeviceLost => {
+            // Driver reiniciado ou GPU trocada: nada mais desenha neste processo.
+            FrameStatus::DeviceLost => {
+                eprintln!("[prismhub] GPU perdida");
+                crate::window::restart_after_gpu_loss(self.hwnd);
+                false
+            }
+            FrameStatus::Unavailable => {
                 eprintln!("[prismhub] superfície indisponível: {status:?}");
                 false
             }
@@ -1136,7 +1146,7 @@ impl App {
     fn sound_tick(&mut self) {
         use prism_cat::sound::Sfx;
         let p = &self.handheld.prefs;
-        sfx::configure(p.sound, p.sound_volume, p.sounds_on);
+        sfx::configure(p.sound, p.sound_volume);
         if self.cat.intro_active() {
             sfx::clear_intents();
             self.snd.focus = None;
@@ -1485,7 +1495,7 @@ impl App {
                 viewport: size,
                 backdrop: None,
             };
-            self.handheld.draw(&mut p, &self.games, self.scanning, self.scale);
+            rings_busy |= self.handheld.draw(&mut p, &self.games, self.scanning, self.scale);
         }
 
         // 3) Telas por cima (adicionar, busca, edição, primeira abertura) com vidro sobre a cena.
@@ -1514,19 +1524,22 @@ impl App {
                 p.blur_wash(VIEWS_Z + 50, e);
             }
             self.add.draw(&mut p, VIEWS_Z + 100);
-            self.search.draw(&mut p, VIEWS_Z + 200);
+            self.search.draw(&mut p, VIEWS_Z + 200, self.edit.level());
             if let Some(pt) = &self.portal {
                 let e = 1.0 - (1.0 - pt.t).powi(3);
                 let a = 1.0 - pt.fade.clamp(0.0, 1.0);
                 let (fx, fy, fw, fh) = pt.from;
                 let r = crate::ui::paint::Rect::new(fx + (0.0 - fx) * e, fy + (0.0 - fy) * e, fw + (w - fw) * e, fh + (h - fh) * e);
-                p.rect(VIEWS_Z + 600, crate::ui::paint::Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, e * a]);
+                // Como no Android, o portal inteiro (preto e arte) some junto por opacidade.
+                crate::ui::paint::set_fade(a);
+                p.rect(VIEWS_Z + 600, crate::ui::paint::Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, e]);
                 match &pt.art {
                     Some(path) => {
-                        p.image_cover(VIEWS_Z + 601, path, r, 22.0 * s * (1.0 - e), a);
+                        p.image_cover(VIEWS_Z + 601, path, r, 22.0 * s * (1.0 - e), 1.0);
                     }
-                    None => p.rect(VIEWS_Z + 601, r, 22.0 * s * (1.0 - e), [0.12, 0.12, 0.16, a]),
+                    None => p.rect(VIEWS_Z + 601, r, 22.0 * s * (1.0 - e), [0.12, 0.12, 0.16, 1.0]),
                 }
+                crate::ui::paint::set_fade(1.0);
             }
             self.edit.draw(&mut p, VIEWS_Z + 300);
             self.setup.draw(&mut p, VIEWS_Z + 400);
@@ -1582,6 +1595,11 @@ impl App {
         self.glass.flush(&mut self.glass_layer, device, queue);
         rings_busy
     }
+}
+
+/// Ctrl apertado agora.
+fn ctrl_down() -> bool {
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) < 0 }
 }
 
 /// Nível de cada vidro pela ordem de desenho: 0 sobre a arte; +1 para cada vidro maior que o

@@ -201,6 +201,15 @@ impl Library {
             .filter(|g| !hidden.contains(g.id.as_str()) && self.accepted(g))
             .cloned()
             .collect();
+        if !self.snap.titles.is_empty() {
+            let titles: HashMap<&str, &str> = self.snap.titles.iter().map(|(id, t)| (id.as_str(), t.as_str())).collect();
+            for g in &mut all {
+                if let Some(t) = titles.get(g.id.as_str()) {
+                    g.title = t.to_string();
+                    g.group = crate::text::group_key(t);
+                }
+            }
+        }
         self.view = merge(&mut all);
         if !self.snap.art.is_empty() {
             let by_id: HashMap<&str, &crate::art::ArtEntry> = self.snap.art.iter().map(|e| (e.id.as_str(), e)).collect();
@@ -352,11 +361,7 @@ impl Library {
 
     /// Esconde um jogo (some da biblioteca e não volta no próximo scan).
     pub fn hide(&mut self, id: &str) {
-        let ids: Vec<String> = match self.game(id) {
-            Some(g) => std::iter::once(g.id.clone()).chain(g.also_in.iter().cloned()).collect(),
-            None => vec![id.to_string()],
-        };
-        for i in ids {
+        for i in self.merged_ids(id) {
             if !self.snap.hidden.contains(&i) {
                 self.snap.hidden.push(i.clone());
             }
@@ -367,25 +372,37 @@ impl Library {
         let _ = self.save();
     }
 
-    /// Renomeia (vale para jogos de qualquer fonte; guardado como sobreposição manual).
+    /// Renomeia (vale para jogos de qualquer fonte e continua valendo depois de um scan). O nome
+    /// vai para todas as cópias unidas no card, senão a da outra loja voltaria a aparecer sozinha.
     pub fn rename(&mut self, id: &str, title: &str) {
-        if let Some(g) = self.snap.manual.iter_mut().find(|g| g.id == id) {
-            g.title = title.to_string();
-            g.group = crate::text::group_key(title);
-        } else if let Some(mut g) = self.game(id).cloned() {
-            // cópia manual com o mesmo id substitui a da fonte na união
-            g.title = title.to_string();
-            g.group = crate::text::group_key(title);
-            g.also_in.clear();
-            self.snap.manual.push(g);
+        let title = title.trim();
+        if title.is_empty() {
+            return;
+        }
+        for i in self.merged_ids(id) {
+            self.snap.titles.retain(|(k, _)| *k != i);
+            self.snap.titles.push((i, title.to_string()));
         }
         self.rebuild();
         let _ = self.save();
     }
 
-    /// Troca o arquivo que o jogo abre (exe, atalho ou ROM). Como `rename`, vira cópia manual.
+    /// O jogo e as cópias dele que a união juntou no mesmo card.
+    fn merged_ids(&self, id: &str) -> Vec<GameId> {
+        match self.game(id) {
+            Some(g) => std::iter::once(g.id.clone()).chain(g.also_in.iter().cloned()).collect(),
+            None => vec![id.to_string()],
+        }
+    }
+
+    /// Troca o arquivo que o jogo abre (exe, atalho ou ROM). Vira cópia manual, que ganha da
+    /// original na união: o jogo passa a abrir pelo arquivo escolhido, não mais pela loja.
     pub fn set_location(&mut self, id: &str, file: &Path) {
-        let Some(mut g) = self.game(id).cloned() else { return };
+        let Some(id) = self.game(id).map(|g| g.id.clone()) else { return };
+        // O registro cru, sem a arte e o nome aplicados por cima (esses continuam valendo pelo id).
+        let raw = self.snap.manual.iter().chain(self.snap.sources.iter().flat_map(|s| s.games.iter())).find(|g| g.id == id);
+        let Some(mut g) = raw.cloned() else { return };
+        g.source = SourceKind::Manual;
         let dir = file.parent().map(Path::to_path_buf);
         g.launch = match g.launch {
             Launch::Emulator { emulator, exe, mut args, rom } => {
@@ -750,4 +767,64 @@ fn merge(all: &mut Vec<Game>) -> Vec<Game> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lib(name: &str) -> Library {
+        let dir = std::env::temp_dir().join(format!("prismhub-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let steam = Game::new("steam:1", "Jogo X", SourceKind::Steam, Platform::Pc, Launch::Uri("steam://rungameid/1".into()));
+        let epic = Game::new("epic:1", "Jogo X", SourceKind::Epic, Platform::Pc, Launch::Uri("epic://1".into()));
+        let mut l = Library::open(&dir);
+        l.snap.sources = vec![
+            SourceSnap { key: "epic".into(), fingerprint: 1, games: vec![epic], scan_us: 0 },
+            SourceSnap { key: "steam".into(), fingerprint: 1, games: vec![steam], scan_us: 0 },
+        ];
+        l.rebuild();
+        l
+    }
+
+    #[test]
+    fn rename_store_game_keeps_one_card_and_survives_reopen() {
+        let mut l = lib("rename");
+        assert_eq!(l.games().len(), 1);
+        let id = l.games()[0].id.clone();
+        l.rename(&id, "Outro nome");
+        assert_eq!(l.games().iter().map(|g| g.title.as_str()).collect::<Vec<_>>(), ["Outro nome"]);
+        let dir = l.path.parent().unwrap().to_path_buf();
+        assert_eq!(Library::open(&dir).games()[0].title, "Outro nome");
+        // Desinstalado: o jogo renomeado some junto com a fonte.
+        l.snap.sources.clear();
+        l.rebuild();
+        assert!(l.games().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn set_location_wins_over_the_store_copy() {
+        let mut l = lib("local");
+        let id = l.games()[0].id.clone();
+        l.set_location(&id, Path::new("C:/Jogos/X/x.exe"));
+        assert_eq!(l.games().len(), 1);
+        assert!(matches!(&l.games()[0].launch, Launch::Exe { path, .. } if path.ends_with("x.exe")));
+        let _ = std::fs::remove_dir_all(l.path.parent().unwrap());
+    }
+
+    #[test]
+    fn snapshot_v3_opens_without_titles() {
+        let mut l = lib("v3");
+        l.snap.hidden.push("a:b".into());
+        l.save().unwrap();
+        let mut b = std::fs::read(&l.path).unwrap();
+        b[4..8].copy_from_slice(&3u32.to_le_bytes());
+        assert_eq!(b.pop(), Some(0));
+        std::fs::write(&l.path, b).unwrap();
+        let back = store::load(&l.path).expect("versão 3 ainda abre");
+        assert_eq!(back.hidden, l.snap.hidden);
+        assert_eq!(back.sources.len(), 2);
+        let _ = std::fs::remove_dir_all(l.path.parent().unwrap());
+    }
 }

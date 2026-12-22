@@ -25,6 +25,13 @@ mod ui;
 #[cfg(windows)]
 mod window;
 
+/// Grava ao lado e troca pelo arquivo final: uma queda no meio não deixa preferências pela metade.
+fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)
+}
+
 #[cfg(windows)]
 fn main() {
     if let Err(err) = window::run() {

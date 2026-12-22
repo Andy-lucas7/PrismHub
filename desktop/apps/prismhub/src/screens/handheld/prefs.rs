@@ -17,20 +17,6 @@ pub enum Family {
 
 impl Family {
     pub const ALL: [Family; 3] = [Family::Console, Family::Handheld, Family::Auto];
-    pub fn label(self) -> &'static str {
-        match self {
-            Family::Console => "Console",
-            Family::Handheld => "Portátil",
-            Family::Auto => "Automático",
-        }
-    }
-    pub fn note(self) -> &'static str {
-        match self {
-            Family::Console => "Feita para TV e monitor, de longe, só com controle.",
-            Family::Handheld => "Feita para telas de 7 a 8 polegadas, com toque e controle.",
-            Family::Auto => "Escolhe sozinho: portátil na tela integrada, console quando ligado na TV.",
-        }
-    }
     fn key(self) -> &'static str {
         match self {
             Family::Console => "console",
@@ -40,7 +26,7 @@ impl Family {
     }
 }
 
-/// Estilo da biblioteca. Destaque e Grade são do modo tela; os outros três, do portátil.
+/// Estilo da biblioteca. Destaque e Grade são do modo tela; os outros cinco, do portátil.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LibraryStyle {
     Spotlight,
@@ -102,22 +88,14 @@ pub struct Prefs {
     pub style: Option<LibraryStyle>,
     /// Tema dos sons da interface.
     pub sound: prism_cat::sound::Theme,
-    /// Sons da interface ligados (desligado = sem som algum, o tema fica guardado).
-    pub sounds_on: bool,
     /// Volume dos sons da interface, de 0 a 1.
     pub sound_volume: f32,
     /// Escala do tamanho dos itens, fontes e menus (1,0 = normal).
     pub ui_scale: f32,
     /// Uma biblioteca só, sem abas de plataforma.
     pub all_together: bool,
-    /// Música e trailer do jogo em foco depois de 2 s (o modo tela toca; aqui só fica salvo).
-    pub background_media: bool,
-    /// Buscar arte (SteamGridDB e Steam) quando faltar.
-    pub auto_art: bool,
     /// Troca molas e 3D por cortes curtos.
     pub reduced_motion: bool,
-    /// Guide/Home abre o painel rápido (desligado: só a tecla H).
-    pub home_opens_quick: bool,
     /// Controle: o botão da direita confirma e o de baixo volta (layout Nintendo).
     pub swap_confirm: bool,
     /// Janela em tela cheia sem borda ao abrir (F11 alterna e a escolha fica salva).
@@ -135,14 +113,10 @@ impl Default for Prefs {
             handheld_style: LibraryStyle::Carousel,
             style: None,
             sound: prism_cat::sound::Theme::Modern,
-            sounds_on: true,
             sound_volume: 0.66,
             ui_scale: 1.0,
             all_together: false,
-            background_media: true,
-            auto_art: true,
             reduced_motion: false,
-            home_opens_quick: true,
             swap_confirm: false,
             fullscreen: true,
             favorites: BTreeSet::new(),
@@ -158,6 +132,7 @@ impl Prefs {
 
     pub fn load() -> Self {
         let mut p = Prefs::default();
+        let mut muted = false;
         let Ok(text) = std::fs::read_to_string(Self::path()) else { return p };
         for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
@@ -188,7 +163,7 @@ impl Prefs {
                         p.sound = t;
                     }
                 }
-                "sons_ligados" => p.sounds_on = on,
+                "sons_ligados" => muted = !on,
                 "volume_sons" => {
                     if let Ok(x) = v.parse::<f32>() {
                         p.sound_volume = x.clamp(0.0, 1.0);
@@ -200,10 +175,7 @@ impl Prefs {
                     }
                 }
                 "tudo_junto" => p.all_together = on,
-                "musica_trailer" => p.background_media = on,
-                "arte_automatica" => p.auto_art = on,
                 "movimento_reduzido" => p.reduced_motion = on,
-                "home_painel" => p.home_opens_quick = on,
                 "trocar_a_b" => p.swap_confirm = on,
                 "tela_cheia" => p.fullscreen = on,
                 "tecla" => {
@@ -226,6 +198,10 @@ impl Prefs {
                 _ => {}
             }
         }
+        // A chave antiga "Sons ligados" virou a opção Desligado do tema (como no Android).
+        if muted {
+            p.sound = prism_cat::sound::Theme::Off;
+        }
         // Preferências antigas (família + um estilo por família) viram um estilo só.
         if p.style.is_none() {
             match p.family {
@@ -245,20 +221,16 @@ impl Prefs {
     pub fn save(&self) {
         let b = |v: bool| if v { "1" } else { "0" };
         let mut out = format!(
-            "familia={}\nescala={}\nsom={}\nsons_ligados={}\nvolume_sons={}\nestilo={}\nestilo_tela={}\nestilo_portatil={}\ntudo_junto={}\nmusica_trailer={}\narte_automatica={}\nmovimento_reduzido={}\nhome_painel={}\ntrocar_a_b={}\ntela_cheia={}\n",
+            "familia={}\nescala={}\nsom={}\nvolume_sons={}\nestilo={}\nestilo_tela={}\nestilo_portatil={}\ntudo_junto={}\nmovimento_reduzido={}\ntrocar_a_b={}\ntela_cheia={}\n",
             self.family.key(),
             self.ui_scale,
             self.sound.key(),
-            b(self.sounds_on),
             self.sound_volume,
             self.style.map_or("auto", |s| s.key()),
             self.console_style.key(),
             self.handheld_style.key(),
             b(self.all_together),
-            b(self.background_media),
-            b(self.auto_art),
             b(self.reduced_motion),
-            b(self.home_opens_quick),
             b(self.swap_confirm),
             b(self.fullscreen),
         );
@@ -277,7 +249,7 @@ impl Prefs {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if let Err(e) = std::fs::write(&path, out) {
+        if let Err(e) = crate::write_whole(&path, out.as_bytes()) {
             eprintln!("[prismhub] preferências não salvas: {e}");
         }
     }

@@ -595,7 +595,7 @@ impl AddMenuView {
             }
             let dim = if it.available { 1.0 } else { 0.78 };
             let fg = if on { BLACK } else { white(dim) };
-            let sub = if on { gray(0.0, 0.7) } else { [0.706 * dim, 0.706 * dim, 0.737 * dim, dim] };
+            let sub = if on { gray(0.0, 0.7) } else { [0.706, 0.706, 0.737, dim] };
             let ib = Rect::new(b.x + 14.0 * s, b.y + (row_h - 44.0 * s) * 0.5, 44.0 * s, 44.0 * s);
             p.rect(z + 2, ib, 12.0 * s, if on { gray(0.0, 0.08) } else { white(0.08) });
             // Emulador: o logo real do console que ele roda, não o ícone do emulador.
@@ -685,7 +685,7 @@ impl AddMenuView {
                 }
                 let dim = if c.in_library { 0.5 } else { 1.0 };
                 let fg = if on { BLACK } else { white(dim) };
-                let subc = if on { gray(0.0, 0.7) } else { [0.706 * dim, 0.706 * dim, 0.737 * dim, dim] };
+                let subc = if on { gray(0.0, 0.7) } else { [0.706, 0.706, 0.737, dim] };
                 let checked = picked.get(i).copied().unwrap_or(false) || c.in_library;
                 let glyph = if checked { ic::CHECK_ON } else { ic::CHECK_OFF };
                 p.icon(z + 2, &format!("add.c.{slot}.k"), glyph, 22.0 * s, fg, b.x + 28.0 * s, b.y + row_h * 0.5);

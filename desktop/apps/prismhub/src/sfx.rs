@@ -8,7 +8,7 @@
 //! entra (`intent` e `flush`).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -43,7 +43,6 @@ struct Shared {
     last: Mutex<Option<(Instant, Sfx)>>,
     theme: AtomicU8,
     volume: AtomicU32,
-    enabled: AtomicBool,
 }
 
 static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
@@ -57,7 +56,6 @@ fn shared() -> &'static Arc<Shared> {
             last: Mutex::new(None),
             theme: AtomicU8::new(theme_id(Theme::Modern)),
             volume: AtomicU32::new(0.66f32.to_bits()),
-            enabled: AtomicBool::new(true),
         })
     })
 }
@@ -120,20 +118,19 @@ impl AudioCallback<f32> for Mixer {
 }
 
 /// Aplica as preferências (barato: chame a cada quadro).
-pub fn configure(theme: Theme, volume: f32, on: bool) {
+pub fn configure(theme: Theme, volume: f32) {
     let s = shared();
     let id = theme_id(theme);
     if s.theme.swap(id, Ordering::Relaxed) != id {
         prepare(theme);
     }
     s.volume.store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-    s.enabled.store(on, Ordering::Relaxed);
 }
 
 /// Ganho atual (0 quando os sons estão desligados): serve também à entrada.
 pub fn gain() -> f32 {
     let s = shared();
-    if !s.enabled.load(Ordering::Relaxed) || theme_of(s.theme.load(Ordering::Relaxed)) == Theme::Off {
+    if theme_of(s.theme.load(Ordering::Relaxed)) == Theme::Off {
         return 0.0;
     }
     f32::from_bits(s.volume.load(Ordering::Relaxed)) * GAIN

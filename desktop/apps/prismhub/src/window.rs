@@ -69,6 +69,8 @@ pub(crate) fn with_app(f: impl FnOnce(&mut App)) {
     });
 }
 
+/// Pedido de outra abertura do PrismHub para esta janela aparecer (WM_APP + 40).
+const WM_SHOW_HUB: u32 = 0x8000 + 40;
 const INPUT_TIMER: usize = 1;
 /// Ctrl+Shift+H abre e fecha a sobreposição de qualquer lugar.
 const OVERLAY_HOTKEY: i32 = 1;
@@ -84,12 +86,67 @@ fn invalidate_all(hub: HWND) {
     }
 }
 
+/// Marca o processo aberto por `restart_after_gpu_loss`: ele não cede a vez para o que está saindo.
+const RESTART_VAR: &str = "PRISMHUB_RESTART";
+
+/// A GPU foi perdida (driver reiniciado): abre o PrismHub de novo no lugar deste. Só uma vez por
+/// minuto de uso, para um driver que falha sempre não virar um laço.
+pub fn restart_after_gpu_loss(hwnd: isize) {
+    if START.get().is_none_or(|t| t.elapsed().as_secs() < 60) {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else { return };
+    if std::process::Command::new(exe).env(RESTART_VAR, "1").spawn().is_ok() {
+        crate::tray::remove(HWND(hwnd as _));
+        std::process::exit(0);
+    }
+}
+
+static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// O hub fica na bandeja ao fechar: se já há um rodando, mostra a janela dele. `true` = havia.
+fn show_running() -> bool {
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, PostMessageW};
+    unsafe {
+        // Um por sessão do Windows e por pasta de dados; o mutex vive até o processo acabar.
+        let name = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            prism_library::Library::default_dir().hash(&mut h);
+            windows::core::HSTRING::from(format!("PrismHub.UmaInstancia.{:016x}", h.finish()))
+        };
+        let first = CreateMutexW(None, false, &name);
+        if first.is_err() || GetLastError() != ERROR_ALREADY_EXISTS || std::env::var_os(RESTART_VAR).is_some() {
+            return false;
+        }
+        // A outra pode estar abrindo ainda: espera a janela dela por até 2 s.
+        for _ in 0..20 {
+            if let Ok(h) = FindWindowW(CLASS_NAME, PCWSTR::null()) {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(h, Some(&mut pid));
+                let _ = AllowSetForegroundWindow(pid);
+                let _ = PostMessageW(h, WM_SHOW_HUB, WPARAM(0), LPARAM(0));
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        // Processo sem janela (encerrando): abre normalmente.
+        false
+    }
+}
+
 /// Cria a janela, sobe a GPU e roda o laço até a janela fechar.
 pub fn run() -> Result<(), WindowError> {
     unsafe {
         // Falha só se o manifesto já definiu a consciência de DPI: seguir assim mesmo.
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
+        let _ = START.set(std::time::Instant::now());
+        if show_running() {
+            return Ok(());
+        }
         let module = GetModuleHandleW(None).map_err(|e| WindowError::Os(e.to_string()))?;
         let hinstance = HINSTANCE(module.0);
 
@@ -226,6 +283,11 @@ fn dpi_scale(hwnd: HWND) -> f32 {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        // Abriram o PrismHub de novo: esta janela aparece no lugar de um segundo processo.
+        WM_SHOW_HUB => {
+            with_app(|app| app.show_hub());
+            LRESULT(0)
+        }
         WM_SIZE => {
             let width = (lparam.0 & 0xFFFF) as u32;
             let height = ((lparam.0 >> 16) & 0xFFFF) as u32;
@@ -254,6 +316,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let mut again = false;
             let mut quit = false;
             let mut full = None;
+            // Antes do desenho: um pedido de quadro que chegue durante ele (arte pronta, scan) fica
+            // valendo para o próximo, em vez de ser apagado junto.
+            let _ = ValidateRect(hwnd, None);
             with_app(|app| {
                 again = app.render();
                 quit = app.wants_quit();
@@ -265,7 +330,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     toggle_fullscreen(hwnd);
                 }
             }
-            let _ = ValidateRect(hwnd, None);
             if quit {
                 // "Área de trabalho": o hub vai para a bandeja (o gato continua lá).
                 let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::SW_HIDE);

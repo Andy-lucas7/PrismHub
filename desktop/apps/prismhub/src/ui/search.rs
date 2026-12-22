@@ -195,7 +195,8 @@ impl SearchView {
         self.hits.get(self.cur).map(|(g, _)| g)
     }
 
-    pub fn draw(&mut self, p: &mut Painter, z: u32) {
+    /// `veil`: quanto o popup Editar já cobre a busca (1 = some por inteiro, sem borda dupla).
+    pub fn draw(&mut self, p: &mut Painter, z: u32, veil: f32) {
         if !self.open && !self.out.active() {
             return;
         }
@@ -203,7 +204,10 @@ impl SearchView {
         let (w, h) = (p.w(), p.h());
         let k = if self.open { self.appear.value.clamp(0.0, 1.0) } else { self.out.level() };
         p.scrim(z, k, 0.45);
-        crate::ui::paint::set_fade(k);
+        if veil > 0.99 {
+            return;
+        }
+        crate::ui::paint::set_fade(k * (1.0 - veil));
         crate::ui::paint::set_close_focus(self.close_f);
         p.close_button(z + 30, Rect::new(w - 48.0 * s - 52.0 * s, 64.0 * s, 52.0 * s, 52.0 * s), ic::CLOSE);
         let cw = (980.0 * s).min(w - 96.0 * s);
@@ -280,6 +284,6 @@ impl SearchView {
             }
             super::add_menu::scrollbar(p, z + 2, area, self.top, visible, self.hits.len());
         }
-        p.text(z + 1, "search.legend", "↑↓ escolher    Enter jogar    X editar    Esc fechar", Txt::new(13.0 * s, 600, TEXT3), x + 6.0 * s, h - 40.0 * s);
+        p.text(z + 1, "search.legend", "↑↓ escolher    Enter jogar    X ou tecla Menu editar    Esc fechar", Txt::new(13.0 * s, 600, TEXT3), x + 6.0 * s, h - 58.0 * s);
     }
 }

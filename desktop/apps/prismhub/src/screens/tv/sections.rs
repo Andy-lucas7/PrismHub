@@ -1,4 +1,4 @@
-//! Seções da página do jogo além da Visão geral: Conquistas, Saves, Controle e Opções de início.
+//! Painéis da página do jogo: Plataforma, Saves, Controle e Conquistas.
 //! Cada painel mostra o que dá para saber no PC e, quando existe, um atalho real (pasta de saves,
 //! página de conquistas, configuração do controle na Steam, pasta do jogo).
 
@@ -20,13 +20,17 @@ fn panel(cap: &str, value: impl Into<String>, note: impl Into<String>, open: Opt
     Panel { cap: cap.into(), value: value.into(), note: note.into(), big: false, open }
 }
 
-/// Painéis da seção `section` (1 = Conquistas, 2 = Saves, 3 = Controle, 4 = Opções de início).
-pub fn panels(g: &Game, section: usize) -> Vec<Panel> {
-    match section {
-        1 => achievements(g),
-        2 => saves(g),
-        3 => controller(g),
-        _ => launch_options(g),
+/// Primeiro painel que abre algo. O foco só para nesses: os outros são informação.
+pub fn first_open(v: &[Panel]) -> Option<usize> {
+    v.iter().position(|p| p.open.is_some())
+}
+
+/// O próximo painel que abre algo, para a direita (`fwd`) ou para a esquerda de `from`.
+pub fn next_open(v: &[Panel], from: usize, fwd: bool) -> Option<usize> {
+    if fwd {
+        v.iter().skip(from + 1).position(|p| p.open.is_some()).map(|i| from + 1 + i)
+    } else {
+        v.iter().take(from).rposition(|p| p.open.is_some())
     }
 }
 
@@ -179,32 +183,6 @@ fn controller(g: &Game) -> Vec<Panel> {
     ]
 }
 
-fn launch_options(g: &Game) -> Vec<Panel> {
-    let mut v = Vec::new();
-    match &g.launch {
-        Launch::Uri(u) => {
-            v.push(panel("Como abre", "Pela loja", u.clone(), None));
-            if let Some(id) = appid(g) {
-                v.push(panel("Opções da Steam", "Propriedades", "Argumentos de início e versão ficam nas propriedades do jogo", Some(format!("steam://gameproperties/{id}"))));
-            }
-        }
-        Launch::Exe { path, args, .. } => {
-            let a = if args.is_empty() { "Sem argumentos".to_string() } else { args.join(" ") };
-            v.push(panel("Executável", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), a, path.parent().map(|d| d.display().to_string())));
-        }
-        Launch::Appx { aumid } => v.push(panel("Como abre", "Microsoft Store", aumid.clone(), None)),
-        Launch::Emulator { emulator, args, rom, .. } => {
-            v.push(panel("Emulador", emulator.clone(), args.join(" "), None));
-            v.push(panel("Arquivo", rom.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), rom.display().to_string(), rom.parent().map(|d| d.display().to_string())));
-        }
-    }
-    if let Some(d) = &g.install_dir {
-        v.push(panel("Pasta do jogo", "Abrir", d.display().to_string(), Some(d.display().to_string())));
-    }
-    v.truncate(4);
-    v
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,5 +191,15 @@ mod tests {
     fn name_variants_drop_symbols_and_short() {
         assert_eq!(name_variants("Portal 2™"), vec!["Portal 2".to_string(), "Portal2".to_string()]);
         assert!(name_variants("Q:").is_empty());
+    }
+
+    #[test]
+    fn focus_skips_panels_without_action() {
+        let v = vec![panel("a", "", "", None), panel("b", "", "", Some("x".into())), panel("c", "", "", None), panel("d", "", "", Some("y".into()))];
+        assert_eq!(first_open(&v), Some(1));
+        assert_eq!(next_open(&v, 1, true), Some(3));
+        assert_eq!(next_open(&v, 3, false), Some(1));
+        assert_eq!(next_open(&v, 1, false), None);
+        assert_eq!(first_open(&v[..1]), None);
     }
 }

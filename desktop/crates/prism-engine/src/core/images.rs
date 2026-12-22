@@ -36,6 +36,13 @@ pub type ImageWaker = Arc<dyn Fn() + Send + Sync>;
 static IMAGE_WAKER: OnceLock<ImageWaker> = OnceLock::new();
 
 /// Registra quem acorda o loop após decodificações em segundo plano (chamar uma vez no início).
+pub fn wake() {
+    if let Some(w) = IMAGE_WAKER.get() {
+        w();
+    }
+}
+
+/// Registra o acordador (uma vez, na criação do app).
 pub fn set_image_waker(waker: ImageWaker) {
     if IMAGE_WAKER.set(waker).is_err() {
         eprintln!("[images] image waker já registrado");

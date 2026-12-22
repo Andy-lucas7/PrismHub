@@ -162,6 +162,8 @@ impl EditView {
                     if let Err(e) = crate::launch::shell_open(&d.display().to_string()) {
                         self.toast.show(format!("Não abriu: {e}"));
                     }
+                } else {
+                    self.toast.show("A loja não informou a pasta deste jogo".to_string());
                 }
             }
             Item::Hide => {
@@ -415,6 +417,19 @@ impl EditView {
         }
     }
 
+    /// Quanto do popup está na tela (0 a 1), para a busca de trás dar lugar a ele.
+    pub fn level(&self) -> f32 {
+        if self.game.is_none() {
+            0.0
+        } else if self.open {
+            self.appear.value.clamp(0.0, 1.0)
+        } else if self.out.active() {
+            self.out.level()
+        } else {
+            0.0
+        }
+    }
+
     // ───────────────────────── Desenho ─────────────────────────
 
     pub fn draw(&mut self, p: &mut Painter, z: u32) {
@@ -478,12 +493,12 @@ impl EditView {
                         if t == tab {
                             p.rect(z, b, 22.0 * s, white(1.0));
                         } else {
-                            p.rect_border(z, b, 22.0 * s, white(0.14), 1.5 * s, white(0.45));
+                            p.rect_border(z, b, 22.0 * s, white(0.09), 1.5 * s, white(0.28));
                         }
                         if on {
                             p.focus_ring(z + 1, b, 22.0 * s);
                         }
-                        p.text(z + 1, &slot, TABS[t], Txt::new(17.0 * s, 600, if t == tab { BLACK } else { TEXT }), b.x + 36.0 * s, b.y + 10.0 * s);
+                        p.text(z + 1, &slot, TABS[t], Txt::new(17.0 * s, 600, if t == tab { BLACK } else { TEXT }).align(Align::Center), b.x + b.w * 0.5, b.y + 10.0 * s);
                         p.hot(z + 5, b, id);
                     }
                     Item::Slot(kind) => {
@@ -491,7 +506,7 @@ impl EditView {
                         let (_, label, use_, ratio) = SLOTS[k];
                         let cw = (r.w - 4.0 * 14.0 * s) / 5.0;
                         let b = Rect::new(r.x + ci as f32 * (cw + 14.0 * s), r.y + 120.0 * s, cw, 272.0 * s);
-                        p.rect_border(z, b, 20.0 * s, white(0.07), 1.5 * s, white(0.36));
+                        p.rect_border(z, b, 20.0 * s, white(0.05), 1.5 * s, white(0.24));
                         if on {
                             p.focus_ring(z + 1, b, 20.0 * s);
                         }
@@ -507,7 +522,7 @@ impl EditView {
                                 p.image_contain(z + 2, path, v, 1.0);
                             }
                             None => {
-                                p.text(z + 2, &format!("{slot}.e"), "Vazio", Txt::new(14.0 * s, 500, TEXT3), v.x + v.w * 0.5 - 20.0 * s, v.y + v.h * 0.5 - 9.0 * s);
+                                p.text(z + 2, &format!("{slot}.e"), "Vazio", Txt::new(14.0 * s, 500, TEXT3).align(Align::Center), v.x + v.w * 0.5, v.y + v.h * 0.5 - 9.0 * s);
                             }
                         }
                         p.text(z + 2, &slot, label, Txt::new(17.0 * s, 600, TEXT), b.x + 12.0 * s, b.y + 178.0 * s);
@@ -518,12 +533,12 @@ impl EditView {
                         let w = if user { (b.w - 28.0 * s) * 0.5 } else { b.w - 20.0 * s };
                         let go = Rect::new(b.x + 10.0 * s, b.bottom() - 42.0 * s, w, 32.0 * s);
                         p.rect(z + 3, go, 16.0 * s, white(1.0));
-                        p.text(z + 4, &format!("{slot}.s"), verb, Txt::new(14.0 * s, 700, BLACK), go.x + (go.w - verb.len() as f32 * 7.6 * s) * 0.5, go.y + 7.0 * s);
+                        p.text(z + 4, &format!("{slot}.s"), verb, Txt::new(14.0 * s, 700, BLACK).align(Align::Center), go.x + go.w * 0.5, go.y + 7.0 * s);
                         p.hot(z + 5, b, id);
                         if user {
                             let x = Rect::new(go.right() + 8.0 * s, go.y, w, go.h);
-                            p.rect_border(z + 3, x, 16.0 * s, white(0.14), 1.5 * s, white(0.45));
-                            p.text(z + 4, &format!("{slot}.x"), "Limpar", Txt::new(14.0 * s, 600, TEXT), x.x + (x.w - 46.0 * s) * 0.5, x.y + 7.0 * s);
+                            p.rect_border(z + 3, x, 16.0 * s, white(0.09), 1.5 * s, white(0.28));
+                            p.text(z + 4, &format!("{slot}.x"), "Limpar", Txt::new(14.0 * s, 600, TEXT).align(Align::Center), x.x + x.w * 0.5, x.y + 7.0 * s);
                             p.hot(z + 6, x, 150 + k as u32);
                         }
                     }
@@ -543,7 +558,7 @@ impl EditView {
                         if on {
                             p.rect(z, b, 20.0 * s, white(1.0));
                         } else {
-                            p.rect_border(z, b, 20.0 * s, white(0.12), 1.5 * s, white(0.42));
+                            p.rect_border(z, b, 20.0 * s, white(0.08), 1.5 * s, white(0.28));
                         }
                         let fg = if on { BLACK } else { TEXT };
                         // Pílula com o verbo: diz que a linha é um botão e o que ele faz.
@@ -556,7 +571,7 @@ impl EditView {
                         };
                         let pill = Rect::new(b.right() - 148.0 * s, b.y + (b.h - 40.0 * s) * 0.5, 128.0 * s, 40.0 * s);
                         p.rect(z + 1, pill, 20.0 * s, if on { BLACK } else { white(1.0) });
-                        p.text(z + 2, &format!("{slot}.b"), verb, Txt::new(15.0 * s, 700, if on { TEXT } else { BLACK }), pill.x + (pill.w - verb.chars().count() as f32 * 8.0 * s) * 0.5, pill.y + 10.0 * s);
+                        p.text(z + 2, &format!("{slot}.b"), verb, Txt::new(15.0 * s, 700, if on { TEXT } else { BLACK }).align(Align::Center), pill.x + pill.w * 0.5, pill.y + 10.0 * s);
                         p.text(z + 1, &slot, label, Txt::new(18.0 * s, 600, fg), b.x + 24.0 * s, b.y + 16.0 * s);
                         p.text(z + 1, &format!("{slot}.v"), &ellipsize(&value, 90), Txt::new(14.0 * s, 500, if on { gray(0.0, 0.7) } else { white(0.7) }), b.x + 24.0 * s, b.y + 46.0 * s);
                         p.hot(z + 5, b, id);
@@ -567,7 +582,7 @@ impl EditView {
                         if on {
                             p.rect(z, b, 16.0 * s, white(1.0));
                         } else {
-                            p.rect_border(z, b, 16.0 * s, white(0.16), 1.5 * s, white(0.42));
+                            p.rect_border(z, b, 16.0 * s, white(0.09), 1.5 * s, white(0.28));
                         }
                         let fg = if on { BLACK } else { TEXT };
                         let (label, glyph) = match item {
@@ -594,7 +609,7 @@ impl EditView {
                 }
             }
         }
-        let hint = if tab == 2 { "A escolhe imagem    X limpa    LB/RB troca de aba    B fecha" } else { "A altera    LB/RB troca de aba    B fecha" };
+        let hint = if tab == 2 { "Enter ou A escolhe imagem    X ou tecla Menu limpa    Q/E ou LB/RB troca de aba    Esc ou B fecha" } else { "Enter ou A altera    Q/E ou LB/RB troca de aba    Esc ou B fecha" };
         p.text(z, "edit.k", hint, Txt::new(13.0 * s, 600, TEXT3), r.x, r.bottom() - 16.0 * s);
     }
 
@@ -647,7 +662,7 @@ impl EditView {
                     } else {
                         // Sem miniatura: a inicial do jogo no lugar do card em branco.
                         let ini: String = m.name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
-                        p.text(z + 2, &format!("edit.r.{i}.i"), &ini, Txt::new(54.0 * s, 700, TEXT3), ti.x + ti.w * 0.5 - 18.0 * s, ti.y + ti.h * 0.5 - 36.0 * s);
+                        p.text(z + 2, &format!("edit.r.{i}.i"), &ini, Txt::new(54.0 * s, 700, TEXT3).align(Align::Center), ti.x + ti.w * 0.5, ti.y + ti.h * 0.5 - 36.0 * s);
                     }
                     if on {
                         p.focus_ring(z + 3, b, 20.0 * s);
@@ -667,7 +682,7 @@ impl EditView {
                 }
             }
         }
-        p.text(z, "edit.art.k", "A aplica    X edita o nome    B volta", Txt::new(13.0 * s, 600, TEXT3), r.x + 6.0 * s, r.bottom() - 18.0 * s);
+        p.text(z, "edit.art.k", "Enter ou A aplica    X ou tecla Menu edita o nome    Esc ou B volta", Txt::new(13.0 * s, 600, TEXT3), r.x + 6.0 * s, r.bottom() - 18.0 * s);
     }
 }
 

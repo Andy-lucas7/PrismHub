@@ -324,7 +324,7 @@ impl Painter<'_> {
     }
 
     pub fn image_cover(&mut self, z: u32, path: &Path, r: Rect, radius: f32, opacity: f32) -> bool {
-        self.image_cover_xf(z, path, r.center(), r.half(), IDENTITY, radius, [opacity, opacity, opacity, opacity])
+        self.image_cover_xf(z, path, r.center(), r.half(), IDENTITY, radius, [1.0, 1.0, 1.0, opacity])
     }
 
     /// Imagem inteira dentro de `r` (contain), alinhada à esquerda e embaixo (logos).
@@ -336,7 +336,7 @@ impl Painter<'_> {
         let dst = Rect::new(r.x, r.bottom() - h, w, h);
         let q = QuadInstance::new(dst.center(), dst.half(), IDENTITY, 1.0)
             .kind(QuadKind::Texture)
-            .color([opacity; 4]);
+            .color([1.0, 1.0, 1.0, opacity]);
         self.push(z, img.id, q);
         Some(dst)
     }

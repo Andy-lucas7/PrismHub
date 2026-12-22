@@ -141,7 +141,13 @@ impl Settings {
 
     fn rows(&self, prefs: &Prefs, dev: &DeviceStatus, games: &[Game]) -> Vec<Row> {
         match self.cat {
+            // Primeiro o que se vê (estilo, tamanho), depois o que se ouve.
             0 => vec![
+                {
+                    let list = style_list(prefs, dev);
+                    let cur = prefs.wanted(auto_handheld(dev));
+                    Row::Styles { sel: list.iter().position(|s| *s == cur).unwrap_or(0), list }
+                },
                 Row::Choice {
                     id: "scale",
                     title: "Tamanho da interface",
@@ -149,6 +155,8 @@ impl Settings {
                     sel: SCALES.iter().position(|(_, v)| (*v - prefs.ui_scale).abs() < 0.01).unwrap_or(2),
                     note: "Muda menus, fontes e itens de todos os estilos".to_string(),
                 },
+                Row::Toggle { id: "fullscreen", title: "Tela cheia", desc: "Sem borda e por cima da barra de tarefas · F11 alterna".into(), on: prefs.fullscreen },
+                Row::Toggle { id: "reduced", title: "Movimento reduzido", desc: "Troca molas e 3D por cortes curtos".into(), on: prefs.reduced_motion },
                 Row::Choice {
                     id: "sound",
                     title: "Tema dos sons",
@@ -156,15 +164,7 @@ impl Settings {
                     sel: prism_cat::sound::Theme::ALL.iter().position(|t| *t == prefs.sound).unwrap_or(1),
                     note: prefs.sound.note().to_string(),
                 },
-                Row::Toggle { id: "ui_sounds", title: "Sons ligados", desc: "Desligue para deixar a interface sem nenhum som".into(), on: prefs.sounds_on },
                 Row::Slider { id: "sfx_volume", title: "Volume dos sons", value: prefs.sound_volume },
-                {
-                    let list = style_list(prefs, dev);
-                    let cur = prefs.wanted(auto_handheld(dev));
-                    Row::Styles { sel: list.iter().position(|s| *s == cur).unwrap_or(0), list }
-                },
-                Row::Toggle { id: "media", title: "Música e trailer de fundo", desc: "Toca no jogo em foco depois de 2 s".into(), on: prefs.background_media },
-                Row::Toggle { id: "reduced", title: "Movimento reduzido", desc: "Troca molas e 3D por cortes curtos".into(), on: prefs.reduced_motion },
             ],
             1 => {
                 let mut counts: Vec<(String, usize)> = Vec::new();
@@ -183,18 +183,15 @@ impl Settings {
                 };
                 vec![
                     Row::Toggle { id: "all_together", title: "Tudo junto", desc: "Uma biblioteca só, sem abas de plataforma".into(), on: prefs.all_together },
-                    Row::Toggle { id: "auto_art", title: "Arte automática", desc: "SteamGridDB e Steam, com cache local".into(), on: prefs.auto_art },
                     Row::Info { title: "Jogos encontrados", value: format!("{}", games.len()) },
                     Row::Info { title: "Fontes de jogos", value: sources },
                     Row::Action { id: "add", title: "Adicionar jogos", desc: "Executável, ROM, pasta, loja, emulador ou endereço".into(), button: "Adicionar" },
-                    Row::Action { id: "setup", title: "Chave do SteamGridDB e pastas", desc: "Capas e logos online, teste da chave e pastas de jogos".into(), button: "Abrir" },
+                    Row::Action { id: "setup", title: "Capas online e pastas", desc: "Busca automática de capas, chave do SteamGridDB e pastas de jogos".into(), button: "Abrir" },
                     Row::Action { id: "rescan", title: "Procurar jogos de novo", desc: "Lê lojas, emuladores e pastas agora".into(), button: "Procurar" },
                 ]
             }
             2 => vec![
-                Row::Toggle { id: "home_quick", title: "Botão Home abre o PrismHub", desc: "Guide no Xbox, PS no DualSense, Home no Switch".into(), on: prefs.home_opens_quick },
                 Row::Toggle { id: "swap_ab", title: "Confirmar com o botão da direita", desc: "Troca A e B (B no Xbox, ○ no PlayStation, A no Switch confirma)".into(), on: prefs.swap_confirm },
-                Row::Toggle { id: "fullscreen", title: "Tela cheia ao abrir", desc: "Sem borda e por cima da barra de tarefas · F11 alterna".into(), on: prefs.fullscreen },
                 Row::Bind { action: bind_of(0), title: "Mover para cima", pad: pad_name(prefs, bind_of(0)), key: key_name(prefs, bind_of(0)) },
                 Row::Bind { action: bind_of(1), title: "Mover para baixo", pad: pad_name(prefs, bind_of(1)), key: key_name(prefs, bind_of(1)) },
                 Row::Bind { action: bind_of(2), title: "Mover para a esquerda", pad: pad_name(prefs, bind_of(2)), key: key_name(prefs, bind_of(2)) },
@@ -206,7 +203,7 @@ impl Settings {
                 Row::Bind { action: bind_of(8), title: "Favoritar", pad: pad_name(prefs, bind_of(8)), key: key_name(prefs, bind_of(8)) },
                 Row::Action { id: "reset_binds", title: "Restaurar teclas e botões", desc: "Volta os atalhos de navegação ao padrão".into(), button: "Restaurar" },
                 Row::Info { title: "Painel PrismHub / configurações", value: "Esc, Home ou H · Start ou C".into() },
-                Row::Info { title: "Editar o visual / buscar", value: "E ou X · Ctrl+F ou F3".into() },
+                Row::Info { title: "Editar o visual / buscar", value: "X no controle ou tecla Menu · Ctrl+F ou F3".into() },
                 Row::Info { title: "Adicionar jogos", value: "Ctrl+N ou Insert".into() },
                 Row::Info { title: "Ajuda", value: "F1".into() },
             ],
@@ -233,17 +230,11 @@ impl Settings {
                     v.push(Row::Toggle { id: "bluetooth", title: "Bluetooth", desc: "Controles, fones e outros aparelhos".into(), on });
                 }
                 v.push(Row::Toggle { id: "autostart", title: "Abrir com o Windows", desc: "O PrismHub abre sozinho ao entrar".into(), on: self.autostart });
-                v.push(Row::Info { title: "Idioma", value: "Português (Brasil)".into() });
                 v
             }
             _ => {
                 let i = &self.info;
-                let battery = match dev.battery {
-                    Some(b) if b.charging => format!("{}% · carregando", b.percent),
-                    Some(b) => format!("{}%", b.percent),
-                    None => "Sem bateria".into(),
-                };
-                vec![
+                let mut v = vec![
                     Row::Info { title: "Processador", value: format!("{} · {} threads", i.cpu, i.threads) },
                     Row::Info { title: "Placa de vídeo", value: i.gpu.clone() },
                     Row::Info { title: "Memória", value: format!("{:.0} GB", i.ram_gb.round()) },
@@ -256,11 +247,16 @@ impl Settings {
                         Row::Disks(i.disks.clone())
                     },
                     Row::Info { title: "Tela", value: i.display.clone() },
-                    Row::Info { title: "Bateria", value: battery },
-                    Row::Info { title: "Conexão", value: dev.network.describe() },
                     Row::Info { title: "Windows", value: i.windows.clone() },
                     Row::Info { title: "PrismHub", value: format!("v{}", i.app_version) },
-                ]
+                ];
+                // Num PC de mesa não há bateria para mostrar.
+                if let Some(b) = dev.battery {
+                    let value = if b.charging { format!("{}% · carregando", b.percent) } else { format!("{}%", b.percent) };
+                    let at = v.len() - 2;
+                    v.insert(at, Row::Info { title: "Bateria", value });
+                }
+                v
             }
         }
     }
@@ -495,7 +491,7 @@ impl Settings {
             }
             "sound" => {
                 prefs.sound = prism_cat::sound::Theme::ALL[sel.min(4)];
-                crate::sfx::configure(prefs.sound, prefs.sound_volume, prefs.sounds_on);
+                crate::sfx::configure(prefs.sound, prefs.sound_volume);
                 crate::sfx::preview(prefs.sound);
                 Outcome::PrefsChanged
             }
@@ -518,20 +514,10 @@ impl Settings {
 
     fn apply_toggle(&mut self, id: &str, on: bool, prefs: &mut Prefs) -> Outcome {
         match id {
-            "media" => prefs.background_media = on,
             "reduced" => prefs.reduced_motion = on,
             "all_together" => prefs.all_together = on,
-            "auto_art" => prefs.auto_art = on,
-            "home_quick" => prefs.home_opens_quick = on,
             "swap_ab" => prefs.swap_confirm = on,
             "fullscreen" => prefs.fullscreen = on,
-            "ui_sounds" => {
-                prefs.sounds_on = on;
-                crate::sfx::configure(prefs.sound, prefs.sound_volume, on);
-                if on {
-                    crate::sfx::preview(prefs.sound);
-                }
-            }
             "wifi" | "bluetooth" => {
                 if self.radio_set_rx.is_none() {
                     let which = if id == "wifi" { RadioWhich::Wifi } else { RadioWhich::Bluetooth };
@@ -562,7 +548,7 @@ impl Settings {
                 let v = (v * 20.0).round() / 20.0;
                 if (v - prefs.sound_volume).abs() > 0.001 {
                     prefs.sound_volume = v;
-                    crate::sfx::configure(prefs.sound, v, prefs.sounds_on);
+                    crate::sfx::configure(prefs.sound, v);
                     crate::sfx::preview(prefs.sound);
                     return Outcome::PrefsChanged;
                 }
@@ -752,7 +738,11 @@ impl Settings {
             }
             let first = boxes[start].1;
             let last = boxes[gi - 1].1;
-            let group = Rect::new(first.x, first.y - sy - s(8.0), first.w, last.bottom() - first.y + s(16.0));
+            // Um grupo maior que a tela é cortado logo fora dela (as pontas não aparecem): passando do
+            // vidro de fundo, ele deixava de contar como painel de dentro e perdia o escurecido.
+            let (g0, g1) = (first.y - sy - s(8.0), last.bottom() - sy + s(8.0));
+            let g0 = g0.max(-s(60.0));
+            let group = Rect::new(first.x, g0, first.w, (g1.min(h + s(60.0)) - g0).max(0.0));
             if group.bottom() > 0.0 && group.y < h {
                 p.glass(zc, group, s(28.0), panel_look(u).with_opacity(a));
             }

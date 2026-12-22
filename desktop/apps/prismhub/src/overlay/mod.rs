@@ -220,6 +220,10 @@ impl Overlay {
         self.shot = sys::capture(rect);
         self.backdrop = self.shot.as_ref().map(|s| (TextureId::WHITE, s.backdrop()));
         self.backdrop_dirty = self.backdrop.is_some();
+        if fg.as_ref().map(|f| f.pid) != self.fg.as_ref().map(|f| f.pid) {
+            // Outro jogo na frente: o lembrete de pausa vale de novo.
+            self.break_warned = false;
+        }
         self.game = fg.as_ref().and_then(|f| self.match_game(f));
         self.emu = self.game.as_ref().and_then(|g| match &g.launch {
             Launch::Emulator { emulator, .. } => emu_keys(emulator),
@@ -301,9 +305,20 @@ impl Overlay {
         // Loja (Steam, Epic...): exe dentro da pasta de instalação.
         self.games
             .iter()
-            .filter(|g| g.install_dir.as_ref().is_some_and(|d| e.starts_with(&norm(d))))
+            .filter(|g| g.install_dir.as_ref().is_some_and(|d| inside_dir(&e, &norm(d))))
             .max_by_key(|g| g.install_dir.as_ref().map_or(0, |d| d.as_os_str().len()))
             .cloned()
+    }
+
+    /// Há um jogo da biblioteca (ou um emulador) na frente.
+    fn playing(&self) -> bool {
+        self.game.is_some() || self.emu.is_some()
+    }
+
+    /// Há um programa para fechar: jogo, ou outro app que não seja a área de trabalho.
+    fn can_exit(&self) -> bool {
+        self.playing()
+            || self.fg.as_ref().and_then(|f| f.exe.as_ref()).and_then(|e| e.file_name()).is_some_and(|n| !n.eq_ignore_ascii_case("explorer.exe"))
     }
 
     fn session(&self) -> Option<Duration> {
@@ -535,8 +550,11 @@ impl Overlay {
             Ctl::Recent(i) => {
                 if self.confirm_switch == Some(i) {
                     let g = self.recent_games().into_iter().nth(i);
-                    if let (Some(g), Some((_, h))) = (g, pid_hwnd) {
-                        sys::close_window(h);
+                    if let Some(g) = g {
+                        // Só fecha o que é jogo: um navegador na frente fica como está.
+                        if let (Some((_, h)), true) = (pid_hwnd, self.playing()) {
+                            sys::close_window(h);
+                        }
                         self.open = false;
                         self.save_notes();
                         return Out::Launch(g);
@@ -792,14 +810,18 @@ impl Overlay {
         y += 76.0 * s;
 
         // Retomar / Sair.
-        let bw = (iw - 12.0 * s) / 2.0;
+        let can_exit = self.can_exit();
+        let bw = if can_exit { (iw - 12.0 * s) / 2.0 } else { iw };
         let r = Rect::new(x, y, bw, 56.0 * s);
         p.pill(12, "ov.resume", "Retomar", Some(ic::PLAY), r, true, self.focused(0, ctls), 17.0 * s);
         self.reg(p, ctls, Ctl::Resume);
-        let r = Rect::new(x + bw + 12.0 * s, y, bw, 56.0 * s);
-        let exit = if self.confirm_exit { "Confirmar saída" } else { "Sair do jogo" };
-        p.pill(12, "ov.exit", exit, Some(ic::POWER), r, false, self.focused(0, ctls), 17.0 * s);
-        self.reg(p, ctls, Ctl::Exit);
+        // Sem programa na frente não há do que sair.
+        if can_exit {
+            let r = Rect::new(x + bw + 12.0 * s, y, bw, 56.0 * s);
+            let exit = if self.confirm_exit { "Confirmar saída" } else { "Sair do jogo" };
+            p.pill(12, "ov.exit", exit, Some(ic::POWER), r, false, self.focused(0, ctls), 17.0 * s);
+            self.reg(p, ctls, Ctl::Exit);
+        }
         y += 68.0 * s;
 
         // Captura.
@@ -816,6 +838,10 @@ impl Overlay {
             (Ctl::GameVol, "Volume do jogo", self.game_vol, "ov.vol"),
             (Ctl::Brightness, "Brilho", Some(self.settings.brightness), "ov.bri"),
         ] {
+            // Volume do jogo só com um jogo na frente (ou outro app tocando som).
+            if c == Ctl::GameVol && !self.playing() && v.is_none() {
+                continue;
+            }
             let g = if c == Ctl::GameVol { ic::VOLUME } else { ic::BRIGHT };
             p.icon(12, &format!("{slot}.i"), g, 18.0 * s, TEXT2, x + 10.0 * s, y + 14.0 * s);
             p.text(12, &format!("{slot}.t"), label, Txt::new(14.0 * s, 600, TEXT2), x + 30.0 * s, y + 4.0 * s);
@@ -1066,7 +1092,8 @@ impl Overlay {
         y = card.bottom() + 16.0 * s;
 
         // Conforto.
-        let card = Rect::new(m.x, y, m.w, 260.0 * s);
+        // Cresce para o ajuste de calor só quando a luz noturna está ligada.
+        let card = Rect::new(m.x, y, m.w, if self.settings.night_light { 224.0 } else { 172.0 } * s);
         let mut iy = Self::card(p, s, "ov.cf.cap", "Conforto", card);
         let sess = self.session().map_or("—".into(), fmt_dur);
         let br = match self.settings.break_minutes {
@@ -1168,4 +1195,23 @@ fn stamp() -> String {
 
 fn safe_name(s: &str) -> String {
     s.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect::<String>().trim().to_string()
+}
+
+/// `exe` está dentro da pasta `dir` (os dois já em minúsculas e com `\`): "Portal" não vale para "Portal 2".
+fn inside_dir(exe: &str, dir: &str) -> bool {
+    let dir = dir.trim_end_matches('\\');
+    !dir.is_empty() && exe.strip_prefix(dir).is_some_and(|rest| rest.starts_with('\\'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inside_dir;
+
+    #[test]
+    fn install_dir_matches_whole_folder_only() {
+        assert!(inside_dir(r"d:\jogos\portal\hl2.exe", r"d:\jogos\portal"));
+        assert!(inside_dir(r"d:\jogos\portal\bin\hl2.exe", r"d:\jogos\portal\"));
+        assert!(!inside_dir(r"d:\jogos\portal 2\portal2.exe", r"d:\jogos\portal"));
+        assert!(!inside_dir(r"d:\jogos\x.exe", ""));
+    }
 }

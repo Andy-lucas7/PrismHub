@@ -134,8 +134,7 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
     if let Some(&(full, line)) = crate::ui::star::STARS.get() {
         let h = f.s(11.0) * hh.fav_pop.value;
         let tex = if fav_on { full } else { line };
-        let c = [star[0] * star[3], star[1] * star[3], star[2] * star[3], star[3]];
-        let q = QuadInstance::new(fav.center(), [h, h], [1.0, 0.0, 0.0, 1.0], 1.0).kind(QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color(c);
+        let q = QuadInstance::new(fav.center(), [h, h], [1.0, 0.0, 0.0, 1.0], 1.0).kind(QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color(star);
         p.quad(z + 1, tex, q);
     }
 
@@ -146,9 +145,8 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
     let chip_font = Font::new(BODY, f.s(11.0), 600).caps(0.14);
     let cl = p.measure("hh.chip", &chip_text, chip_font, 0.0);
     let console_logo = if g.platform.key() == "pc" { None } else { crate::ui::consoles::logo(g.platform.key()) };
-    let store_icon: Option<std::path::PathBuf> = None; // loja: só o nome na caixa com borda
     let win_logo = console_logo.is_none() && crate::ui::consoles::is_native_unknown(g);
-    let badge_w = if console_logo.is_some() { f.s(64.0) } else if store_icon.is_some() || win_logo { f.s(30.0) } else { cl.width + f.s(14.0) };
+    let badge_w = if console_logo.is_some() { f.s(64.0) } else if win_logo { f.s(30.0) } else { cl.width + f.s(14.0) };
     let max_name = (fav.x - name_x - f.s(24.0) - badge_w - f.s(14.0 + 12.0)).max(f.s(80.0));
     let nf = Font::new(DISPLAY, f.s(24.0), 700);
     let nl = p.measure("hh.name", &g.title, nf, 0.0);
@@ -162,13 +160,6 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
             let ar = img.w as f32 / (img.h as f32).max(1.0);
             let (w, h) = ((box_h * ar).min(badge_w), box_h.min(badge_w / ar));
             p.image_cover(z, &l, Rect::new(bx, cy - h * 0.5, w, h), 0.0, 1.0);
-        }
-    } else if let Some(ic) = store_icon {
-        if let Some(img) = p.image_entry(&ic) {
-            let box_h = f.s(26.0);
-            let ar = img.w as f32 / (img.h as f32).max(1.0);
-            let (w, h) = ((box_h * ar).min(f.s(30.0)), box_h.min(f.s(30.0) / ar));
-            p.image_cover(z, &ic, Rect::new(bx, cy - h * 0.5, w, h), 0.0, 1.0);
         }
     } else if win_logo {
         // Logo do Windows 11, branco vazado.
@@ -241,12 +232,12 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         p.text_wrapped(zi, "hh.sh.title", &g.title, tf, f.s(700.0), [logo_box.x, logo_box.bottom() - l.height], alpha(WHITE, inner));
     }
 
-    // Jogar + loja.
+    // Jogar.
     let play = Rect::new(o(40.0, 390.0)[0], o(40.0, 390.0)[1], f.s(160.0), f.s(52.0));
     let play_s = play.scaled(if hh.sheet_focus == 0 { hh.press.value } else { 1.0 });
     p.rect(zi, play_s, play.h * 0.5, alpha(WHITE, inner));
     p.text_centered(zi + 1, "hh.sh.play", "▶  Jogar", Font::new(DISPLAY, f.s(19.0), 700), play_s.center(), [0.0, 0.0, 0.0, inner]);
-    // Favorito e editar ao lado do Jogar; a loja só aparece quando há mais de uma.
+    // Favorito e editar ao lado do Jogar.
     let favr = Rect::new(play.right() + f.s(10.0), play.y, f.s(52.0), f.s(52.0));
     let edit = Rect::new(favr.right() + f.s(10.0), play.y, f.s(52.0), f.s(52.0));
     for r in [favr, edit] {
@@ -256,29 +247,19 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     if let Some(&(full, line)) = crate::ui::star::STARS.get() {
         let c = if fav_on { [1.0, 0.843, 0.416, 1.0] } else { WHITE };
         let h = f.s(11.0);
-        let q = QuadInstance::new(favr.center(), [h, h], [1.0, 0.0, 0.0, 1.0], 1.0).kind(QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([c[0] * inner, c[1] * inner, c[2] * inner, inner]);
+        let q = QuadInstance::new(favr.center(), [h, h], [1.0, 0.0, 0.0, 1.0], 1.0).kind(QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([c[0], c[1], c[2], inner]);
         p.quad(zi + 1, if fav_on { full } else { line }, q);
     }
     if let Some(&t) = crate::ui::star::PENCIL.get() {
         let h = f.s(11.0);
-        let q = QuadInstance::new(edit.center(), [h, h], [1.0, 0.0, 0.0, 1.0], 1.0).kind(QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([inner; 4]);
+        let q = QuadInstance::new(edit.center(), [h, h], [1.0, 0.0, 0.0, 1.0], 1.0).kind(QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([1.0, 1.0, 1.0, inner]);
         p.quad(zi + 1, t, q);
     }
     p.hit(zi, play, Hit::SheetPlay);
     p.hit(zi, favr, Hit::Fav);
     p.hit(zi, edit, Hit::Edit);
-    let mut store = edit;
-    if !g.also_in.is_empty() {
-        let store_label = g.source.label().to_string();
-        let sf = Font::new(DISPLAY, f.s(17.0), 600);
-        let sl = p.measure("hh.sh.store", &store_label, sf, 0.0);
-        store = Rect::new(edit.right() + f.s(10.0), play.y, sl.width + f.s(40.0), f.s(52.0));
-        p.panel(zi, store, store.h * 0.5, [0.11, 0.11, 0.133, 0.55 * inner], 0.0, [0.0; 4]);
-        p.text_centered(zi + 1, "hh.sh.store", &store_label, sf, store.center(), alpha(WHITE, inner));
-        p.hit(zi, store, Hit::SheetStore);
-    }
     if hh.sheet_panel.is_none() {
-        let focused = [play, favr, edit, store][hh.sheet_focus.min(3)];
+        let focused = [play, favr, edit][hh.sheet_focus.min(2)];
         focus_ring(p, zi + 2, focused, focused.h * 0.5, f.u, inner);
     }
 
@@ -286,7 +267,8 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     let top = f.s(480.0);
     let grid = Rect::new(r.x + f.s(40.0), r.y + top, r.w - f.s(80.0), (r.bottom() - f.s(24.0) - (r.y + top)).clamp(f.s(80.0), f.s(190.0)));
     let panels = crate::screens::tv::sections::details(g);
-    let cols = panels.len().max(1) as f32;
+    // Como na página do modo tela: um painel sozinho não estica pela tela inteira.
+    let cols = panels.len().max(4) as f32;
     let gap = f.s(14.0);
     let pw = (grid.w - gap * (cols - 1.0)) / cols;
     for (i, panel) in panels.iter().enumerate() {
@@ -411,10 +393,10 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
         };
         let row = Rect::new(x0, y, inner_w, f.s(58.0));
         let lf = Font::new(BODY, f.s(15.0), 500);
-        p.text(zi, &format!("hh.q.{label}"), label, lf, [row.x, row.y], SOFT);
+        p.text(zi, &format!("hh.q.{label}"), label, lf, [row.x, row.y], alpha(SOFT, op));
         let pct = format!("{}%", (v * 100.0).round() as i32);
         let l = p.measure(&format!("hh.q.{label}.v"), &pct, lf, 0.0);
-        p.text(zi, &format!("hh.q.{label}.v"), &pct, lf, [row.right() - l.width, row.y], SOFT);
+        p.text(zi, &format!("hh.q.{label}.v"), &pct, lf, [row.right() - l.width, row.y], alpha(SOFT, op));
         let track = Rect::new(row.x, row.y + f.s(36.0), row.w, f.s(6.0));
         p.hit(zi, Rect::new(track.x, row.y, track.w, row.h), Hit::QuickSlider(*item, track.x, track.w));
         p.rect(zi, track, f.s(3.0), [1.0, 1.0, 1.0, 0.18 * op]);
@@ -430,16 +412,20 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     // Conexão (dados reais no lugar da lista de aparelhos do canvas).
     p.text(zi, "hh.q.conn", "CONEXÃO", Font::new(BODY, f.s(11.0), 600).caps(0.14), [x0, y + f.s(6.0)], [0.604, 0.604, 0.635, op]);
     y += f.s(26.0);
-    let rows = [
-        ("Rede", net.describe()),
-        ("Internet", if net.internet { "Conectado".to_string() } else { "Sem acesso".to_string() }),
-    ];
+    let mut rows = Vec::with_capacity(2);
+    // O nome da rede já está no bloco do Wi-Fi; só repete aqui quando o bloco mostra outra coisa
+    // (cabo ligado com o rádio Wi-Fi ligado ou desligado).
+    if hh.radios.wifi.is_some() && !(hh.radios.wifi == Some(true) && matches!(net.connection, Connection::Wifi { .. })) {
+        rows.push(("Rede", net.describe()));
+    }
+    rows.push(("Internet", if net.internet { "Conectado".to_string() } else { "Sem acesso".to_string() }));
+    let last = rows.len() - 1;
     for (i, (k, v)) in rows.iter().enumerate() {
         let rf = Font::new(BODY, f.s(15.0), 400);
         p.text(zi, &format!("hh.q.rk{i}"), k, rf, [x0, y + f.s(10.0)], alpha(WHITE, op));
         let l = p.measure(&format!("hh.q.rv{i}"), v, rf, 0.0);
         p.text(zi, &format!("hh.q.rv{i}"), v, rf, [x0 + inner_w - l.width.min(inner_w * 0.6), y + f.s(10.0)], [0.706, 0.706, 0.737, op]);
-        if i == 0 {
+        if i != last {
             p.rect(zi, Rect::new(x0, y + f.s(40.0), inner_w, f.s(1.0)), 0.0, [1.0, 1.0, 1.0, 0.08 * op]);
         }
         y += f.s(42.0);

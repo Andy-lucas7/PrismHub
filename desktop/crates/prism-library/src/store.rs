@@ -6,7 +6,7 @@ use crate::model::{Game, GameId};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 const MAGIC: &[u8; 4] = b"PHLB";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -32,14 +32,25 @@ pub struct Snapshot {
     pub emu_discovery: Option<crate::emu::Discovery>,
     /// Arte extra por jogo (ícone do exe, capa online, escolha do usuário).
     pub art: Vec<crate::art::ArtEntry>,
+    /// Nomes escolhidos pelo usuário, por id. Fica por último: a versão 3 é a 4 sem este campo.
+    pub titles: Vec<(GameId, String)>,
 }
 
 pub fn load(path: &Path) -> Option<Snapshot> {
     let b = std::fs::read(path).ok()?;
-    if b.len() < 8 || &b[0..4] != MAGIC || u32::from_le_bytes(b[4..8].try_into().ok()?) != VERSION {
+    if b.len() < 8 || &b[0..4] != MAGIC {
         return None;
     }
-    postcard::from_bytes(&b[8..]).ok()
+    match u32::from_le_bytes(b[4..8].try_into().ok()?) {
+        VERSION => postcard::from_bytes(&b[8..]).ok(),
+        // Versão 3: igual, sem os nomes. Um zero no fim é a lista vazia do postcard.
+        3 => {
+            let mut body = b[8..].to_vec();
+            body.push(0);
+            postcard::from_bytes(&body).ok()
+        }
+        _ => None,
+    }
 }
 
 pub fn save(path: &Path, s: &Snapshot) -> std::io::Result<()> {

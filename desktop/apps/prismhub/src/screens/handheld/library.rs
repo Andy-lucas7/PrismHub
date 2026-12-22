@@ -251,7 +251,7 @@ fn grid(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     }
     let target = hh.grid_top;
     // Mola simples: o deslocamento persegue a linha do foco.
-    let k = 1.0 - (-0.016_f32 * 14.0).exp();
+    let k = 1.0 - (-hh.dt * 14.0).exp();
     hh.grid_row += (target - hh.grid_row) * k;
     let x0 = (1280.0 - (GRID_COLS as f32 * cw + (GRID_COLS as f32 - 1.0) * gap)) * 0.5;
     let n = hh.list.len();
@@ -286,7 +286,7 @@ fn grid(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             card_label(p, z, &format!("hh.l.{i}"), g, center, half, xf, rr, dim, f.u * 0.55);
         }
         if focus > 0.01 {
-            p.stroke_xf(z, center, half, xf, rr + f.s(5.0), f.s(3.0), f.s(5.0), [1.0, 1.0, 1.0, focus]);
+            p.stroke_xf(z, center, half, xf, rr + f.s(5.0), f.s(3.0), f.s(5.0), [1.0, 1.0, 1.0, focus * edge]);
         }
         p.hit(z, card_box(center, half, xf), Hit::Card(i));
         if hh.grid_rehover && edge > 0.5 {
@@ -385,16 +385,16 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         let spine_op = 1.0 - w;
         if spine_op > 0.01 {
             let c = rect.center();
-            p.rect(z, rect, f.s(6.0), [0.05 * spine_op, 0.05 * spine_op, 0.06 * spine_op, spine_op]);
+            p.rect(z, rect, f.s(6.0), [0.05, 0.05, 0.06, spine_op]);
             if let Some(path) = wide_art(g) {
-                p.image_cover_xf(z, &path, c, [rect.h * 0.5, rect.w * 0.5], basis(1.0, 1.0, -std::f32::consts::FRAC_PI_2), f.s(6.0), [spine_op; 4]);
+                p.image_cover_xf(z, &path, c, [rect.h * 0.5, rect.w * 0.5], basis(1.0, 1.0, -std::f32::consts::FRAC_PI_2), f.s(6.0), [1.0, 1.0, 1.0, spine_op]);
             }
             p.gradient(z, rect, f.s(6.0), GradientKind::Linear, [1.0, 1.0, 1.0, 0.18 * spine_op], [0.0, 0.0, 0.0, 0.45 * spine_op], [1.0, 0.0]);
             let max_len = rect.h - f.s(32.0);
             if let Some(l) = g.art.logo.as_deref().filter(|l| super::is_image(l)) {
                 // Logo deitada à esquerda, como o nome (lê de baixo para cima).
                 let cy = rect.bottom() - f.s(16.0) - max_len * 0.5;
-                p.image_contain_xf(z, l, [c[0], cy], [max_len * 0.5, (rect.w - f.s(14.0)).max(8.0) * 0.5], basis(1.0, 1.0, -std::f32::consts::FRAC_PI_2), [spine_op; 4]);
+                p.image_contain_xf(z, l, [c[0], cy], [max_len * 0.5, (rect.w - f.s(14.0)).max(8.0) * 0.5], basis(1.0, 1.0, -std::f32::consts::FRAC_PI_2), [1.0, 1.0, 1.0, spine_op]);
             } else {
                 let font = Font::new(DISPLAY, f.s(15.0), 800).caps(0.06);
                 let slot = format!("hh.s.{k}");
@@ -402,7 +402,7 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
                 if l.width > 0.0 {
                     let k_fit = (max_len / l.width).min(1.0);
                     let cy = rect.bottom() - f.s(16.0) - l.width * k_fit * 0.5;
-                    p.text_at_center_xf(z, &slot, &g.title, font, [c[0], cy], basis(k_fit, k_fit, -std::f32::consts::FRAC_PI_2), [spine_op; 4]);
+                    p.text_at_center_xf(z, &slot, &g.title, font, [c[0], cy], basis(k_fit, k_fit, -std::f32::consts::FRAC_PI_2), [1.0, 1.0, 1.0, spine_op]);
                 }
             }
         }
@@ -446,7 +446,7 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             p.rect_xf(z, s_center, s_half, s_xf, rr, shade(0.7));
             let rot_xf = [0.0, -1.0, sa, sb];
             if let Some(path) = wide_art(g) {
-                p.image_cover_xf(z, &path, s_center, [fh * 0.5, depth * 0.5], rot_xf, rr, [w; 4]);
+                p.image_cover_xf(z, &path, s_center, [fh * 0.5, depth * 0.5], rot_xf, rr, [1.0, 1.0, 1.0, w]);
             }
             p.gradient_xf(z, s_center, s_half, s_xf, rr, GradientKind::Linear, [0.0, 0.0, 0.0, 0.55 * w], [0.0, 0.0, 0.0, 0.15 * w], [1.0, 0.0]);
             // Ícone do console no alto (nada para jogo do Windows, loja ou o que for).
@@ -455,7 +455,7 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
                 if let Some(ic) = crate::ui::consoles::logo(g.platform.key()) {
                     let ih = f.s(22.0);
                     let at = [s_center[0], s_center[1] - fh * 0.5 + f.s(16.0) + ih * 0.5];
-                    p.image_contain_xf(z + 1, &ic, at, [depth * 0.4, ih * 0.5], s_xf, [w; 4]);
+                    p.image_contain_xf(z + 1, &ic, at, [depth * 0.4, ih * 0.5], s_xf, [1.0, 1.0, 1.0, w]);
                     top = fh * 0.5 - f.s(16.0) - ih - f.s(8.0);
                 }
             }
@@ -465,14 +465,14 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             let mid = (top - bottom) * 0.5;
             let l_center = [s_center[0], s_center[1] + mid];
             if let Some(l) = g.art.logo.as_deref().filter(|l| super::is_image(l)) {
-                p.image_contain_xf(z + 1, l, l_center, [max_len * 0.5, (depth - f.s(14.0)).max(8.0) * 0.5], rot_xf, [w; 4]);
+                p.image_contain_xf(z + 1, l, l_center, [max_len * 0.5, (depth - f.s(14.0)).max(8.0) * 0.5], rot_xf, [1.0, 1.0, 1.0, w]);
             } else {
                 let font = Font::new(DISPLAY, f.s(22.0), 800).caps(0.04);
                 let slot = format!("hh.s.{k}");
                 let l = p.measure(&slot, &g.title, font, 0.0);
                 if l.width > 0.0 {
                     let kf = (max_len / l.width).min(1.0);
-                    p.text_at_center_xf(z + 1, &slot, &g.title, font, l_center, [rot_xf[0] * kf, rot_xf[1] * kf, rot_xf[2] * kf, rot_xf[3] * kf], [w; 4]);
+                    p.text_at_center_xf(z + 1, &slot, &g.title, font, l_center, [rot_xf[0] * kf, rot_xf[1] * kf, rot_xf[2] * kf, rot_xf[3] * kf], [1.0, 1.0, 1.0, w]);
                 }
             }
 
@@ -484,7 +484,7 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             // A capa gira para a frente: começa de lado (borda direita mais longe) e abre até ficar reta.
             p.begin_card(f_center, f_xf, 1.0, 0.85 * (1.0 - w).clamp(0.0, 1.0), f.s(1100.0));
             p.rect_xf(z, f_center, f_half, f_xf, fr, alpha([0.09, 0.09, 0.11, 1.0], w));
-            let drawn = super::cover_art(g).is_some_and(|path| p.image_cover_xf(z, &path, f_center, f_half, f_xf, fr, [w; 4]));
+            let drawn = super::cover_art(g).is_some_and(|path| p.image_cover_xf(z, &path, f_center, f_half, f_xf, fr, [1.0, 1.0, 1.0, w]));
             if !drawn {
                 placeholder(p, z, &format!("hh.c.{k}"), &g.title, f_center, f_half, f_xf, fr, w, f.u);
             } else {
@@ -537,7 +537,7 @@ fn orbit(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         // Escurecido no canto de baixo à esquerda e borda clara de 1,75 px.
         p.gradient_xf(z, center, half, xf, r, GradientKind::Linear, [0.0, 0.0, 0.0, 0.55 * op], [0.0, 0.0, 0.0, 0.0], [0.34, -0.94]);
         // Como no Android: sombra suave embaixo (mais forte à esquerda) e a logo do jogo no canto, ou o nome.
-        if let Some(fade) = wide_art(g).and_then(|a| orbit_fade(&a)) {
+        if let Some(fade) = wide_art(g).and_then(|a| orbit_fade(&a)).filter(|f| !f.as_os_str().is_empty()) {
             p.image_cover_xf(z, &fade, center, half, xf, r, [op, op, op, op]);
         }
         p.gradient_xf(z, center, half, xf, r, GradientKind::Linear, [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.3 * op], [0.0, 1.0]);
@@ -576,6 +576,9 @@ fn orbit_fade(src: &std::path::Path) -> Option<std::path::PathBuf> {
     map.insert(src.to_path_buf(), None);
     let src = src.to_path_buf();
     let _ = std::thread::Builder::new().name("prismhub-orbit-fade".into()).spawn(move || {
+        // Uma arte por vez: abrir a Espiral pedia várias de uma vez e disputava a CPU com a tela.
+        static ONE: Mutex<()> = Mutex::new(());
+        let _turn = ONE.lock();
         let out = (|| {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -619,6 +622,7 @@ fn orbit_fade(src: &std::path::Path) -> Option<std::path::PathBuf> {
                 m.insert(src, out.or(Some(PathBuf::new())));
             }
         }
+        prism_engine::images::wake();
     });
     None
 }
