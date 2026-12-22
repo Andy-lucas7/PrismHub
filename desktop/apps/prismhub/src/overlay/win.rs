@@ -160,7 +160,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             match msg {
                 WM_LBUTTONDOWN => with_app(|a| again = a.overlay_pointer(x, y, true, false)),
                 WM_MOUSEMOVE => with_app(|a| again = a.overlay_pointer(x, y, down, down)),
-                _ => {}
+                _ => with_app(|a| again = a.overlay_release(x, y)),
             }
             if again {
                 let _ = InvalidateRect(hwnd, None, false);

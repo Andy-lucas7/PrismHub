@@ -4,6 +4,7 @@
 //!
 //! Teclado e controle: ↑↓ andam, → / A entram, ← / B voltam, Y marca todos, X adiciona.
 
+use super::fx;
 use prism_library::{AddMenu, BrowseTarget, Candidate, MenuAction, MenuItem, SectionKind};
 use prism_ui::input::NavAction;
 use prism_ui::motion::Spring;
@@ -532,13 +533,14 @@ impl AddMenuView {
         for (i, sec) in self.sections().iter().enumerate() {
             let on = i == self.sec;
             let b = Rect::new(x, y, inner, 80.0 * s);
-            p.rect(z, b, 20.0 * s, if on { white(1.0) } else { white(0.06) });
+            let t = fx::on(("add.sec", i), on);
+            p.rect(z, b, 20.0 * s, fx::mix(white(0.06), white(1.0), t));
             p.hot(z + 4, b, 100 + i as u32);
             if on && focus_left {
                 p.focus_ring(z + 1, b, 20.0 * s);
             }
-            let fg = if on { BLACK } else { TEXT };
-            let sub = if on { gray(0.0, 0.72) } else { white(0.72) };
+            let fg = fx::mix(TEXT, BLACK, t);
+            let sub = fx::mix(white(0.72), gray(0.0, 0.72), t);
             p.icon(z + 2, &format!("add.sec.{i}.i"), section_glyph(sec.kind), 22.0 * s, fg, b.x + 30.0 * s, b.y + b.h * 0.5);
             p.text(z + 2, &format!("add.sec.{i}.t"), &sec.title, Txt::new(19.0 * s, 700, fg), b.x + 58.0 * s, b.y + 16.0 * s);
             let summary = ellipsize(&section_summary(sec), 46);
@@ -588,14 +590,19 @@ impl AddMenuView {
             let b = Rect::new(card.x + pad, y, card.w - 2.0 * pad, row_h);
             let on = self.right && i == self.item;
             p.hot(z + 5, b, 1000 + i as u32);
-            if on {
-                p.rect(z + 1, b, 18.0 * s, white(1.0));
-            } else if i == self.item {
+            let t = fx::on(("add.it", i), on);
+            if i == self.item && t < 1.0 {
                 p.rect(z + 1, b, 18.0 * s, white(0.06));
             }
+            if t > 0.0 {
+                p.rect(z + 1, b, 18.0 * s, white(t));
+            }
+            if on {
+                p.mark(b);
+            }
             let dim = if it.available { 1.0 } else { 0.78 };
-            let fg = if on { BLACK } else { white(dim) };
-            let sub = if on { gray(0.0, 0.7) } else { [0.706, 0.706, 0.737, dim] };
+            let fg = fx::mix(white(dim), BLACK, t);
+            let sub = fx::mix([0.706, 0.706, 0.737, dim], gray(0.0, 0.7), t);
             let ib = Rect::new(b.x + 14.0 * s, b.y + (row_h - 44.0 * s) * 0.5, 44.0 * s, 44.0 * s);
             p.rect(z + 2, ib, 12.0 * s, if on { gray(0.0, 0.08) } else { white(0.08) });
             // Emulador: o logo real do console que ele roda, não o ícone do emulador.
@@ -680,15 +687,24 @@ impl AddMenuView {
                 let b = Rect::new(card.x + pad, y, card.w - 2.0 * pad, row_h);
                 let on = i == *cur;
                 p.hot(z + 5, b, 1000 + i as u32);
+                let t = fx::on(("add.c", i), on);
+                if t > 0.0 {
+                    p.rect(z + 1, b, 16.0 * s, white(t));
+                }
                 if on {
-                    p.rect(z + 1, b, 16.0 * s, white(1.0));
+                    p.mark(b);
                 }
                 let dim = if c.in_library { 0.5 } else { 1.0 };
-                let fg = if on { BLACK } else { white(dim) };
-                let subc = if on { gray(0.0, 0.7) } else { [0.706, 0.706, 0.737, dim] };
+                let fg = fx::mix(white(dim), BLACK, t);
+                let subc = fx::mix([0.706, 0.706, 0.737, dim], gray(0.0, 0.7), t);
                 let checked = picked.get(i).copied().unwrap_or(false) || c.in_library;
-                let glyph = if checked { ic::CHECK_ON } else { ic::CHECK_OFF };
-                p.icon(z + 2, &format!("add.c.{slot}.k"), glyph, 22.0 * s, fg, b.x + 28.0 * s, b.y + row_h * 0.5);
+                // Marcar e desmarcar: os dois ícones se cruzam.
+                let m = fx::on(("add.c.k", i), checked);
+                for (glyph, a, tag) in [(ic::CHECK_OFF, 1.0 - m, "k"), (ic::CHECK_ON, m, "kk")] {
+                    if a > 0.0 {
+                        p.icon(z + 2, &format!("add.c.{slot}.{tag}"), glyph, 22.0 * s, [fg[0], fg[1], fg[2], fg[3] * a], b.x + 28.0 * s, b.y + row_h * 0.5);
+                    }
+                }
                 p.text(z + 2, &format!("add.c.{slot}.t"), &ellipsize(&c.game.title, if c.in_library || c.game.confidence < 100 { 34 } else { 52 }), Txt::new(17.0 * s, 600, fg), b.x + 56.0 * s, b.y + 10.0 * s);
                 let mut meta = if c.game.platform.key() == "pc" { c.game.source.label().to_string() } else { format!("{} · {}", c.game.platform.label(), c.game.source.label()) };
                 if !c.note.is_empty() {

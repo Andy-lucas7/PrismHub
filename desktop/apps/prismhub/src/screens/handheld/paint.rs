@@ -25,6 +25,9 @@ pub struct Rect {
 }
 
 impl Rect {
+    pub fn into_ui(self) -> prism_ui::Rect {
+        prism_ui::Rect::new(self.x, self.y, self.w, self.h)
+    }
     pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
         Self { x, y, w, h }
     }

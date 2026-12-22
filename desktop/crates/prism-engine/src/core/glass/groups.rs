@@ -260,6 +260,21 @@ impl GlassLayer {
         self.draws.len()
     }
 
+    /// Botão apertado: os vidros dentro de `rect` (x, y, w, h em px) encolhem junto com os quads.
+    pub fn press(&mut self, rect: [f32; 4], margin: f32, scale: f32) {
+        let (cx, cy) = (rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5);
+        let (hw, hh) = (rect[2] * 0.5, rect[3] * 0.5);
+        for d in &mut self.draws {
+            let ([x, y], [w, h]) = (d.center, d.half);
+            if (x - cx).abs() > hw || (y - cy).abs() > hh || w > hw + margin || h > hh + margin {
+                continue;
+            }
+            d.center = [cx + (x - cx) * scale, cy + (y - cy) * scale];
+            d.half = [w * scale, h * scale];
+            d.params.radius_px *= scale;
+        }
+    }
+
     /// Centro, meio tamanho e base do vidro `i` (para achar quais vidros estão dentro de outros).
     pub fn extent(&self, i: usize) -> Option<([f32; 2], [f32; 2], [f32; 4])> {
         self.draws.get(i).map(|d| (d.center, d.half, d.basis))

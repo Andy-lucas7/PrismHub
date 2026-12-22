@@ -90,6 +90,8 @@ pub struct TvScreen {
     hf: usize,
     /// Foco na página do jogo: 0 = seções, 1 = Jogar, 2 = loja, 3 = Recolher.
     pf: usize,
+    /// Entrada do conteúdo depois de trocar de aba.
+    tab_in: Option<std::time::Instant>,
     /// Ponteiro (coordenadas de design) para o destaque de hover.
     hover_pt: Option<(f32, f32)>,
     /// O mouse mexeu depois da última tecla/botão: o destaque segue ele.
@@ -167,6 +169,7 @@ impl TvScreen {
             button: 0,
             hf: 0,
             pf: 0,
+            tab_in: None,
             hover_pt: None,
             mouse_led: false,
             hl: [0.0; 4],
@@ -330,6 +333,7 @@ impl TvScreen {
     }
 
     fn select_tab(&mut self, t: usize) {
+        self.tab_in = Some(std::time::Instant::now());
         if t >= self.tabs.len() || t == self.tab {
             return;
         }
@@ -439,6 +443,20 @@ impl TvScreen {
     }
 
     /// O que está sob o mouse (design): muda de valor ao passar de um botão a outro, para o som.
+    /// Clicáveis do último quadro, em coordenadas de design: (identidade, camada, retângulo).
+    pub fn targets(&self) -> impl Iterator<Item = (u64, u32, R)> + '_ {
+        let page = self.expanded();
+        self.hits.iter().filter(|(_, h)| *h != Hit::HomeScrim).map(move |(r, h)| {
+            let z = match h {
+                Hit::Tile(_) => 32,
+                Hit::Tab(_) | Hit::Style | Hit::HomeLogo => 22,
+                _ if page => 110,
+                _ => 42,
+            };
+            (crate::ui::fx::key(("tv", format!("{h:?}"))), z, *r)
+        })
+    }
+
     pub fn hover_key(&self, x: f32, y: f32) -> Option<u64> {
         use std::hash::{Hash, Hasher};
         let hit = self.hits.iter().rev().find(|(r, _)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h).map(|h| h.1)?;
@@ -938,6 +956,8 @@ impl TvScreen {
         p.gradient(4, R::new(0.0, 0.0, w, h * 0.22), 0.0, [0.0, 0.0, 0.0, 0.6], clear, [0.0, 1.0]);
 
         self.draw_header(p, &clock);
+        // Trocar de aba: o conteúdo entra em fade (o `AnimatedContent` do Android).
+        let from = p.canvas.len();
         if self.grid {
             p.rect(5, R::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.55]);
             self.draw_grid(p);
@@ -951,6 +971,15 @@ impl TvScreen {
         } else if !scanning {
             p.text(30, "tv.empty", "Nenhum jogo encontrado", HEAD, 44.0, 700, 96.0, h - 300.0, Anchor::Start, white(1.0), 0.0);
             p.text(30, "tv.empty2", "Instale um jogo na Steam, Epic ou Xbox, ou adicione uma pasta de ROMs.", BODY, 21.0, 400, 96.0, h - 236.0, Anchor::Start, rgb(0xd0d0d6, 1.0), 0.0);
+        }
+
+        if let Some(t) = self.tab_in {
+            let x = t.elapsed().as_secs_f32() / 0.28;
+            if x >= 1.0 {
+                self.tab_in = None;
+            } else {
+                p.canvas.fade_from(from, Ease::Decelerate.curve().ease(x));
+            }
         }
 
         let e = self.expand.value.clamp(0.0, 1.2);
@@ -1023,6 +1052,9 @@ impl TvScreen {
     /// apaga no atual e acende no próximo, com a mesma velocidade (teclado, controle e mouse).
     fn draw_highlight(&mut self, p: &mut Painter) {
         self.hl_target = self.highlight_target();
+        if let Some((r, ..)) = self.hl_target.filter(|_| !self.mouse_led) {
+            mark(p, r);
+        }
         if self.hl_a < 0.02 {
             return;
         }
@@ -1116,7 +1148,7 @@ impl TvScreen {
     /// do quadro), então só depois do `draw` dá para saber: o app pede outro quadro enquanto isto for
     /// verdade, senão a rolagem só avançaria um passo por evento do mouse.
     pub fn scroll_pending(&self) -> bool {
-        !self.grid_scroll.is_settled() || !self.row_scroll.is_settled()
+        !self.grid_scroll.is_settled() || !self.row_scroll.is_settled() || self.tab_in.is_some()
     }
 
     /// Estilo Grade: capas verticais em colunas, a do foco com anel e o nome embaixo.
@@ -1190,6 +1222,9 @@ impl TvScreen {
                 let slot = format!("{}.name", self.tile_slots[k]);
                 p.text(34, &slot, &name, HEAD, 18.0, 700, r.x + r.w * 0.5, r.y + r.h + 18.0, Anchor::Center, white(fc * edge), 0.0);
             }
+            if vi == self.i && self.zone == Zone::Row {
+                mark(p, base);
+            }
             if edge > 0.5 {
                 self.hits.push((base, Hit::Tile(vi)));
             }
@@ -1259,6 +1294,9 @@ impl TvScreen {
             }
             p.stroke(33, r, radius, 2.0, white(fc));
             self.hits.push((r, Hit::Tile(vi)));
+            if vi == self.i && self.zone == Zone::Row {
+                mark(p, r);
+            }
             if fc > 0.02 {
                 let name = crate::ui::paint::ellipsize(&g.title, 26);
                 let (lw, _) = p.text(33, "tv.rowname", &name, HEAD, 24.0, 700, r.x + tile + 20.0, cy - 17.0, Anchor::Start, white(fc), 0.0);
@@ -1431,8 +1469,13 @@ impl TvScreen {
                 p.text(z + 1, &format!("tv.pg.o{k}"), "↗", SYM, 20.0, 600, pr.x + pw - 28.0, pr.y + 24.0, Anchor::End, white(0.8 * a), 0.0);
                 self.hits.push((pr, Hit::Panel(k)));
             }
-            if self.pf == 4 && self.panel == k {
-                p.stroke(z + 1, pr, 22.0, 3.0, white(a));
+            let on = self.pf == 4 && self.panel == k;
+            let fk = crate::ui::fx::on(("tv.panel", k), on);
+            if on {
+                mark(p, pr);
+            }
+            if fk > 0.0 {
+                p.stroke(z + 1, pr, 22.0, 3.0, white(a * fk));
             }
             p.text(z + 1, &format!("tv.pg.k{k}"), &cap.to_uppercase(), BODY, 13.0, 600, pr.x + 28.0, pr.y + 28.0, Anchor::Start, [0.706, 0.706, 0.737, a], 0.0);
             let vs = if *big { 56.0 } else { 34.0 };
@@ -1534,6 +1577,11 @@ fn play_icon(p: &mut Painter, z: u32, x: f32, y: f32, size: f32, color: [f32; 4]
 pub static MARK: std::sync::OnceLock<prism_cat::CatAssets> = std::sync::OnceLock::new();
 
 /// Marca do PrismHub: o gato do protótipo (mesma silhueta, orelha de vidro, olhos), parado.
+/// Foco do teclado/controle neste quadro (px), para o Confirmar apertar o botão certo.
+fn mark(p: &Painter, r: R) {
+    crate::ui::fx::mark_focus(prism_ui::Rect::new(r.x * p.k, r.y * p.k, r.w * p.k, r.h * p.k));
+}
+
 fn draw_mark(p: &mut Painter, z: u32, r: R, op: f32) {
     let k = p.k;
     let c = [(r.x + r.w * 0.5) * k, (r.y + r.h * 0.5) * k];

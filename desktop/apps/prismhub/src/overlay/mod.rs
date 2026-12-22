@@ -742,6 +742,12 @@ impl Overlay {
 
     /// Mouse/toque num controle (`id` da área, `r` o retângulo, `x` o ponteiro). `act` = clique;
     /// `drag` = botão já apertado (só sliders respondem).
+    /// O controle sob este id é um slider (age no toque e no arrasto, sem esperar soltar).
+    pub fn is_slider(&self, id: u32) -> bool {
+        let (zone, idx) = ((id / 1000) as usize, (id % 1000).saturating_sub(100) as usize);
+        zone <= 1 && self.ctls[zone].get(idx).is_some_and(|c| matches!(c, Ctl::GameVol | Ctl::SysVol | Ctl::Brightness | Ctl::Warmth))
+    }
+
     pub fn click(&mut self, id: u32, r: Rect, x: f32, act: bool, drag: bool) -> Out {
         if !self.open || self.editing_notes {
             return Out::None;
@@ -861,14 +867,15 @@ impl Overlay {
             let r = Rect::new(x, y, iw, sec_h);
             let on = i == self.section;
             let f = self.focused(0, ctls);
-            p.rect(12, r, 20.0 * s, if on { white(1.0) } else { white(0.0) });
+            let t = crate::ui::fx::on(("ov.s", i), on);
+            p.rect(12, r, 20.0 * s, white(t));
             if f {
                 p.focus_ring(13, r, 20.0 * s);
             }
-            let fg = if on { BLACK } else { TEXT };
+            let fg = crate::ui::fx::mix(TEXT, BLACK, t);
             p.icon(14, &format!("ov.s.{i}.i"), *glyph, 22.0 * s, fg, r.x + 30.0 * s, r.y + r.h * 0.5);
             p.text(14, &format!("ov.s.{i}.t"), label, Txt::new(19.0 * s, 700, fg), r.x + 60.0 * s, r.y + r.h * 0.5 - 22.0 * s);
-            p.text(14, &format!("ov.s.{i}.d"), &summaries[i], Txt::new(13.0 * s, 500, if on { gray(0.0, 0.72) } else { white(0.72) }), r.x + 60.0 * s, r.y + r.h * 0.5 + 2.0 * s);
+            p.text(14, &format!("ov.s.{i}.d"), &summaries[i], Txt::new(13.0 * s, 500, crate::ui::fx::mix(white(0.72), gray(0.0, 0.72), t)), r.x + 60.0 * s, r.y + r.h * 0.5 + 2.0 * s);
             p.last = Some(r);
             self.reg(p, ctls, Ctl::Section(i));
             y += sec_h + 8.0 * s;

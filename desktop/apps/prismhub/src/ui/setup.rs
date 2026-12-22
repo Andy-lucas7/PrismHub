@@ -488,11 +488,15 @@ impl SetupView {
                 p.hot(z + 6, b, 100 + id as u32);
                 // Só um item parece selecionado: o foco do teclado fica no mesmo item aberto.
                 let focused = id == self.focus;
-                p.rect(z + 2, b, 20.0 * s, if on { white(1.0) } else { [0.0; 4] });
+                let t = crate::ui::fx::on(("set.cat", i), on);
+                p.rect(z + 2, b, 20.0 * s, white(t));
+                if focused {
+                    p.mark(b);
+                }
                 if focused && !on {
                     p.focus_ring_fill(z + 3, b, 20.0 * s, 0.1);
                 }
-                let fg = if on { BLACK } else { rgba(0.894, 0.894, 0.918, 1.0) };
+                let fg = crate::ui::fx::mix(rgba(0.894, 0.894, 0.918, 1.0), BLACK, t);
                 p.text(z + 4, &format!("set.cat.{i}"), label, Txt::new(21.0 * s, 600, fg), b.x + 22.0 * s, b.y + 10.0 * s);
                 let d = match st {
                     None => "Procurar e adicionar".to_string(),
@@ -501,7 +505,7 @@ impl SetupView {
                     Some(Step::Art) => "Desligadas".into(),
                     Some(Step::Scan) => format!("{} {}", self.games, if self.games == 1 { "jogo" } else { "jogos" }),
                 };
-                p.text(z + 4, &format!("set.catd.{i}"), &d, Txt::new(14.0 * s, 500, if on { gray(0.0, 0.7) } else { white(0.7) }), b.x + 22.0 * s, b.y + 37.0 * s);
+                p.text(z + 4, &format!("set.catd.{i}"), &d, Txt::new(14.0 * s, 500, crate::ui::fx::mix(white(0.7), gray(0.0, 0.7), t)), b.x + 22.0 * s, b.y + 37.0 * s);
             }
             Rect::new(nav.right() + 56.0 * real_s, 72.0 * real_s, w - nav.right() - 56.0 * real_s - 96.0 * real_s, h - 144.0 * real_s)
         } else {

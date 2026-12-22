@@ -2,6 +2,7 @@
 //! à esquerda e o conteúdo à direita. Poucas seções, cada uma com ajustes que funcionam de
 //! verdade: Aparência, Biblioteca, Controles, Sistema e Sobre o dispositivo.
 
+use crate::ui::fx;
 use prism_engine::compositor::GradientKind;
 use prism_library::Game;
 use prism_ui::input::{CaptureKind, Captured, NavAction, PadButton};
@@ -645,8 +646,12 @@ impl Settings {
             let bar = Rect::new(c[0] - s(10.0), c[1] - s(1.5), s(20.0), s(3.0));
             p.rect_rot(z + 13, bar, s(1.5), alpha(WHITE, t), sign * std::f32::consts::FRAC_PI_4);
         }
+        let cf = fx::on("set.close", self.close_f);
+        if cf > 0.0 {
+            p.stroke(z + 15, cb.outset(s(3.0)), s(29.0), s(2.5), [1.0, 1.0, 1.0, t * cf]);
+        }
         if self.close_f {
-            p.stroke(z + 15, cb.outset(s(3.0)), s(29.0), s(2.5), [1.0, 1.0, 1.0, t]);
+            fx::mark_focus(cb.into_ui());
         }
         p.hit(z + 14, cb, Hit::SetClose);
         let zc = z + 10;
@@ -672,7 +677,12 @@ impl Settings {
             let r = Rect::new(sel_x, list_y + i as f32 * s(70.0), sel_w, s(64.0));
             p.hit(zc + 4, r, Hit::SetCat(i));
             let on = self.nav_y.cur == i;
-            let fg = if on && self.in_nav { [0.0, 0.0, 0.0, t] } else if on { [1.0, 1.0, 1.0, t] } else { [0.894, 0.894, 0.918, t] };
+            if on && self.in_nav {
+                fx::mark_focus(r.into_ui());
+            }
+            let lit = fx::on(("set.nav", i), on && self.in_nav);
+            let sel = fx::on(("set.navsel", i), on);
+            let fg = fx::mix(fx::mix([0.894, 0.894, 0.918, t], [1.0, 1.0, 1.0, t], sel), [0.0, 0.0, 0.0, t], lit);
             let nf = Font::new(DISPLAY, s(22.0), 600);
             let l = p.measure(&format!("set.cat.{i}"), name, nf, 0.0);
             p.text(zc + 4, &format!("set.cat.{i}"), name, nf, [r.x + s(22.0), r.center()[1] - l.height * 0.5], fg);
@@ -755,6 +765,8 @@ impl Settings {
             }
             let focused = !self.in_nav && self.row == *ri;
             let zr = zc + 4;
+            // Anel de foco: apaga na linha atual e acende na próxima.
+            let fk = fx::on(("set.focus", self.cat, idx), focused);
             if rows[*ri].focusable() {
                 p.hit(zr, r, Hit::SetRow(*ri));
             }
@@ -773,14 +785,15 @@ impl Settings {
                         let b = Rect::new(x, seg.y + s(6.0), widths[oi], s(56.0));
                         let on = oi == *sel;
                         p.hit(zr + 3, b, Hit::SetOption(*ri, oi));
-                        if on {
-                            p.rect(zr + 2, b, s(26.0), alpha(WHITE, a));
+                        let k = fx::on(("set.opt", self.cat, idx, oi), on);
+                        if k > 0.0 {
+                            p.rect(zr + 2, b, s(26.0), alpha(WHITE, a * k));
                         }
-                        p.text_centered(zr + 3, &format!("set.r{idx}.o{oi}"), o, of, b.center(), if on { [0.0, 0.0, 0.0, a] } else { [0.894, 0.894, 0.918, a] });
+                        p.text_centered(zr + 3, &format!("set.r{idx}.o{oi}"), o, of, b.center(), fx::mix([0.894, 0.894, 0.918, a], [0.0, 0.0, 0.0, a], k));
                         x += widths[oi] + s(4.0);
                     }
-                    if focused {
-                        p.stroke(zr + 4, seg.outset(s(5.0)), seg.h * 0.5 + s(5.0), s(3.0), alpha(WHITE, a));
+                    if fk > 0.0 {
+                        p.stroke(zr + 4, seg.outset(s(5.0)), seg.h * 0.5 + s(5.0), s(3.0), alpha(WHITE, a * fk));
                     }
                     p.text(zr, &format!("set.r{idx}.n"), note, Font::new(BODY, s(18.0), 600), [r.x, seg.bottom() + s(16.0)], [0.95, 0.95, 0.97, a]);
                 }
@@ -802,24 +815,26 @@ impl Settings {
                         style_icon(p, zr + 3, *st, img, u, dim);
                         let tf = Font::new(DISPLAY, s(21.0), 700);
                         p.text(zr + 3, &format!("set.st{si}"), st.label(), tf, [card.x + s(18.0), card.bottom() - s(18.0 + 26.0)], alpha(WHITE, dim));
-                        if on {
-                            p.stroke(zr + 4, card.outset(s(4.0 + 1.5)), s(29.5), s(3.0), alpha(WHITE, a));
+                        let k = fx::on(("set.style", self.cat, si), on);
+                        if k > 0.0 {
+                            p.stroke(zr + 4, card.outset(s(4.0 + 1.5)), s(29.5), s(3.0), alpha(WHITE, a * k));
                         }
                     }
-                    if focused {
+                    if fk > 0.0 {
                         let all = Rect::new(r.x, r.y + s(29.0), (cw + gap) * n - gap, s(220.0)).outset(s(14.0));
-                        p.stroke(zr + 4, all, s(34.0), s(1.5), [1.0, 1.0, 1.0, 0.35 * a]);
+                        p.stroke(zr + 4, all, s(34.0), s(1.5), [1.0, 1.0, 1.0, 0.35 * a * fk]);
                     }
                 }
                 Row::Toggle { title, desc, on, .. } => {
                     row_text(p, zr, idx, r, title, desc, u, a);
                     let track = Rect::new(r.right() - s(28.0 + 72.0), r.center()[1] - s(20.0), s(72.0), s(40.0));
                     let track = if focused { track.scaled(self.press.value) } else { track };
-                    p.rect(zr, track, s(20.0), if *on { alpha(WHITE, a) } else { [1.0, 1.0, 1.0, 0.18 * a] });
-                    let knob = Rect::new(track.x + if *on { s(36.0) } else { s(4.0) }, track.y + s(4.0), s(32.0), s(32.0));
-                    p.rect(zr + 1, knob, s(16.0), if *on { [0.0, 0.0, 0.0, a] } else { alpha(WHITE, a) });
-                    if focused {
-                        p.stroke(zr + 2, track.outset(s(5.0)), s(25.0), s(3.0), alpha(WHITE, a));
+                    let k = fx::on(("set.sw", self.cat, idx), *on);
+                    p.rect(zr, track, s(20.0), fx::mix([1.0, 1.0, 1.0, 0.18 * a], alpha(WHITE, a), k));
+                    let knob = Rect::new(track.x + lerp(s(4.0), s(36.0), k), track.y + s(4.0), s(32.0), s(32.0));
+                    p.rect(zr + 1, knob, s(16.0), fx::mix(alpha(WHITE, a), [0.0, 0.0, 0.0, a], k));
+                    if fk > 0.0 {
+                        p.stroke(zr + 2, track.outset(s(5.0)), s(25.0), s(3.0), alpha(WHITE, a * fk));
                     }
                 }
                 Row::Slider { title, value, .. } => {
@@ -831,8 +846,8 @@ impl Settings {
                     p.rect(zr, Rect::new(track.x, track.y, track.w * value, track.h), s(3.0), alpha(WHITE, a));
                     let knob = Rect::new(track.x + track.w * value - s(12.0), track.center()[1] - s(12.0), s(24.0), s(24.0));
                     p.rect(zr + 1, knob, s(12.0), alpha(WHITE, a));
-                    if focused {
-                        p.stroke(zr + 2, Rect::new(track.x - s(16.0), r.y + s(14.0), track.w + s(32.0), r.h - s(28.0)), s(20.0), s(3.0), alpha(WHITE, a));
+                    if fk > 0.0 {
+                        p.stroke(zr + 2, Rect::new(track.x - s(16.0), r.y + s(14.0), track.w + s(32.0), r.h - s(28.0)), s(20.0), s(3.0), alpha(WHITE, a * fk));
                     }
                 }
                 Row::Action { title, desc, button, .. } => {
@@ -841,8 +856,8 @@ impl Settings {
                     let bl = p.measure(&format!("set.r{idx}.b"), button, bf, 0.0);
                     let b = Rect::new(r.right() - s(28.0) - bl.width - s(48.0), r.center()[1] - s(24.0), bl.width + s(48.0), s(48.0));
                     let b = if focused { b.scaled(self.press.value) } else { b };
-                    p.panel(zr, b, s(24.0), [1.0, 1.0, 1.0, if focused { 0.95 * a } else { 0.08 * a }], s(1.0), [1.0, 1.0, 1.0, 0.22 * a]);
-                    p.text_centered(zr + 1, &format!("set.r{idx}.b"), button, bf, b.center(), if focused { [0.0, 0.0, 0.0, a] } else { alpha(WHITE, a) });
+                    p.panel(zr, b, s(24.0), [1.0, 1.0, 1.0, lerp(0.08, 0.95, fk) * a], s(1.0), [1.0, 1.0, 1.0, 0.22 * a]);
+                    p.text_centered(zr + 1, &format!("set.r{idx}.b"), button, bf, b.center(), fx::mix(alpha(WHITE, a), [0.0, 0.0, 0.0, a], fk));
                 }
                 Row::Bind { title, pad, key, .. } => {
                     row_text(p, zr, idx, r, title, "", u, a);
@@ -860,8 +875,9 @@ impl Settings {
                         let on = focused && self.bind_col == col;
                         let b = if on { b.scaled(self.press.value) } else { b };
                         p.hit(zr + 3, b, Hit::SetBind(*ri, col));
-                        p.panel(zr, b, s(24.0), [1.0, 1.0, 1.0, if on { 0.95 * a } else { 0.1 * a }], s(1.0), [1.0, 1.0, 1.0, 0.24 * a]);
-                        p.text_centered(zr + 1, &slot, label, bf, b.center(), if on { [0.0, 0.0, 0.0, a] } else { alpha(WHITE, a) });
+                        let k = fx::on(("set.bind", self.cat, idx, col), on);
+                        p.panel(zr, b, s(24.0), [1.0, 1.0, 1.0, lerp(0.1, 0.95, k) * a], s(1.0), [1.0, 1.0, 1.0, 0.24 * a]);
+                        p.text_centered(zr + 1, &slot, label, bf, b.center(), fx::mix(alpha(WHITE, a), [0.0, 0.0, 0.0, a], k));
                         let kf = Font::new(BODY, s(12.0), 600).caps(0.1);
                         let kl = p.measure(&format!("{slot}.k"), kind, kf, 0.0);
                         p.text(zr + 1, &format!("{slot}.k"), kind, kf, [b.center()[0] - kl.width * 0.5, b.y - s(15.0)], alpha(SUB, a));
@@ -959,8 +975,9 @@ impl Settings {
             }
             p.text(zr + 3, &format!("set.r{idx}.o{i}"), n, of, [x0 + icon_w + s(10.0), c.center()[1] - tl.height * 0.5], text_c);
         }
-        if focused {
-            p.stroke(zr + 4, seg.outset(s(5.0)), seg.h * 0.5 + s(5.0), s(3.0), alpha(WHITE, a));
+        let fk = fx::on(("set.focus", self.cat, idx), focused);
+        if fk > 0.0 {
+            p.stroke(zr + 4, seg.outset(s(5.0)), seg.h * 0.5 + s(5.0), s(3.0), alpha(WHITE, a * fk));
         }
         p.text(zr, &format!("set.r{idx}.n"), note, Font::new(BODY, s(15.0), 500), [r.x + s(6.0), seg.bottom() + s(12.0)], alpha(SUB, a));
     }

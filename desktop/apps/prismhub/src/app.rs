@@ -10,6 +10,7 @@
 //!
 //! A sobreposição (por cima do jogo) tem janela e superfície próprias, pré-criadas e escondidas.
 
+use crate::ui::fx;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -132,6 +133,10 @@ pub struct App {
     ui_hot: Vec<(u32, crate::ui::paint::Rect, u32)>,
     /// Áreas clicáveis da sobreposição aberta.
     ov_hot: Vec<(u32, crate::ui::paint::Rect, u32)>,
+    /// Alvo apertado pelo ponteiro: o clique sai ao soltar em cima dele (como no Android).
+    pending: Option<u64>,
+    ov_pending: Option<u64>,
+    down_at: (f32, f32),
     glass_layer: GlassLayer,
     glass: GlassRenderer,
     compositor: Compositor2D,
@@ -287,6 +292,9 @@ impl App {
             hits: Vec::new(),
             ui_hot: Vec::new(),
             ov_hot: Vec::new(),
+            pending: None,
+            ov_pending: None,
+            down_at: (0.0, 0.0),
             glass_layer,
             glass,
             compositor,
@@ -573,10 +581,13 @@ impl App {
             let k = self.design_k();
             return self.cat.click(x / k, y / k, self.size.0 as f32 / k);
         }
+        self.down_at = (x, y);
+        let target = self.key_at(x, y);
+        if let Some(k) = target {
+            fx::press(0, k);
+        }
         if self.any_view_open() {
-            if let Some(id) = self.hot_at(x, y) {
-                self.view_click(id, true);
-            }
+            self.pending = target;
             return true;
         }
         if self.handheld_pointer() {
@@ -587,8 +598,7 @@ impl App {
         }
         self.tv_fling = (0.0, 0.0);
         if !self.touch_down {
-            let k = self.tv_k();
-            self.tv.click(x / k, y / k);
+            self.pending = target;
             return true;
         }
         // Dedo no Destaque/Grade: vira clique só se não arrastar (o soltar decide).
@@ -640,6 +650,9 @@ impl App {
         self.snd.ptr_at = Some(Instant::now());
         if !held {
             self.handheld.cancel_drag();
+        } else if (x - self.down_at.0).abs() + (y - self.down_at.1).abs() > 14.0 {
+            // Virou arrasto: o botão volta ao tamanho e não clica.
+            fx::release(0);
         }
         if self.cat.intro_active() || self.cat.tutorial_active() {
             return false;
@@ -699,6 +712,20 @@ impl App {
     }
 
     pub fn pointer_up(&mut self, x: f32, y: f32) -> bool {
+        fx::release(0);
+        if let Some(k) = self.pending.take() {
+            if self.key_at(x, y) == Some(k) {
+                if self.any_view_open() {
+                    if let Some(id) = self.hot_at(x, y) {
+                        self.view_click(id, true);
+                    }
+                } else if !self.handheld_pointer() {
+                    let k = self.tv_k();
+                    self.tv.click(x / k, y / k);
+                }
+            }
+            return true;
+        }
         if let Some(d) = self.tv_drag.take() {
             if self.handheld_pointer() || self.covered_by_views() {
                 return false;
@@ -905,10 +932,86 @@ impl App {
         }
         self.snd.hover_ov = if down { self.snd.hover_ov } else { hit.map(|(_, id)| id) };
         if let Some((r, id)) = hit {
-            let out = self.overlay.click(id, r, x, down, drag);
+            let mut act = down;
+            if down && !drag && !self.overlay.is_slider(id) {
+                // Botões apertam agora e agem ao soltar.
+                let k = fx::key(("ov", id));
+                fx::press(1, k);
+                self.ov_pending = Some(k);
+                act = false;
+            } else if drag && self.ov_pending.is_some() {
+                act = false;
+            }
+            let out = self.overlay.click(id, r, x, act, drag);
             self.handle_overlay_out(out);
         }
         true
+    }
+
+    /// Soltou o botão na sobreposição: o alvo apertado age se o ponteiro ainda está nele.
+    pub fn overlay_release(&mut self, x: f32, y: f32) -> bool {
+        fx::release(1);
+        let Some(k) = self.ov_pending.take() else { return false };
+        let hit = self
+            .ov_hot
+            .iter()
+            .filter(|(_, r, _)| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)
+            .max_by_key(|(z, _, _)| *z)
+            .map(|(_, r, id)| (*r, *id));
+        if let Some((r, id)) = hit.filter(|(_, id)| fx::key(("ov", *id)) == k) {
+            let out = self.overlay.click(id, r, x, true, false);
+            self.handle_overlay_out(out);
+        }
+        true
+    }
+
+    /// Clicáveis da janela principal na tela de agora: (identidade, camada, retângulo em px).
+    fn targets(&self) -> Vec<(u64, u32, crate::ui::paint::Rect)> {
+        use crate::ui::paint::Rect;
+        if self.any_view_open() {
+            let screen = (self.setup.is_open(), self.edit.is_open(), self.search.is_open(), self.add.is_open());
+            return self.ui_hot.iter().map(|(z, r, id)| (fx::key(("ui", screen, id)), *z, *r)).collect();
+        }
+        if self.handheld_pointer() {
+            use crate::screens::handheld::QuickItem as Q;
+            // Fora: o que já tem a própria pressão (cards, Jogar, blocos, linhas) e o que se arrasta.
+            return self
+                .hits
+                .iter()
+                .filter(|(_, _, h)| {
+                    matches!(
+                        h,
+                        Hit::Tab(_) | Hit::Fav | Hit::More | Hit::Edit | Hit::StyleCycle | Hit::Menu | Hit::Panel(_) | Hit::SheetBack
+                            | Hit::SetCat(_) | Hit::SetClose | Hit::SetOption(..) | Hit::ConfirmYes | Hit::ConfirmNo | Hit::PowerExpand
+                            | Hit::Quick(Q::Close | Q::Shutdown | Q::Suspend | Q::Hibernate | Q::Lock | Q::Restart)
+                    )
+                })
+                .map(|(z, r, h)| (fx::key(("hh", format!("{h:?}"))), *z, r.into_ui()))
+                .collect();
+        }
+        let k = self.tv_k();
+        self.tv.targets().map(|(key, z, r)| (key, z, Rect::new(r.x * k, r.y * k, r.w * k, r.h * k))).collect()
+    }
+
+    fn key_at(&self, x: f32, y: f32) -> Option<u64> {
+        self.targets()
+            .into_iter()
+            .filter(|(_, _, r)| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)
+            .max_by_key(|(_, z, _)| *z)
+            .map(|(k, _, _)| k)
+    }
+
+    /// Enter / A do controle apertam o botão em foco, como o clique.
+    fn tap_focus(&self) {
+        if self.overlay.open {
+            let Some(r) = fx::focus(1) else { return };
+            let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+            if let Some((_, _, id)) = self.ov_hot.iter().filter(|(_, h, _)| x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h).max_by_key(|(z, _, _)| *z) {
+                fx::tap(1, fx::key(("ov", *id)));
+            }
+        } else if let Some(k) = fx::focus(0).and_then(|r| self.key_at(r.x + r.w * 0.5, r.y + r.h * 0.5)) {
+            fx::tap(0, k);
+        }
     }
 
     pub fn show_hub(&self) {
@@ -947,6 +1050,7 @@ impl App {
         let full = self.overlay.open || self.ov_closing;
         let (w, h) = ovw.size;
         ovw.canvas.begin(w, h);
+        fx::frame(1);
         crate::ui::paint::ring_begin(1);
         {
             let mut p = UiPainter {
@@ -974,6 +1078,17 @@ impl App {
                 let s = self.scale;
                 crate::ui::paint::ring_clear(1);
                 self.overlay.draw_hud_box(&mut p, s, w as f32, 0.0, false);
+            }
+        }
+        if let Some(key) = fx::pressed_key(1) {
+            match self.ov_hot.iter().find(|(_, _, id)| fx::key(("ov", *id)) == key).filter(|_| full) {
+                Some((z, r, _)) => {
+                    if let Some((scale, veil, busy)) = fx::press_step(1) {
+                        ovw.canvas.press([r.x, r.y, r.w, r.h], (z.saturating_sub(40), z + 8), 10.0 * self.scale, scale, veil);
+                        moving |= busy;
+                    }
+                }
+                None => fx::drop_press(1),
             }
         }
         ovw.canvas.flush(&self.compositor, self.gpu.device(), self.gpu.queue());
@@ -1270,6 +1385,9 @@ impl App {
             }
         }
         let mut tv_actions = Vec::new();
+        if actions.contains(&NavAction::Confirm) {
+            self.tap_focus();
+        }
         for a in actions.iter().copied() {
             // A sobreposição aberta fica com tudo.
             if self.overlay.open {
@@ -1440,6 +1558,7 @@ impl App {
     }
 
     fn build_frame(&mut self) -> bool {
+        fx::frame(0);
         let mut rings_busy = false;
         self.ensure_scene();
         let size = self.size;
@@ -1561,6 +1680,24 @@ impl App {
             let splash = if self.handheld.is_active() { 0.0 } else { self.tv.splash_alpha() };
             let mut p = Self::tv_painter(&mut self.front, &mut self.compositor, &mut self.text, &mut self.tv_text, &mut self.images, &mut self.glass_layer, &self.gpu, size, 1.0);
             self.cat.draw(&mut p, scene_id, splash);
+        }
+
+        // Botão apertado: encolhe o que está dentro dele, em qualquer tela.
+        if let Some(key) = fx::pressed_key(0) {
+            match self.targets().into_iter().find(|t| t.0 == key) {
+                Some((_, z, r)) => {
+                    if let Some((scale, veil, busy)) = fx::press_step(0) {
+                        let rect = [r.x, r.y, r.w, r.h];
+                        let m = 10.0 * self.scale;
+                        for c in [&mut self.canvas, &mut self.front] {
+                            c.press(rect, (z.saturating_sub(12), z + 8), m, scale, veil);
+                        }
+                        self.glass_layer.press(rect, m, scale);
+                        rings_busy |= busy;
+                    }
+                }
+                None => fx::drop_press(0),
+            }
         }
 
         // A cena entra no palco da frente como um quad de tela cheia, por baixo de tudo.

@@ -258,9 +258,8 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     p.hit(zi, play, Hit::SheetPlay);
     p.hit(zi, favr, Hit::Fav);
     p.hit(zi, edit, Hit::Edit);
-    if hh.sheet_panel.is_none() {
-        let focused = [play, favr, edit][hh.sheet_focus.min(2)];
-        focus_ring(p, zi + 2, focused, focused.h * 0.5, f.u, inner);
+    for (i, r) in [play, favr, edit].into_iter().enumerate() {
+        fade_focus(p, ("hh.sh.f", i), zi + 2, r, r.h * 0.5, f.u, inner, hh.sheet_panel.is_none() && hh.sheet_focus.min(2) == i);
     }
 
     // Painéis: só o que serve num hub.
@@ -278,9 +277,7 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         if panel.open.is_some() {
             p.hit(zi, pr, Hit::Panel(i));
         }
-        if hh.sheet_panel == Some(i) {
-            focus_ring(p, zi + 2, pr, f.s(18.0), f.u, inner);
-        }
+        fade_focus(p, ("hh.sh.pf", i), zi + 2, pr, f.s(18.0), f.u, inner, hh.sheet_panel == Some(i));
         p.text(zi + 1, &format!("hh.sh.pk.{i}"), &k.to_uppercase(), Font::new(BODY, f.s(11.0), 600).caps(0.14), [pr.x + f.s(20.0), pr.y + f.s(20.0)], [0.706, 0.706, 0.737, inner]);
         let vf = Font::new(DISPLAY, f.s(if v.chars().count() > 10 { 24.0 } else { 34.0 }), 700);
         let vl = p.measure(&format!("hh.sh.pv.{i}"), v, vf, pr.w - f.s(40.0));
@@ -379,9 +376,7 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
         p.panel(zi, r, f.s(20.0), alpha(bg, op), f.s(1.0), [1.0, 1.0, 1.0, 0.16 * op]);
         p.text(zi + 1, &format!("hh.q.t{i}"), &label, Font::new(DISPLAY, f.s(17.0), 700), [r.x + f.s(16.0), r.y + f.s(14.0)], alpha(fg, op));
         p.text_ellipsis(zi + 1, &format!("hh.q.s{i}"), &state, Font::new(BODY, f.s(13.0), 400), r.w - f.s(32.0), [r.x + f.s(16.0), r.y + f.s(40.0)], alpha(fg, 0.75 * op));
-        if focus == Some(*item) {
-            focus_ring(p, zi + 2, r, f.s(20.0), f.u, op);
-        }
+        fade_focus(p, ("hh.q", i), zi + 2, r, f.s(20.0), f.u, op, focus == Some(*item));
     }
     y += f.s(82.0 * 2.0 + 8.0);
 
@@ -403,9 +398,7 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
         p.rect(zi, Rect::new(track.x, track.y, track.w * v.clamp(0.0, 1.0), track.h), f.s(3.0), alpha(WHITE, op));
         let knob = Rect::new(track.x + track.w * v.clamp(0.0, 1.0) - f.s(10.0), track.center()[1] - f.s(10.0), f.s(20.0), f.s(20.0));
         p.rect(zi + 1, knob, f.s(10.0), alpha(WHITE, op));
-        if focus == Some(*item) {
-            focus_ring(p, zi + 2, row.outset(f.s(4.0)), f.s(14.0), f.u, op);
-        }
+        fade_focus(p, ("hh.q.sl", label), zi + 2, row.outset(f.s(4.0)), f.s(14.0), f.u, op, focus == Some(*item));
         y += f.s(66.0);
     }
 
@@ -433,6 +426,18 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
 
     footer(hh, p, f, panel, zi, x0, pad, op, focus);
     confirm_popup(hh, p, f);
+}
+
+/// Anel de foco que nunca pula: apaga no item atual e acende no próximo.
+#[allow(clippy::too_many_arguments)]
+fn fade_focus(p: &mut Painter<'_>, id: impl std::hash::Hash, z: u32, r: Rect, radius: f32, u: f32, op: f32, on: bool) {
+    let k = crate::ui::fx::on(id, on);
+    if on {
+        crate::ui::fx::mark_focus(r.into_ui());
+    }
+    if k > 0.0 {
+        focus_ring(p, z, r, radius, u, op * k);
+    }
 }
 
 const ICON_POWER: &str = "\u{E7E8}";
@@ -475,9 +480,7 @@ fn footer(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame, panel: Rect, zi: u3
     p.panel(zi, close_r, half, alpha(lerp4([1.0, 1.0, 1.0, 0.07], red, ct), op), 0.0, [0.0; 4]);
     icon(p, zi + 1, "hh.q.ic.close", ICON_CLOSE, f.s(18.0), [close_r.x + half, close_r.center()[1]], alpha(WHITE, op));
     p.text_centered(zi + 1, "hh.q.fl.close", "Fechar o hub", label, [close_r.x + bh - f.s(2.0) + lw_close * 0.5, close_r.center()[1]], alpha(WHITE, op * text_a(ct)));
-    if focus == Some(QuickItem::Close) {
-        focus_ring(p, zi + 2, close_r, half, f.u, op);
-    }
+    fade_focus(p, "hh.q.close", zi + 2, close_r, half, f.u, op, focus == Some(QuickItem::Close));
 
     // Desligar: o menu de energia é o próprio botão esticado para cima.
     let open = hh.power_t.value.clamp(0.0, 1.0);
@@ -499,9 +502,7 @@ fn footer(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame, panel: Rect, zi: u3
     p.panel(zi, big, radius, alpha(lerp4([1.0, 1.0, 1.0, 0.07], [1.0, 1.0, 1.0, 0.17], pt.max(open)), op), 0.0, [0.0; 4]);
     icon(p, zi + 1, "hh.q.ic.pwr", ICON_POWER, f.s(20.0), [pwr_r.x + half, pwr_r.center()[1]], alpha(WHITE, op));
     p.text_centered(zi + 1, "hh.q.fl.pwr", "Desligar", label, [pwr_r.x + bh - f.s(2.0) + lw_pwr * 0.5, pwr_r.center()[1]], alpha(WHITE, op * text_a(pt.max(open))));
-    if focus == Some(QuickItem::Shutdown) {
-        focus_ring(p, zi + 2, big, radius, f.u, op);
-    }
+    fade_focus(p, "hh.q.power", zi + 2, big, radius, f.u, op, focus == Some(QuickItem::Shutdown));
     if open > 0.01 {
         let a = op * open * open;
         for (k, (item, name, glyph)) in rows.iter().enumerate() {
@@ -509,9 +510,7 @@ fn footer(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame, panel: Rect, zi: u3
             p.hit(zi + 7, r, Hit::Quick(*item));
             icon(p, zi + 8, &format!("hh.q.pi{k}"), glyph, f.s(18.0), [r.x + f.s(24.0), r.center()[1]], alpha(WHITE, a));
             p.text(zi + 8, &format!("hh.q.pn{k}"), name, Font::new(BODY, f.s(15.0), 600), [r.x + f.s(50.0), r.center()[1] - f.s(10.0)], alpha(WHITE, a));
-            if focus == Some(*item) {
-                focus_ring(p, zi + 9, r, f.s(16.0), f.u, a);
-            }
+            fade_focus(p, ("hh.q.pw", k), zi + 9, r, f.s(16.0), f.u, a, focus == Some(*item));
         }
     }
     // Seta '^' piscando em fade (some quando o botão abre).
@@ -583,8 +582,9 @@ fn confirm_popup(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     p.text_centered(zi + 2, "hh.cf.no", "Cancelar", Font::new(DISPLAY, f.s(17.0), 700), cancel.center(), alpha(WHITE, t));
     p.panel(zi + 1, go, bh * 0.5, [1.0, 1.0, 1.0, 0.96 * t], 0.0, [0.0; 4]);
     p.text_centered(zi + 2, &format!("hh.cf.go.{act:?}"), act.button(), Font::new(DISPLAY, f.s(17.0), 700), go.center(), [0.0, 0.0, 0.0, t]);
-    let sel = if hh.confirm_sel == 1 { go } else { cancel };
-    focus_ring(p, zi + 4, sel, bh * 0.5, f.u, t);
+    for (i, r) in [cancel, go].into_iter().enumerate() {
+        fade_focus(p, ("hh.cf", i), zi + 4, r, bh * 0.5, f.u, t, hh.confirm && hh.confirm_sel == i);
+    }
 }
 
 /// Sem o portátil na tela (Destaque, Grade...): só o painel PrismHub e os avisos por cima.

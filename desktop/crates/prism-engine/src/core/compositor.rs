@@ -1212,6 +1212,51 @@ impl Canvas {
         self.items.len()
     }
 
+    /// Botão apertado: encolhe em torno do centro tudo o que está dentro de `rect` (x, y, w, h em
+    /// px) nas camadas `z`, como o `graphicsLayer` do Compose, e clareia com um véu `veil`.
+    pub fn press(&mut self, rect: [f32; 4], z: (u32, u32), margin: f32, scale: f32, veil: f32) {
+        let (cx, cy) = (rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5);
+        let (hw, hh) = (rect[2] * 0.5, rect[3] * 0.5);
+        // Fundo do botão (o maior quad que cabe nele): dá o raio e a camada do véu.
+        let mut back: Option<(f32, f32, u32)> = None;
+        for i in &mut self.items {
+            if i.marker != NO_MARKER || i.z < z.0 || i.z > z.1 {
+                continue;
+            }
+            let [x, y, w, h] = i.inst.center_half;
+            if (x - cx).abs() > hw || (y - cy).abs() > hh || w > hw + margin || h > hh + margin {
+                continue;
+            }
+            if w <= hw + 1.0 && h <= hh + 1.0 {
+                let area = w * h;
+                let top = back.map_or(i.z, |b| b.2.max(i.z));
+                if back.is_none_or(|b| area > b.0) {
+                    back = Some((area, i.inst.shape[0], top));
+                } else if let Some(b) = &mut back {
+                    b.2 = top;
+                }
+            }
+            i.inst.center_half = [cx + (x - cx) * scale, cy + (y - cy) * scale, w * scale, h * scale];
+        }
+        if let Some((area, radius, top)) = back.filter(|_| veil > 0.002) {
+            if area >= hw * hh * 0.6 {
+                let q = QuadInstance::new([cx, cy], [hw * scale, hh * scale], [1.0, 0.0, 0.0, 1.0], 1.0)
+                    .radius(radius * scale)
+                    .color([1.0, 1.0, 1.0, veil]);
+                self.push(top, BlendKind::Normal, TextureId::WHITE, q);
+            }
+        }
+    }
+
+    /// Multiplica a opacidade dos quads enfileirados de `from` em diante (entrada de conteúdo).
+    pub fn fade_from(&mut self, from: usize, a: f32) {
+        for i in self.items.iter_mut().skip(from) {
+            i.inst.color[3] *= a;
+            i.inst.color2[3] *= a;
+            i.inst.border[3] *= a;
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }

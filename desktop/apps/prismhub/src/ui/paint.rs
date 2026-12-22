@@ -169,6 +169,7 @@ impl PageFade {
     pub fn level(&mut self, key: u32) -> f32 {
         if self.key != Some(key) {
             if self.key.is_some() {
+                super::fx::reset();
                 self.start = Some(std::time::Instant::now());
             }
             self.key = Some(key);
@@ -303,6 +304,11 @@ impl Painter<'_> {
     /// Marca `r` como clicável com o id da tela.
     pub fn hot(&mut self, z: u32, r: Rect, id: u32) {
         self.hot.push((z, r, id));
+    }
+
+    /// Linha com o foco do teclado/controle sem anel (o branco cheio é o foco).
+    pub fn mark(&mut self, r: Rect) {
+        super::fx::mark_focus(r);
     }
 
     /// Desfoque de verdade sobre toda a tela, sem clarear nem escurecer (troca de estilo).
@@ -582,15 +588,17 @@ impl Painter<'_> {
         let s = self.s;
         self.last = Some(r);
         let radius = r.h.min(56.0 * s) * 0.5;
-        if on {
-            self.rect(z, r, radius, white(1.0));
-        } else {
+        let t = super::fx::on(("pill", slot), on);
+        if t < 1.0 {
             self.glass(z, r, radius);
+        }
+        if t > 0.0 {
+            self.rect(z, r, radius, white(t));
         }
         if focus {
             self.focus_ring(z + 1, r, radius);
         }
-        let fg = if on { BLACK } else { TEXT };
+        let fg = super::fx::mix(TEXT, BLACK, t);
         let st = Txt::new(size, 600, fg);
         // Mede para centralizar ícone + texto juntos.
         let icon_w = if glyph.is_some() { size * 1.1 + 8.0 * s } else { 0.0 };
@@ -620,6 +628,7 @@ impl Painter<'_> {
 
     /// Registra um anel `rr` (já com a folga) pedido neste quadro; o desenho sai em `ring_end`.
     pub fn fade_ring(&mut self, z: u32, rr: Rect, radius: f32, bw: f32, fill: f32) {
+        super::fx::mark_focus(rr);
         let fade = fade();
         let ch = RING_CH.with(|c| c.get());
         RINGS.with(|c| {
@@ -685,18 +694,19 @@ impl Painter<'_> {
             let q = Self::quad(rr).radius(radius).color(c).border(bw, white(a));
             self.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
         }
-        busy | PAGE_BUSY.swap(false, std::sync::atomic::Ordering::Relaxed)
+        busy | PAGE_BUSY.swap(false, std::sync::atomic::Ordering::Relaxed) | super::fx::busy(ch)
     }
 
     /// Interruptor do canvas: trilho 60×32, bolinha 24.
+    #[track_caller]
     pub fn switch(&mut self, z: u32, x: f32, y: f32, on: bool, focus: bool) -> Rect {
         let s = self.s;
         let r = Rect::new(x, y, 60.0 * s, 32.0 * s);
         self.last = Some(Rect::new(x - 12.0 * s, y - 8.0 * s, 84.0 * s, 48.0 * s));
-        self.rect(z, r, 16.0 * s, if on { white(1.0) } else { white(0.18) });
-        let kx = if on { x + 32.0 * s } else { x + 4.0 * s };
-        let k = Rect::new(kx, y + 4.0 * s, 24.0 * s, 24.0 * s);
-        self.rect(z + 1, k, 12.0 * s, if on { BLACK } else { white(1.0) });
+        let t = super::fx::on(("switch", std::panic::Location::caller().line(), x as i32, y as i32), on);
+        self.rect(z, r, 16.0 * s, super::fx::mix(white(0.18), white(1.0), t));
+        let k = Rect::new(x + 4.0 * s + 28.0 * s * t, y + 4.0 * s, 24.0 * s, 24.0 * s);
+        self.rect(z + 1, k, 12.0 * s, super::fx::mix(white(1.0), BLACK, t));
         if focus {
             self.focus_ring(z + 2, r, 16.0 * s);
         }

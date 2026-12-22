@@ -1,0 +1,171 @@
+//! Micro-animações do Android (`PrismMicroInteractions.kt` e `PrismGlass.kt`) para o desenho
+//! imediato: pressão de botão (`pressScale` 0,97 com a mola tátil e o vidro `Pressed`), troca de
+//! chave/aba/seleção (`invertTween`, 180 ms "emphasized") e o foco que confirma pelo controle.
+//! Canal 0 = janela principal, 1 = sobreposição. Parado, nada pede quadro.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::time::Instant;
+
+use prism_ui::motion::{Ease, Spring};
+use prism_ui::Rect;
+
+const PRESS_SCALE: f32 = 0.97;
+/// Toque rápido: a pressão dura ao menos isto, para ser vista.
+const PRESS_MIN: f32 = 0.09;
+/// `Pressed` menos `Focused`/`Idle` do vidro do Android, como véu sobre o botão.
+const PRESS_VEIL: f32 = 0.12;
+const SELECT_SECS: f32 = 0.18;
+
+struct Press {
+    key: u64,
+    spring: Spring,
+    up: bool,
+    since: Instant,
+    last: Instant,
+}
+
+struct Value {
+    from: f32,
+    to: f32,
+    t0: Instant,
+    seen: u64,
+}
+
+#[derive(Default)]
+struct Channel {
+    frame: u64,
+    values: HashMap<u64, Value>,
+    press: Option<Press>,
+    focus: Option<Rect>,
+    busy: bool,
+}
+
+thread_local! {
+    static CH: RefCell<[Channel; 2]> = RefCell::new(Default::default());
+    static CUR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn with<T>(ch: usize, f: impl FnOnce(&mut Channel) -> T) -> T {
+    CH.with(|c| f(&mut c.borrow_mut()[ch.min(1)]))
+}
+
+pub fn key(v: impl Hash) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    v.hash(&mut h);
+    h.finish()
+}
+
+/// Começa um quadro do canal: quem não foi desenhado no anterior é esquecido.
+pub fn frame(ch: usize) {
+    CUR.with(|c| c.set(ch.min(1)));
+    with(ch, |c| {
+        c.frame += 1;
+        let prev = c.frame - 1;
+        c.values.retain(|_, v| v.seen >= prev);
+        c.focus = None;
+        c.busy = false;
+    });
+}
+
+/// Página nova: as chaves e seleções dela nascem no lugar, sem animar da página anterior.
+pub fn reset() {
+    with(CUR.with(|c| c.get()), |c| c.values.clear());
+}
+
+/// Valor que persegue `target` (0 ou 1) em 180 ms. Novo = já nasce no alvo.
+pub fn anim(id: impl Hash, target: f32) -> f32 {
+    let k = key(id);
+    with(CUR.with(|c| c.get()), |c| {
+        let (now, frame) = (Instant::now(), c.frame);
+        let v = c.values.entry(k).or_insert(Value { from: target, to: target, t0: now, seen: frame });
+        let at = |v: &Value| {
+            let p = (now.duration_since(v.t0).as_secs_f32() / SELECT_SECS).min(1.0);
+            (v.from + (v.to - v.from) * Ease::Emphasized.curve().ease(p), p)
+        };
+        if v.to != target {
+            v.from = at(v).0;
+            v.to = target;
+            v.t0 = now;
+        }
+        v.seen = frame;
+        let (value, p) = at(v);
+        c.busy |= p < 1.0 && v.from != v.to;
+        value
+    })
+}
+
+pub fn on(id: impl Hash, on: bool) -> f32 {
+    anim(id, if on { 1.0 } else { 0.0 })
+}
+
+pub fn mix(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+/// Alguma troca ainda andando neste quadro?
+pub fn busy(ch: usize) -> bool {
+    with(ch, |c| c.busy)
+}
+
+/// O controle com o foco do teclado neste quadro (é o que o Confirmar aperta).
+pub fn mark_focus(r: Rect) {
+    with(CUR.with(|c| c.get()), |c| c.focus = Some(r));
+}
+
+pub fn focus(ch: usize) -> Option<Rect> {
+    with(ch, |c| c.focus)
+}
+
+/// Ponteiro apertou o alvo `key`.
+pub fn press(ch: usize, key: u64) {
+    let now = Instant::now();
+    with(ch, |c| {
+        c.press = Some(Press { key, spring: Spring::tactile(1.0).with_rest(0.0005, 0.005), up: false, since: now, last: now })
+    });
+}
+
+/// Ponteiro soltou (ou virou arrasto).
+pub fn release(ch: usize) {
+    with(ch, |c| {
+        if let Some(p) = &mut c.press {
+            p.up = true;
+        }
+    });
+}
+
+/// Aperta e solta sozinho (Enter / A do controle).
+pub fn tap(ch: usize, key: u64) {
+    press(ch, key);
+    release(ch);
+}
+
+pub fn pressed_key(ch: usize) -> Option<u64> {
+    with(ch, |c| c.press.as_ref().map(|p| p.key))
+}
+
+/// Anda a pressão do canal: (escala, véu, ainda animando). `None` = nada apertado.
+pub fn press_step(ch: usize) -> Option<(f32, f32, bool)> {
+    with(ch, |c| {
+        let p = c.press.as_mut()?;
+        let now = Instant::now();
+        let dt = now.duration_since(p.last).as_secs_f32().min(1.0 / 30.0);
+        p.last = now;
+        let held = now.duration_since(p.since).as_secs_f32() < PRESS_MIN;
+        p.spring.set_target(if !p.up || held { PRESS_SCALE } else { 1.0 });
+        let moving = p.spring.step(dt) || (p.up && held);
+        let scale = p.spring.value;
+        if p.up && !moving {
+            c.press = None;
+            return Some((1.0, 0.0, true));
+        }
+        let amt = ((1.0 - scale) / (1.0 - PRESS_SCALE)).clamp(0.0, 1.0);
+        Some((scale, PRESS_VEIL * amt, moving))
+    })
+}
+
+/// O alvo sumiu da tela (o clique trocou de tela).
+pub fn drop_press(ch: usize) {
+    with(ch, |c| c.press = None);
+}

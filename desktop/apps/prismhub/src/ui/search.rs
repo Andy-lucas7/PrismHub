@@ -3,6 +3,7 @@
 //! algarismos romanos e filtros: plataforma ("ps2", "switch"), loja ("steam:", "loja:epic"),
 //! emulador ("emu:eden"), engine ("engine:unity") e "pirata".
 
+use super::fx;
 use prism_library::Game;
 use prism_ui::input::NavAction;
 use prism_ui::motion::Spring;
@@ -259,18 +260,23 @@ impl SearchView {
                 let b = Rect::new(area.x, area.y + slot as f32 * (row_h + gap), area.w, row_h);
                 let on = i == self.cur;
                 p.hot(z + 5, b, 1000 + i as u32);
-                if on {
-                    p.rect(z + 1, b, 20.0 * s, white(1.0));
-                } else {
+                let t = fx::on(("search.row", i), on);
+                if t < 1.0 {
                     p.glass(z + 1, b, 20.0 * s);
+                }
+                if t > 0.0 {
+                    p.rect(z + 1, b, 20.0 * s, white(t));
+                }
+                if on {
+                    p.mark(b);
                 }
                 let th = Rect::new(b.x + 10.0 * s, b.y + 10.0 * s, (row_h - 20.0 * s) * 16.0 / 9.0, row_h - 20.0 * s);
                 p.rect(z + 2, th, 12.0 * s, white(0.06));
                 if !draw_picture(p, z + 3, g, th, 12.0 * s) {
                     p.icon(z + 3, &format!("search.r.{slot}.ph"), ic::GAME, 22.0 * s, TEXT3, th.x + th.w * 0.5, th.y + th.h * 0.5);
                 }
-                let fg = if on { BLACK } else { TEXT };
-                let sub = if on { gray(0.0, 0.7) } else { TEXT2 };
+                let fg = fx::mix(TEXT, BLACK, t);
+                let sub = fx::mix(TEXT2, gray(0.0, 0.7), t);
                 p.text(z + 2, &format!("search.r.{slot}.t"), &ellipsize(&g.title, 56), Txt::new(19.0 * s, 600, fg), th.right() + 18.0 * s, b.y + 17.0 * s);
                 let mut meta = if g.platform.key() == "pc" { g.source.label().to_string() } else { format!("{} · {}", g.platform.label(), g.source.label()) };
                 if let Some(e) = &g.engine {

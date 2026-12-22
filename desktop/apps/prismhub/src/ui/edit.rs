@@ -2,6 +2,7 @@
 //! biblioteca) e aba Capas (todos os espaços de arte com prévia, busca online e a logo sobre a
 //! capa). A busca de capa é a mesma tela do Android.
 
+use super::fx;
 use prism_library::{ArtKind, ArtMatch, Game, Launch};
 use prism_ui::input::NavAction;
 use prism_ui::motion::Spring;
@@ -490,15 +491,17 @@ impl EditView {
                 match *item {
                     Item::Tab(t) => {
                         let b = Rect::new(r.x + t as f32 * 152.0 * s, r.y + 52.0 * s, 140.0 * s, 44.0 * s);
-                        if t == tab {
-                            p.rect(z, b, 22.0 * s, white(1.0));
-                        } else {
+                        let sel = fx::on(("edit.tab", t), t == tab);
+                        if sel < 1.0 {
                             p.rect_border(z, b, 22.0 * s, white(0.09), 1.5 * s, white(0.28));
+                        }
+                        if sel > 0.0 {
+                            p.rect(z, b, 22.0 * s, white(sel));
                         }
                         if on {
                             p.focus_ring(z + 1, b, 22.0 * s);
                         }
-                        p.text(z + 1, &slot, TABS[t], Txt::new(17.0 * s, 600, if t == tab { BLACK } else { TEXT }).align(Align::Center), b.x + b.w * 0.5, b.y + 10.0 * s);
+                        p.text(z + 1, &slot, TABS[t], Txt::new(17.0 * s, 600, fx::mix(TEXT, BLACK, sel)).align(Align::Center), b.x + b.w * 0.5, b.y + 10.0 * s);
                         p.hot(z + 5, b, id);
                     }
                     Item::Slot(kind) => {
@@ -555,12 +558,17 @@ impl EditView {
                             _ if confirm_hide => ("Confirmar: tirar da biblioteca", "Toque de novo para confirmar".to_string()),
                             _ => ("Tirar da biblioteca", "Não volta no próximo scan".to_string()),
                         };
-                        if on {
-                            p.rect(z, b, 20.0 * s, white(1.0));
-                        } else {
+                        let sel = fx::on(("edit.row", tab, ri, ci), on);
+                        if sel < 1.0 {
                             p.rect_border(z, b, 20.0 * s, white(0.08), 1.5 * s, white(0.28));
                         }
-                        let fg = if on { BLACK } else { TEXT };
+                        if sel > 0.0 {
+                            p.rect(z, b, 20.0 * s, white(sel));
+                        }
+                        if on {
+                            p.mark(b);
+                        }
+                        let fg = fx::mix(TEXT, BLACK, sel);
                         // Pílula com o verbo: diz que a linha é um botão e o que ele faz.
                         let verb = match item {
                             Item::Name => "Renomear",
@@ -570,21 +578,26 @@ impl EditView {
                             _ => "Tirar",
                         };
                         let pill = Rect::new(b.right() - 148.0 * s, b.y + (b.h - 40.0 * s) * 0.5, 128.0 * s, 40.0 * s);
-                        p.rect(z + 1, pill, 20.0 * s, if on { BLACK } else { white(1.0) });
-                        p.text(z + 2, &format!("{slot}.b"), verb, Txt::new(15.0 * s, 700, if on { TEXT } else { BLACK }).align(Align::Center), pill.x + pill.w * 0.5, pill.y + 10.0 * s);
+                        p.rect(z + 1, pill, 20.0 * s, fx::mix(white(1.0), BLACK, sel));
+                        p.text(z + 2, &format!("{slot}.b"), verb, Txt::new(15.0 * s, 700, fx::mix(BLACK, TEXT, sel)).align(Align::Center), pill.x + pill.w * 0.5, pill.y + 10.0 * s);
                         p.text(z + 1, &slot, label, Txt::new(18.0 * s, 600, fg), b.x + 24.0 * s, b.y + 16.0 * s);
-                        p.text(z + 1, &format!("{slot}.v"), &ellipsize(&value, 90), Txt::new(14.0 * s, 500, if on { gray(0.0, 0.7) } else { white(0.7) }), b.x + 24.0 * s, b.y + 46.0 * s);
+                        p.text(z + 1, &format!("{slot}.v"), &ellipsize(&value, 90), Txt::new(14.0 * s, 500, fx::mix(white(0.7), gray(0.0, 0.7), sel)), b.x + 24.0 * s, b.y + 46.0 * s);
                         p.hot(z + 5, b, id);
                     }
                     Item::Search | Item::LogoOver | Item::Reset => {
                         let cw = (r.w - 2.0 * 14.0 * s) / 3.0;
                         let b = Rect::new(r.x + ci as f32 * (cw + 14.0 * s), r.y + 412.0 * s, cw, 60.0 * s);
-                        if on {
-                            p.rect(z, b, 16.0 * s, white(1.0));
-                        } else {
+                        let sel = fx::on(("edit.act", tab, ri, ci), on);
+                        if sel < 1.0 {
                             p.rect_border(z, b, 16.0 * s, white(0.09), 1.5 * s, white(0.28));
                         }
-                        let fg = if on { BLACK } else { TEXT };
+                        if sel > 0.0 {
+                            p.rect(z, b, 16.0 * s, white(sel));
+                        }
+                        if on {
+                            p.mark(b);
+                        }
+                        let fg = fx::mix(TEXT, BLACK, sel);
                         let (label, glyph) = match item {
                             Item::Search => ("Buscar capa online", Some(ic::SEARCH)),
                             Item::LogoOver => ("Logo sobre a capa", None),
@@ -600,8 +613,10 @@ impl EditView {
                         if *item == Item::LogoOver {
                             let lit = crate::screens::handheld::logo_overlay(game);
                             let tr = Rect::new(b.right() - 70.0 * s, b.y + 16.0 * s, 52.0 * s, 28.0 * s);
-                            p.rect(z + 1, tr, 14.0 * s, if lit { rgba(0.30, 0.78, 0.45, 1.0) } else if on { gray(0.0, 0.35) } else { white(0.28) });
-                            let kx = if lit { tr.right() - 24.0 * s } else { tr.x + 4.0 * s };
+                            let l = fx::on("edit.logo", lit);
+                            let off = fx::mix(white(0.28), gray(0.0, 0.35), sel);
+                            p.rect(z + 1, tr, 14.0 * s, fx::mix(off, rgba(0.30, 0.78, 0.45, 1.0), l));
+                            let kx = tr.x + 4.0 * s + (tr.w - 28.0 * s) * l;
                             p.rect(z + 2, Rect::new(kx, tr.y + 4.0 * s, 20.0 * s, 20.0 * s), 10.0 * s, white(1.0));
                         }
                         p.hot(z + 5, b, id);
