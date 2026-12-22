@@ -1,12 +1,12 @@
 [package]
 name = "prism-cat"
-description = "Mascote do PrismHub: o gato vivo (entrada, carregamento e tutorial) desenhado com quads SDF do prism-engine e brilho com blur Kawase."
+description = "Mascote do PrismHub: o gato vivo (entrada, carregamento e tutorial) desenhado com quads SDF do nivra e brilho com blur Kawase."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-prism-engine.workspace = true
+nivra.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]

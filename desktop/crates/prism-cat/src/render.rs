@@ -1,7 +1,7 @@
 //! Desenho do gato no `Canvas` do prism-engine: texturas assadas uma vez ([`CatAssets`]) e, por
 //! frame, só quads (sem alocação).
 
-use prism_engine::compositor::{
+use nivra::compositor::{
     BlendKind, Canvas, Compositor2D, QuadInstance, QuadKind, TextureId,
 };
 

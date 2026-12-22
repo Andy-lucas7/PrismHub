@@ -208,7 +208,7 @@ impl SearchView {
         if veil > 0.99 {
             return;
         }
-        crate::ui::paint::set_fade(k * (1.0 - veil));
+        p.set_opacity(k * (1.0 - veil));
         crate::ui::paint::set_close_focus(self.close_f);
         p.close_button(z + 30, Rect::new(w - 48.0 * s - 52.0 * s, 64.0 * s, 52.0 * s, 52.0 * s), ic::CLOSE);
         let cw = (980.0 * s).min(w - 96.0 * s);

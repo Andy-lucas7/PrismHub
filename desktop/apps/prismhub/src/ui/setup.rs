@@ -437,7 +437,7 @@ impl SetupView {
 
     pub fn draw(&mut self, p: &mut Painter, z: u32) {
         self.draw_page(p, z);
-        crate::ui::paint::set_fade(1.0);
+        p.set_opacity(1.0);
     }
 
     fn draw_page(&mut self, p: &mut Painter, z: u32) {
@@ -455,19 +455,19 @@ impl SetupView {
         let k = if self.open { self.appear.value.clamp(0.0, 1.0) } else { self.out.level() };
         let first = self.mode == Mode::FirstRun;
         // Na primeira abertura o fundo é preto: os cartões não desfocam o hub que está por baixo.
-        let saved_glass = if first { p.glass.take() } else { None };
+        let backdrop = if first { p.backdrop.take() } else { None };
         p.flat_tint = if first { Some(0.9) } else { None };
         if first {
             p.rect(z, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, k]);
             // Brilho suave atrás do texto, como o protótipo (gradiente radial branco 7%).
             let glow = Rect::new(-w * 0.1, h * 0.1, w * 0.8, h * 0.8);
-            p.radial(z, glow, white(0.07 * k), white(0.0));
+            p.radial(z, glow, 0.0, white(0.07 * k), white(0.0));
         } else {
             p.scrim(z, k, 0.3);
-            crate::ui::paint::set_fade(k);
+            p.set_opacity(k);
             crate::ui::paint::set_close_focus(self.close_f);
             p.close_button(z + 30, Rect::new(w - 48.0 * real_s - 52.0 * real_s, 48.0 * real_s, 52.0 * real_s, 52.0 * real_s), ic::CLOSE);
-            crate::ui::paint::set_fade(self.pf.level(self.at as u32) * k);
+            p.set_opacity(self.pf.level(self.at as u32) * k);
         }
         p.s = real_s * fit;
         let s = p.s;
@@ -526,7 +526,7 @@ impl SetupView {
         self.focus = self.focus.min(self.ctls.len().saturating_sub(1));
         p.s = real_s;
         if first {
-            p.glass = saved_glass;
+            p.backdrop = backdrop;
             p.flat_tint = None;
         }
         self.toast.draw(p, z + 30, w * 0.5, h - 24.0 * real_s);
@@ -729,7 +729,7 @@ impl SetupView {
             let fi = ctls.len();
             ctls.push(Ctl::KeyField);
             p.hot(z + 6, f, 100 + fi as u32);
-            p.rect_border(z + 1, f, 16.0 * s, white(0.06), 1.0 * s, white(0.14));
+            p.panel(z + 1, f, 16.0 * s, white(0.06), 1.0 * s, white(0.14));
             if fi == self.focus {
                 p.focus_ring(z + 2, f, 16.0 * s);
             }

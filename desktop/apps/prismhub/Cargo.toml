@@ -10,7 +10,7 @@ name = "PrismHub"
 path = "src/main.rs"
 
 [dependencies]
-prism-engine.workspace = true
+nivra.workspace = true
 wgpu.workspace = true
 raw-window-handle.workspace = true
 prism-ui = { path = "../../crates/prism-ui", features = ["sdl3"] }

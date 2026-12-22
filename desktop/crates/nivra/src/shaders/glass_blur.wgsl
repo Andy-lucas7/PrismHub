@@ -1,6 +1,6 @@
 // Pirâmide de blur do vidro óptico (core/glass/blur.rs): downsample 2× anti-aliased +
 // Gaussiana separável contínua de 15 taps (passo exato de 1,0 texel — zero ghosting, zero
-// artefatos de caixa e paridade 1:1 com `opticalGlassWebGL.ts` do Estúdio).
+// artefatos de caixa).
 //
 // Preserva os 4 canais RGBA pré-multiplicados quando `a.w < 0.5` (ex.: cena 3D transparente),
 // ou força alpha = 1.0 quando `a.w >= 0.5` (vídeo/imagem opacos).

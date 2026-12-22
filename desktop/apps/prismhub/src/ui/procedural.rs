@@ -57,5 +57,5 @@ pub fn wide(g: &Game) -> Option<PathBuf> {
 
 fn get(key: &str, wide: bool) -> Option<PathBuf> {
     let size = if wide { (960, 540) } else { (400, 600) };
-    Some(prism_engine::images::console_path(accents(key), size, crate::ui::consoles::logo(key).as_deref()))
+    Some(super::baked::console_path(accents(key), size, crate::ui::consoles::logo(key).as_deref()))
 }

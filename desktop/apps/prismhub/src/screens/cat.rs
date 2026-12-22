@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use prism_cat::intro::{PHRASES, REVEAL_STOPS};
 use prism_cat::{title_font_px, Cat, CatAssets, CatMode, CatPlacement, HeroIntro, Tutorial, TutorialTarget};
-use prism_engine::compositor::{GradientKind, QuadInstance, QuadKind, TextureId};
+use nivra::compositor::{GradientKind, QuadInstance, QuadKind, TextureId};
 use prism_ui::input::NavAction;
 
 use super::tv::paint::{Anchor, Painter, R};
@@ -156,7 +156,7 @@ impl CatLayer {
     }
 
     /// Desenha o gato decorativo (centro e altura em px de tela) no canvas dado.
-    pub fn draw_badge(&self, canvas: &mut prism_engine::compositor::Canvas, z: u32, center: [f32; 2], height: f32) {
+    pub fn draw_badge(&self, canvas: &mut nivra::compositor::Canvas, z: u32, center: [f32; 2], height: f32) {
         if let Some(a) = &self.assets {
             a.draw(canvas, z, CatPlacement::centered(center, height), &self.badge.pose());
         }
@@ -277,7 +277,8 @@ impl CatLayer {
         if let Some(tut) = &self.tutorial {
             let k = p.k;
             let (card, next, back) = tut_rects(p.w);
-            p.rect(CAT_Z, R::new(0.0, 0.0, p.w, p.h), 0.0, [0.0, 0.0, 0.0, 0.45]);
+            let full = R::new(0.0, 0.0, p.w, p.h);
+            p.rect(CAT_Z, full, 0.0, [0.0, 0.0, 0.0, 0.45]);
             if let Some(t) = tutorial_target_rect(tut.target(), p.w) {
                 p.stroke(CAT_Z + 1, t, 22.0, 3.0, [1.0, 1.0, 1.0, 0.95]);
             }
@@ -306,7 +307,7 @@ fn tut_rects(w: f32) -> (R, R, R) {
     (card, next, back)
 }
 
-fn mask_quad(center: [f32; 2], l: &prism_engine::text::TextLayout, color: [f32; 4]) -> QuadInstance {
+fn mask_quad(center: [f32; 2], l: &nivra::text::TextLayout, color: [f32; 4]) -> QuadInstance {
     QuadInstance::new(center, [l.quad_width * 0.5, l.quad_height * 0.5], IDENTITY, 1.0)
         .kind(QuadKind::Mask)
         .color(color)

@@ -792,6 +792,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "nivra"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "cosmic-text",
+ "glyphon",
+ "image",
+ "pollster",
+ "raw-window-handle",
+ "wgpu",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -907,23 +920,10 @@ name = "prism-cat"
 version = "0.1.0"
 dependencies = [
  "image",
+ "nivra",
  "pollster",
- "prism-engine",
  "wgpu",
  "windows",
-]
-
-[[package]]
-name = "prism-engine"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "cosmic-text",
- "glyphon",
- "image",
- "pollster",
- "raw-window-handle",
- "wgpu",
 ]
 
 [[package]]
@@ -955,8 +955,8 @@ version = "0.1.0"
 dependencies = [
  "embed-resource",
  "image",
+ "nivra",
  "prism-cat",
- "prism-engine",
  "prism-library",
  "prism-ui",
  "raw-window-handle",

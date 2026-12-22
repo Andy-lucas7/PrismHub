@@ -1521,7 +1521,7 @@ impl Handheld {
             if let Some(want) = want {
                 target = p.hits.iter().filter(|(_, _, h)| *h == want).max_by_key(|(z, _, _)| *z).map(|(z, r, _)| (*z, *r, want));
                 if let Some((_, r, _)) = target {
-                    crate::ui::fx::mark_focus(r.into_ui());
+                    crate::ui::fx::mark_focus(r);
                 }
             }
         }

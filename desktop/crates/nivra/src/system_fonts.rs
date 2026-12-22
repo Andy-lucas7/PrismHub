@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 
 #[link(name = "advapi32")]
 extern "system" {
@@ -169,14 +170,19 @@ fn user_fonts_dir() -> Option<PathBuf> {
         .map(|local| PathBuf::from(local).join("Microsoft").join("Windows").join("Fonts"))
 }
 
-fn app_font_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::with_capacity(2);
-    if let Some(appdata) = std::env::var_os("APPDATA") {
-        let dir = PathBuf::from(appdata).join("PrismView").join("fonts");
-        if dir.is_dir() {
-            dirs.push(dir);
-        }
+/// Pastas de fontes do app, além da `fonts` ao lado do executável.
+static APP_FONT_DIRS: RwLock<Vec<PathBuf>> = RwLock::new(Vec::new());
+
+/// Registra uma pasta de fontes do app (ex.: `%APPDATA%\MeuApp\fonts`), procurada antes do sistema.
+pub fn add_app_font_dir(dir: PathBuf) {
+    let mut dirs = APP_FONT_DIRS.write().unwrap_or_else(|e| e.into_inner());
+    if !dirs.contains(&dir) {
+        dirs.push(dir);
     }
+}
+
+fn app_font_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = APP_FONT_DIRS.read().unwrap_or_else(|e| e.into_inner()).iter().filter(|d| d.is_dir()).cloned().collect();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
             let dir = parent.join("fonts");

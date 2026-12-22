@@ -3,7 +3,6 @@
 //! verdade: Aparência, Biblioteca, Controles, Sistema e Sobre o dispositivo.
 
 use crate::ui::fx;
-use prism_engine::compositor::GradientKind;
 use prism_library::Game;
 use prism_ui::input::{CaptureKind, Captured, NavAction, PadButton};
 use prism_ui::motion::Spring;
@@ -651,7 +650,7 @@ impl Settings {
             p.stroke(z + 15, cb.outset(s(3.0)), s(29.0), s(2.5), [1.0, 1.0, 1.0, t * cf]);
         }
         if self.close_f {
-            fx::mark_focus(cb.into_ui());
+            fx::mark_focus(cb);
         }
         p.hit(z + 14, cb, Hit::SetClose);
         let zc = z + 10;
@@ -678,7 +677,7 @@ impl Settings {
             p.hit(zc + 4, r, Hit::SetCat(i));
             let on = self.nav_y.cur == i;
             if on && self.in_nav {
-                fx::mark_focus(r.into_ui());
+                fx::mark_focus(r);
             }
             let lit = fx::on(("set.nav", i), on && self.in_nav);
             let sel = fx::on(("set.navsel", i), on);
@@ -811,7 +810,7 @@ impl Settings {
                         let dim = a;
                         p.glass(zr, card, s(24.0), panel_look(u).with_opacity(dim));
                         let img = Rect::new(card.x + s(18.0), card.y + s(18.0), card.w - s(36.0), s(118.0));
-                        p.gradient(zr + 2, img, s(14.0), GradientKind::Linear, [0.2, 0.2, 0.26, dim], [0.08, 0.08, 0.1, dim], [0.0, 1.0]);
+                        p.gradient(zr + 2, img, s(14.0), [0.2, 0.2, 0.26, dim], [0.08, 0.08, 0.1, dim], [0.0, 1.0]);
                         style_icon(p, zr + 3, *st, img, u, dim);
                         let tf = Font::new(DISPLAY, s(21.0), 700);
                         p.text(zr + 3, &format!("set.st{si}"), st.label(), tf, [card.x + s(18.0), card.bottom() - s(18.0 + 26.0)], alpha(WHITE, dim));

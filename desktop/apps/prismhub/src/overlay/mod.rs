@@ -17,7 +17,7 @@ pub mod win;
 
 use std::time::{Duration, Instant, SystemTime};
 
-use prism_engine::compositor::TextureId;
+use nivra::compositor::TextureId;
 use prism_library::{Game, Launch};
 use prism_ui::input::NavAction;
 use prism_ui::motion::Spring;
@@ -704,7 +704,7 @@ impl Overlay {
         let k = self.appear.value.clamp(0.0, 1.0);
         // Fundo: o jogo desfocado e escurecido, com o degradê da esquerda.
         match self.backdrop_texture() {
-            Some(id) => p.texture(0, id, Rect::new(0.0, 0.0, w, h), [0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0], 0.0),
+            Some(id) => p.texture(0, id, Rect::new(0.0, 0.0, w, h), [0.0, 0.0, 1.0, 1.0], 0.0, [1.0; 4]),
             None => p.gradient(0, Rect::new(0.0, 0.0, w, h), 0.0, rgba(0.06, 0.07, 0.1, 1.0), rgba(0.01, 0.01, 0.02, 1.0), [0.6, 0.8]),
         }
         p.gradient(1, Rect::new(0.0, 0.0, w * 0.6, h), 0.0, gray(0.0, 0.55), [0.0; 4], [1.0, 0.0]);
@@ -987,7 +987,7 @@ impl Overlay {
             let iy = Self::card(p, s, "ov.notes.cap", "Notas e guia", card);
             let f = Rect::new(card.x + 20.0 * s, iy, card.w - 40.0 * s, card.bottom() - iy - 80.0 * s);
             let focus = self.focused(1, ctls);
-            p.rect_border(21, f, 14.0 * s, white(0.05), 1.0 * s, white(if self.editing_notes { 0.5 } else { 0.12 }));
+            p.panel(21, f, 14.0 * s, white(0.05), 1.0 * s, white(if self.editing_notes { 0.5 } else { 0.12 }));
             if focus {
                 p.focus_ring(22, f, 14.0 * s);
             }

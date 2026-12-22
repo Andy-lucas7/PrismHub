@@ -5,6 +5,7 @@
 pub mod add_menu;
 pub mod star;
 pub mod mark;
+pub mod baked;
 pub mod consoles;
 pub mod dialogs;
 pub mod edit;
@@ -121,7 +122,7 @@ impl Toast {
         let st = Txt::new(15.0 * s, 600, white(a));
         let (tw, _) = p.measure("toast", text, st);
         let r = Rect::new(cx - tw * 0.5 - 22.0 * s, bottom - 52.0 * s, tw + 44.0 * s, 44.0 * s);
-        p.rect_border(z, r, 22.0 * s, rgba(28.0 / 255.0, 28.0 / 255.0, 34.0 / 255.0, 0.92 * a), 1.0 * s, white(0.14 * a));
+        p.panel(z, r, 22.0 * s, rgba(28.0 / 255.0, 28.0 / 255.0, 34.0 / 255.0, 0.92 * a), 1.0 * s, white(0.14 * a));
         p.text(z + 1, "toast", text, st, r.x + 22.0 * s, r.y + 12.0 * s);
     }
 }

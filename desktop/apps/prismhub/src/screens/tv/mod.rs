@@ -945,7 +945,7 @@ impl TvScreen {
         let (lx, ly) = (self.light.0.value, self.light.1.value);
         if lx.abs() + ly.abs() > 0.01 {
             let c = (w * (0.5 + lx), h * (0.5 + ly));
-            p.radial(3, R::new(c.0 - 520.0, c.1 - 520.0, 1040.0, 1040.0), white(0.10), white(0.0));
+            p.radial(3, R::new(c.0 - 520.0, c.1 - 520.0, 1040.0, 1040.0), 0.0, white(0.10), white(0.0));
         }
         // Escurecimento do canvas: esquerda, base e topo.
         let clear = [0.0, 0.0, 0.0, 0.0];
@@ -1115,7 +1115,7 @@ impl TvScreen {
         crate::screens::style_icon::draw(p, 21, crate::screens::handheld::paint::Rect::new(sb.x + 14.0, sb.y + 14.0, 24.0, 24.0), self.style, white(1.0));
         self.hits.push((sb, Hit::Style));
         if let Some((a, b)) = crate::screens::style_icon::name_phase(self.style) {
-            paint::LETTER_EM.store(0.09f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
+            p.letter_em = 0.09;
             let label = self.style.label();
             let (_, th) = p.measure("tv.style.name", label, HEAD, 20.0, 400, Anchor::Start, 0.0);
             let (x, y) = (sb.x + sb.w + 18.0, sb.y + sb.h * 0.5 - th * 0.5);
@@ -1126,7 +1126,7 @@ impl TvScreen {
                 }
             }
             p.text(21, "tv.style.name", label, HEAD, 20.0, 400, x, y, Anchor::Start, white(a * (1.0 - 0.6 * b)), 0.0);
-            paint::LETTER_EM.store(0, std::sync::atomic::Ordering::Relaxed);
+            p.letter_em = 0.0;
         }
 
         // Relógio e rede, à direita.
@@ -1193,7 +1193,7 @@ impl TvScreen {
             let r = R::new(base.x - base.w * (z - 1.0) * 0.5, base.y - base.h * (z - 1.0) * 0.5, base.w * z, base.h * z);
             let g = &self.games[k];
             if fc > 0.01 {
-                p.shadow(30, R::new(r.x, r.y + 14.0, r.w, r.h), 18.0, 36.0, white(0.18 * fc * edge));
+                p.shadow(30, R::new(r.x, r.y + 14.0, r.w, r.h), 18.0, 36.0, 0.0, white(0.18 * fc * edge));
             }
             let op = (0.8 + 0.2 * fc) * edge;
             let path = g.art.cover.clone().filter(|c| is_image(c)).or_else(|| tile_path(g));
@@ -1208,7 +1208,7 @@ impl TvScreen {
                 p.gradient(32, R::new(r.x, r.y + r.h * 0.45, r.w, r.h * 0.55), 18.0, [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.62 * op], [0.0, 1.0]);
                 let lb = R::new(r.x + r.w * 0.11, r.y + r.h - 16.0 - r.h * 0.2, r.w * 0.78, r.h * 0.2);
                 let logo = g.art.logo.clone().filter(|l| is_image(l));
-                if logo.map(|l| p.image_contain_bc(33, &l, lb, op).is_some()) != Some(true) && fc <= 0.01 {
+                if logo.map(|l| p.image_contain(33, &l, lb, [0.5, 1.0], white(op)).is_some()) != Some(true) && fc <= 0.01 {
                     let nm = crate::ui::paint::ellipsize(&g.title, 18);
                     let slot = format!("{}.in", self.tile_slots[k]);
                     p.text(33, &slot, &nm, HEAD, 16.0, 700, r.x + r.w * 0.5, r.y + r.h - 34.0, Anchor::Center, white(0.9 * op), 0.0);
@@ -1244,7 +1244,7 @@ impl TvScreen {
         if let Some(&(full, line)) = crate::ui::star::STARS.get() {
             let c = if fav { rgb(0xffd76a, 1.0) } else { white(1.0) };
             let r = R::new(favr.x + 18.0, favr.y + 18.0, 30.0, 30.0);
-            let q = p.quad(r).kind(prism_engine::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([c[0], c[1], c[2], 1.0]);
+            let q = p.shape(r).kind(nivra::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([c[0], c[1], c[2], 1.0]);
             p.push(41, if fav { full } else { line }, q);
         }
         p.text(41, "tv.more", "⋯", SYM, 28.0, 700, more.x + 33.0, more.y + 13.0, Anchor::Center, white(1.0), 0.0);
@@ -1282,7 +1282,7 @@ impl TvScreen {
             let fc = f.clamp(0.0, 1.0);
             let op = 0.55 + 0.45 * fc;
             if fc > 0.01 {
-                p.shadow(30, R::new(r.x, r.y + 18.0, r.w, r.h), radius, 44.0, white(0.16 * fc));
+                p.shadow(30, R::new(r.x, r.y + 18.0, r.w, r.h), radius, 44.0, 0.0, white(0.16 * fc));
             }
             let g = &self.games[k];
             let drew = tile_path(g).map(|t| p.image_cover(31, &t, r, radius, op, (0.5, 0.18), None)).unwrap_or(false);
@@ -1318,7 +1318,7 @@ impl TvScreen {
             .logo
             .as_deref()
             .filter(|p| is_image(p))
-            .and_then(|l| p.image_contain_lb(40, l, logo_box, 1.0));
+            .and_then(|l| p.image_contain(40, l, logo_box, [0.0, 1.0], white(1.0)));
         let right = match logo_r {
             Some(r) => r.x + r.w,
             None => {
@@ -1339,10 +1339,10 @@ impl TvScreen {
         let store_icon: Option<std::path::PathBuf> = None; // loja: só o nome na caixa com borda
         if let Some(l) = console_logo {
             // Emulado: só o logo do console, uma vez.
-            p.image_contain_lb(41, &l, R::new(tag_x, base_y - 40.0, 150.0, 40.0), 1.0);
+            p.image_contain(41, &l, R::new(tag_x, base_y - 40.0, 150.0, 40.0), [0.0, 1.0], white(1.0));
         } else if let Some(ic) = store_icon {
             // Loja: só o ícone branco vazado, sem caixa.
-            p.image_contain_lb(41, &ic, R::new(tag_x, base_y - 40.0, 44.0, 40.0), 1.0);
+            p.image_contain(41, &ic, R::new(tag_x, base_y - 40.0, 44.0, 40.0), [0.0, 1.0], white(1.0));
         } else if crate::ui::consoles::is_native_unknown(g) {
             // Jogo avulso, atalho da Steam ou nativo sem origem: o logo do Windows 11, branco vazado.
             let (sz, gap) = (15.0, 3.0);
@@ -1374,7 +1374,7 @@ impl TvScreen {
             let sz = 30.0;
             let r = R::new(favr.x + 33.0 - sz * 0.5, favr.y + 33.0 - sz * 0.5, sz, sz);
             let c = [star_c[0] * star_c[3], star_c[1] * star_c[3], star_c[2] * star_c[3], star_c[3]];
-            let q = p.quad(r).kind(prism_engine::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color(c);
+            let q = p.shape(r).kind(nivra::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color(c);
             p.push(41, if fav { full } else { line }, q);
         }
         self.hits.push((favr, Hit::Fav));
@@ -1394,7 +1394,7 @@ impl TvScreen {
         let op = e.clamp(0.0, 1.0);
         let inner = ((e - 0.35) / 0.65).clamp(0.0, 1.0);
         let z = 100;
-        p.shadow(z, R::new(r.x, r.y + 60.0, r.w, r.h), rad, 140.0, [0.0, 0.0, 0.0, 0.7 * op]);
+        p.shadow(z, R::new(r.x, r.y + 60.0, r.w, r.h), rad, 140.0, 0.0, [0.0, 0.0, 0.0, 0.7 * op]);
         p.rect(z + 1, r, rad, [0.0196, 0.0196, 0.0235, op]);
         let hero_h = 600.0_f32.min(r.h);
         if let Some(hero) = hero_path(g) {
@@ -1422,7 +1422,7 @@ impl TvScreen {
 
         // Logo/nome + Jogar.
         let lb = R::new(ox + 72.0, oy + 250.0 - 150.0 + 60.0, 560.0, 150.0);
-        let drew = g.art.logo.as_deref().filter(|p| is_image(p)).and_then(|l| p.image_contain_lb(z, l, lb, a)).is_some();
+        let drew = g.art.logo.as_deref().filter(|p| is_image(p)).and_then(|l| p.image_contain(z, l, lb, [0.0, 1.0], white(a))).is_some();
         if !drew {
             let size = if g.title.chars().count() > 28 { 52.0 } else { 64.0 };
             let (_, th) = p.measure("tv.pg.title", &g.title, HEAD, size, 800, Anchor::Start, 1100.0);
@@ -1444,12 +1444,12 @@ impl TvScreen {
         if let Some(&(full, line)) = crate::ui::star::STARS.get() {
             let c = if fav { rgb(0xffd76a, 1.0) } else { white(1.0) };
             let r = R::new(favr.x + 16.0, favr.y + 16.0, 30.0, 30.0);
-            let q = p.quad(r).kind(prism_engine::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([c[0], c[1], c[2], a]);
+            let q = p.shape(r).kind(nivra::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([c[0], c[1], c[2], a]);
             p.push(z + 1, if fav { full } else { line }, q);
         }
         if let Some(&t) = crate::ui::star::PENCIL.get() {
             let r = R::new(edit.x + 17.0, edit.y + 17.0, 28.0, 28.0);
-            let q = p.quad(r).kind(prism_engine::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([1.0, 1.0, 1.0, a]);
+            let q = p.shape(r).kind(nivra::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([1.0, 1.0, 1.0, a]);
             p.push(z + 1, t, q);
         }
         self.hits.push((favr, Hit::Fav));
@@ -1488,7 +1488,7 @@ impl TvScreen {
         let (w, h) = (p.w, p.h);
         let z = 300;
         p.rect(z, R::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, op]);
-        p.radial(z + 1, R::new(w * 0.1, h * 0.06, w * 0.8, h * 0.8), white(0.08 * op), white(0.0));
+        p.radial(z + 1, R::new(w * 0.1, h * 0.06, w * 0.8, h * 0.8), 0.0, white(0.08 * op), white(0.0));
         // Nada atrás da splash recebe clique; quem cancela é só o botão do canto.
         self.hits.push((R::new(0.0, 0.0, w, h), Hit::HomeScrim));
         let Some(s) = &self.splash else { return };
@@ -1579,7 +1579,7 @@ pub static MARK: std::sync::OnceLock<prism_cat::CatAssets> = std::sync::OnceLock
 /// Marca do PrismHub: o gato do protótipo (mesma silhueta, orelha de vidro, olhos), parado.
 /// Foco do teclado/controle neste quadro (px), para o Confirmar apertar o botão certo.
 fn mark(p: &Painter, r: R) {
-    crate::ui::fx::mark_focus(prism_ui::Rect::new(r.x * p.k, r.y * p.k, r.w * p.k, r.h * p.k));
+    crate::ui::fx::mark_focus(nivra::Rect::new(r.x * p.k, r.y * p.k, r.w * p.k, r.h * p.k));
 }
 
 fn draw_mark(p: &mut Painter, z: u32, r: R, op: f32) {
@@ -1593,11 +1593,11 @@ fn draw_mark(p: &mut Painter, z: u32, r: R, op: f32) {
     }
     let half = [r.w * 0.33 * k, r.h * 0.33 * k];
     let s = std::f32::consts::FRAC_1_SQRT_2;
-    let q = prism_engine::compositor::QuadInstance::new(c, half, [s, s, -s, s], 1.0)
+    let q = nivra::compositor::QuadInstance::new(c, half, [s, s, -s, s], 1.0)
         .radius(r.w * 0.12 * k)
         .color(white(0.95 * op))
         .border(1.5 * k, white(0.9 * op));
-    p.push(z, prism_engine::compositor::TextureId::WHITE, q);
+    p.push(z, nivra::compositor::TextureId::WHITE, q);
 }
 
 #[cfg(windows)]

@@ -16,7 +16,7 @@
 //! O texto ("PrismHub", frase, botão) é do app, com o motor de texto: [`HeroFrame`] diz onde,
 //! com que tamanho, opacidade, desfoque e degradê.
 
-use prism_engine::compositor::Canvas;
+use nivra::compositor::Canvas;
 
 use crate::motion::{Bez, Xf};
 use crate::pose::{Cat, CatMode, HeroDrive};

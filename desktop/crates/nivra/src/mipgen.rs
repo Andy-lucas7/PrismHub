@@ -1,4 +1,4 @@
-//! Geração de mips de texturas RGBA8 (copiado de scene3d/gpu_model do PrismView).
+//! Geração de mips de texturas RGBA8 e RGBA8 sRGB na GPU.
 
 pub struct MipGenerator {
     layout: wgpu::BindGroupLayout,
@@ -10,11 +10,11 @@ pub struct MipGenerator {
 impl MipGenerator {
     pub fn new(device: &wgpu::Device) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("prism_mipgen"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/mipgen.wgsl").into()),
+            label: Some("nivra_mipgen"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/mipgen.wgsl").into()),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("prism_mipgen"),
+            label: Some("nivra_mipgen"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -35,13 +35,13 @@ impl MipGenerator {
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("prism_mipgen"),
+            label: Some("nivra_mipgen"),
             bind_group_layouts: &[&layout],
             push_constant_ranges: &[],
         });
         let make = |format: wgpu::TextureFormat| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("prism_mipgen"),
+                label: Some("nivra_mipgen"),
                 layout: Some(&pipeline_layout),
                 vertex: wgpu::VertexState {
                     module: &module,
@@ -70,7 +70,7 @@ impl MipGenerator {
             unorm: make(wgpu::TextureFormat::Rgba8Unorm),
             srgb: make(wgpu::TextureFormat::Rgba8UnormSrgb),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("prism_mipgen"),
+                label: Some("nivra_mipgen"),
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
                 ..Default::default()
@@ -81,7 +81,7 @@ impl MipGenerator {
 
     /// Preenche os mips 1.. de `texture` a partir do mip 0 (só RGBA8/RGBA8 sRGB). Também usado
     /// pelas imagens 2D do compositor.
-    pub(crate) fn generate(
+    pub fn generate(
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
@@ -96,7 +96,7 @@ impl MipGenerator {
         };
         let view = |mip: u32| {
             texture.create_view(&wgpu::TextureViewDescriptor {
-                label: Some("prism_mipgen_level"),
+                label: Some("nivra_mipgen_level"),
                 base_mip_level: mip,
                 mip_level_count: Some(1),
                 ..Default::default()
@@ -106,7 +106,7 @@ impl MipGenerator {
             let src = view(mip - 1);
             let dst = view(mip);
             let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("prism_mipgen"),
+                label: Some("nivra_mipgen"),
                 layout: &self.layout,
                 entries: &[
                     wgpu::BindGroupEntry {
@@ -120,7 +120,7 @@ impl MipGenerator {
                 ],
             });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("prism_mipgen"),
+                label: Some("nivra_mipgen"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &dst,
                     resolve_target: None,

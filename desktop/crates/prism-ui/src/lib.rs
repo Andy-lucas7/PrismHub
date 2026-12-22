@@ -1,6 +1,6 @@
 //! PrismHub UI foundation.
 //!
-//! Window- and GPU-free building blocks that the app wires to `prism-engine`:
+//! Window- and GPU-free building blocks that the app wires to `nivra`:
 //!
 //! * [`layout`]: a thin wrapper over taffy. Build a tree of [`layout::Node`]s,
 //!   compute it for a viewport, read absolute [`Rect`]s back.

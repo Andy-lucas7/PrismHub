@@ -1,25 +1,18 @@
-//! Desenho imediato para as telas novas (menu de adicionar, busca, sobreposição).
+//! Desenho das telas novas (menu de adicionar, busca, edição, sobreposição): o pincel da Nivra em
+//! px mais os controles da interface (botões, interruptores, anéis de foco).
 //!
-//! `Painter` empresta o canvas, o compositor e o texto do `App` só durante o quadro. Cores em
-//! RGBA com alpha **direto** (o shader é quem multiplica; use [`rgba`], [`white`], [`gray`]). Tamanhos já em px
+//! Cores em RGBA com alpha **direto** (use [`rgba`], [`white`], [`gray`]). Tamanhos já em px
 //! físicos: quem chama multiplica pela escala (`p.s`).
 
-use std::collections::HashMap;
+use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::sync::OnceLock;
 
-use prism_engine::compositor::{BlendKind, Canvas, Compositor2D, GradientKind, QuadInstance, QuadKind, TextureId};
-use prism_engine::glass::{GlassBackdrop, GlassDraw, GlassLayer, GlassMode, GlassParams};
-use prism_engine::gpu::GpuContext;
-use prism_engine::images::ImageCache;
-use prism_engine::text::{TextAlignment, TextSpec, TextSystem};
-pub use prism_ui::Rect;
+use nivra::text::{TextAlignment, TextLayout};
+use nivra::{Font, GlassLook};
+pub use nivra::Rect;
 
-const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 pub const FONT: &str = "Inter";
-
-/// Textura de cada slot de texto (por nome do slot).
-pub type TextTex = HashMap<String, (TextureId, u64)>;
 
 pub fn rgba(r: f32, g: f32, b: f32, a: f32) -> [f32; 4] {
     [r, g, b, a]
@@ -40,7 +33,7 @@ pub const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 pub fn icon_font() -> &'static str {
     static F: OnceLock<&'static str> = OnceLock::new();
     F.get_or_init(|| {
-        if prism_engine::platform::windows::resolve_font_files("Segoe Fluent Icons").is_empty() {
+        if nivra::system_fonts::resolve_font_files("Segoe Fluent Icons").is_empty() {
             "Segoe MDL2 Assets"
         } else {
             "Segoe Fluent Icons"
@@ -117,18 +110,9 @@ impl Txt {
 }
 
 pub struct Painter<'a> {
-    pub canvas: &'a mut Canvas,
-    pub compositor: &'a mut Compositor2D,
-    pub text: &'a mut TextSystem,
-    pub text_tex: &'a mut TextTex,
-    pub images: &'a mut ImageCache,
-    pub gpu: &'a GpuContext,
-    pub viewport: (u32, u32),
+    pen: nivra::Painter<'a>,
     /// Escala de DPI (1 = 96 DPI).
     pub s: f32,
-    /// Vidro com blur real (Dual Kawase na GPU) sobre o que está atrás do painel. `None` onde o
-    /// fundo já é borrado (sobreposição) ou sem tela aberta.
-    pub glass: Option<(&'a mut GlassLayer, GlassBackdrop)>,
     /// Áreas clicáveis do quadro: (z, retângulo, id). Vale a de maior z sob o ponteiro.
     pub hot: Vec<(u32, Rect, u32)>,
     /// Retângulo do último botão, interruptor ou slider desenhado (a sobreposição o liga ao clique).
@@ -137,23 +121,23 @@ pub struct Painter<'a> {
     pub flat_tint: Option<f32>,
 }
 
+impl<'a> Deref for Painter<'a> {
+    type Target = nivra::Painter<'a>;
+    fn deref(&self) -> &Self::Target {
+        &self.pen
+    }
+}
+
+impl DerefMut for Painter<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.pen
+    }
+}
+
 /// Id de "voltar / fechar" comum a todas as telas.
 pub const HOT_BACK: u32 = 1;
 /// Anel de foco do botão de fechar (as telas cheias ligam antes de desenhar).
 pub static CLOSE_FOCUS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Opacidade global do conteúdo de uma página (1 = normal): as telas baixam e sobem ao trocar de página.
-static FADE_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
-pub fn set_fade(f: f32) {
-    FADE_BITS.store(f.clamp(0.0, 1.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
-}
-fn fade() -> f32 {
-    f32::from_bits(FADE_BITS.load(std::sync::atomic::Ordering::Relaxed))
-}
-fn fa(mut c: [f32; 4]) -> [f32; 4] {
-    c[3] *= fade();
-    c
-}
-
 /// Alguma página ainda está entrando neste quadro. O fade começa durante o desenho, depois do passo
 /// das animações; `ring_end` lê isto e pede o próximo quadro, senão ele só andaria com o mouse.
 static PAGE_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -289,16 +273,19 @@ fn overlap(a: Rect, b: Rect) -> f32 {
 /// Blur dos painéis (px lógicos), como o `backdrop-filter: blur(28px)` do canvas.
 pub const PANEL_BLUR: f32 = 28.0;
 
+impl<'a> Painter<'a> {
+    /// `s` = escala da interface (1 = 96 DPI). Sem `backdrop` no pincel, os painéis saem sem vidro.
+    pub fn new(pen: nivra::Painter<'a>, s: f32) -> Self {
+        Self { pen, s, hot: Vec::new(), last: None, flat_tint: None }
+    }
+}
+
 impl Painter<'_> {
     pub fn w(&self) -> f32 {
         self.viewport.0 as f32
     }
     pub fn h(&self) -> f32 {
         self.viewport.1 as f32
-    }
-
-    fn quad(r: Rect) -> QuadInstance {
-        QuadInstance::new([r.x + r.w * 0.5, r.y + r.h * 0.5], [r.w * 0.5, r.h * 0.5], IDENTITY, 1.0)
     }
 
     /// Marca `r` como clicável com o id da tela.
@@ -311,76 +298,25 @@ impl Painter<'_> {
         super::fx::mark_focus(r);
     }
 
+    fn full(&self) -> Rect {
+        Rect::new(0.0, 0.0, self.w(), self.h())
+    }
+
     /// Desfoque de verdade sobre toda a tela, sem clarear nem escurecer (troca de estilo).
     pub fn blur_wash(&mut self, z: u32, k: f32) {
-        let (w, h) = (self.w(), self.h());
-        let s = self.s;
-        if let Some((layer, backdrop)) = self.glass.as_mut() {
-            let params = GlassParams {
-                blur_px: 40.0 * s * k.clamp(0.0, 1.0),
-                refraction_px: 0.0,
-                bevel_px: 0.0,
-                radius_px: 0.0,
-                chroma_px: 0.0,
-                frost: 0.0,
-                noise: 0.0,
-                specular: 0.0,
-                border: 0.0,
-                saturation: 1.0,
-                brightness: 1.0,
-                ..GlassParams::default()
-            };
-            let id = layer.push(GlassDraw {
-                mode: GlassMode::Plate,
-                backdrop: *backdrop,
-                params,
-                center: [w * 0.5, h * 0.5],
-                half: [w * 0.5, h * 0.5],
-                basis: IDENTITY,
-                glyph: None,
-            });
-            self.canvas.push_marker(z, id);
-        }
+        let look = GlassLook { blur: 40.0 * self.s * k.clamp(0.0, 1.0), ..GlassLook::default() };
+        let full = self.full();
+        self.glass_plate(z, full, 0.0, look);
     }
 
     /// Cortina atrás de uma tela: o hub desfocado de verdade (Kawase) e escurecido, em vez de um
     /// preto chapado. Sem vidro disponível (sobreposição), cai para o preto translúcido.
     pub fn scrim(&mut self, z: u32, k: f32, dark: f32) {
-        let (w, h) = (self.w(), self.h());
-        let full = Rect::new(0.0, 0.0, w, h);
-        if self.glass.is_some() {
-            let s = self.s;
-            if let Some((layer, backdrop)) = self.glass.as_mut() {
-                let params = GlassParams {
-                    blur_px: 22.0 * s * k.clamp(0.0, 1.0),
-                    refraction_px: 0.0,
-                    bevel_px: 0.0,
-                    radius_px: 0.0,
-                    chroma_px: 0.0,
-                    frost: 0.0,
-                    noise: 0.0,
-                    specular: 0.0,
-                    border: 0.0,
-                    saturation: 1.25,
-                    // O fundo do hub é escurecido pela vinheta: levanta o brilho para o blur aparecer.
-                    brightness: 1.8,
-                    ..GlassParams::default()
-                };
-                let id = layer.push(GlassDraw {
-                    mode: GlassMode::Plate,
-                    backdrop: *backdrop,
-                    params,
-                    center: [w * 0.5, h * 0.5],
-                    half: [w * 0.5, h * 0.5],
-                    basis: IDENTITY,
-                    glyph: None,
-                });
-                self.canvas.push_marker(z, id);
-            }
-            self.rect(z, full, 0.0, [0.0, 0.0, 0.0, dark * 0.62 * k]);
-        } else {
-            self.rect(z, full, 0.0, [0.0, 0.0, 0.0, dark * k]);
-        }
+        // O fundo do hub é escurecido pela vinheta: levanta o brilho para o blur aparecer.
+        let look = GlassLook { blur: 22.0 * self.s * k.clamp(0.0, 1.0), saturation: 1.25, brightness: 1.8, ..GlassLook::default() };
+        let full = self.full();
+        let dark = if self.glass_plate(z, full, 0.0, look) { dark * 0.62 } else { dark };
+        self.rect(z, full, 0.0, [0.0, 0.0, 0.0, dark * k]);
     }
 
     /// Botão redondo "fechar" (X) no canto, clicável como Voltar.
@@ -395,33 +331,6 @@ impl Painter<'_> {
         self.hot(z + 3, r, HOT_BACK);
     }
 
-    pub fn rect(&mut self, z: u32, r: Rect, radius: f32, color: [f32; 4]) {
-        let q = Self::quad(r).radius(radius).color(fa(color));
-        self.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
-    }
-
-    pub fn rect_border(&mut self, z: u32, r: Rect, radius: f32, color: [f32; 4], bw: f32, bcolor: [f32; 4]) {
-        let q = Self::quad(r).radius(radius).color(fa(color)).border(bw, fa(bcolor));
-        self.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
-    }
-
-    pub fn gradient(&mut self, z: u32, r: Rect, radius: f32, from: [f32; 4], to: [f32; 4], dir: [f32; 2]) {
-        let q = Self::quad(r).radius(radius).color(fa(from)).gradient(GradientKind::Linear, fa(to), dir);
-        self.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
-    }
-
-    /// Brilho que some do centro (`from`) para as pontas de `r` (`to`).
-    pub fn radial(&mut self, z: u32, r: Rect, from: [f32; 4], to: [f32; 4]) {
-        let q = Self::quad(r).color(fa(from)).gradient(GradientKind::Radial, fa(to), [1.0, 0.0]);
-        self.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
-    }
-
-    #[allow(dead_code)]
-    pub fn shadow(&mut self, z: u32, r: Rect, radius: f32, alpha: f32, blur: f32) {
-        let q = Self::quad(r).radius(radius).color([0.0, 0.0, 0.0, alpha * fade()]).shadow(blur);
-        self.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
-    }
-
     /// Painel de vidro do canvas: rgba(28,28,34,.42) com borda branca a 14%. Sobre o fundo
     /// desfocado da sobreposição ele lê como vidro; no hub, como cartão escuro.
     pub fn glass(&mut self, z: u32, r: Rect, radius: f32) {
@@ -430,117 +339,37 @@ impl Painter<'_> {
     }
 
     pub fn glass_alpha(&mut self, z: u32, r: Rect, radius: f32, alpha: f32) {
-        let s = self.s;
-        if fade() < 0.02 {
+        if self.opacity < 0.02 {
             return;
         }
-        if let Some((layer, backdrop)) = self.glass.as_mut() {
-            // Só blur, saturação 1,5 e o recorte arredondado: sem refração, brilho ou borda
-            // especular (nada de "luz de canto" imitando vidro).
-            let params = GlassParams {
-                blur_px: PANEL_BLUR * s * fade(),
-                refraction_px: 0.0,
-                bevel_px: 0.0,
-                radius_px: radius,
-                chroma_px: 0.0,
-                frost: 0.0,
-                noise: 0.0,
-                specular: 0.0,
-                border: 0.0,
-                saturation: 1.5,
-                ..GlassParams::default()
-            };
-            let id = layer.push(GlassDraw {
-                mode: GlassMode::Plate,
-                backdrop: *backdrop,
-                params,
-                center: [r.x + r.w * 0.5, r.y + r.h * 0.5],
-                half: [r.w * 0.5, r.h * 0.5],
-                basis: IDENTITY,
-                glyph: None,
-            });
-            self.canvas.push_marker(z, id);
-        }
+        // Só blur, saturação 1,5 e o recorte arredondado: sem refração, brilho ou borda especular
+        // (nada de "luz de canto" imitando vidro).
+        let look = GlassLook { blur: PANEL_BLUR * self.s * self.opacity, saturation: 1.5, ..GlassLook::default() };
+        self.glass_plate(z, r, radius, look);
         let fill = rgba(14.0 / 255.0, 14.0 / 255.0, 18.0 / 255.0, alpha);
-        self.rect_border(z, r, radius, fill, 1.0 * self.s, white(0.14));
-    }
-
-    /// Textura inteira em `r` com tinta `tint`.
-    pub fn texture(&mut self, z: u32, id: TextureId, r: Rect, uv: [f32; 4], tint: [f32; 4], radius: f32) {
-        let q = Self::quad(r).kind(QuadKind::Texture).uv(uv).color(fa(tint)).radius(radius);
-        self.canvas.push(z, BlendKind::Normal, id, q);
+        let line = self.s;
+        self.panel(z, r, radius, fill, line, white(0.14));
     }
 
     /// Imagem do disco cortada ao centro para cobrir `r`. `false` enquanto decodifica ou se falhou.
     pub fn image_cover(&mut self, z: u32, path: &Path, r: Rect, radius: f32, dim: f32) -> bool {
-        let Some(img) = self.images.get(path, self.viewport, self.compositor, self.gpu.device(), self.gpu.queue()) else {
-            return false;
-        };
-        let (iw, ih) = (img.w as f32, img.h.max(1) as f32);
-        let ra = r.w / r.h.max(1.0);
-        let ia = iw / ih;
-        let uv = if ia > ra {
-            let u = ra / ia;
-            [(1.0 - u) * 0.5, 0.0, (1.0 + u) * 0.5, 1.0]
-        } else {
-            let v = ia / ra;
-            [0.0, (1.0 - v) * 0.5, 1.0, (1.0 + v) * 0.5]
-        };
-        self.texture(z, img.id, r, uv, [dim, dim, dim, 1.0], radius);
-        true
+        self.pen.image_cover(z, path, r, radius, [dim, dim, dim, 1.0])
     }
 
     /// Imagem inteira dentro de `r`, sem cortar nem esticar (logos).
     pub fn image_contain(&mut self, z: u32, path: &Path, r: Rect, dim: f32) -> bool {
-        let Some(img) = self.images.get(path, self.viewport, self.compositor, self.gpu.device(), self.gpu.queue()) else {
-            return false;
-        };
-        let (iw, ih) = (img.w as f32, img.h.max(1) as f32);
-        let k = (r.w / iw).min(r.h / ih);
-        let (w, h) = (iw * k, ih * k);
-        self.texture(z, img.id, Rect::new(r.x + (r.w - w) * 0.5, r.y + (r.h - h) * 0.5, w, h), [0.0, 0.0, 1.0, 1.0], [dim, dim, dim, 1.0], 0.0);
-        true
+        self.pen.image_contain(z, path, r, [0.5, 0.5], [dim, dim, dim, 1.0]).is_some()
     }
 
-    /// Rasteriza (se mudou) e devolve a textura e o layout do slot.
-    fn prepare(&mut self, slot: &str, text: &str, st: Txt, spacing_em: f32) -> Option<(TextureId, prism_engine::text::TextLayout)> {
-        let device = self.gpu.device();
-        let queue = self.gpu.queue();
-        let layout = self.text.update(
-            device,
-            slot,
-            &TextSpec {
-                text,
-                font_id: if st.icon { icon_font() } else { FONT },
-                size_px: st.size,
-                weight: st.weight,
-                line_spacing: 0.0,
-                letter_spacing_em: spacing_em,
-                align: TextAlignment::Start,
-                max_width_px: st.max_w,
-                stretch: 1.0,
-                stem_compensation: 0.0,
-            },
-        );
-        self.text.flush(device, queue);
-        if layout.empty {
-            return None;
-        }
-        let view = self.text.texture_view(slot)?;
-        let id = match self.text_tex.get(slot).copied() {
-            Some((id, gen)) if gen == layout.tex_gen => id,
-            existing => {
-                let id = self.compositor.bind_view(device, existing.map(|(id, _)| id), view);
-                self.text_tex.insert(slot.to_string(), (id, layout.tex_gen));
-                id
-            }
-        };
-        Some((id, layout))
+    fn layout_txt(&mut self, slot: &str, text: &str, st: Txt, spacing_em: f32) -> TextLayout {
+        let font = Font::new(if st.icon { icon_font() } else { FONT }, st.size, st.weight).caps(spacing_em);
+        self.pen.layout(slot, text, font, st.max_w, TextAlignment::Start)
     }
 
     /// Tamanho (largura, altura) que o texto terá, sem desenhar.
     pub fn measure(&mut self, slot: &str, text: &str, st: Txt) -> (f32, f32) {
-        self.prepare(slot, text, st, 0.0).map_or((0.0, 0.0), |(_, l)| (l.width, l.height))
+        let l = self.layout_txt(slot, text, st, 0.0);
+        (l.width, l.height)
     }
 
     /// Texto com o canto superior esquerdo (ou direito / centro, conforme `align`) em `(x, y)`.
@@ -552,18 +381,14 @@ impl Painter<'_> {
     /// Como `text`, com espaçamento entre letras (em).
     #[allow(clippy::too_many_arguments)]
     pub fn text_spaced(&mut self, z: u32, slot: &str, text: &str, st: Txt, spacing_em: f32, x: f32, y: f32) -> (f32, f32) {
-        let Some((id, layout)) = self.prepare(slot, text, st, spacing_em) else { return (0.0, 0.0) };
+        let layout = self.layout_txt(slot, text, st, spacing_em);
         let x0 = match st.align {
             Align::Start => x,
             Align::Center => x - layout.width * 0.5,
             Align::End => x - layout.width,
         };
-        let half = [layout.quad_width * 0.5, layout.quad_height * 0.5];
-        let q = QuadInstance::new([x0 + half[0], y + half[1]], half, IDENTITY, 1.0)
-            .kind(QuadKind::Mask)
-            .color(fa(st.color))
-            .uv([0.0, 0.0, layout.uv_max[0], layout.uv_max[1]]);
-        self.canvas.push(z, BlendKind::Normal, id, q);
+        let center = [x0 + layout.quad_width * 0.5, y + layout.quad_height * 0.5];
+        self.text_quad(z, slot, &layout, center, nivra::geom::IDENTITY, st.color);
         (layout.width, layout.height)
     }
 
@@ -629,7 +454,7 @@ impl Painter<'_> {
     /// Registra um anel `rr` (já com a folga) pedido neste quadro; o desenho sai em `ring_end`.
     pub fn fade_ring(&mut self, z: u32, rr: Rect, radius: f32, bw: f32, fill: f32) {
         super::fx::mark_focus(rr);
-        let fade = fade();
+        let fade = self.opacity;
         let ch = RING_CH.with(|c| c.get());
         RINGS.with(|c| {
             let set = &mut c.borrow_mut()[ch];
@@ -686,14 +511,16 @@ impl Painter<'_> {
                 set.rings.iter().map(|g| (g.z, g.r, g.radius, g.bw, g.fill, g.fade * g.a * g.a * (3.0 - 2.0 * g.a))).collect();
             (list, busy)
         });
+        // Cada anel já guardou a opacidade da tela em que foi pedido.
+        let opacity = std::mem::replace(&mut self.opacity, 1.0);
         for (z, rr, radius, bw, fill, a) in list {
             if a <= 0.002 {
                 continue;
             }
             let c = if fill > 0.0 { white(fill * a) } else { [0.0; 4] };
-            let q = Self::quad(rr).radius(radius).color(c).border(bw, white(a));
-            self.canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
+            self.panel(z, rr, radius, c, bw, white(a));
         }
+        self.opacity = opacity;
         busy | PAGE_BUSY.swap(false, std::sync::atomic::Ordering::Relaxed) | super::fx::busy(ch)
     }
 

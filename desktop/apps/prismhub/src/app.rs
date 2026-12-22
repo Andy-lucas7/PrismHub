@@ -14,12 +14,15 @@ use crate::ui::fx;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use prism_engine::compositor::{BlendKind, Canvas, Compositor2D, QuadInstance, QuadKind, TextureId};
-use prism_engine::glass::{hash_str, GlassBackdrop, GlassLayer, GlassRenderer};
-use prism_engine::gpu::{FrameStatus, GpuContext, NativeHandles, WindowSurface};
-use prism_engine::images::ImageCache;
-use prism_engine::platform::windows::resolve_font_files;
-use prism_engine::text::TextSystem;
+use nivra::bake::BackdropBlur;
+use nivra::compositor::{BlendKind, Canvas, Compositor2D, QuadInstance, QuadKind, TextureId};
+use nivra::glass::{hash_str, GlassBackdrop, GlassLayer, GlassRenderer};
+use nivra::gpu::{FrameStatus, GpuContext, NativeHandles, WindowSurface};
+use nivra::images::ImageCache;
+use nivra::system_fonts::resolve_font_files;
+use nivra::stages::{GlassStages, StageGpu, StageTarget};
+use nivra::text::TextSystem;
+use nivra::{TextTextures, Tools};
 use prism_library::{Game, Library};
 use prism_ui::input::{InputRouter, NavAction};
 use prism_ui::Direction;
@@ -31,14 +34,14 @@ use crate::saber::SaberHum;
 use crate::sfx;
 use crate::prof;
 use crate::screens::cat::{CatLayer, CatOut};
-use crate::screens::handheld::paint::{Painter as HhPainter, Rect as HitRect};
+use crate::screens::handheld::paint::{Painter as HhPainter, Rect as HitRect, FRONT_Z};
 use crate::screens::handheld::{Command, Handheld, Hit};
-use crate::screens::tv::paint::{Painter as TvPainter, TextBindings};
+use crate::screens::tv::paint::Painter as TvPainter;
 use crate::screens::tv::{TvRequest, TvScreen};
 use crate::system::StatusMonitor;
 use crate::ui::add_menu::{self, AddMenuView};
 use crate::ui::edit::{self, EditView};
-use crate::ui::paint::{Painter as UiPainter, TextTex};
+use crate::ui::paint::Painter as UiPainter;
 use crate::ui::search::{self, SearchView};
 use crate::ui::service::{Cmd, LibraryService, Reply};
 use crate::ui::setup::{self, SetupView};
@@ -66,6 +69,23 @@ const FONTS: [&[u8]; 10] = [
     include_bytes!("../assets/fonts/inter-600.ttf"),
     include_bytes!("../assets/fonts/inter-700.ttf"),
 ];
+
+/// Fundo da sobreposição: a captura da tela reduzida a 1/4, desfocada e com brilho 0,5.
+const OVERLAY_BLUR: BackdropBlur = BackdropBlur { divisor: 4, sigma: 8.0, brightness: 0.5 };
+
+/// O que o pincel pega emprestado do `App` durante o desenho (campos separados do canvas).
+macro_rules! tools {
+    ($app:ident) => {
+        Tools {
+            gpu: &$app.gpu,
+            compositor: &mut $app.compositor,
+            text: &mut $app.text,
+            text_tex: &mut $app.text_tex,
+            images: &mut $app.images,
+            glass: &mut $app.glass_layer,
+        }
+    };
+}
 
 /// Acorda o laço da janela (InvalidateRect) a partir de qualquer thread.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -120,13 +140,9 @@ pub struct App {
     front: Canvas,
     blit: Canvas,
     scene: Option<Scene>,
-    /// Nível de cada vidro (0 = sobre a arte, 1 = dentro de um vidro, 2 = dentro de dois) e as listas por nível.
-    back_lv: Vec<u32>,
-    back_by: Vec<Vec<u32>>,
-    front_lv: Vec<u32>,
-    front_by: Vec<Vec<u32>>,
-    back_markers: Vec<u32>,
-    front_markers: Vec<u32>,
+    /// Vidro dentro de vidro em cada palco.
+    back_glass: GlassStages,
+    front_glass: GlassStages,
     /// Áreas clicáveis do modo portátil no último quadro.
     hits: Vec<(u32, HitRect, Hit)>,
     /// Áreas clicáveis das telas por cima (adicionar, busca, editar, primeira abertura).
@@ -141,9 +157,7 @@ pub struct App {
     glass: GlassRenderer,
     compositor: Compositor2D,
     text: TextSystem,
-    tv_text: TextBindings,
-    hh_text: std::collections::HashMap<String, (TextureId, u64)>,
-    ui_text: TextTex,
+    text_tex: TextTextures,
     images: ImageCache,
     ov: Option<OverlayWindow>,
     surface: WindowSurface,
@@ -214,7 +228,7 @@ impl App {
         }
 
         let image_waker = Arc::clone(&waker);
-        prism_engine::images::set_image_waker(Arc::new(move || image_waker()));
+        nivra::images::set_image_waker(Arc::new(move || image_waker()));
 
         // Primeiro quadro vem do snapshot (na hora); a varredura e a arte rodam no serviço.
         let games = Library::open(&Library::default_dir()).games().to_vec();
@@ -283,12 +297,8 @@ impl App {
             front,
             blit,
             scene: None,
-            back_lv: Vec::new(),
-            back_by: Vec::new(),
-            front_lv: Vec::new(),
-            front_by: Vec::new(),
-            back_markers: Vec::new(),
-            front_markers: Vec::new(),
+            back_glass: GlassStages::new(),
+            front_glass: GlassStages::new(),
             hits: Vec::new(),
             ui_hot: Vec::new(),
             ov_hot: Vec::new(),
@@ -299,10 +309,12 @@ impl App {
             glass,
             compositor,
             text,
-            tv_text: TextBindings::default(),
-            hh_text: std::collections::HashMap::new(),
-            ui_text: TextTex::new(),
-            images: ImageCache::new(),
+            text_tex: TextTextures::default(),
+            images: {
+                let mut images = ImageCache::new();
+                crate::ui::baked::register(&mut images);
+                images
+            },
             ov,
             surface,
             gpu,
@@ -371,8 +383,7 @@ impl App {
     }
 
     fn design_k(&self) -> f32 {
-        let (w, h) = (self.size.0.max(1) as f32, self.size.1.max(1) as f32);
-        (w / DESIGN.0).min(h / DESIGN.1)
+        tv_scale(self.size)
     }
 
     /// Escala do Destaque e da Grade originais: a do desenho vezes a escala da interface
@@ -818,7 +829,7 @@ impl App {
             self.compositor.release_texture(old);
         }
         if let Some(f) = self.overlay.backdrop_frame() {
-            if let Some(id) = self.images.blurred_backdrop(f.w, f.h, &f.rgba, &mut self.compositor, self.gpu.device(), self.gpu.queue()) {
+            if let Some(id) = self.images.blurred_backdrop(f.w, f.h, &f.rgba, OVERLAY_BLUR, &mut self.compositor, self.gpu.device(), self.gpu.queue()) {
                 self.overlay.set_backdrop_texture(id);
             }
         }
@@ -984,7 +995,7 @@ impl App {
                             | Hit::Quick(Q::Close | Q::Shutdown | Q::Suspend | Q::Hibernate | Q::Lock | Q::Restart)
                     )
                 })
-                .map(|(z, r, h)| (fx::key(("hh", format!("{h:?}"))), *z, r.into_ui()))
+                .map(|(z, r, h)| (fx::key(("hh", format!("{h:?}"))), *z, *r))
                 .collect();
         }
         let k = self.tv_k();
@@ -1051,26 +1062,13 @@ impl App {
         fx::frame(1);
         crate::ui::paint::ring_begin(1);
         {
-            let mut p = UiPainter {
-                canvas: &mut ovw.canvas,
-                compositor: &mut self.compositor,
-                text: &mut self.text,
-                text_tex: &mut self.ui_text,
-                images: &mut self.images,
-                gpu: &self.gpu,
-                viewport: (w, h),
-                s: self.scale,
-                glass: None,
-                hot: Vec::new(),
-                last: None,
-                flat_tint: None,
-            };
+            let mut p = UiPainter::new(nivra::Painter::new(&mut ovw.canvas, tools!(self), (w, h), 1.0), self.scale);
             self.overlay.zoom = self.handheld.prefs.ui_scale;
             if full {
-                crate::ui::paint::set_fade(self.overlay.alpha());
+                p.set_opacity(self.overlay.alpha());
                 self.overlay.draw(&mut p);
                 moving |= p.ring_end();
-                crate::ui::paint::set_fade(1.0);
+                p.set_opacity(1.0);
                 self.ov_hot = std::mem::take(&mut p.hot);
             } else {
                 let s = self.scale;
@@ -1089,6 +1087,7 @@ impl App {
                 None => fx::drop_press(1),
             }
         }
+        self.text.flush(self.gpu.device(), self.gpu.queue());
         ovw.canvas.flush(&self.compositor, self.gpu.device(), self.gpu.queue());
         let compositor = &self.compositor;
         let canvas = &ovw.canvas;
@@ -1158,19 +1157,17 @@ impl App {
         let front = &self.front;
         let glass = &mut self.glass;
         let layer = &mut self.glass_layer;
-        let device = self.gpu.device();
-        let queue = self.gpu.queue();
-        let token = self.frame_token;
-        let (back_lv, back_by, front_lv, front_by) = (&self.back_lv, &self.back_by, &self.front_lv, &self.front_by);
+        let (back_glass, front_glass) = (&self.back_glass, &self.front_glass);
+        let gpu = StageGpu { device: self.gpu.device(), queue: self.gpu.queue(), frame_token: self.frame_token };
         let blit = &self.blit;
         let size = scene.size;
-        let (scene_tex, scene_view) = (&scene.texture, &scene.view);
-        let (snap_tex, snap_view, snap_id) = (&scene.snap_tex, &scene.snap_view, scene.snap_id);
-        let (front_tex, front_view) = (&scene.front_tex, &scene.front_view);
+        let (scene_view, snap_view, snap_id) = (&scene.view, &scene.snap_view, scene.snap_id);
+        let target = |texture, view| StageTarget { texture, view, snapshot: &scene.snap_tex, size, clear: CLEAR };
+        let back_target = target(&scene.texture, &scene.view);
+        let front_target = target(&scene.front_tex, &scene.front_view);
         let scene_id = scene.id;
         let scene_version = compositor.texture_version(scene_id);
         let snap_version = compositor.texture_version(snap_id);
-        let nested_front = front_by.iter().skip(1).any(|l| !l.is_empty());
         let status = self.surface.render_with(&self.gpu, |encoder, view| {
             let backdrop = |id: TextureId| {
                 if id == scene_id {
@@ -1181,15 +1178,14 @@ impl App {
                     compositor.texture_view(id).map(|v| (v, compositor.texture_version(id)))
                 }
             };
-            let none: Vec<u32> = Vec::new();
             // 1) Cena numa textura; o vidro dela usa a arte do jogo (e a cópia, quando aninhado).
             glass.begin_prepare();
-            glass.prepare_markers(device, queue, encoder, layer, back_by.first().unwrap_or(&none), token, &backdrop, |_| None);
-            run_stages(compositor, glass, layer, encoder, (device, queue, token), &backdrop, canvas, (scene_tex, scene_view), snap_tex, size, (back_lv, back_by));
+            back_glass.prepare_base(glass, layer, encoder, gpu, &backdrop);
+            back_glass.render(compositor, glass, layer, encoder, gpu, canvas, back_target, &backdrop);
             // 2) Frente: a cena composta e o vidro que borra o que já está pronto neste quadro.
-            glass.prepare_markers(device, queue, encoder, layer, front_by.first().unwrap_or(&none), token, &backdrop, |_| None);
-            if nested_front {
-                run_stages(compositor, glass, layer, encoder, (device, queue, token), &backdrop, front, (front_tex, front_view), snap_tex, size, (front_lv, front_by));
+            front_glass.prepare_base(glass, layer, encoder, gpu, &backdrop);
+            if front_glass.nested() {
+                front_glass.render(compositor, glass, layer, encoder, gpu, front, front_target, &backdrop);
                 glass.finish_prepare();
                 compositor.render(encoder, view, CLEAR, blit);
             } else {
@@ -1526,35 +1522,6 @@ impl App {
         self.scene = Some(Scene { texture, view, id, size, snap_tex, snap_view, snap_id, front_tex, front_view, front_id });
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn tv_painter<'a>(
-        canvas: &'a mut Canvas,
-        compositor: &'a mut Compositor2D,
-        text: &'a mut TextSystem,
-        bindings: &'a mut TextBindings,
-        images: &'a mut ImageCache,
-        glass: &'a mut GlassLayer,
-        gpu: &'a GpuContext,
-        size: (u32, u32),
-        zoom: f32,
-    ) -> TvPainter<'a> {
-        let k = (size.0.max(1) as f32 / DESIGN.0).min(size.1.max(1) as f32 / DESIGN.1) * zoom;
-        TvPainter {
-            canvas,
-            compositor,
-            text,
-            bindings,
-            images,
-            glass,
-            device: gpu.device(),
-            queue: gpu.queue(),
-            k,
-            w: size.0 as f32 / k,
-            h: size.1 as f32 / k,
-            viewport: size,
-        }
-    }
-
     fn build_frame(&mut self) -> bool {
         fx::frame(0);
         let mut rings_busy = false;
@@ -1563,8 +1530,6 @@ impl App {
         let (w, h) = (size.0 as f32, size.1 as f32);
         self.canvas.begin(size.0, size.1);
         self.front.begin(size.0, size.1);
-        self.back_markers.clear();
-        self.front_markers.clear();
         self.hits.clear();
         self.glass.begin_build();
         self.glass_layer.begin(size.0, size.1);
@@ -1580,60 +1545,30 @@ impl App {
 
         // 1) Modo tela (Destaque) na cena, quando o portátil não está ativo.
         if !self.handheld.is_active() {
-            let start = self.glass_layer.len() as u32;
             self.tv.grid = self.handheld.style() == crate::screens::handheld::prefs::LibraryStyle::Grid;
             self.tv.style = self.handheld.style();
             self.tv.dev = self.handheld.dev.clone();
             let zoom = self.handheld.prefs.ui_scale.clamp(0.5, 2.0);
-            let mut p = Self::tv_painter(&mut self.canvas, &mut self.compositor, &mut self.text, &mut self.tv_text, &mut self.images, &mut self.glass_layer, &self.gpu, size, zoom);
+            let mut p = TvPainter::new(nivra::Painter::new(&mut self.canvas, tools!(self), size, tv_scale(size) * zoom));
             self.tv.draw(&mut p, &self.input, self.scanning);
             rings_busy |= self.tv.scroll_pending();
-            let end = self.glass_layer.len() as u32;
-            self.back_markers.extend(start..end);
         }
 
         // 2) Modo portátil (ou só as configurações por cima do modo tela).
         {
-            let mut p = HhPainter {
-                canvas: &mut self.canvas,
-                front: &mut self.front,
-                scene: scene_backdrop,
-                back_markers: &mut self.back_markers,
-                front_markers: &mut self.front_markers,
-                persp: None,
-                hits: &mut self.hits,
-                compositor: &mut self.compositor,
-                text: &mut self.text,
-                text_tex: &mut self.hh_text,
-                images: &mut self.images,
-                glass: &mut self.glass_layer,
-                device: self.gpu.device(),
-                queue: self.gpu.queue(),
-                viewport: size,
-                backdrop: None,
-            };
+            let mut pen = nivra::Painter::new(&mut self.canvas, tools!(self), size, 1.0).with_front(&mut self.front, FRONT_Z, scene_backdrop);
+            pen.skip_hidden = true;
+            let mut p = HhPainter::new(pen, &mut self.hits);
             rings_busy |= self.handheld.draw(&mut p, &self.games, self.scanning, self.scale);
         }
 
         // 3) Telas por cima (adicionar, busca, edição, primeira abertura) com vidro sobre a cena.
         {
-            let start = self.glass_layer.len() as u32;
             let s = self.scale;
             crate::ui::paint::ring_begin(0);
-            let mut p = UiPainter {
-                canvas: &mut self.front,
-                compositor: &mut self.compositor,
-                text: &mut self.text,
-                text_tex: &mut self.ui_text,
-                images: &mut self.images,
-                gpu: &self.gpu,
-                viewport: size,
-                s,
-                glass: scene_backdrop.map(|b| (&mut self.glass_layer, b)),
-                hot: Vec::new(),
-                last: None,
-                flat_tint: None,
-            };
+            let mut pen = nivra::Painter::new(&mut self.front, tools!(self), size, 1.0);
+            pen.backdrop = scene_backdrop;
+            let mut p = UiPainter::new(pen, s);
             if self.handheld.style_fade > 0.01 {
                 // Desfoque que sobe, troca o estilo no pico e desce, com curva suave.
                 let f = self.handheld.style_fade.clamp(0.0, 1.0);
@@ -1648,7 +1583,7 @@ impl App {
                 let (fx, fy, fw, fh) = pt.from;
                 let r = crate::ui::paint::Rect::new(fx + (0.0 - fx) * e, fy + (0.0 - fy) * e, fw + (w - fw) * e, fh + (h - fh) * e);
                 // Como no Android, o portal inteiro (preto e arte) some junto por opacidade.
-                crate::ui::paint::set_fade(a);
+                p.set_opacity(a);
                 p.rect(VIEWS_Z + 600, crate::ui::paint::Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, e]);
                 match &pt.art {
                     Some(path) => {
@@ -1656,7 +1591,7 @@ impl App {
                     }
                     None => p.rect(VIEWS_Z + 601, r, 22.0 * s * (1.0 - e), [0.12, 0.12, 0.16, 1.0]),
                 }
-                crate::ui::paint::set_fade(1.0);
+                p.set_opacity(1.0);
             }
             self.edit.draw(&mut p, VIEWS_Z + 300);
             self.setup.draw(&mut p, VIEWS_Z + 400);
@@ -1668,15 +1603,13 @@ impl App {
             if let Some((c, hgt)) = badge {
                 self.cat.draw_badge(&mut self.front, VIEWS_Z + 405, c, hgt);
             }
-            let end = self.glass_layer.len() as u32;
-            self.front_markers.extend(start..end);
         }
 
         // 4) O gato: entrada, splash e tutorial, acima de tudo.
         {
             let scene_id = self.scene.as_ref().map(|s| s.id);
             let splash = if self.handheld.is_active() { 0.0 } else { self.tv.splash_alpha() };
-            let mut p = Self::tv_painter(&mut self.front, &mut self.compositor, &mut self.text, &mut self.tv_text, &mut self.images, &mut self.glass_layer, &self.gpu, size, 1.0);
+            let mut p = TvPainter::new(nivra::Painter::new(&mut self.front, tools!(self), size, tv_scale(size)));
             self.cat.draw(&mut p, scene_id, splash);
         }
 
@@ -1718,10 +1651,8 @@ impl App {
                 live: true,
                 opaque: true,
             };
-            let back_ids = self.canvas.stage_markers.clone();
-            let front_ids = self.front.stage_markers.clone();
-            (self.back_lv, self.back_by) = glass_levels(&mut self.glass_layer, &back_ids, |l| snap("back", l));
-            (self.front_lv, self.front_by) = glass_levels(&mut self.glass_layer, &front_ids, |l| snap("front", l));
+            self.back_glass.assign(&mut self.glass_layer, &self.canvas, |l| snap("back", l));
+            self.front_glass.assign(&mut self.glass_layer, &self.front, |l| snap("front", l));
             let q = QuadInstance::new([w * 0.5, h * 0.5], [w * 0.5, h * 0.5], IDENTITY, 1.0).kind(QuadKind::Opaque);
             self.blit.begin(size.0, size.1);
             self.blit.push(0, BlendKind::Normal, scene.front_id, q);
@@ -1737,81 +1668,9 @@ fn ctrl_down() -> bool {
     unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) < 0 }
 }
 
-/// Nível de cada vidro pela ordem de desenho: 0 sobre a arte; +1 para cada vidro maior que o
-/// contém por baixo. Os de nível ≥ 1 passam a usar a cópia do que já foi desenhado como backdrop.
-fn glass_levels(layer: &mut GlassLayer, order: &[u32], snap: impl Fn(u32) -> GlassBackdrop) -> (Vec<u32>, Vec<Vec<u32>>) {
-    let mut by_marker = vec![0u32; layer.len()];
-    let upright = |b: [f32; 4]| (b[0] - 1.0).abs() < 1e-3 && (b[3] - 1.0).abs() < 1e-3 && b[1].abs() < 1e-3 && b[2].abs() < 1e-3;
-    for (j, &m) in order.iter().enumerate() {
-        let Some((c, h, b)) = layer.extent(m as usize) else { continue };
-        if !upright(b) {
-            continue;
-        }
-        let mut lv = 0u32;
-        for &e in &order[..j] {
-            let Some((ec, eh, eb)) = layer.extent(e as usize) else { continue };
-            let inside = (c[0] - ec[0]).abs() + h[0] <= eh[0] + 1.5 && (c[1] - ec[1]).abs() + h[1] <= eh[1] + 1.5;
-            let smaller = h[0] + 2.0 < eh[0] || h[1] + 2.0 < eh[1];
-            if upright(eb) && inside && smaller {
-                lv = lv.max(by_marker.get(e as usize).copied().unwrap_or(0) + 1);
-            }
-        }
-        by_marker[m as usize] = lv.min(3);
-    }
-    let mut by_level: Vec<Vec<u32>> = vec![Vec::new(); 4];
-    for &m in order {
-        let l = by_marker.get(m as usize).copied().unwrap_or(0);
-        if l >= 1 {
-            layer.set_backdrop(m as usize, snap(l));
-        }
-        by_level[l as usize].push(m);
-    }
-    (by_marker, by_level)
-}
-
-/// Desenha um palco em camadas: a cada nível de vidro novo, copia o que já está pronto e prepara
-/// o blur dos vidros daquele nível contra a cópia.
-#[allow(clippy::too_many_arguments)]
-fn run_stages<'v, B>(
-    compositor: &Compositor2D,
-    glass: &mut GlassRenderer,
-    layer: &mut GlassLayer,
-    encoder: &mut wgpu::CommandEncoder,
-    (device, queue, token): (&wgpu::Device, &wgpu::Queue, u64),
-    backdrop: &B,
-    canvas: &Canvas,
-    (tex, view): (&wgpu::Texture, &wgpu::TextureView),
-    snap: &wgpu::Texture,
-    size: (u32, u32),
-    (lv, by): (&[u32], &[Vec<u32>]),
-) where
-    B: Fn(TextureId) -> Option<(&'v wgpu::TextureView, u64)>,
-{
-    let cuts = compositor.level_cuts(canvas, |m| lv.get(m as usize).copied().unwrap_or(0));
-    let total = compositor.batch_count(canvas);
-    let mut start = 0usize;
-    let mut clear = Some(CLEAR);
-    let mut prepared = 0u32;
-    for (cut, level) in cuts {
-        {
-            let (g, l) = (&*glass, &*layer);
-            compositor.render_range_with(encoder, view, clear.take(), canvas, start..cut, |pass, m| g.draw(l, pass, m));
-        }
-        encoder.copy_texture_to_texture(
-            tex.as_image_copy(),
-            snap.as_image_copy(),
-            wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
-        );
-        for l in (prepared + 1)..=level {
-            if let Some(list) = by.get(l as usize) {
-                glass.prepare_markers(device, queue, encoder, layer, list, token, backdrop, |_| None);
-            }
-        }
-        prepared = level;
-        start = cut;
-    }
-    let (g, l) = (&*glass, &*layer);
-    compositor.render_range_with(encoder, view, clear.take(), canvas, start..total, |pass, m| g.draw(l, pass, m));
+/// Px por unidade do desenho (1920×1080) do modo tela.
+fn tv_scale(size: (u32, u32)) -> f32 {
+    (size.0.max(1) as f32 / DESIGN.0).min(size.1.max(1) as f32 / DESIGN.1)
 }
 
 /// O que o app lembra para decidir os sons: onde estava o foco, quais telas estavam abertas e

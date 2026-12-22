@@ -1,4 +1,4 @@
-//! Compositor 2D (Fase 1): camadas ordenadas por Z, transformação afim, opacidade, preenchimento
+//! Compositor 2D: camadas ordenadas por Z, transformação afim, opacidade, preenchimento
 //! sólido/gradiente, texturas, máscaras e bordas arredondadas por SDF (`shaders/compositor2d.wgsl`).
 //!
 //! Divisão de responsabilidades:
@@ -8,7 +8,7 @@
 //!   uniform de viewport. A lista só é refeita quando a cena muda (`built_*`); frames idênticos
 //!   apenas regravam o passe com a mesma lista.
 //!
-//! Regras (PLANO_NATIVO): zero alocação por frame (vetores pré-alocados + `.clear()`; o buffer de
+//! Regras: zero alocação por frame (vetores pré-alocados + `.clear()`; o buffer de
 //! instâncias só cresce quando a cena passa a ter mais elementos, nunca por frame); sem
 //! `unwrap/expect`; nenhum código de SO.
 
@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytemuck::{Pod, Zeroable};
 
-use super::glass::GlassLayer;
+use crate::glass::GlassLayer;
 
 // ───────────────────────── Tipos públicos ─────────────────────────
 
@@ -47,8 +47,7 @@ pub enum GradientKind {
 }
 
 /// Modos de blend suportados em hardware (alpha pré-multiplicado). Os demais modos do schema
-/// (Overlay, SoftLight, Hue...) exigem ler o backdrop e entram com o vidro/pós-processo (Fase 2);
-/// até lá caem em `Normal`.
+/// (Overlay, SoftLight, Hue...) exigem ler o backdrop e ainda não existem aqui.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum BlendKind {
@@ -245,14 +244,14 @@ pub struct Compositor2D {
     max_texture_dim: u32,
     next_version: u64,
     /// Gerador de mips (criado no 1º upload de imagem com mips).
-    mipgen: Option<super::mipgen::MipGenerator>,
+    mipgen: Option<crate::mipgen::MipGenerator>,
 }
 
 impl Compositor2D {
     /// `format` = formato da swapchain (a mesma para todos os `Canvas` deste compositor).
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         let canvas_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("prism_c2d_canvas_layout"),
+            label: Some("nivra_c2d_canvas_layout"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -277,7 +276,7 @@ impl Compositor2D {
             ],
         });
         let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("prism_c2d_texture_layout"),
+            label: Some("nivra_c2d_texture_layout"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -298,7 +297,7 @@ impl Compositor2D {
             ],
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("prism_c2d_sampler"),
+            label: Some("nivra_c2d_sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             address_mode_w: wgpu::AddressMode::ClampToEdge,
@@ -310,17 +309,17 @@ impl Compositor2D {
         });
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("prism_compositor2d"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/compositor2d.wgsl").into()),
+            label: Some("nivra_compositor2d"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/compositor2d.wgsl").into()),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("prism_c2d_pipeline_layout"),
+            label: Some("nivra_c2d_pipeline_layout"),
             bind_group_layouts: &[&canvas_layout, &texture_layout],
             push_constant_ranges: &[],
         });
         let make = |blend: BlendKind| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("prism_c2d_pipeline"),
+                label: Some("nivra_c2d_pipeline"),
                 layout: Some(&pipeline_layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
@@ -443,7 +442,7 @@ impl Compositor2D {
 
     fn bind_view_group(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("prism_c2d_texture"),
+            label: Some("nivra_c2d_texture"),
             layout: &self.texture_layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -518,7 +517,7 @@ impl Compositor2D {
         }
         let mips = if mipped { 32 - width.max(height).leading_zeros() } else { 1 };
         let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("prism_c2d_image"),
+            label: Some("nivra_c2d_image"),
             size: wgpu::Extent3d {
                 width,
                 height,
@@ -559,9 +558,9 @@ impl Compositor2D {
         if mips > 1 {
             let mipgen = self
                 .mipgen
-                .get_or_insert_with(|| super::mipgen::MipGenerator::new(device));
+                .get_or_insert_with(|| crate::mipgen::MipGenerator::new(device));
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("prism_c2d_image_mips"),
+                label: Some("nivra_c2d_image_mips"),
             });
             mipgen.generate(device, &mut encoder, &texture, wgpu::TextureFormat::Rgba8Unorm, mips);
             queue.submit(std::iter::once(encoder.finish()));
@@ -578,9 +577,6 @@ impl Compositor2D {
         }))
     }
 
-    /// Registra (ou atualiza, se `existing` for `Some`) uma view pertencente a outro módulo
-    /// (ex.: textura de um slot de texto). O dono deve manter a textura viva enquanto o id for
-    /// usado; ao realocar a textura, chame de novo para refazer o bind group.
     /// Como `bind_view`, mas guarda a view: `texture_view(id)` passa a devolvê-la (o vidro óptico
     /// a usa como backdrop — saída 3D, frames de vídeo).
     pub fn bind_owned_view(
@@ -596,6 +592,9 @@ impl Compositor2D {
         id
     }
 
+    /// Registra (ou atualiza, se `existing` for `Some`) uma view pertencente a outro módulo
+    /// (ex.: textura de um slot de texto). O dono deve manter a textura viva enquanto o id for
+    /// usado; ao realocar a textura, chame de novo para refazer o bind group.
     pub fn bind_view(
         &mut self,
         device: &wgpu::Device,
@@ -707,7 +706,7 @@ impl Compositor2D {
         F: FnMut(&mut wgpu::RenderPass<'_>, u32),
     {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("prism_c2d_pass"),
+            label: Some("nivra_c2d_pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view,
                 resolve_target: None,
@@ -775,7 +774,7 @@ impl Compositor2D {
             None => wgpu::LoadOp::Load,
         };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("prism_c2d_range_pass"),
+            label: Some("nivra_c2d_range_pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view,
                 resolve_target: None,
@@ -825,7 +824,7 @@ impl Compositor2D {
         canvas: &Canvas,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("prism_c2d_glass_backdrop"),
+            label: Some("nivra_c2d_glass_backdrop"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view,
                 resolve_target: None,
@@ -933,7 +932,7 @@ pub struct Canvas {
     gpu_instances: Vec<QuadInstance>,
     batches: Vec<Batch>,
     seq: u32,
-    /// Versão da cena com que a lista foi construída (controlada por `scene2d`).
+    /// Versão da cena com que a lista foi construída (controlada por quem monta a cena).
     pub built_version: u64,
     /// Tamanho (px) e escala de UI da última construção.
     pub built_size: (u32, u32),
@@ -963,7 +962,7 @@ pub struct Canvas {
 impl Canvas {
     fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> Self {
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("prism_c2d_globals"),
+            label: Some("nivra_c2d_globals"),
             size: mem::size_of::<GlobalsRaw>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -1010,7 +1009,7 @@ impl Canvas {
         }
         self.backdrop = None;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("prism_glass_composited_backdrop"),
+            label: Some("nivra_glass_composited_backdrop"),
             size: wgpu::Extent3d {
                 width: size.0,
                 height: size.1,
@@ -1050,7 +1049,7 @@ impl Canvas {
         }
         self.backdrop_snap = None;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("prism_glass_backdrop_snap"),
+            label: Some("nivra_glass_backdrop_snap"),
             size: wgpu::Extent3d {
                 width: size.0,
                 height: size.1,
@@ -1148,13 +1147,13 @@ impl Canvas {
         capacity: usize,
     ) -> (wgpu::Buffer, wgpu::BindGroup) {
         let instances = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("prism_c2d_instances"),
+            label: Some("nivra_c2d_instances"),
             size: (capacity * mem::size_of::<QuadInstance>()) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("prism_c2d_canvas"),
+            label: Some("nivra_c2d_canvas"),
             layout,
             entries: &[
                 wgpu::BindGroupEntry {

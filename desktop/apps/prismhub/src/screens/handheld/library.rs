@@ -2,7 +2,7 @@
 //! janela. Cada card é calculado a partir da posição contínua da mola (`pos`), então a troca de
 //! foco anda suave entre os estados do canvas em vez de pular.
 
-use prism_engine::compositor::GradientKind;
+use nivra::compositor::GradientKind;
 use prism_library::Game;
 
 use super::paint::{alpha, basis, lerp, Font, GlassLook, Painter, Rect, DISPLAY, IDENTITY};
@@ -56,22 +56,14 @@ pub(super) fn draw(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], scann
     let t = hh.bg_t.value.clamp(0.0, 1.0);
     if let Some(prev) = hh.bg_prev.clone() {
         if t < 0.999 {
-            p.set_backdrop(Some(&prev));
+            p.backdrop = p.image_backdrop(&prev);
             p.glass(1, full, 0.0, GlassLook::backdrop(f.u).with_opacity(0.9 * (1.0 - t)));
         }
     }
-    p.set_backdrop(hh.bg_cur.as_deref());
+    p.backdrop = hh.bg_cur.as_deref().and_then(|b| p.image_backdrop(b));
     p.glass(2, full, 0.0, GlassLook::backdrop(f.u).with_opacity(0.9 * t));
     // Vinheta radial do canvas: rgba(0,0,0,.45) no centro → .9 nas bordas.
-    p.gradient(
-        4,
-        Rect::new(0.0, 0.0, f.w, f.h),
-        0.0,
-        GradientKind::Radial,
-        [0.0, 0.0, 0.0, 0.12],
-        [0.0, 0.0, 0.0, 0.55],
-        [0.0, 0.0],
-    );
+    p.radial(4, Rect::new(0.0, 0.0, f.w, f.h), 0.0, [0.0, 0.0, 0.0, 0.12], [0.0, 0.0, 0.0, 0.55]);
 
     if hh.list.is_empty() {
         let msg = if scanning { "Procurando jogos…" } else { "Nenhum jogo nesta aba" };
@@ -96,7 +88,7 @@ pub(super) fn draw(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], scann
                 _ => cover_art(g),
             };
             if let Some(path) = path {
-                all &= p.image_entry(&path).is_some();
+                all &= p.image(&path).is_some();
             }
         }
         hh.style_warm = all;
@@ -137,19 +129,19 @@ fn z_for(a: f32) -> u32 {
 
 /// Card sem arte: o nome sobre um gradiente.
 fn placeholder(p: &mut Painter<'_>, z: u32, slot: &str, title: &str, center: [f32; 2], half: [f32; 2], xf: [f32; 4], radius: f32, op: f32, u: f32) {
-    use prism_engine::compositor::{QuadInstance, TextureId};
+    use nivra::compositor::{QuadInstance, TextureId};
     let q = QuadInstance::new(center, half, xf, 1.0)
         .radius(radius)
         .color([0.16 * op, 0.17 * op, 0.23 * op, solid(op)[3]])
         .gradient(GradientKind::Linear, [0.07 * op, 0.07 * op, 0.10 * op, solid(op)[3]], [0.0, 1.0]);
-    p.quad(z, TextureId::WHITE, q);
+    p.push(z, TextureId::WHITE, q);
     // O nome no mesmo plano do card: posição local (antes da base) levada pela base `xf`.
     let font = Font::new(DISPLAY, 26.0 * u, 700);
     let max_w = (half[0] * 2.0 - 40.0 * u).max(40.0);
     let l = p.measure(slot, title, font, max_w);
     let local = [-half[0] + 20.0 * u + l.quad_width * 0.5, half[1] - 24.0 * u - l.height + l.quad_height * 0.5];
     let c = [center[0] + xf[0] * local[0] + xf[2] * local[1], center[1] + xf[1] * local[0] + xf[3] * local[1]];
-    p.text_at_center_xf_wrapped(z, slot, title, font, max_w, c, xf, [op, op, op, op]);
+    p.text_xf(z, slot, title, font, max_w, c, xf, [op, op, op, op]);
 }
 
 /// A logo (ou o nome) vai por cima da imagem do card? Como no Android (`!hasLogo`, marcador gravado
@@ -185,7 +177,7 @@ fn card_label(p: &mut Painter<'_>, z: u32, slot: &str, g: &Game, center: [f32; 2
         let max_w = (half[0] * 2.0 - 40.0 * u).max(40.0);
         let ll = p.measure(slot, &g.title, font, max_w);
         let local = [-half[0] + 20.0 * u + ll.quad_width * 0.5, half[1] - 24.0 * u - ll.height + ll.quad_height * 0.5];
-        p.text_at_center_xf_wrapped(z + 1, slot, &g.title, font, max_w, at(local), xf, [op, op, op, op]);
+        p.text_xf(z + 1, slot, &g.title, font, max_w, at(local), xf, [op, op, op, op]);
     }
 }
 
@@ -389,7 +381,7 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             if let Some(path) = wide_art(g) {
                 p.image_cover_xf(z, &path, c, [rect.h * 0.5, rect.w * 0.5], basis(1.0, 1.0, -std::f32::consts::FRAC_PI_2), f.s(6.0), [1.0, 1.0, 1.0, spine_op]);
             }
-            p.gradient(z, rect, f.s(6.0), GradientKind::Linear, [1.0, 1.0, 1.0, 0.18 * spine_op], [0.0, 0.0, 0.0, 0.45 * spine_op], [1.0, 0.0]);
+            p.gradient(z, rect, f.s(6.0), [1.0, 1.0, 1.0, 0.18 * spine_op], [0.0, 0.0, 0.0, 0.45 * spine_op], [1.0, 0.0]);
             let max_len = rect.h - f.s(32.0);
             if let Some(l) = g.art.logo.as_deref().filter(|l| super::is_image(l)) {
                 // Logo deitada à esquerda, como o nome (lê de baixo para cima).
@@ -402,7 +394,7 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
                 if l.width > 0.0 {
                     let k_fit = (max_len / l.width).min(1.0);
                     let cy = rect.bottom() - f.s(16.0) - l.width * k_fit * 0.5;
-                    p.text_at_center_xf(z, &slot, &g.title, font, [c[0], cy], basis(k_fit, k_fit, -std::f32::consts::FRAC_PI_2), [1.0, 1.0, 1.0, spine_op]);
+                    p.text_xf(z, &slot, &g.title, font, 0.0, [c[0], cy], basis(k_fit, k_fit, -std::f32::consts::FRAC_PI_2), [1.0, 1.0, 1.0, spine_op]);
                 }
             }
         }
@@ -472,7 +464,7 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
                 let l = p.measure(&slot, &g.title, font, 0.0);
                 if l.width > 0.0 {
                     let kf = (max_len / l.width).min(1.0);
-                    p.text_at_center_xf(z + 1, &slot, &g.title, font, l_center, [rot_xf[0] * kf, rot_xf[1] * kf, rot_xf[2] * kf, rot_xf[3] * kf], [1.0, 1.0, 1.0, w]);
+                    p.text_xf(z + 1, &slot, &g.title, font, 0.0, l_center, [rot_xf[0] * kf, rot_xf[1] * kf, rot_xf[2] * kf, rot_xf[3] * kf], [1.0, 1.0, 1.0, w]);
                 }
             }
 
@@ -501,7 +493,7 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
 
 fn orbit(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     // Halo de luz atrás do card em foco.
-    p.gradient(30, f.rect(290.0, 80.0 + 150.0, 700.0, 420.0), f.s(210.0), GradientKind::Radial, [1.0, 1.0, 1.0, 0.14], [1.0, 1.0, 1.0, 0.0], [0.0, 0.0]);
+    p.radial(30, f.rect(290.0, 80.0 + 150.0, 700.0, 420.0), f.s(210.0), [1.0, 1.0, 1.0, 0.14], [1.0, 1.0, 1.0, 0.0]);
     let (cw, ch) = (520.0, 394.0);
     // Espiral como no Android (OrbitViewport): o raio fecha e a fila sobe conforme as capas dão a
     // volta; o lado direito vem de cima e o esquerdo desce, as de trás ficam menores e mais claras.
@@ -537,7 +529,7 @@ fn orbit(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         // Escurecido no canto de baixo à esquerda e borda clara de 1,75 px.
         p.gradient_xf(z, center, half, xf, r, GradientKind::Linear, [0.0, 0.0, 0.0, 0.55 * op], [0.0, 0.0, 0.0, 0.0], [0.34, -0.94]);
         // Como no Android: sombra suave embaixo (mais forte à esquerda) e a logo do jogo no canto, ou o nome.
-        if let Some(fade) = wide_art(g).map(|a| prism_engine::images::fade_path(&a)) {
+        if let Some(fade) = wide_art(g).map(|a| crate::ui::baked::fade_path(&a)) {
             p.image_cover_xf(z, &fade, center, half, xf, r, [op, op, op, op]);
         }
         p.gradient_xf(z, center, half, xf, r, GradientKind::Linear, [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.3 * op], [0.0, 1.0]);
@@ -549,7 +541,7 @@ fn orbit(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             let ll = p.measure(&slot, &g.title, font, max_w);
             let local = [-half[0] + f.s(20.0) + ll.quad_width * 0.5, half[1] - f.s(18.0) - ll.height + ll.quad_height * 0.5];
             let c = [center[0] + xf[0] * local[0] + xf[2] * local[1], center[1] + xf[1] * local[0] + xf[3] * local[1]];
-            p.text_at_center_xf_wrapped(z + 1, &slot, &g.title, font, max_w, c, xf, [op, op, op, op]);
+            p.text_xf(z + 1, &slot, &g.title, font, max_w, c, xf, [op, op, op, op]);
         }
         p.stroke_xf(z, center, half, xf, r * sc, f.s(1.75), 0.0, [1.0, 1.0, 1.0, 0.28 * op]);
         if focus > 0.01 {

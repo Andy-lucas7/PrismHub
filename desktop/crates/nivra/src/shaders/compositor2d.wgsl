@@ -1,4 +1,4 @@
-// Compositor 2D do motor nativo (Fase 1).
+// Compositor 2D da Nivra.
 //
 // Um quad instanciado por elemento (triangle strip, 4 vértices, sem vertex buffer). Os dados de
 // cada instância vêm de um storage buffer (`insts`), lido no vértice e no fragmento.

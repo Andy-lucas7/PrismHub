@@ -1,13 +1,13 @@
-//! `PowerGovernor` (Fase 5): máquina de estados de energia do motor. Independente de SO.
+//! `PowerGovernor`: máquina de estados de energia do motor. Independente de SO.
 //!
 //! Estados: `Normal`, `Eco` (30 FPS, sem pós-processamento), `Ultra` (15 FPS), `Paused` (jogo em
 //! tela cheia, janela cobrindo o desktop, monitor desligado/sessão bloqueada, pausa do Studio) e
 //! `Frozen` (1 quadro estático, depois o loop dorme).
 //!
-//! O governador não toca em GPU nem em Win32: recebe `GovernorInputs` (a plataforma/`native.rs`
+//! O governador não toca em GPU nem em Win32: recebe `GovernorInputs` (o app
 //! preenche) e devolve decisões — `PowerCaps` (teto de FPS, pós-processamento, escala de render),
 //! `FrameGate` (renderizar agora, esperar até X ou bloquear) e `HibernateAction` (soltar/retomar
-//! render targets pesados). Quem tem os recursos (`SceneRenderer`, `Scene3dRenderer`) executa.
+//! render targets pesados). Quem tem os recursos (o app) executa.
 //!
 //! Histerese:
 //! - Modo AUTO usa a bateria como o Studio (`powerGovernor.ts`): Ultra entra em ≤20 % e só sai
@@ -21,7 +21,7 @@
 //! (o dono solta pirâmide de blur e alvos do 3D, mantendo cena/modelos/estado). Ao sair de
 //! `Paused` com VRAM solta emite `Restore`; os alvos são recriados sob demanda no próximo quadro.
 //!
-//! Regras do plano: zero `unwrap/expect`, zero alocação (só `Copy`), nenhum timer: o chamador
+//! Regras: zero `unwrap/expect`, zero alocação (só `Copy`), nenhum timer: o chamador
 //! inclui `next_deadline()` no seu `WaitUntil`.
 
 use std::time::{Duration, Instant};

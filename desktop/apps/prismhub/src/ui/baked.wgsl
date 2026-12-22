@@ -1,53 +1,4 @@
-// Passes "assados" uma vez numa textura (ver core/bake.rs). Alpha sempre pré-multiplicado.
-
-struct Params {
-    // copy: uv_rect da fonte. gauss: (passo u, passo v, sigma, 0). proc: cor 1 (rgb).
-    a: vec4<f32>,
-    // copy: (brilho, 0, 0, 0). proc: cor 2 (rgb).
-    b: vec4<f32>,
-    // proc: tamanho da saída (xy) e retângulo do logo em px (zw = canto) / (c.zw).
-    c: vec4<f32>,
-    // proc: tamanho do logo em px (xy; 0 = sem logo).
-    d: vec4<f32>,
-}
-
-@group(0) @binding(0) var<uniform> p: Params;
-@group(0) @binding(1) var t0: texture_2d<f32>;
-@group(0) @binding(2) var t1: texture_2d<f32>;
-@group(0) @binding(3) var samp: sampler;
-
-struct V {
-    @builtin(position) pos: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-}
-
-@vertex
-fn vs(@builtin(vertex_index) i: u32) -> V {
-    let uv = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
-    return V(vec4<f32>(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0), uv);
-}
-
-// Recorte da fonte (os mips fazem a redução sem cintilar), com brilho.
-@fragment
-fn fs_copy(v: V) -> @location(0) vec4<f32> {
-    let c = textureSample(t0, samp, mix(p.a.xy, p.a.zw, v.uv));
-    return vec4<f32>(c.rgb * p.b.x, c.a);
-}
-
-// Gaussiana separável, núcleo de 2 sigmas como `image::imageops::blur`, bordas repetidas.
-@fragment
-fn fs_gauss(v: V) -> @location(0) vec4<f32> {
-    let sigma = max(p.a.z, 0.5);
-    let r = i32(ceil(sigma * 2.0));
-    var acc = vec4<f32>(0.0);
-    var sum = 0.0;
-    for (var i = -r; i <= r; i++) {
-        let w = exp(-f32(i * i) / (2.0 * sigma * sigma));
-        acc += textureSampleLevel(t0, samp, v.uv + p.a.xy * f32(i), 0.0) * w;
-        sum += w;
-    }
-    return acc / sum;
-}
+// Efeitos do PrismHub para o `nivra::bake` (colados depois da base `bake.wgsl` da lib).
 
 // Sombra suave da Espiral, como no Android: borrão médio de 42% a 78% da altura, muito borrado de
 // 62% a 100%, os dois sumindo para a direita. t0 = médio, t1 = forte.
@@ -67,6 +18,8 @@ fn segment(p0: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     return length(p0 - a - d * t);
 }
 
+// a = cor 1, b = cor 2, c = tamanho da saída (xy) e canto do logo em px (zw), d.xy = tamanho do logo
+// em px (0 = sem logo).
 // Arte de um console sem capa (o `ProceduralConsoleBackdrop` do Android): carbono, duas luzes nas
 // cores do console, faceta e anel claros, logo apagado no canto e escurecido embaixo. t0 = logo.
 @fragment

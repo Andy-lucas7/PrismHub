@@ -129,7 +129,7 @@ pub(super) struct BlurPyramid {
 impl BlurPyramid {
     pub(super) fn new(device: &wgpu::Device) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("prism_glass_blur_layout"),
+            label: Some("nivra_glass_blur_layout"),
             entries: &[
                 dynamic_uniform_entry(0),
                 texture_entry(1, wgpu::ShaderStages::FRAGMENT),
@@ -142,13 +142,13 @@ impl BlurPyramid {
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("prism_glass_blur_pipeline_layout"),
+            label: Some("nivra_glass_blur_pipeline_layout"),
             bind_group_layouts: &[&layout],
             push_constant_ranges: &[],
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("prism_glass_blur"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../../shaders/glass_blur.wgsl").into()),
+            label: Some("nivra_glass_blur"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/glass_blur.wgsl").into()),
         });
         let make = |label: &str, fs: &str| {
             fullscreen_pipeline(
@@ -185,7 +185,7 @@ impl BlurPyramid {
         view: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("prism_glass_blur_group"),
+            label: Some("nivra_glass_blur_group"),
             layout: &self.layout,
             entries: &[
                 wgpu::BindGroupEntry {

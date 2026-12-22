@@ -27,7 +27,7 @@ pub(super) struct GlyphMaps {
 impl GlyphMaps {
     pub(super) fn new(device: &wgpu::Device) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("prism_glass_glyph_layout"),
+            label: Some("nivra_glass_glyph_layout"),
             entries: &[
                 dynamic_uniform_entry(0),
                 texture_entry(1, wgpu::ShaderStages::FRAGMENT),
@@ -35,13 +35,13 @@ impl GlyphMaps {
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("prism_glass_glyph_pipeline_layout"),
+            label: Some("nivra_glass_glyph_pipeline_layout"),
             bind_group_layouts: &[&layout],
             push_constant_ranges: &[],
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("prism_glass_glyph"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../../shaders/glass_glyph.wgsl").into()),
+            label: Some("nivra_glass_glyph"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/glass_glyph.wgsl").into()),
         });
         Self {
             gauss: fullscreen_pipeline(
@@ -87,7 +87,7 @@ impl GlyphMaps {
         b: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("prism_glass_glyph_group"),
+            label: Some("nivra_glass_glyph_group"),
             layout: &self.layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -148,7 +148,7 @@ impl GlyphMaps {
         let tmp = make_target(device, "prism_glyph_tmp", size, GLYPH_FORMAT);
         let height = make_target(device, "prism_glyph_height", size, GLYPH_FORMAT);
         let out = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("prism_glyph_normals"),
+            label: Some("nivra_glyph_normals"),
             size: wgpu::Extent3d {
                 width: size.0,
                 height: size.1,

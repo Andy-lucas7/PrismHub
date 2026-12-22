@@ -3,7 +3,6 @@
 
 use super::handheld::paint::Rect;
 use super::handheld::prefs::LibraryStyle;
-use super::status::StatusPaint;
 
 /// (x, y, w, h, raio) numa caixa de 0 a 1; `true` = cheio, `false` = só contorno.
 type Shape = (f32, f32, f32, f32, f32, bool);
@@ -92,7 +91,7 @@ pub fn spiral(n: usize, step: f32, per_turn: f32, stretch: f32) -> Vec<(f32, f32
 }
 
 /// Desenha o ícone do estilo dentro de `box_` (quadrada, centralizada).
-pub fn draw<P: StatusPaint>(p: &mut P, z: u32, box_: Rect, style: LibraryStyle, color: [f32; 4]) {
+pub fn draw(p: &mut nivra::Painter<'_>, z: u32, box_: Rect, style: LibraryStyle, color: [f32; 4]) {
     let s = box_.w.min(box_.h);
     let (ox, oy) = (box_.x + (box_.w - s) * 0.5, box_.y + (box_.h - s) * 0.5);
     let line = (s * 0.075).max(1.2);
@@ -101,16 +100,16 @@ pub fn draw<P: StatusPaint>(p: &mut P, z: u32, box_: Rect, style: LibraryStyle, 
             let k = s * 0.52;
             let rect = Rect::new(ox + s * 0.5 + (x - w * 0.5) * k, oy + s * 0.5 + (y - h * 0.5) * k, w * k, h * k);
             let fade = if i == 0 { 1.0 } else { 0.85 - i as f32 * 0.07 };
-            p.s_rect_rot(z, rect, k * h * 0.2, [color[0], color[1], color[2], color[3] * fade], a);
+            p.rect_rot(z, rect, k * h * 0.2, [color[0], color[1], color[2], color[3] * fade], a);
         }
         return;
     }
     for (x, y, w, h, r, fill) in shapes(style) {
         let rect = Rect::new(ox + x * s, oy + y * s, w * s, h * s);
         if fill {
-            p.s_rect(z, rect, r * s, color);
+            p.rect(z, rect, r * s, color);
         } else {
-            p.s_stroke(z, rect, r * s, line, color);
+            p.stroke(z, rect, r * s, line, color);
         }
     }
 }

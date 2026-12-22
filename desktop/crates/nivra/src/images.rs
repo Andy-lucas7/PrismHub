@@ -1,14 +1,14 @@
 //! Imagens: decodificação em thread com limites, redução à saída e upload com mips.
-//! Copiado de `scene2d/images.rs` do PrismView, solto da cena: quem desenha pede a textura com
-//! `ImageCache::get` a cada frame e recebe `None` enquanto a decodificação não terminou.
+//! Quem desenha pede a textura com `ImageCache::get` a cada quadro e recebe `None` enquanto a
+//! decodificação não terminou. Caminhos de `bake::baked_path` são desenhados na GPU.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
 
-use super::bake::Baker;
-use super::compositor::{Compositor2D, TextureId};
+use crate::bake::{BackdropBlur, Baker, Recipe, SourceImage, BAKED};
+use crate::compositor::{Compositor2D, TextureId};
 
 #[derive(Clone, Copy)]
 pub struct ImageEntry {
@@ -31,12 +31,12 @@ fn image_target_scale(size: (u32, u32), viewport: (u32, u32), max: u32) -> f32 {
     cover.min(device).min(1.0)
 }
 
-/// Acorda o loop quando uma imagem termina de decodificar (registrado 1× pelo host).
+/// Acorda o loop do app quando uma imagem termina de decodificar.
 pub type ImageWaker = Arc<dyn Fn() + Send + Sync>;
 
 static IMAGE_WAKER: OnceLock<ImageWaker> = OnceLock::new();
 
-/// Registra quem acorda o loop após decodificações em segundo plano (chamar uma vez no início).
+/// Acorda o loop (o mesmo aviso de quando uma imagem fica pronta).
 pub fn wake() {
     if let Some(w) = IMAGE_WAKER.get() {
         w();
@@ -46,7 +46,7 @@ pub fn wake() {
 /// Registra o acordador (uma vez, na criação do app).
 pub fn set_image_waker(waker: ImageWaker) {
     if IMAGE_WAKER.set(waker).is_err() {
-        eprintln!("[images] image waker já registrado");
+        eprintln!("[nivra] image waker já registrado");
     }
 }
 
@@ -77,20 +77,7 @@ pub struct ImageCache {
     /// Sobrou imagem pronta esperando a vez de subir: pede outro quadro.
     backlog: bool,
     baker: Option<Baker>,
-}
-
-/// Prefixo dos "caminhos" que não são arquivo: a imagem é desenhada na GPU no primeiro pedido.
-const BAKED: &str = "prism-bake:";
-
-/// Sombra borrada da arte `src` (cartão 520×394 da Espiral), pronta para desenhar por cima dela.
-pub fn fade_path(src: &Path) -> PathBuf {
-    PathBuf::from(format!("{BAKED}fade|{}", src.display()))
-}
-
-/// Arte de um console sem capa: duas cores (0xRRGGBB), tamanho e o arquivo do logo.
-pub fn console_path(colors: (u32, u32), size: (u32, u32), logo: Option<&Path>) -> PathBuf {
-    let logo = logo.map(|l| l.display().to_string()).unwrap_or_default();
-    PathBuf::from(format!("{BAKED}console|{}|{}|{}|{}|{logo}", colors.0, colors.1, size.0, size.1))
+    recipes: HashMap<&'static str, Box<dyn Recipe>>,
 }
 
 /// Envios à GPU por quadro e tempo máximo gasto neles: o resto fica para o quadro seguinte.
@@ -114,7 +101,7 @@ fn pool() -> &'static Arc<Pool> {
         let workers = std::thread::available_parallelism().map_or(2, |n| (n.get() / 4).clamp(2, 4));
         for i in 0..workers {
             let p = Arc::clone(&pool);
-            let _ = std::thread::Builder::new().name(format!("prism-image-decode-{i}")).spawn(move || loop {
+            let _ = std::thread::Builder::new().name(format!("nivra-image-decode-{i}")).spawn(move || loop {
                 let job = {
                     let mut q = p.queue.lock().unwrap_or_else(|e| e.into_inner());
                     loop {
@@ -201,7 +188,7 @@ impl ImageCache {
         match entry {
             Some(entry) => Some(self.keep(key, entry, compositor)),
             None => {
-                eprintln!("[images] imagem não carregou: {}", path.display());
+                eprintln!("[nivra] imagem não carregou: {}", path.display());
                 self.failed.insert(key);
                 None
             }
@@ -216,55 +203,55 @@ impl ImageCache {
         entry
     }
 
-    /// Desenha uma imagem `prism-bake:` (a fonte dela decodifica como qualquer outra).
+    /// Ensina a desenhar os caminhos `baked_path(kind, ..)`.
+    pub fn register_recipe(&mut self, kind: &'static str, recipe: Box<dyn Recipe>) {
+        self.recipes.insert(kind, recipe);
+    }
+
+    /// Desenha uma imagem assada (a fonte dela decodifica como qualquer outra).
+    #[allow(clippy::too_many_arguments)]
     fn bake(&mut self, key: String, spec: &str, viewport: (u32, u32), compositor: &mut Compositor2D, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<ImageEntry> {
         let (kind, args) = spec.split_once('|')?;
-        let src_path = match kind {
-            "fade" => Some(PathBuf::from(args)),
-            _ => args.splitn(5, '|').nth(4).filter(|p| !p.is_empty()).map(PathBuf::from),
+        let Some(recipe) = self.recipes.get(kind) else {
+            eprintln!("[nivra] receita de imagem desconhecida: {kind}");
+            self.failed.insert(key);
+            return None;
         };
-        let src = match &src_path {
-            Some(p) => match self.get(p, viewport, compositor, device, queue) {
-                Some(e) => Some(e),
-                // Logo que não abre: a arte sai sem ele.
-                None if kind != "fade" && self.failed.contains(&*p.to_string_lossy()) => None,
+        let mut source = None;
+        if let Some(want) = recipe.source(args) {
+            match self.get(&want.path, viewport, compositor, device, queue) {
+                Some(e) => source = compositor.texture_view(e.id).map(|v| SourceImage { view: v.clone(), width: e.w, height: e.h }),
                 None => {
-                    if self.failed.contains(&*p.to_string_lossy()) {
-                        self.failed.insert(key);
+                    if !self.failed.contains(&*want.path.to_string_lossy()) {
+                        return None; // ainda decodificando
                     }
-                    return None;
+                    if want.required {
+                        self.failed.insert(key);
+                        return None;
+                    }
                 }
-            },
-            None => None,
-        };
+            }
+        }
         if self.uploads >= UPLOADS_PER_FRAME {
             self.backlog = true;
             return None;
         }
         self.uploads += 1;
         let baker = self.baker.get_or_insert_with(|| Baker::new(device));
-        let out = if kind == "fade" {
-            let e = src?;
-            // Recorte "cover" da arte no cartão.
-            let (img, dst) = (e.w as f32 / e.h.max(1) as f32, 520.0 / 394.0);
-            let (u, v) = ((dst / img).min(1.0), (img / dst).min(1.0));
-            let uv = [(1.0 - u) * 0.5, (1.0 - v) * 0.5, (1.0 + u) * 0.5, (1.0 + v) * 0.5];
-            baker.fade(e.id, uv, compositor, device, queue)
-        } else {
-            let mut n = args.split('|').map(|v| v.parse::<u32>().unwrap_or(0));
-            let colors = (n.next()?, n.next()?);
-            let size = (n.next()?.max(1), n.next()?.max(1));
-            baker.console(colors, size, src.map(|e| (e.id, e.w, e.h)), compositor, device, queue)
+        let recipe = self.recipes.get_mut(kind)?;
+        let Some((id, w, h)) = baker.bake(recipe.as_mut(), args, source.as_ref(), compositor, device, queue) else {
+            self.failed.insert(key);
+            return None;
         };
-        let (id, w, h) = out?;
         Some(self.keep(key, ImageEntry { id, w, h }, compositor))
     }
 
-    /// Fundo da sobreposição a partir da captura da tela (RGBA opaco), desfocado na GPU. A textura
-    /// devolvida é de quem chama: solte com `Compositor2D::release_texture`.
-    pub fn blurred_backdrop(&mut self, w: u32, h: u32, rgba: &[u8], compositor: &mut Compositor2D, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<TextureId> {
+    /// Captura de tela (RGBA opaco) desfocada na GPU, para servir de fundo. A textura devolvida é
+    /// de quem chama: solte com `Compositor2D::release_texture`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn blurred_backdrop(&mut self, w: u32, h: u32, rgba: &[u8], look: BackdropBlur, compositor: &mut Compositor2D, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<TextureId> {
         let full = compositor.create_texture_rgba_mipped(device, queue, w, h, rgba)?;
-        let out = self.baker.get_or_insert_with(|| Baker::new(device)).backdrop(full, w, h, compositor, device, queue);
+        let out = self.baker.get_or_insert_with(|| Baker::new(device)).backdrop(full, w, h, look, compositor, device, queue);
         compositor.release_texture(full);
         out.map(|o| o.0)
     }
@@ -301,7 +288,6 @@ impl ImageCache {
         self.upload_ms = 0.0;
     }
 
-    /// Decodifica (CPU, fora do loop), limita ao máximo do device e pré-multiplica.
     /// Decodifica com limites (sem "bomba" de descompressão), reduz ao necessário para cobrir a
     /// saída (`viewport`, px) e ao máximo do device, e pré-multiplica. Fora do loop de render.
     fn decode(path: &Path, max: u32, viewport: (u32, u32)) -> Option<DecodedImage> {
@@ -317,7 +303,7 @@ impl ImageCache {
         let mut img = match decoded {
             Ok(img) => img.into_rgba8(),
             Err(err) => {
-                eprintln!("[images] imagem {}: {err}", path.display());
+                eprintln!("[nivra] imagem {}: {err}", path.display());
                 return None;
             }
         };
@@ -350,9 +336,10 @@ impl ImageCache {
         for (_, entry) in self.loaded.drain() {
             compositor.release_texture(entry.id);
         }
+        self.last_use.clear();
+        self.bytes = 0;
         self.failed.clear();
         // Threads em curso terminam sozinhas (o envio falha com o receptor descartado).
         self.pending.clear();
     }
 }
-

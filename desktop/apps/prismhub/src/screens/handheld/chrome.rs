@@ -1,7 +1,7 @@
 //! Moldura do modo portátil: topo (marca, abas de plataforma em vidro, status), barra de ações
 //! em vidro, folha do jogo, painel rápido, splash de abertura e avisos curtos.
 
-use prism_engine::compositor::{GradientKind, QuadInstance, QuadKind};
+use nivra::compositor::{QuadInstance, QuadKind};
 use prism_library::Game;
 
 use super::library::Frame;
@@ -135,7 +135,7 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
         let h = f.s(11.0) * hh.fav_pop.value;
         let tex = if fav_on { full } else { line };
         let q = QuadInstance::new(fav.center(), [h, h], [1.0, 0.0, 0.0, 1.0], 1.0).kind(QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color(star);
-        p.quad(z + 1, tex, q);
+        p.push(z + 1, tex, q);
     }
 
 
@@ -155,7 +155,7 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
     let bx = name_x + nw.min(max_name) + f.s(12.0);
     if let Some(l) = console_logo {
         // Emulado: só o logo do console, uma vez.
-        if let Some(img) = p.image_entry(&l) {
+        if let Some(img) = p.image(&l) {
             let box_h = f.s(26.0);
             let ar = img.w as f32 / (img.h as f32).max(1.0);
             let (w, h) = ((box_h * ar).min(badge_w), box_h.min(badge_w / ar));
@@ -195,7 +195,7 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     }
     let hero = Rect::new(r.x, r.y, r.w, f.s(440.0).min(r.h));
     if let Some(path) = wide_art(g) {
-        let small = p.image_entry(&path).is_some_and(|i| i.w < 800 || (i.w as f32 / i.h.max(1) as f32) < 1.3);
+        let small = p.image(&path).is_some_and(|i| i.w < 800 || (i.w as f32 / i.h.max(1) as f32) < 1.3);
         if small {
             // Só o ícone do exe: base escura com o ícone em tamanho moderado, sem esticar.
             p.rect(z, hero, radius, alpha([0.035, 0.035, 0.045, 1.0], op));
@@ -205,7 +205,7 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             p.image_cover(z, &path, hero, radius, op);
         }
     }
-    p.gradient(z, Rect::new(hero.x, hero.y, hero.w, hero.h + f.s(2.0)), radius, GradientKind::Linear, alpha([0.0235, 0.0235, 0.027, 1.0], op), [0.0235, 0.0235, 0.027, 0.0], [0.0, -1.0]);
+    p.gradient(z, Rect::new(hero.x, hero.y, hero.w, hero.h + f.s(2.0)), radius, alpha([0.0235, 0.0235, 0.027, 1.0], op), [0.0235, 0.0235, 0.027, 0.0], [0.0, -1.0]);
 
     let inner = ((t - 0.45) / 0.55).clamp(0.0, 1.0);
     if inner <= 0.01 {
@@ -225,7 +225,7 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
 
     // Logo do jogo (ou o nome).
     let logo_box = Rect::new(r.x + f.s(40.0), r.y + f.s(250.0), f.s(420.0), f.s(110.0));
-    let has_logo = g.art.logo.as_ref().filter(|l| super::is_image(l)).is_some_and(|l| p.image_contain_left_bottom(zi, l, logo_box, inner).is_some());
+    let has_logo = g.art.logo.as_ref().filter(|l| super::is_image(l)).is_some_and(|l| p.image_contain(zi, l, logo_box, [0.0, 1.0], [1.0, 1.0, 1.0, inner]).is_some());
     if !has_logo {
         let tf = Font::new(DISPLAY, f.s(48.0), 800);
         let l = p.measure("hh.sh.title", &g.title, tf, f.s(700.0));
@@ -248,12 +248,12 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         let c = if fav_on { [1.0, 0.843, 0.416, 1.0] } else { WHITE };
         let h = f.s(11.0);
         let q = QuadInstance::new(favr.center(), [h, h], [1.0, 0.0, 0.0, 1.0], 1.0).kind(QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([c[0], c[1], c[2], inner]);
-        p.quad(zi + 1, if fav_on { full } else { line }, q);
+        p.push(zi + 1, if fav_on { full } else { line }, q);
     }
     if let Some(&t) = crate::ui::star::PENCIL.get() {
         let h = f.s(11.0);
         let q = QuadInstance::new(edit.center(), [h, h], [1.0, 0.0, 0.0, 1.0], 1.0).kind(QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([1.0, 1.0, 1.0, inner]);
-        p.quad(zi + 1, t, q);
+        p.push(zi + 1, t, q);
     }
     p.hit(zi, play, Hit::SheetPlay);
     p.hit(zi, favr, Hit::Fav);
@@ -433,7 +433,7 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
 fn fade_focus(p: &mut Painter<'_>, id: impl std::hash::Hash, z: u32, r: Rect, radius: f32, u: f32, op: f32, on: bool) {
     let k = crate::ui::fx::on(id, on);
     if on {
-        crate::ui::fx::mark_focus(r.into_ui());
+        crate::ui::fx::mark_focus(r);
     }
     if k > 0.0 {
         focus_ring(p, z, r, radius, u, op * k);

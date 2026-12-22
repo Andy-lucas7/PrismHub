@@ -435,7 +435,7 @@ impl EditView {
 
     pub fn draw(&mut self, p: &mut Painter, z: u32) {
         self.draw_page(p, z);
-        crate::ui::paint::set_fade(1.0);
+        p.set_opacity(1.0);
     }
 
     fn draw_page(&mut self, p: &mut Painter, z: u32) {
@@ -447,7 +447,7 @@ impl EditView {
         let (w, h) = (p.w(), p.h());
         let k = if self.open { self.appear.value.clamp(0.0, 1.0) } else { self.out.level() };
         p.scrim(z, k, 0.3);
-        crate::ui::paint::set_fade(k);
+        p.set_opacity(k);
         crate::ui::paint::set_close_focus(self.close_f);
         p.close_button(z + 30, Rect::new(w - 48.0 * s - 52.0 * s, 48.0 * s, 52.0 * s, 52.0 * s), ic::CLOSE);
         let key = match &self.page {
@@ -461,7 +461,7 @@ impl EditView {
         let pop = Rect::new((w - pw) * 0.5, (h - ph) * 0.5, pw, ph);
         p.glass_alpha(z + 1, pop, 32.0 * s, 0.93);
         // Só o conteúdo faz a transição entre subtelas; o vidro do popup fica parado.
-        crate::ui::paint::set_fade(self.pf.level(key as u32) * k);
+        p.set_opacity(self.pf.level(key as u32) * k);
         let main = Rect::new(pop.x + 36.0 * s, pop.y + 30.0 * s, pop.w - 72.0 * s, pop.h - 60.0 * s);
         match &self.page {
             Page::Main { tab, row, col, confirm_hide } => self.draw_main(p, z + 2, main, &game, *tab, (*row, *col), *confirm_hide),
@@ -493,7 +493,7 @@ impl EditView {
                         let b = Rect::new(r.x + t as f32 * 152.0 * s, r.y + 52.0 * s, 140.0 * s, 44.0 * s);
                         let sel = fx::on(("edit.tab", t), t == tab);
                         if sel < 1.0 {
-                            p.rect_border(z, b, 22.0 * s, white(0.09), 1.5 * s, white(0.28));
+                            p.panel(z, b, 22.0 * s, white(0.09), 1.5 * s, white(0.28));
                         }
                         if sel > 0.0 {
                             p.rect(z, b, 22.0 * s, white(sel));
@@ -509,7 +509,7 @@ impl EditView {
                         let (_, label, use_, ratio) = SLOTS[k];
                         let cw = (r.w - 4.0 * 14.0 * s) / 5.0;
                         let b = Rect::new(r.x + ci as f32 * (cw + 14.0 * s), r.y + 120.0 * s, cw, 272.0 * s);
-                        p.rect_border(z, b, 20.0 * s, white(0.05), 1.5 * s, white(0.24));
+                        p.panel(z, b, 20.0 * s, white(0.05), 1.5 * s, white(0.24));
                         if on {
                             p.focus_ring(z + 1, b, 20.0 * s);
                         }
@@ -540,7 +540,7 @@ impl EditView {
                         p.hot(z + 5, b, id);
                         if user {
                             let x = Rect::new(go.right() + 8.0 * s, go.y, w, go.h);
-                            p.rect_border(z + 3, x, 16.0 * s, white(0.09), 1.5 * s, white(0.28));
+                            p.panel(z + 3, x, 16.0 * s, white(0.09), 1.5 * s, white(0.28));
                             p.text(z + 4, &format!("{slot}.x"), "Limpar", Txt::new(14.0 * s, 600, TEXT).align(Align::Center), x.x + x.w * 0.5, x.y + 7.0 * s);
                             p.hot(z + 6, x, 150 + k as u32);
                         }
@@ -560,7 +560,7 @@ impl EditView {
                         };
                         let sel = fx::on(("edit.row", tab, ri, ci), on);
                         if sel < 1.0 {
-                            p.rect_border(z, b, 20.0 * s, white(0.08), 1.5 * s, white(0.28));
+                            p.panel(z, b, 20.0 * s, white(0.08), 1.5 * s, white(0.28));
                         }
                         if sel > 0.0 {
                             p.rect(z, b, 20.0 * s, white(sel));
@@ -589,7 +589,7 @@ impl EditView {
                         let b = Rect::new(r.x + ci as f32 * (cw + 14.0 * s), r.y + 412.0 * s, cw, 60.0 * s);
                         let sel = fx::on(("edit.act", tab, ri, ci), on);
                         if sel < 1.0 {
-                            p.rect_border(z, b, 16.0 * s, white(0.09), 1.5 * s, white(0.28));
+                            p.panel(z, b, 16.0 * s, white(0.09), 1.5 * s, white(0.28));
                         }
                         if sel > 0.0 {
                             p.rect(z, b, 16.0 * s, white(sel));
@@ -704,7 +704,7 @@ impl EditView {
 /// Campo de texto com cursor.
 pub fn draw_field(p: &mut Painter, z: u32, slot: &str, f: Rect, value: &str, hint: &str, focus: bool) {
     let s = p.s;
-    p.rect_border(z, f, 16.0 * s, white(0.06), 1.0 * s, white(0.14));
+    p.panel(z, f, 16.0 * s, white(0.06), 1.0 * s, white(0.14));
     if focus {
         p.focus_ring(z + 1, f, 16.0 * s);
     }

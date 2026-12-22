@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT};
 
 use crate::app::App;
-use prism_engine::gpu::NativeHandles;
+use nivra::gpu::NativeHandles;
 
 const CLASS_NAME: PCWSTR = w!("PrismHubWindow");
 /// Tamanho inicial em px lógicos (96 DPI).

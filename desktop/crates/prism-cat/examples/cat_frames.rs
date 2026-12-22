@@ -8,11 +8,11 @@ use prism_cat::intro::{PHRASES, REVEAL_STOPS};
 use prism_cat::{
     draw_loading_grid, title_font_px, Cat, CatAssets, CatMode, CatPlacement, HeroIntro,
 };
-use prism_engine::compositor::{
+use nivra::compositor::{
     BlendKind, Canvas, Compositor2D, GradientKind, QuadInstance, QuadKind,
 };
-use prism_engine::gpu::GpuContext;
-use prism_engine::text::{TextAlignment, TextSpec, TextSystem};
+use nivra::gpu::GpuContext;
+use nivra::text::{TextAlignment, TextSpec, TextSystem};
 
 const W: u32 = 1920;
 const H: u32 = 1080;
@@ -25,7 +25,7 @@ struct Ctx {
     target: wgpu::Texture,
     view: wgpu::TextureView,
     readback: wgpu::Buffer,
-    text_ids: Vec<(String, prism_engine::compositor::TextureId)>,
+    text_ids: Vec<(String, nivra::compositor::TextureId)>,
 }
 
 impl Ctx {
@@ -38,8 +38,8 @@ impl Ctx {
         weight: u16,
         spacing: f32,
     ) -> Option<(
-        prism_engine::compositor::TextureId,
-        prism_engine::text::TextLayout,
+        nivra::compositor::TextureId,
+        nivra::text::TextLayout,
     )> {
         let device = self.gpu.device();
         let layout = self.text.update(
@@ -252,7 +252,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cx.canvas.push(
                 15,
                 BlendKind::Normal,
-                prism_engine::compositor::TextureId::WHITE,
+                nivra::compositor::TextureId::WHITE,
                 pill,
             );
             if let Some((id, l)) =

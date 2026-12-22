@@ -9,7 +9,7 @@ use std::hash::{Hash, Hasher};
 use std::time::Instant;
 
 use prism_ui::motion::{Ease, Spring};
-use prism_ui::Rect;
+use nivra::Rect;
 
 const PRESS_SCALE: f32 = 0.97;
 /// Toque rápido: a pressão dura ao menos isto, para ser vista.

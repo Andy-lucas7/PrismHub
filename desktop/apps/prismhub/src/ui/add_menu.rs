@@ -477,7 +477,7 @@ impl AddMenuView {
 
     pub fn draw(&mut self, p: &mut Painter, z: u32) {
         self.draw_page(p, z);
-        crate::ui::paint::set_fade(1.0);
+        p.set_opacity(1.0);
     }
 
     fn draw_page(&mut self, p: &mut Painter, z: u32) {
@@ -488,7 +488,7 @@ impl AddMenuView {
         let (w, h) = (p.w(), p.h());
         let k = if self.open { self.appear.value.clamp(0.0, 1.0) } else { self.out.level() };
         p.scrim(z, k, 0.3);
-        crate::ui::paint::set_fade(k);
+        p.set_opacity(k);
         crate::ui::paint::set_close_focus(self.close_f);
         p.close_button(z + 30, Rect::new(w - 48.0 * s - 52.0 * s, 48.0 * s, 52.0 * s, 52.0 * s), ic::CLOSE);
         // O fade de página só vale para o conteúdo: trocar de seção não pisca os painéis, e a
@@ -499,7 +499,7 @@ impl AddMenuView {
             Page::Uri { .. } => 2,
         };
         let page_fade = self.pf.level(key) * k;
-        crate::ui::paint::set_fade(k);
+        p.set_opacity(k);
 
         let m = 48.0 * s;
         let col_w = (540.0 * s).min(w * 0.38);
@@ -508,7 +508,7 @@ impl AddMenuView {
         p.glass_alpha(z + 1, aside, 32.0 * s, 0.6);
         self.draw_aside(p, z + 2, aside);
 
-        crate::ui::paint::set_fade(page_fade);
+        p.set_opacity(page_fade);
         let main = Rect::new(aside.right() + 32.0 * s + slide, m, w - aside.right() - 32.0 * s - m, h - 2.0 * m);
         match &self.page {
             Page::Sections => self.draw_items(p, z + 2, main),
@@ -755,7 +755,7 @@ impl AddMenuView {
             let y = card.y + 22.0 * s + i as f32 * 116.0 * s;
             p.cap(z + 1, &format!("add.uri.{i}.c"), label, card.x + 24.0 * s, y);
             let b = Rect::new(card.x + 20.0 * s, y + 26.0 * s, card.w - 40.0 * s, 56.0 * s);
-            p.rect_border(z + 1, b, 16.0 * s, white(0.06), 1.0 * s, white(0.14));
+            p.panel(z + 1, b, 16.0 * s, white(0.06), 1.0 * s, white(0.14));
             p.hot(z + 5, b, 30 + i as u32);
             if i == *field {
                 p.focus_ring(z + 2, b, 16.0 * s);

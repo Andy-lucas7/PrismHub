@@ -1,6 +1,6 @@
 //! Estrela de favorito desenhada como textura (a glifo da fonte saía torta e desalinhada).
 
-use prism_engine::compositor::{Compositor2D, TextureId};
+use nivra::compositor::{Compositor2D, TextureId};
 use std::sync::OnceLock;
 
 /// (cheia, contorno), quadradas e centradas.

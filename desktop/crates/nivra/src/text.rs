@@ -1,4 +1,4 @@
-//! Texto nativo (Fase 1): glyphon + cosmic-text rasterizando na GPU.
+//! Texto: glyphon + cosmic-text rasterizando na GPU.
 //!
 //! Modelo: cada camada de texto tem um *slot* com `Buffer` (layout/shaping do cosmic-text) e uma
 //! textura `Rgba8Unorm` própria onde os glifos são desenhados **em branco, alpha pré-multiplicado**.
@@ -11,8 +11,7 @@
 //! raster. Só texto alterado é re-rasterizado, e a textura do slot é reaproveitada enquanto o novo
 //! texto couber nela (cresce em passos; encolhe só se sobrar 4× de área).
 //!
-//! Fontes: `register_font_dir/file/data` carregam as fontes do projeto (`%APPDATA%\PrismView\fonts`,
-//! pacotes `.prism`). O banco começa **vazio** (RAM mínima); fontes do sistema são carregadas
+//! Fontes: `register_font_dir/file/data` carregam as fontes do projeto (arquivo, pasta ou memória). O banco começa **vazio** (RAM mínima); fontes do sistema são carregadas
 //! **sob demanda e apenas para a família pedida** via `FontResolver` injetado pela plataforma
 //! (ex.: lookup pontual no Registro do Windows), sem nunca varrer `C:\Windows\Fonts`.
 //!
@@ -63,14 +62,15 @@ pub struct TextSpec<'a> {
     pub font_id: &'a str,
     pub size_px: f32,
     pub weight: u16,
-    /// Espaço extra entre linhas, como fração do tamanho (0 = entrelinha padrão 1.06× do Estúdio).
+    /// Espaço extra entre linhas, como fração do tamanho (0 = entrelinha padrão 1.06×).
     pub line_spacing: f32,
     /// Espaçamento entre letras em `em` (paridade 1:1 com CSS `letter-spacing`).
     pub letter_spacing_em: f32,
     pub align: TextAlignment,
     /// Largura máxima em px físicos (0 = largura automática sem quebra de linha).
     pub max_width_px: f32,
-    /// Alongamento por haste (1 = normal). >1 troca a rasterização por contornos vetoriais.
+    /// Alongamento vertical (1 = normal). >1 troca a rasterização pelo [`GlyphStretcher`]
+    /// instalado; sem um, o texto sai normal.
     pub stretch: f32,
     /// Compensação de espessura do alongamento (0..1).
     pub stem_compensation: f32,
@@ -106,6 +106,44 @@ impl TextLayout {
         empty: true,
         stretched: false,
     };
+}
+
+/// Origem de glifos para o [`GlyphStretcher`]: um `Buffer` do cosmic-text deslocado em `(ox, oy)` px
+/// dentro da caixa de texto.
+pub struct GlyphRun<'a> {
+    pub buffer: &'a Buffer,
+    pub ox: f32,
+    pub oy: f32,
+}
+
+/// Pedido de rasterização de texto alongado.
+pub struct StretchJob<'a> {
+    pub runs: &'a [GlyphRun<'a>],
+    /// Alongamento (> 1).
+    pub stretch: f32,
+    pub stem_compensation: f32,
+    pub weight: u16,
+    /// Tamanho útil da textura (px), já com `pad` e com a altura alongada.
+    pub width: u32,
+    pub height: u32,
+    pub pad: f32,
+}
+
+/// Textura pronta: RGBA8 pré-multiplicado, glifos em branco.
+pub struct StretchedRaster {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Rasterizador de texto alongado por haste, injetado pelo app com `TextSystem::set_stretcher`.
+/// Fica fora da lib porque precisa de operações de contorno (booleanas, preenchimento em CPU) que
+/// quem só escreve texto normal não deve carregar.
+pub trait GlyphStretcher {
+    /// `None` = não há contorno a desenhar (fonte bitmap, emoji): o texto sai pelo caminho comum.
+    fn rasterize(&mut self, fonts: &mut FontSystem, job: &StretchJob<'_>) -> Option<StretchedRaster>;
+    /// Solta caches (hibernação ou troca de cena).
+    fn clear(&mut self) {}
 }
 
 // ───────────────────────── Slot ─────────────────────────
@@ -175,7 +213,7 @@ struct TextSlot {
     tex_gen: u64,
     needs_raster: bool,
     used_serial: u64,
-    /// Alongamento aplicado (>1 = textura vinda de `stem_text`).
+    /// Alongamento aplicado (>1 = textura vinda do `GlyphStretcher`).
     stretch: f32,
     stem_comp: f32,
     weight: u16,
@@ -205,6 +243,7 @@ pub struct TextSystem {
     /// Fallback sans-serif leve (`Segoe UI` / `Arial`) já inicializado.
     fallback_loaded: bool,
     slots: HashMap<String, TextSlot>,
+    stretcher: Option<Box<dyn GlyphStretcher>>,
     serial: u64,
     max_texture_dim: u32,
 }
@@ -233,9 +272,16 @@ impl TextSystem {
             loaded_files: HashSet::new(),
             fallback_loaded: false,
             slots: HashMap::new(),
+            stretcher: None,
             serial: 0,
             max_texture_dim: device.limits().max_texture_dimension_2d,
         }
+    }
+
+    /// Instala o rasterizador usado quando `TextSpec::stretch` passa de 1.
+    pub fn set_stretcher(&mut self, stretcher: Box<dyn GlyphStretcher>) {
+        self.stretcher = Some(stretcher);
+        self.fonts_changed();
     }
 
     // ── Fontes ──
@@ -292,7 +338,7 @@ impl TextSystem {
     }
 
     /// Registra o arquivo `path` (se ainda não estiver no banco) e faz `font_id` resolver para a
-    /// família contida nele — o nome que o Estúdio dá à fonte importada não precisa coincidir
+    /// família contida nele — o nome que o app dá à fonte importada não precisa coincidir
     /// com o nome interno do arquivo. `false` se o arquivo não pôde ser lido.
     pub fn register_font_alias(&mut self, font_id: &str, path: &Path) -> bool {
         let mut family = self.family_of_file(path);
@@ -447,6 +493,9 @@ impl TextSystem {
     /// Descarta todos os slots (hibernação de VRAM / troca de cena).
     pub fn clear(&mut self) {
         self.slots.clear();
+        if let Some(st) = self.stretcher.as_mut() {
+            st.clear();
+        }
         self.atlas.trim();
         self.swash = SwashCache::new();
     }
@@ -558,8 +607,7 @@ impl TextSystem {
             return slot.layout;
         }
 
-        // Alongamento por haste (stem_text) ficou no PrismView: aqui o texto nunca é esticado.
-        let stretch = 1.0_f32;
+        let stretch = if self.stretcher.is_some() && spec.stretch.is_finite() { spec.stretch.clamp(1.0, 2.8) } else { 1.0 };
         let stretched = stretch > 1.004;
         slot.stretch = if stretched { stretch } else { 1.0 };
         slot.stem_comp = if spec.stem_compensation.is_finite() { spec.stem_compensation } else { 1.0 };
@@ -585,7 +633,7 @@ impl TextSystem {
             let cap_w = round_up(need_w, 64).min(max_dim);
             let cap_h = round_up(need_h, 16).min(max_dim);
             let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("prism_text_slot"),
+                label: Some("nivra_text_slot"),
                 size: wgpu::Extent3d {
                     width: cap_w,
                     height: cap_h,
@@ -652,6 +700,29 @@ impl TextSystem {
                 continue;
             };
             any = true;
+
+            // Alongado: contornos vetoriais → textura (CPU), sem passar pelo glyphon.
+            if slot.stretch > 1.004 {
+                if let Some(raster) = stretch_slot(self.stretcher.as_deref_mut(), &mut self.font_system, slot, tex.cap) {
+                    queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &tex._texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        &raster.rgba,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(raster.width * 4),
+                            rows_per_image: Some(raster.height),
+                        },
+                        wgpu::Extent3d { width: raster.width, height: raster.height, depth_or_array_layers: 1 },
+                    );
+                    continue;
+                }
+                // Sem contornos (fonte bitmap/emoji): cai no raster comum abaixo.
+            }
 
             self.viewport.update(
                 queue,
@@ -722,11 +793,11 @@ impl TextSystem {
             }
 
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("prism_text_raster"),
+                label: Some("nivra_text_raster"),
             });
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("prism_text_raster_pass"),
+                    label: Some("nivra_text_raster_pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: &tex.view,
                         resolve_target: None,
@@ -757,6 +828,57 @@ impl TextSystem {
 
 // ───────────────────────── Helpers ─────────────────────────
 
+/// Pede ao `GlyphStretcher` a textura de um slot alongado.
+fn stretch_slot(stretcher: Option<&mut (dyn GlyphStretcher + 'static)>, fonts: &mut FontSystem, slot: &TextSlot, cap: (u32, u32)) -> Option<StretchedRaster> {
+    let runs: Vec<GlyphRun<'_>> = if slot.spaced_glyphs.is_empty() {
+        vec![GlyphRun { buffer: &slot.buffer, ox: 0.0, oy: 0.0 }]
+    } else {
+        slot.spaced_glyphs.iter().map(|(b, x, y)| GlyphRun { buffer: b, ox: *x, oy: *y }).collect()
+    };
+    stretcher?.rasterize(
+        fonts,
+        &StretchJob {
+            runs: &runs,
+            stretch: slot.stretch,
+            stem_compensation: slot.stem_comp,
+            weight: slot.weight,
+            width: (slot.layout.quad_width as u32).min(cap.0),
+            height: (slot.layout.quad_height as u32).min(cap.1),
+            pad: slot.pad as f32,
+        },
+    )
+}
+
+/// Caixa de um texto sem GPU: `(largura, altura, linhas)` em px, com as fontes já presentes em
+/// `fonts`. Mesmo caminho de `TextSystem::update`. Para testes de layout e ferramentas.
+pub fn measure_unscaled(fonts: &mut FontSystem, spec: &TextSpec<'_>) -> (f32, f32, usize) {
+    let family = find_family(fonts.db(), spec.font_id);
+    let (matched, weight, stretch, style) = match_face_attrs(fonts.db(), family.as_deref(), spec.weight);
+    let name = matched.or(family);
+    let attrs = Attrs::new()
+        .family(name.as_deref().map_or(Family::SansSerif, Family::Name))
+        .weight(weight)
+        .stretch(stretch)
+        .style(style)
+        .color(Color::rgb(255, 255, 255));
+    let line_height = (spec.size_px * (1.06 + spec.line_spacing)).max(1.0);
+    let mut buffer = Buffer::new(fonts, Metrics::new(16.0, 20.0));
+    let (w, h) = shape_layout(
+        fonts,
+        &mut buffer,
+        &mut Vec::new(),
+        &ShapeParams {
+            spec,
+            size: spec.size_px,
+            line_height,
+            letter_spacing_px: spec.letter_spacing_em * spec.size_px,
+            attrs,
+            wrap_width: (spec.max_width_px >= 1.0).then_some(spec.max_width_px),
+        },
+    );
+    (w, h, (h / line_height).round().max(1.0) as usize)
+}
+
 fn round_up(value: u32, step: u32) -> u32 {
     value.div_ceil(step).saturating_mul(step)
 }
@@ -773,7 +895,7 @@ struct ShapeParams<'a> {
 
 /// Layout puro (sem GPU): quebra de linha, espaçamento e alinhamento. Devolve a caixa
 /// `(largura, altura)` em px físicos. Separado de `TextSystem::update` para ser testável
-/// sem `wgpu::Device` (paridade de caixa com o Estúdio).
+/// sem `wgpu::Device` (ver `measure_unscaled`).
 fn shape_layout(
     fs: &mut FontSystem,
     buffer: &mut Buffer,
@@ -1149,4 +1271,84 @@ fn find_family(db: &fontdb::Database, font_id: &str) -> Option<String> {
         return Some(primary.to_owned());
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    fn fonts_with(families: &[&str]) -> Option<FontSystem> {
+        let mut fs = FontSystem::new_with_locale_and_db(TEXT_ATLAS_LOCALE.to_string(), fontdb::Database::new());
+        for family in families {
+            let paths = crate::system_fonts::resolve_font_files(family);
+            if paths.is_empty() {
+                return None;
+            }
+            for p in &paths {
+                let _ = fs.db_mut().load_font_file(p);
+            }
+        }
+        Some(fs)
+    }
+
+    fn spec<'a>(text: &'a str, font_id: &'a str, size_px: f32, max_width_px: f32) -> TextSpec<'a> {
+        TextSpec {
+            text,
+            font_id,
+            size_px,
+            weight: 400,
+            line_spacing: 0.0,
+            letter_spacing_em: 0.0,
+            align: TextAlignment::Start,
+            max_width_px,
+            stretch: 1.0,
+            stem_compensation: 1.0,
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn impact_weight_200_shapes_with_real_impact_face() {
+        let Some(mut fs) = fonts_with(&["Segoe UI", "Impact"]) else { return };
+        let fam = find_family(fs.db(), "Impact").expect("Impact family loaded");
+        let (matched_fam, w, st, sy) = match_face_attrs(fs.db(), Some(&fam), 200);
+        let attrs = Attrs::new()
+            .family(Family::Name(matched_fam.as_deref().unwrap_or(&fam)))
+            .weight(w)
+            .stretch(st)
+            .style(sy);
+        let mut buf = Buffer::new(&mut fs, Metrics::new(340.0, 340.0 * 1.06));
+        buf.set_wrap(&mut fs, Wrap::None);
+        buf.set_text(&mut fs, "16:30", attrs, Shaping::Advanced);
+        buf.shape_until_scroll(&mut fs, false);
+        let run = buf.layout_runs().next().expect("shaped run");
+        assert!(!run.glyphs.is_empty());
+        let used = fs.db().face(run.glyphs[0].font_id).expect("used face");
+        assert!(used.families.iter().any(|(n, _)| n.eq_ignore_ascii_case("Impact")), "{:?}", used.families);
+    }
+
+    #[test]
+    fn wrap_tolerance_scales_with_box_and_font() {
+        // Caixa grande: domina a parte relativa.
+        assert!((wrap_tolerance(1000.0, 10.0) - 30.0).abs() < 1e-3);
+        // Caixa pequena com fonte grande: domina a parte em em.
+        assert!((wrap_tolerance(100.0, 200.0) - 16.0).abs() < 1e-3);
+        assert!(wrap_tolerance(0.0, 0.0) >= 0.0);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn word_wrap_never_breaks_inside_a_word() {
+        let Some(mut fs) = fonts_with(&["Segoe UI"]) else { return };
+        let (natural, _, _) = measure_unscaled(&mut fs, &spec("00:06", "Segoe UI", 120.0, 0.0));
+        assert!(natural > 40.0, "relógio sem largura: {natural}");
+        // Caixa bem menor que o texto: "00:06" fica inteiro e a caixa cresce até ele.
+        let (w, _, lines) = measure_unscaled(&mut fs, &spec("00:06", "Segoe UI", 120.0, natural * 0.5));
+        assert_eq!(lines, 1);
+        assert!(w >= natural * 0.99, "largura {w} < natural {natural}");
+        // Entre palavras, quebra.
+        let (_, _, lines) = measure_unscaled(&mut fs, &spec("00:06 00:06", "Segoe UI", 120.0, natural * 1.2));
+        assert_eq!(lines, 2);
+    }
 }

@@ -1,6 +1,5 @@
-//! Vidro óptico nativo (Fase 2): pirâmide de blur Dual Kawase, refração/dispersão cromática e
-//! mapas de normais dos glifos gerados direto na GPU. Port fiel do pipeline WebGL2 do Estúdio
-//! (`opticalGlassWebGL.ts` + `glassLens.ts`) para WGSL, **sem nenhuma passada de CPU por pixel**.
+//! Vidro: pirâmide de blur Dual Kawase, refração/dispersão cromática e
+//! mapas de normais dos glifos gerados direto na GPU, **sem nenhuma passada de CPU por pixel**.
 //!
 //! Peças:
 //! - `BlurPyramid` (`shaders/glass_blur.wgsl`): Dual Kawase em 1/4, 1/8, 1/16, 1/32, 1/64 da
@@ -15,16 +14,16 @@
 //!   marcador na ordem Z do `Canvas` (`Canvas::push_marker`), desenhado pelo callback de
 //!   `Compositor2D::render_with` na posição certa entre as demais camadas 2D.
 //!
-//! Fluxo por frame (feito por `scene2d::SceneRenderer::render`):
+//! Fluxo por quadro (para vidro dentro de vidro, ver `stages`):
 //! 1. `GlassRenderer::flush` (só quando a lista foi refeita) envia as instâncias à GPU.
 //! 2. `GlassRenderer::prepare` (com o `CommandEncoder` do frame, antes do passe de render) roda a
 //!    pirâmide de blur e os passes de glifo que faltam (cache: normalmente zero passes).
 //! 3. Dentro do passe do compositor, o marcador chama `GlassRenderer::draw`.
 //!
 //! O backdrop é a mídia de fundo (imagem ou frame de vídeo) mapeada em cover sobre a viewport,
-//! exatamente como no Estúdio, que refrata apenas o fundo e não as demais camadas.
+//! ou uma textura com o que já foi desenhado.
 //!
-//! Regras (PLANO_NATIVO): sem `unwrap/expect`; sem alocação por frame no caminho quente (as listas
+//! Regras: sem `unwrap/expect`; sem alocação por frame no caminho quente (as listas
 //! são reaproveitadas; bind groups em cache; só há alocação em resize, troca de asset ou texto novo);
 //! nenhum código de SO.
 
@@ -34,7 +33,7 @@ use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 
-use super::compositor::TextureId;
+use crate::compositor::TextureId;
 
 // ───────────────────────── Constantes ─────────────────────────
 
@@ -52,7 +51,7 @@ const MAX_PASS_SLOTS: usize = 64;
 
 /// Abaixo disto o blur é dispensado (o shader só mistura nítido/borrado).
 const MIN_BLUR_PX: f32 = 0.1;
-/// `sigma = blur_px * 0.52`, a mesma conversão do WebGL2 do Estúdio.
+/// `sigma = blur_px * 0.52`.
 const SIGMA_PER_BLUR_PX: f32 = 0.52;
 /// Maior blur (px de fonte) quantizado na pirâmide (cobre 80 px em 4K).
 const MAX_BLUR_SRC_PX: f32 = 240.0;
@@ -126,7 +125,7 @@ impl ParamRing {
     fn new(device: &wgpu::Device) -> Self {
         let stride = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(PARAM_SIZE);
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("prism_glass_params"),
+            label: Some("nivra_glass_params"),
             size: stride * MAX_PASS_SLOTS as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -258,7 +257,7 @@ fn record_fullscreen(
 
 fn linear_clamp_sampler(device: &wgpu::Device) -> wgpu::Sampler {
     device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("prism_glass_sampler"),
+        label: Some("nivra_glass_sampler"),
         address_mode_u: wgpu::AddressMode::ClampToEdge,
         address_mode_v: wgpu::AddressMode::ClampToEdge,
         address_mode_w: wgpu::AddressMode::ClampToEdge,
@@ -335,7 +334,7 @@ impl GlassRenderer {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let both = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
         let layer_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("prism_glass_layer_layout"),
+            label: Some("nivra_glass_layer_layout"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -361,7 +360,7 @@ impl GlassRenderer {
         });
         let frag = wgpu::ShaderStages::FRAGMENT;
         let tex_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("prism_glass_tex_layout"),
+            label: Some("nivra_glass_tex_layout"),
             entries: &[
                 texture_entry(0, frag),
                 texture_entry(1, frag),
@@ -375,13 +374,13 @@ impl GlassRenderer {
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("prism_glass_pipeline_layout"),
+            label: Some("nivra_glass_pipeline_layout"),
             bind_group_layouts: &[&layer_layout, &tex_layout],
             push_constant_ranges: &[],
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("prism_glass"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../../shaders/glass.wgsl").into()),
+            label: Some("nivra_glass"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/glass.wgsl").into()),
         });
         // Alpha pré-multiplicado, mesmo blend `Normal` do compositor.
         let blend = wgpu::BlendState {
@@ -397,7 +396,7 @@ impl GlassRenderer {
             },
         };
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("prism_glass_pipeline"),
+            label: Some("nivra_glass_pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &module,
@@ -445,7 +444,7 @@ impl GlassRenderer {
         self.stats
     }
 
-    /// Hibernação de VRAM (Fase 5): solta pirâmide, mapas de glifo e bind groups. Tudo é
+    /// Hibernação de VRAM: solta pirâmide, mapas de glifo e bind groups. Tudo é
     /// recriado sob demanda no próximo `prepare`.
     pub fn release(&mut self) {
         self.blur.release();
@@ -494,13 +493,13 @@ impl GlassRenderer {
         capacity: usize,
     ) -> (wgpu::Buffer, wgpu::BindGroup) {
         let instances = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("prism_glass_instances"),
+            label: Some("nivra_glass_instances"),
             size: (capacity * mem::size_of::<GlassInstance>()) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("prism_glass_layer"),
+            label: Some("nivra_glass_layer"),
             layout: &self.layer_layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -519,7 +518,7 @@ impl GlassRenderer {
     /// Lista de vidros para uma saída (monitor).
     pub fn create_layer(&self, device: &wgpu::Device) -> GlassLayer {
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("prism_glass_globals"),
+            label: Some("nivra_glass_globals"),
             size: mem::size_of::<GlassGlobals>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -742,7 +741,7 @@ impl GlassRenderer {
                 sharp
             };
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("prism_glass_textures"),
+                label: Some("nivra_glass_textures"),
                 layout: &self.tex_layout,
                 entries: &[
                     wgpu::BindGroupEntry {

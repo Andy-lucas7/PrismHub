@@ -1,9 +1,9 @@
-//! Contexto wgpu do motor nativo: DX12 + `PowerPreference::LowPower`.
+//! Contexto wgpu: DX12 + `PowerPreference::LowPower`.
 //!
 //! - `GpuContext`: instância, adapter, device e queue (1 por processo).
-//! - `WindowSurface`: swapchain de uma janela de wallpaper (1 por monitor).
+//! - `WindowSurface`: swapchain de uma janela.
 //!
-//! Regras (PLANO_NATIVO): zero `unwrap/expect`; `SurfaceError::Lost/Outdated` nunca derrubam o
+//! Regras: zero `unwrap/expect`; `SurfaceError::Lost/Outdated` nunca derrubam o
 //! loop: a superfície é reconfigurada ou recriada e o resultado vem em `FrameStatus` para o
 //! chamador decidir (repetir, refazer a janela, refazer o device). Render targets só são
 //! recriados em resize/recriação. Este módulo não conhece Win32.
@@ -140,7 +140,7 @@ impl GpuContext {
         let required_features = adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC;
         let (device, queue) = pollster::block_on(adapter.request_device(
             &wgpu::DeviceDescriptor {
-                label: Some("prism_dx12_device"),
+                label: Some("nivra_dx12_device"),
                 required_features,
                 // Blocos de subalocação mínimos (8 MB device / 4 MB host em vez de 256 MB / 64 MB).
                 memory_hints: wgpu::MemoryHints::MemoryUsage,
@@ -159,7 +159,7 @@ impl GpuContext {
             });
             let flag = Arc::clone(&uncaptured_error);
             device.on_uncaptured_error(Box::new(move |error| {
-                eprintln!("[prism-engine] wgpu: {error}");
+                eprintln!("[nivra] wgpu: {error}");
                 flag.store(true, Ordering::SeqCst);
             }));
         }
@@ -378,7 +378,7 @@ impl WindowSurface {
                     }
                 }
                 let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("prism_widget_target"),
+                    label: Some("nivra_widget_target"),
                     size: wgpu::Extent3d {
                         width: w,
                         height: h,
@@ -464,7 +464,7 @@ impl WindowSurface {
             let mut encoder = gpu
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("prism_widget_frame"),
+                    label: Some("nivra_widget_frame"),
                 });
             record(&mut encoder, view);
             gpu.queue.submit(std::iter::once(encoder.finish()));
@@ -501,7 +501,7 @@ impl WindowSurface {
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("prism_frame"),
+                label: Some("nivra_frame"),
             });
         record(&mut encoder, &view);
         gpu.queue.submit(std::iter::once(encoder.finish()));
@@ -523,7 +523,7 @@ impl WindowSurface {
         self.render_with(gpu, |encoder, view| {
             // O pass só existe para executar o LoadOp::Clear.
             let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("prism_clear"),
+                label: Some("nivra_clear"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
                     resolve_target: None,
