@@ -24,8 +24,8 @@ pub enum TvRequest {
     Menu,
     /// Configurações (as do modo portátil, que abrem por cima de qualquer modo).
     Settings,
-    /// Editar o jogo em foco.
-    Edit(Game),
+    /// Ação da aba Editar dos detalhes (posição em `edit::actions`).
+    EditAction(Game, usize),
     /// Busca global.
     Search,
     /// Favoritar ou desfavoritar o jogo (o app guarda nas preferências, que valem para todos os estilos).
@@ -48,7 +48,6 @@ enum Hit {
     Tab(usize),
     Play,
     Fav,
-    Edit,
     More,
     Collapse,
     Style,
@@ -65,7 +64,8 @@ enum Hit {
 const EDGE: f32 = 56.0;
 /// Chave da aba Favoritos.
 const FAV_KEY: &str = "*fav";
-const SECTIONS: [&str; 5] = ["Visão geral", "Conquistas", "Saves", "Controle", "Opções de início"];
+const SECTIONS: [&str; 6] = ["Visão geral", "Conquistas", "Saves", "Controle", "Opções de início", "Editar"];
+const EDIT_SECTION: usize = 5;
 /// Alcance do puxão das luzes (fração da grade).
 const LIGHT_RANGE: f32 = 0.48;
 const SPLASH_SECS: f32 = 2.6;
@@ -137,6 +137,9 @@ pub struct TvScreen {
 
     expand: Spring,
     section: usize,
+    /// Painel em foco na página (quando `pf == 4`) e pedido de confirmação para tirar o jogo.
+    panel: usize,
+    confirm_hide: bool,
     store_pick: usize,
     splash: Option<Splash>,
     splash_op: Spring,
@@ -195,6 +198,8 @@ impl TvScreen {
             sec_cache: None,
             expand: Spring::expand(0.0).with_rest(0.002, 0.01),
             section: 0,
+            panel: 0,
+            confirm_hide: false,
             store_pick: 0,
             splash: None,
             splash_op: Spring::tactile(0.0).with_rest(0.002, 0.01),
@@ -404,10 +409,16 @@ impl TvScreen {
         self.requests.push(TvRequest::Launch(g));
     }
 
+    /// Editar: a aba Editar dos detalhes do jogo em foco.
     fn edit_focused(&mut self) {
-        if let Some(g) = self.focused().cloned() {
-            self.requests.push(TvRequest::Edit(g));
+        if self.focused().is_none() {
+            return;
         }
+        self.expand_page();
+        self.section = EDIT_SECTION;
+        self.pf = 4;
+        self.panel = 0;
+        self.confirm_hide = false;
     }
 
     fn toggle_fav(&mut self) {
@@ -576,6 +587,7 @@ impl TvScreen {
             return;
         }
         if self.expanded() {
+            let before = (self.section, self.panel, self.pf);
             match a {
                 Back | Favorite => self.collapse(),
                 TabPrev => self.section = (self.section + SECTIONS.len() - 1) % SECTIONS.len(),
@@ -585,11 +597,14 @@ impl TvScreen {
                 Move(Direction::Right) if self.pf == 0 => self.section = (self.section + 1).min(SECTIONS.len() - 1),
                 Move(Direction::Left) if self.pf == 2 => self.pf = 1,
                 Move(Direction::Right) if self.pf == 1 => self.pf = 2,
-                Move(Direction::Up) => self.pf = match self.pf { 0 => 1, 1 | 2 => 3, p => p },
-                Move(Direction::Down) => self.pf = match self.pf { 3 => 1, 1 | 2 => 0, p => p },
+                Move(Direction::Left) if self.pf == 4 => self.panel = self.panel.saturating_sub(1),
+                Move(Direction::Right) if self.pf == 4 => self.panel = (self.panel + 1).min(self.panel_count().saturating_sub(1)),
+                Move(Direction::Up) => self.pf = match self.pf { 4 => 0, 0 => 1, 1 | 2 => 3, p => p },
+                Move(Direction::Down) => self.pf = match self.pf { 3 => 1, 1 | 2 => 0, 0 | 4 => 4, p => p },
                 Confirm => match self.pf {
                     2 => self.store_pick += 1,
                     3 => self.collapse(),
+                    4 => self.open_panel(self.panel),
                     0 if self.section != 0 => {
                         let first = self.sec_cache.as_ref().and_then(|(_, _, v)| v.iter().position(|p| p.open.is_some()));
                         match first {
@@ -601,6 +616,12 @@ impl TvScreen {
                 },
                 Options => self.toggle_fav(),
                 _ => {}
+            }
+            if (self.section, self.panel, self.pf) != before {
+                self.confirm_hide = false;
+                if self.section != before.0 {
+                    self.panel = 0;
+                }
             }
             return;
         }
@@ -657,7 +678,7 @@ impl TvScreen {
                 self.set_header(Some(if self.tabs.len() > 1 { 1 + self.tab } else { 0 }));
             }
             Move(Direction::Left) => self.button = self.button.saturating_sub(1).max(if self.grid { 1 } else { 0 }),
-            Move(Direction::Right) => self.button = (self.button + 1).min(3),
+            Move(Direction::Right) => self.button = (self.button + 1).min(2),
             PagePrev => self.set_focus(self.i.saturating_sub(6)),
             PageNext => self.set_focus((self.i + 6).min(self.view.len().saturating_sub(1))),
             TabPrev | TabNext if self.tabs.len() > 1 => {
@@ -666,8 +687,7 @@ impl TvScreen {
             }
             Confirm => match (self.zone, self.button) {
                 (Zone::Buttons, 1) => self.toggle_fav(),
-                (Zone::Buttons, 2) => self.edit_focused(),
-                (Zone::Buttons, 3) => self.expand_page(),
+                (Zone::Buttons, 2) => self.expand_page(),
                 _ => self.launch(),
             },
             Favorite => self.expand_page(),
@@ -795,11 +815,13 @@ impl TvScreen {
         let Some(g) = self.focused() else { return Vec::new() };
         let id = g.id.clone();
         if let Some((cid, sec, v)) = &self.sec_cache {
-            if *cid == id && *sec == self.section {
+            if *cid == id && *sec == self.section && self.section != EDIT_SECTION {
                 return v.clone();
             }
         }
-        let v = if self.section == 0 { overview_panels(g).into_iter().map(|(c, v, n, b)| sections::Panel { cap: c, value: v, note: n, big: b, open: None }).collect() } else { sections::panels(g, self.section) };
+        let v = if self.section == EDIT_SECTION {
+            crate::ui::edit::actions(g, self.confirm_hide).into_iter().enumerate().map(|(k, (cap, value, note))| sections::Panel { cap: cap.into(), value: value.into(), note: note.into(), big: false, open: Some(format!("edit:{k}")) }).collect()
+        } else if self.section == 0 { overview_panels(g).into_iter().map(|(c, v, n, b)| sections::Panel { cap: c, value: v, note: n, big: b, open: None }).collect() } else { sections::panels(g, self.section) };
         self.sec_cache = Some((id, self.section, v.clone()));
         v
     }
@@ -807,6 +829,21 @@ impl TvScreen {
     /// Abre o alvo de um painel (pasta, página da loja, configuração do controle).
     fn open_panel(&mut self, k: usize) {
         let target = self.sec_cache.as_ref().and_then(|(_, _, v)| v.get(k)).and_then(|p| p.open.clone());
+        if let Some(a) = target.as_deref().and_then(|t| t.strip_prefix("edit:")).and_then(|a| a.parse::<usize>().ok()) {
+            self.panel = k;
+            if a == crate::ui::edit::HIDE_ACTION && !self.confirm_hide {
+                self.confirm_hide = true;
+                return;
+            }
+            self.confirm_hide = false;
+            if let Some(g) = self.focused().cloned() {
+                self.requests.push(TvRequest::EditAction(g, a));
+            }
+            if a == crate::ui::edit::HIDE_ACTION {
+                self.collapse();
+            }
+            return;
+        }
         match target {
             Some(t) => {
                 if let Err(e) = crate::launch::shell_open(&t) {
@@ -815,6 +852,10 @@ impl TvScreen {
             }
             None => {}
         }
+    }
+
+    fn panel_count(&self) -> usize {
+        self.sec_cache.as_ref().map_or(0, |(_, _, v)| v.len())
     }
 
     fn expand_page(&mut self) {
@@ -859,13 +900,9 @@ impl TvScreen {
                 self.zone = Zone::Buttons;
                 self.button = 1;
             }
-            Some(Hit::Edit) if self.zone != Zone::Buttons || self.button != 2 => {
+            Some(Hit::More) if self.zone != Zone::Buttons || self.button != 2 => {
                 self.zone = Zone::Buttons;
                 self.button = 2;
-            }
-            Some(Hit::More) if self.zone != Zone::Buttons || self.button != 3 => {
-                self.zone = Zone::Buttons;
-                self.button = 3;
             }
             _ => {}
         }
@@ -895,11 +932,14 @@ impl TvScreen {
             Some(Hit::Tab(t)) => self.select_tab(t),
             Some(Hit::Play) => self.launch(),
             Some(Hit::Fav) => self.toggle_fav(),
-            Some(Hit::Edit) => self.edit_focused(),
             Some(Hit::More) => self.expand_page(),
             Some(Hit::Collapse) => self.collapse(),
             Some(Hit::Store) => self.store_pick += 1,
-            Some(Hit::Section(s)) => self.section = s,
+            Some(Hit::Section(s)) => {
+                self.section = s;
+                self.panel = 0;
+                self.confirm_hide = false;
+            }
             Some(Hit::Panel(k)) => self.open_panel(k),
             Some(Hit::Style) => self.requests.push(TvRequest::Style),
             Some(Hit::HomeLogo) => self.open_home(),
@@ -1000,13 +1040,13 @@ impl TvScreen {
                 Zone::Header if self.hf == 0 => Some(Hit::HomeLogo),
                 Zone::Header if self.hf > self.tabs.len() => Some(Hit::Style),
                 Zone::Header => Some(Hit::Tab(self.hf - 1)),
-                Zone::Buttons => Some([Hit::Play, Hit::Fav, Hit::Edit, Hit::More][self.button.min(3)]),
+                Zone::Buttons => Some([Hit::Play, Hit::Fav, Hit::More][self.button.min(2)]),
                 _ => None,
             }
         };
         let z = |h: Hit| match h {
             Hit::Play | Hit::Store | Hit::Collapse | Hit::Section(_) if page => 110,
-            Hit::Play | Hit::Fav | Hit::Edit | Hit::More => 42,
+            Hit::Play | Hit::Fav | Hit::More => 42,
             _ => 22,
         };
         if let Some(h) = keyboard.filter(|_| !self.mouse_led) {
@@ -1020,7 +1060,7 @@ impl TvScreen {
         let button = if page {
             matches!(h, Hit::Play | Hit::Store | Hit::Collapse | Hit::Section(_))
         } else {
-            matches!(h, Hit::Play | Hit::Fav | Hit::Edit | Hit::More | Hit::Tab(_) | Hit::Style | Hit::HomeLogo)
+            matches!(h, Hit::Play | Hit::Fav | Hit::More | Hit::Tab(_) | Hit::Style | Hit::HomeLogo)
         };
         button.then(|| (r, z(h), h))
     }
@@ -1208,9 +1248,8 @@ impl TvScreen {
         let fav = self.fav.contains(&g.id);
         let y = p.h - 52.0 - 66.0;
         let more = R::new(p.w - EDGE - 66.0, y, 66.0, 66.0);
-        let edit = R::new(more.x - 82.0, y, 66.0, 66.0);
-        let favr = R::new(edit.x - 82.0, y, 66.0, 66.0);
-        for r in [edit, favr, more] {
+        let favr = R::new(more.x - 82.0, y, 66.0, 66.0);
+        for r in [favr, more] {
             p.glass(40, r, 33.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, false);
         }
         if let Some(&(full, line)) = crate::ui::star::STARS.get() {
@@ -1219,13 +1258,7 @@ impl TvScreen {
             let q = p.quad(r).kind(prism_engine::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([c[0], c[1], c[2], 1.0]);
             p.push(41, if fav { full } else { line }, q);
         }
-        if let Some(&t) = crate::ui::star::PENCIL.get() {
-            let r = R::new(edit.x + 19.0, edit.y + 19.0, 28.0, 28.0);
-            let q = p.quad(r).kind(prism_engine::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([1.0; 4]);
-            p.push(41, t, q);
-        }
         p.text(41, "tv.more", "⋯", SYM, 28.0, 700, more.x + 33.0, more.y + 13.0, Anchor::Center, white(1.0), 0.0);
-        self.hits.push((edit, Hit::Edit));
         self.hits.push((favr, Hit::Fav));
         self.hits.push((more, Hit::More));
     }
@@ -1343,15 +1376,6 @@ impl TvScreen {
         p.text(41, "tv.play", "Jogar", HEAD, 24.0, 700, play.x + 78.0, play.y + 16.0, Anchor::Start, [0.0, 0.0, 0.0, 1.0], 0.0);
         self.hits.push((play, Hit::Play));
         let favr = R::new(play.x + play.w + 16.0, buttons_y, 66.0, 66.0);
-        let edit = R::new(favr.x + 66.0 + 16.0, buttons_y, 66.0, 66.0);
-        p.glass(40, edit, 33.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, false);
-        if let Some(&t) = crate::ui::star::PENCIL.get() {
-            let sz = 28.0;
-            let r = R::new(edit.x + 33.0 - sz * 0.5, edit.y + 33.0 - sz * 0.5, sz, sz);
-            let q = p.quad(r).kind(prism_engine::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([1.0; 4]);
-            p.push(41, t, q);
-        }
-        self.hits.push((edit, Hit::Edit));
         p.glass(40, favr, 33.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, false);
         let star_c = if fav { rgb(0xffd76a, 1.0) } else { white(1.0) };
         if let Some(&(full, line)) = crate::ui::star::STARS.get() {
@@ -1362,7 +1386,7 @@ impl TvScreen {
             p.push(41, if fav { full } else { line }, q);
         }
         self.hits.push((favr, Hit::Fav));
-        let more = R::new(edit.x + 66.0 + 16.0, buttons_y, 66.0, 66.0);
+        let more = R::new(favr.x + 66.0 + 16.0, buttons_y, 66.0, 66.0);
         p.glass(40, more, 33.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, false);
         p.text(41, "tv.more", "⋯", SYM, 28.0, 700, more.x + 33.0, more.y + 13.0, Anchor::Center, white(1.0), 0.0);
         self.hits.push((more, Hit::More));
@@ -1444,9 +1468,10 @@ impl TvScreen {
 
         // Painéis de vidro com dados reais.
         let top = oy + 676.0;
-        let pw = (r.w - 144.0 - 22.0 * 3.0) / 4.0;
-        let ph = (r.h - 676.0 - 40.0).clamp(120.0, 330.0);
         let panels = self.section_panels();
+        let cols = panels.len().max(4) as f32;
+        let pw = (r.w - 144.0 - 22.0 * (cols - 1.0)) / cols;
+        let ph = (r.h - 676.0 - 40.0).clamp(120.0, 330.0);
         for (k, sections::Panel { cap, value, note, big, open }) in panels.iter().enumerate() {
             let pr = R::new(ox + 72.0 + k as f32 * (pw + 22.0), top, pw, ph);
             p.glass(z, pr, 22.0, None, [0.11, 0.11, 0.13, 0.42], a, false);
@@ -1455,8 +1480,18 @@ impl TvScreen {
                 p.text(z + 1, &format!("tv.pg.o{k}"), "↗", SYM, 20.0, 600, pr.x + pw - 28.0, pr.y + 24.0, Anchor::End, white(0.8 * a), 0.0);
                 self.hits.push((pr, Hit::Panel(k)));
             }
+            if self.pf == 4 && self.panel == k {
+                p.stroke(z + 1, pr, 22.0, 3.0, white(a));
+            }
+            if self.section == EDIT_SECTION && k == crate::ui::edit::LOGO_ACTION {
+                // Chave liga/desliga da logo.
+                let lit = value == "Ligada";
+                let tr = R::new(pr.x + pw - 92.0, pr.y + 60.0, 64.0, 34.0);
+                p.rect(z + 1, tr, 17.0, if lit { [0.30, 0.78, 0.45, a] } else { white(0.22 * a) });
+                p.rect(z + 2, R::new(if lit { tr.x + 34.0 } else { tr.x + 4.0 }, tr.y + 4.0, 26.0, 26.0), 13.0, white(a));
+            }
             p.text(z + 1, &format!("tv.pg.k{k}"), &cap.to_uppercase(), BODY, 13.0, 600, pr.x + 28.0, pr.y + 28.0, Anchor::Start, [0.706, 0.706, 0.737, a], 0.0);
-            let vs = if *big { 56.0 } else { 34.0 };
+            let vs = if *big { 56.0 } else if self.section == EDIT_SECTION { 28.0 } else { 34.0 };
             p.text(z + 1, &format!("tv.pg.v{k}"), value, HEAD, vs, 700, pr.x + 28.0, pr.y + ph * 0.5 - vs * 0.6, Anchor::Start, white(a), pw - 56.0);
             p.text(z + 1, &format!("tv.pg.n{k}"), note, BODY, 17.0, 400, pr.x + 28.0, pr.y + ph - 28.0 - 22.0, Anchor::Start, [0.769, 0.769, 0.796, a], pw - 56.0);
         }

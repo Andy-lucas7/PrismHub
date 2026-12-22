@@ -127,8 +127,7 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
     }
     p.hit(z + 1, more, Hit::More);
     let fav_on = hh.prefs.favorites.contains(&g.id);
-    let edit = Rect::new(more.x - f.s(10.0 + 52.0), cy - f.s(26.0), f.s(52.0), f.s(52.0));
-    let fav = Rect::new(edit.x - f.s(10.0 + 52.0), cy - f.s(26.0), f.s(52.0), f.s(52.0));
+    let fav = Rect::new(more.x - f.s(10.0 + 52.0), cy - f.s(26.0), f.s(52.0), f.s(52.0));
     p.panel(z, fav, fav.h * 0.5, [1.0, 1.0, 1.0, 0.08], 0.0, [0.0; 4]);
     p.hit(z + 1, fav, Hit::Fav);
     let star = if fav_on { [1.0, 0.843, 0.416, 1.0] } else { WHITE };
@@ -140,14 +139,6 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
         p.quad(z + 1, tex, q);
     }
 
-    // Editar o visual do jogo (capa, logo e ícone).
-    p.panel(z, edit, edit.h * 0.5, [1.0, 1.0, 1.0, 0.08], 0.0, [0.0; 4]);
-    p.hit(z + 1, edit, Hit::Edit);
-    if let Some(&t) = crate::ui::star::PENCIL.get() {
-        let h = f.s(11.0);
-        let q = QuadInstance::new(edit.center(), [h, h], [1.0, 0.0, 0.0, 1.0], 1.0).kind(QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([1.0; 4]);
-        p.quad(z + 1, t, q);
-    }
 
     // Esquerda: nome e a etiqueta de plataforma · loja.
     let name_x = bar.x + f.s(26.0);
@@ -295,6 +286,8 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
                 if hh.prefs.favorites.contains(&g.id) { "Favorito".into() } else { String::new() },
             ),
         ]
+    } else if hh.section == super::EDIT_SECTION {
+        crate::ui::edit::actions(g, hh.confirm_hide).into_iter().map(|(k, v, n)| (k.into(), v.into(), n.into())).collect()
     } else {
         vec![(SECTIONS[hh.section].into(), "Em breve".into(), "Ainda não lemos isso deste jogo.".into())]
     };
@@ -304,6 +297,18 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     for (i, (k, v, note)) in panels.iter().enumerate() {
         let pr = Rect::new(grid.x + i as f32 * (pw + gap), grid.y, pw, grid.h);
         p.panel(zi, pr, f.s(18.0), [1.0, 1.0, 1.0, 0.06 * inner], 0.0, [0.0; 4]);
+        if hh.section == super::EDIT_SECTION {
+            p.hit(zi, pr, Hit::Panel(i));
+            if hh.sheet_panel == Some(i) {
+                focus_ring(p, zi + 2, pr, f.s(18.0), f.u, inner);
+            }
+            if i == crate::ui::edit::LOGO_ACTION {
+                let lit = v == "Ligada";
+                let tr = Rect::new(pr.right() - f.s(60.0), pr.y + f.s(16.0), f.s(44.0), f.s(24.0));
+                p.rect(zi + 1, tr, f.s(12.0), if lit { [0.30, 0.78, 0.45, inner] } else { alpha(WHITE, 0.22 * inner) });
+                p.rect(zi + 2, Rect::new(if lit { tr.x + f.s(23.0) } else { tr.x + f.s(3.0) }, tr.y + f.s(3.0), f.s(18.0), f.s(18.0)), f.s(9.0), alpha(WHITE, inner));
+            }
+        }
         p.text(zi + 1, &format!("hh.sh.pk.{i}"), &k.to_uppercase(), Font::new(BODY, f.s(11.0), 600).caps(0.14), [pr.x + f.s(20.0), pr.y + f.s(20.0)], [0.706, 0.706, 0.737, inner]);
         let vf = Font::new(DISPLAY, f.s(if v.chars().count() > 10 { 24.0 } else { 34.0 }), 700);
         let vl = p.measure(&format!("hh.sh.pv.{i}"), v, vf, pr.w - f.s(40.0));

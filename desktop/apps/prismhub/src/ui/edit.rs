@@ -37,6 +37,24 @@ const OPTS: [(Opt, char, &str, &str); 6] = [
     (Opt::Hide, ic::WARN, "Tirar da biblioteca", "Não volta no próximo scan"),
 ];
 
+/// Painéis da aba "Editar" dos detalhes (rótulo, valor, nota), na mesma ordem de `OPTS`.
+pub fn actions(g: &Game, confirm_hide: bool) -> [(&'static str, &'static str, &'static str); 6] {
+    let lit = crate::screens::handheld::logo_overlay(g);
+    [
+        ("Capa", "Buscar online", "Steam e SteamGridDB"),
+        ("Capa", "Do PC", "Escolher uma imagem"),
+        ("Arte", "Automática", "Desfaz suas escolhas"),
+        ("Logo na capa", if lit { "Ligada" } else { "Desligada" }, "Logo sobre a capa"),
+        ("Nome", "Renomear", "Como aparece no hub"),
+        ("Biblioteca", if confirm_hide { "Confirmar?" } else { "Tirar" }, "Não volta no scan"),
+    ]
+}
+
+/// Posição do liga/desliga da logo em `actions`.
+pub const LOGO_ACTION: usize = 3;
+/// Posição de "tirar da biblioteca" em `actions` (pede confirmação).
+pub const HIDE_ACTION: usize = 5;
+
 enum Page {
     Menu { cur: usize, confirm_hide: bool },
     Art { query: TextField, seq: u64, results: Option<Vec<(ArtMatch, Option<PathBuf>)>>, cur: usize, in_field: bool },
@@ -53,6 +71,8 @@ pub struct EditView {
     seq: u64,
     close_f: bool,
     pf: crate::ui::paint::PageFade,
+    /// Aberta direto numa subtela pelos detalhes do jogo: sair dela volta para os detalhes.
+    direct: bool,
 }
 
 impl Default for EditView {
@@ -63,7 +83,7 @@ impl Default for EditView {
 
 impl EditView {
     pub fn new() -> Self {
-        Self { open: false, game: None, page: Page::Menu { cur: 0, confirm_hide: false }, toast: Toast::default(), appear: Spring::expand(0.0), out: Default::default(), seq: 0, close_f: false, pf: Default::default() }
+        Self { open: false, game: None, page: Page::Menu { cur: 0, confirm_hide: false }, toast: Toast::default(), appear: Spring::expand(0.0), out: Default::default(), seq: 0, close_f: false, pf: Default::default(), direct: false }
     }
 
     pub fn is_open(&self) -> bool {
@@ -79,7 +99,40 @@ impl EditView {
         }
     }
 
+    /// Executa a ação `k` de `actions` (chamada pela aba Editar dos detalhes).
+    pub fn run(&mut self, game: Game, k: usize, cx: &Ctx) {
+        let Some(&(opt, ..)) = OPTS.get(k) else { return };
+        match opt {
+            Opt::SearchArt | Opt::Rename => {
+                self.open(game);
+                self.page = Page::Menu { cur: k, confirm_hide: false };
+                self.nav(NavAction::Confirm, cx);
+                self.direct = true;
+            }
+            Opt::PickCover => {
+                if let Some(p) = dialogs::pick(cx.hwnd, Pick::Image, "Escolha a capa do jogo") {
+                    cx.svc.send(Cmd::SetArtFile { id: game.id.clone(), file: p });
+                }
+            }
+            Opt::ResetArt => {
+                prism_library::art::set_logo_override(&game.id, None);
+                cx.svc.send(Cmd::ResetArt(game.id.clone()));
+            }
+            Opt::LogoOver => {
+                let now = crate::screens::handheld::logo_overlay(&game);
+                prism_library::art::set_logo_override(&game.id, Some(!now));
+            }
+            Opt::Hide => cx.svc.send(Cmd::Hide(game.id.clone())),
+        }
+    }
+
+    fn close(&mut self) {
+        self.open = false;
+        self.out.start();
+    }
+
     pub fn open(&mut self, game: Game) {
+        self.direct = false;
         self.game = Some(game);
         self.page = Page::Menu { cur: 0, confirm_hide: false };
         self.open = true;
@@ -286,6 +339,7 @@ impl EditView {
                 let n = results.as_ref().map_or(0, Vec::len);
                 match a {
                     NavAction::Back if *in_field => *in_field = false,
+                    NavAction::Back if self.direct => self.close(),
                     NavAction::Back => self.page = Page::Menu { cur: 0, confirm_hide: false },
                     NavAction::Confirm if *in_field => {
                         *in_field = false;
@@ -303,18 +357,25 @@ impl EditView {
                             cx.svc.send(Cmd::ApplyArt { id: game.id.clone(), choice: m.clone() });
                             self.toast.show(format!("Baixando a arte de {}…", m.name));
                             self.page = Page::Menu { cur: 0, confirm_hide: false };
+                            if self.direct {
+                                self.close();
+                            }
                         }
                     }
                     _ => {}
                 }
             }
             Page::Rename { name } => match a {
+                NavAction::Back if self.direct => self.close(),
                 NavAction::Back => self.page = Page::Menu { cur: 4, confirm_hide: false },
                 NavAction::Confirm => {
                     if !name.is_empty() {
                         cx.svc.send(Cmd::Rename { id: game.id.clone(), title: name.text.trim().to_string() });
                     }
                     self.page = Page::Menu { cur: 4, confirm_hide: false };
+                    if self.direct {
+                        self.close();
+                    }
                 }
                 _ => {}
             },

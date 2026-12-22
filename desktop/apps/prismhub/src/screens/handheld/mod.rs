@@ -69,8 +69,8 @@ pub enum Command {
     Setup,
     /// Abre o menu de adicionar jogos.
     Add,
-    /// Editar o visual (capa, logo, ícone) do jogo em foco.
-    Edit,
+    /// Ação da aba Editar dos detalhes (posição em `edit::actions`).
+    EditAction(usize),
     /// Fecha o hub (o botão X do painel PrismHub).
     Quit,
 }
@@ -80,7 +80,8 @@ const VK_H: u32 = 0x48;
 const VK_C: u32 = 0x43;
 
 /// Seções da folha do jogo (o canvas).
-const SECTIONS: [&str; 5] = ["Visão geral", "Conquistas", "Saves", "Controle", "Início"];
+const SECTIONS: [&str; 6] = ["Visão geral", "Conquistas", "Saves", "Controle", "Início", "Editar"];
+const EDIT_SECTION: usize = 5;
 
 pub struct Handheld {
     pub prefs: Prefs,
@@ -112,6 +113,9 @@ pub struct Handheld {
     sheet_t: Spring,
     sheet_focus: usize,
     section: usize,
+    /// Painel da aba Editar em foco (teclado/controle) e confirmação para tirar o jogo.
+    sheet_panel: Option<usize>,
+    confirm_hide: bool,
 
     // Painel rápido.
     quick: bool,
@@ -201,7 +205,7 @@ pub enum Hit {
     Tab(usize),
     Fav,
     More,
-    Edit,
+    Panel(usize),
     Play,
     SheetBack,
     SheetPlay,
@@ -271,6 +275,8 @@ impl Handheld {
             sheet_t: Spring::expand(0.0),
             sheet_focus: 0,
             section: 0,
+            sheet_panel: None,
+            confirm_hide: false,
             quick: false,
             cat_focus: false,
             grid_row: 0.0,
@@ -383,7 +389,7 @@ impl Handheld {
             (self.quick_focus, self.power_open, self.confirm, self.confirm_sel).hash(&mut h);
             2
         } else if self.sheet {
-            (self.sheet_focus, self.section).hash(&mut h);
+            (self.sheet_focus, self.section, self.sheet_panel).hash(&mut h);
             3
         } else {
             (self.tab, self.index, self.hf, self.bar, self.cat_focus).hash(&mut h);
@@ -668,12 +674,11 @@ impl Handheld {
         let Some(i) = self.bar else { return None };
         match a {
             NavAction::Move(Direction::Left) => self.bar = Some(i.saturating_sub(1)),
-            NavAction::Move(Direction::Right) => self.bar = Some((i + 1).min(2)),
+            NavAction::Move(Direction::Right) => self.bar = Some((i + 1).min(1)),
             NavAction::Move(Direction::Up) | NavAction::Back => self.bar = None,
             NavAction::Move(Direction::Down) => {}
             NavAction::Confirm | NavAction::Options => match i {
                 0 => self.toggle_favorite(games),
-                1 => return Some(Command::Edit),
                 _ => self.open_sheet(),
             },
             _ => {
@@ -703,7 +708,30 @@ impl Handheld {
         self.sheet = true;
         self.sheet_focus = 0;
         self.section = 0;
+        self.sheet_panel = None;
+        self.confirm_hide = false;
         self.sheet_t.set_target(1.0);
+    }
+
+    /// Detalhes já na aba Editar (tecla E e botão direito).
+    pub fn open_edit(&mut self) {
+        self.open_sheet();
+        self.section = EDIT_SECTION;
+        self.sheet_panel = Some(0);
+    }
+
+    /// Painel `k` da aba Editar; tirar da biblioteca pede um segundo toque.
+    fn run_panel(&mut self, k: usize) -> Option<Command> {
+        self.sheet_panel = Some(k);
+        if k == crate::ui::edit::HIDE_ACTION && !self.confirm_hide {
+            self.confirm_hide = true;
+            return None;
+        }
+        self.confirm_hide = false;
+        if k == crate::ui::edit::HIDE_ACTION {
+            self.close_sheet();
+        }
+        Some(Command::EditAction(k))
     }
 
     fn close_sheet(&mut self) {
@@ -738,6 +766,26 @@ impl Handheld {
     }
 
     fn sheet_action(&mut self, a: NavAction) -> Option<Command> {
+        if let Some(k) = self.sheet_panel {
+            match a {
+                NavAction::Move(Direction::Left) => self.sheet_panel = Some(k.saturating_sub(1)),
+                NavAction::Move(Direction::Right) => self.sheet_panel = Some((k + 1).min(5)),
+                NavAction::Confirm => return self.run_panel(k),
+                NavAction::Move(Direction::Up) => self.sheet_panel = None,
+                NavAction::TabPrev => {
+                    self.sheet_panel = None;
+                    self.section -= 1;
+                }
+                NavAction::Back => self.close_sheet(),
+                _ => return None,
+            }
+            self.confirm_hide = false;
+            return None;
+        }
+        if self.section == EDIT_SECTION && a == NavAction::Move(Direction::Down) {
+            self.sheet_panel = Some(0);
+            return None;
+        }
         match a {
             NavAction::Back => self.close_sheet(),
             NavAction::Move(Direction::Left) => self.sheet_focus = self.sheet_focus.saturating_sub(1),
@@ -1116,6 +1164,8 @@ impl Handheld {
         }
         if self.sheet {
             self.section = if down { (self.section + 1).min(SECTIONS.len() - 1) } else { self.section.saturating_sub(1) };
+            self.sheet_panel = None;
+            self.confirm_hide = false;
             return None;
         }
         if self.style() == prefs::LibraryStyle::Gallery && !self.list.is_empty() {
@@ -1239,7 +1289,7 @@ impl Handheld {
                 self.cycle_style();
                 None
             }
-            Hit::Edit => Some(Command::Edit),
+            Hit::Panel(k) => self.run_panel(k),
             Hit::Play | Hit::SheetPlay => Some(Command::Launch(usize::MAX)),
             Hit::SheetBack => {
                 self.close_sheet();
@@ -1251,6 +1301,8 @@ impl Handheld {
             }
             Hit::Section(i) => {
                 self.section = i.min(SECTIONS.len() - 1);
+                self.sheet_panel = None;
+                self.confirm_hide = false;
                 None
             }
             Hit::QuickScrim => {
@@ -1475,7 +1527,7 @@ impl Handheld {
             let want = if let Some(i) = self.hf {
                 if i == 0 { None } else if i == self.tabs.len() + 1 { Some(Hit::StyleCycle) } else { Some(Hit::Tab(i - 1)) }
             } else {
-                self.bar.map(|i| [Hit::Fav, Hit::Edit, Hit::More][i.min(2)])
+                self.bar.map(|i| [Hit::Fav, Hit::More][i.min(1)])
             };
             if let Some(want) = want {
                 target = p.hits.iter().filter(|(_, _, h)| *h == want).max_by_key(|(z, _, _)| *z).map(|(z, r, _)| (*z, *r, want));
@@ -1492,7 +1544,7 @@ impl Handheld {
                 if let Some((hz, r, h)) = best {
                     let button = matches!(
                         h,
-                        Hit::Tab(_) | Hit::Fav | Hit::More | Hit::Edit | Hit::StyleCycle | Hit::Menu | Hit::SheetBack | Hit::SheetStore | Hit::Section(_)
+                        Hit::Tab(_) | Hit::Fav | Hit::More | Hit::Panel(_) | Hit::StyleCycle | Hit::Menu | Hit::SheetBack | Hit::SheetStore | Hit::Section(_)
                             | Hit::ConfirmYes | Hit::ConfirmNo | Hit::SetCat(_) | Hit::SetClose | Hit::SetRow(_) | Hit::SetOption(..) | Hit::SetStyle(..)
                     );
                     // Fechar e desligar têm o próprio efeito (esticam, o X fica vermelho).

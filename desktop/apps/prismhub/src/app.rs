@@ -430,8 +430,8 @@ impl App {
             let hh = self.handheld.is_active() || self.handheld.settings_open() || self.handheld.quick_open();
             if vk == 0x45 && self.handheld.is_active() && !self.handheld.settings_open() && !self.handheld.quick_open() {
                 // E: editar o visual do jogo em foco (capa, logo e ícone).
-                if let Some(g) = self.handheld.focused(&self.games).cloned() {
-                    self.edit.open(g);
+                if self.handheld.focused(&self.games).is_some() {
+                    self.handheld.open_edit();
                     return;
                 }
             }
@@ -607,8 +607,8 @@ impl App {
         self.tv_drag = None;
         if self.handheld_pointer() {
             // Portátil: editar o visual do jogo em foco, como a tecla E.
-            if let Some(g) = self.handheld.focused(&self.games).cloned() {
-                self.edit.open(g);
+            if self.handheld.focused(&self.games).is_some() {
+                self.handheld.open_edit();
             }
             return true;
         }
@@ -1297,7 +1297,7 @@ impl App {
                 }
                 TvRequest::Menu => self.handheld.open_quick(),
                 TvRequest::Settings => self.handheld.open_settings(),
-                TvRequest::Edit(g) => self.edit.open(g),
+                TvRequest::EditAction(g, k) => self.edit.run(g, k, &edit::Ctx { svc: &self.svc, hwnd: self.hwnd }),
                 TvRequest::Search => self.search.open(),
                 TvRequest::Style => self.handheld.cycle_style(),
                 TvRequest::Fav(id) => {
@@ -1358,9 +1358,9 @@ impl App {
             Some(Command::Setup) => self.setup.open_settings(&self.svc),
             Some(Command::Add) => self.add.open(&self.svc),
             Some(Command::Quit) => self.quit = true,
-            Some(Command::Edit) => {
+            Some(Command::EditAction(k)) => {
                 if let Some(g) = self.handheld.focused(&self.games).cloned() {
-                    self.edit.open(g);
+                    self.edit.run(g, k, &edit::Ctx { svc: &self.svc, hwnd: self.hwnd });
                 }
             }
             None => {}
