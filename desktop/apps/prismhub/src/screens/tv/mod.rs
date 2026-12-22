@@ -24,8 +24,8 @@ pub enum TvRequest {
     Menu,
     /// Configurações (as do modo portátil, que abrem por cima de qualquer modo).
     Settings,
-    /// Ação da aba Editar dos detalhes (posição em `edit::actions`).
-    EditAction(Game, usize),
+    /// Abrir o popup "Editar jogo".
+    Edit(Game),
     /// Busca global.
     Search,
     /// Favoritar ou desfavoritar o jogo (o app guarda nas preferências, que valem para todos os estilos).
@@ -48,11 +48,11 @@ enum Hit {
     Tab(usize),
     Play,
     Fav,
+    Edit,
     More,
     Collapse,
     Style,
     Store,
-    Section(usize),
     /// Painel de uma seção da página com ação (abrir pasta, página da loja, configuração).
     Panel(usize),
     HomeLogo,
@@ -64,8 +64,6 @@ enum Hit {
 const EDGE: f32 = 56.0;
 /// Chave da aba Favoritos.
 const FAV_KEY: &str = "*fav";
-const SECTIONS: [&str; 6] = ["Visão geral", "Conquistas", "Saves", "Controle", "Opções de início", "Editar"];
-const EDIT_SECTION: usize = 5;
 /// Alcance do puxão das luzes (fração da grade).
 const LIGHT_RANGE: f32 = 0.48;
 const SPLASH_SECS: f32 = 2.6;
@@ -136,10 +134,8 @@ pub struct TvScreen {
     fav_synced: bool,
 
     expand: Spring,
-    section: usize,
-    /// Painel em foco na página (quando `pf == 4`) e pedido de confirmação para tirar o jogo.
+    /// Painel em foco na página (quando `pf == 4`).
     panel: usize,
-    confirm_hide: bool,
     store_pick: usize,
     splash: Option<Splash>,
     splash_op: Spring,
@@ -158,7 +154,7 @@ pub struct TvScreen {
     /// Arrasto do dedo/mouse ainda não convertido em passos (unidades do desenho).
     drag_acc: f32,
     /// Painéis da seção aberta, calculados uma vez por jogo e seção (lê o disco).
-    sec_cache: Option<(GameId, usize, Vec<sections::Panel>)>,
+    sec_cache: Option<(GameId, Vec<sections::Panel>)>,
 }
 
 impl TvScreen {
@@ -197,9 +193,7 @@ impl TvScreen {
             drag_acc: 0.0,
             sec_cache: None,
             expand: Spring::expand(0.0).with_rest(0.002, 0.01),
-            section: 0,
             panel: 0,
-            confirm_hide: false,
             store_pick: 0,
             splash: None,
             splash_op: Spring::tactile(0.0).with_rest(0.002, 0.01),
@@ -238,10 +232,14 @@ impl TvScreen {
         self.tile_slots = (0..n).map(|k| format!("tv.tile.{k}")).collect();
         self.rebuild_tabs();
         if let Some(id) = keep {
-            if let Some(p) = self.view.iter().position(|&k| self.games[k].id == id) {
-                self.i = p;
+            match self.view.iter().position(|&k| self.games[k].id == id) {
+                Some(p) => self.i = p,
+                // O jogo dos detalhes saiu da biblioteca: a página não passa para o vizinho.
+                None if self.expanded() => self.collapse(),
+                None => {}
             }
         }
+        self.sec_cache = None;
         if let Some(f) = self.view.get(self.i).and_then(|&k| self.tile_f.get_mut(k)) {
             f.snap(1.0);
         }
@@ -409,16 +407,10 @@ impl TvScreen {
         self.requests.push(TvRequest::Launch(g));
     }
 
-    /// Editar: a aba Editar dos detalhes do jogo em foco.
     fn edit_focused(&mut self) {
-        if self.focused().is_none() {
-            return;
+        if let Some(g) = self.focused().cloned() {
+            self.requests.push(TvRequest::Edit(g));
         }
-        self.expand_page();
-        self.section = EDIT_SECTION;
-        self.pf = 4;
-        self.panel = 0;
-        self.confirm_hide = false;
     }
 
     fn toggle_fav(&mut self) {
@@ -445,7 +437,7 @@ impl TvScreen {
     pub fn focus_key(&self) -> (u8, u64) {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (self.i, self.tab, std::mem::discriminant(&self.zone), self.hf, self.button, self.pf, self.section).hash(&mut h);
+        (self.i, self.tab, std::mem::discriminant(&self.zone), self.hf, self.button, self.pf, self.panel).hash(&mut h);
         let layer = if self.expanded() { 3 } else { 4 };
         (layer, h.finish())
     }
@@ -587,41 +579,28 @@ impl TvScreen {
             return;
         }
         if self.expanded() {
-            let before = (self.section, self.panel, self.pf);
+            // Botões (Jogar, favorito, editar, loja) no meio; painéis embaixo; Recolher no alto.
+            const BTNS: [usize; 4] = [1, 5, 6, 2];
+            let n = if self.multi_store() { 4 } else { 3 };
+            let at = BTNS.iter().position(|&b| b == self.pf);
             match a {
                 Back | Favorite => self.collapse(),
-                TabPrev => self.section = (self.section + SECTIONS.len() - 1) % SECTIONS.len(),
-                TabNext => self.section = (self.section + 1) % SECTIONS.len(),
-                // Seções embaixo; Jogar e loja no meio; Recolher no alto.
-                Move(Direction::Left) if self.pf == 0 => self.section = self.section.saturating_sub(1),
-                Move(Direction::Right) if self.pf == 0 => self.section = (self.section + 1).min(SECTIONS.len() - 1),
-                Move(Direction::Left) if self.pf == 2 => self.pf = 1,
-                Move(Direction::Right) if self.pf == 1 => self.pf = 2,
                 Move(Direction::Left) if self.pf == 4 => self.panel = self.panel.saturating_sub(1),
                 Move(Direction::Right) if self.pf == 4 => self.panel = (self.panel + 1).min(self.panel_count().saturating_sub(1)),
-                Move(Direction::Up) => self.pf = match self.pf { 4 => 0, 0 => 1, 1 | 2 => 3, p => p },
-                Move(Direction::Down) => self.pf = match self.pf { 3 => 1, 1 | 2 => 0, 0 | 4 => 4, p => p },
+                Move(Direction::Left) => self.pf = BTNS[at.map_or(0, |i| i.saturating_sub(1))],
+                Move(Direction::Right) => self.pf = BTNS[at.map_or(0, |i| (i + 1).min(n - 1))],
+                Move(Direction::Up) => self.pf = match self.pf { 4 | 0 => 1, _ => 3 },
+                Move(Direction::Down) => self.pf = match self.pf { 3 => 1, _ => 4 },
                 Confirm => match self.pf {
                     2 => self.store_pick += 1,
                     3 => self.collapse(),
                     4 => self.open_panel(self.panel),
-                    0 if self.section != 0 => {
-                        let first = self.sec_cache.as_ref().and_then(|(_, _, v)| v.iter().position(|p| p.open.is_some()));
-                        match first {
-                            Some(k) => self.open_panel(k),
-                            None => self.launch(),
-                        }
-                    }
+                    5 => self.toggle_fav(),
+                    6 => self.edit_focused(),
                     _ => self.launch(),
                 },
-                Options => self.toggle_fav(),
+                Options => self.edit_focused(),
                 _ => {}
-            }
-            if (self.section, self.panel, self.pf) != before {
-                self.confirm_hide = false;
-                if self.section != before.0 {
-                    self.panel = 0;
-                }
             }
             return;
         }
@@ -810,56 +789,42 @@ impl TvScreen {
         }
     }
 
-    /// Painéis da seção aberta do jogo em foco (cacheados: alguns leem o disco).
+    /// Painéis da página do jogo em foco (cacheados: alguns leem o disco).
     fn section_panels(&mut self) -> Vec<sections::Panel> {
         let Some(g) = self.focused() else { return Vec::new() };
         let id = g.id.clone();
-        if let Some((cid, sec, v)) = &self.sec_cache {
-            if *cid == id && *sec == self.section && self.section != EDIT_SECTION {
+        if let Some((cid, v)) = &self.sec_cache {
+            if *cid == id {
                 return v.clone();
             }
         }
-        let v = if self.section == EDIT_SECTION {
-            crate::ui::edit::actions(g, self.confirm_hide).into_iter().enumerate().map(|(k, (cap, value, note))| sections::Panel { cap: cap.into(), value: value.into(), note: note.into(), big: false, open: Some(format!("edit:{k}")) }).collect()
-        } else if self.section == 0 { overview_panels(g).into_iter().map(|(c, v, n, b)| sections::Panel { cap: c, value: v, note: n, big: b, open: None }).collect() } else { sections::panels(g, self.section) };
-        self.sec_cache = Some((id, self.section, v.clone()));
+        let v = sections::details(g);
+        self.sec_cache = Some((id, v.clone()));
         v
     }
 
     /// Abre o alvo de um painel (pasta, página da loja, configuração do controle).
     fn open_panel(&mut self, k: usize) {
-        let target = self.sec_cache.as_ref().and_then(|(_, _, v)| v.get(k)).and_then(|p| p.open.clone());
-        if let Some(a) = target.as_deref().and_then(|t| t.strip_prefix("edit:")).and_then(|a| a.parse::<usize>().ok()) {
-            self.panel = k;
-            if a == crate::ui::edit::HIDE_ACTION && !self.confirm_hide {
-                self.confirm_hide = true;
-                return;
+        let target = self.sec_cache.as_ref().and_then(|(_, v)| v.get(k)).and_then(|p| p.open.clone());
+        if let Some(t) = target {
+            if let Err(e) = crate::launch::shell_open(&t) {
+                self.say(&format!("Não abriu: {e}"));
             }
-            self.confirm_hide = false;
-            if let Some(g) = self.focused().cloned() {
-                self.requests.push(TvRequest::EditAction(g, a));
-            }
-            if a == crate::ui::edit::HIDE_ACTION {
-                self.collapse();
-            }
-            return;
         }
-        match target {
-            Some(t) => {
-                if let Err(e) = crate::launch::shell_open(&t) {
-                    self.say(&format!("Não abriu: {e}"));
-                }
-            }
-            None => {}
-        }
+    }
+
+    fn multi_store(&self) -> bool {
+        self.focused().is_some_and(|g| !g.also_in.is_empty())
     }
 
     fn panel_count(&self) -> usize {
-        self.sec_cache.as_ref().map_or(0, |(_, _, v)| v.len())
+        self.sec_cache.as_ref().map_or(0, |(_, v)| v.len())
     }
 
     fn expand_page(&mut self) {
-        self.pf = 0;
+        self.pf = 1;
+        self.panel = 0;
+        self.sec_cache = None;
         self.expand.set_target(1.0);
     }
 
@@ -914,7 +879,7 @@ impl TvScreen {
             use prism_cat::sound::Sfx;
             match hit {
                 None => {}
-                Some(Hit::Tab(_) | Hit::Section(_)) => crate::sfx::intent(Sfx::Section),
+                Some(Hit::Tab(_)) => crate::sfx::intent(Sfx::Section),
                 Some(Hit::Fav | Hit::Style) => crate::sfx::intent(Sfx::Layout),
                 Some(Hit::Collapse | Hit::HomeScrim | Hit::CancelSplash) => crate::sfx::intent(Sfx::Back),
                 Some(_) => crate::sfx::intent(Sfx::Select),
@@ -933,13 +898,9 @@ impl TvScreen {
             Some(Hit::Play) => self.launch(),
             Some(Hit::Fav) => self.toggle_fav(),
             Some(Hit::More) => self.expand_page(),
+            Some(Hit::Edit) => self.edit_focused(),
             Some(Hit::Collapse) => self.collapse(),
             Some(Hit::Store) => self.store_pick += 1,
-            Some(Hit::Section(s)) => {
-                self.section = s;
-                self.panel = 0;
-                self.confirm_hide = false;
-            }
             Some(Hit::Panel(k)) => self.open_panel(k),
             Some(Hit::Style) => self.requests.push(TvRequest::Style),
             Some(Hit::HomeLogo) => self.open_home(),
@@ -1033,6 +994,8 @@ impl TvScreen {
                 1 => Some(Hit::Play),
                 2 => Some(Hit::Store),
                 3 => Some(Hit::Collapse),
+                5 => Some(Hit::Fav),
+                6 => Some(Hit::Edit),
                 _ => None,
             }
         } else {
@@ -1045,7 +1008,7 @@ impl TvScreen {
             }
         };
         let z = |h: Hit| match h {
-            Hit::Play | Hit::Store | Hit::Collapse | Hit::Section(_) if page => 110,
+            Hit::Play | Hit::Store | Hit::Collapse | Hit::Fav | Hit::Edit if page => 110,
             Hit::Play | Hit::Fav | Hit::More => 42,
             _ => 22,
         };
@@ -1058,7 +1021,7 @@ impl TvScreen {
         let (x, y) = self.hover_pt?;
         let (r, h) = *self.hits.iter().rev().find(|(r, _)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)?;
         let button = if page {
-            matches!(h, Hit::Play | Hit::Store | Hit::Collapse | Hit::Section(_))
+            matches!(h, Hit::Play | Hit::Store | Hit::Collapse | Hit::Fav | Hit::Edit)
         } else {
             matches!(h, Hit::Play | Hit::Fav | Hit::More | Hit::Tab(_) | Hit::Style | Hit::HomeLogo)
         };
@@ -1443,35 +1406,43 @@ impl TvScreen {
         play_icon(p, z + 1, play.x + 42.0, play.y + 23.0, 16.0, [0.0, 0.0, 0.0, a]);
         p.text(z + 1, "tv.pg.play", "Jogar", HEAD, 22.0, 700, play.x + 72.0, play.y + 15.0, Anchor::Start, [0.0, 0.0, 0.0, a], 0.0);
         self.hits.push((play, Hit::Play));
-        let stores = store_options(g);
-        let store = stores[self.store_pick % stores.len()].clone();
-        let (sw, _) = measure(&store, 19.0);
-        let sr = R::new(play.x + play.w + 14.0, by, sw + 24.0 * 2.0 + 24.0, 62.0);
-        p.glass(z, sr, 31.0, None, [0.11, 0.11, 0.13, 0.42], a, false);
-        let (stw, _) = p.text(z + 1, "tv.pg.store", &store, HEAD, 19.0, 600, sr.x + 24.0, sr.y + 18.0, Anchor::Start, white(a), 0.0);
-        p.text(z + 1, "tv.pg.caret", "▾", SYM, 16.0, 400, sr.x + 24.0 + stw + 12.0, sr.y + 19.0, Anchor::Start, white(a), 0.0);
-        self.hits.push((sr, Hit::Store));
-
-        // Seções.
-        let mut sx = ox + 72.0;
-        let sy = oy + 600.0;
-        for (k, label) in SECTIONS.iter().enumerate() {
-            let on = k == self.section;
-            let c = if on { white(a) } else { [0.557, 0.557, 0.588, a] };
-            let (tw, _) = p.text(z, &format!("tv.pg.sec{k}"), label, HEAD, 23.0, 600, sx, sy, Anchor::Start, c, 0.0);
-            if on {
-                p.rect(z, R::new(sx, sy + 38.0, tw, 3.0), 1.5, white(a));
-            }
-            self.hits.push((R::new(sx, sy - 6.0, tw, 50.0), Hit::Section(k)));
-            sx += tw + 40.0;
+        // Favoritar e editar ao lado do Jogar.
+        let fav = self.fav.contains(&g.id);
+        let favr = R::new(play.x + play.w + 14.0, by, 62.0, 62.0);
+        let edit = R::new(favr.x + 76.0, by, 62.0, 62.0);
+        for r in [favr, edit] {
+            p.glass(z, r, 31.0, None, [0.11, 0.11, 0.13, 0.42], a, false);
+        }
+        if let Some(&(full, line)) = crate::ui::star::STARS.get() {
+            let c = if fav { rgb(0xffd76a, 1.0) } else { white(1.0) };
+            let r = R::new(favr.x + 16.0, favr.y + 16.0, 30.0, 30.0);
+            let q = p.quad(r).kind(prism_engine::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([c[0] * a, c[1] * a, c[2] * a, a]);
+            p.push(z + 1, if fav { full } else { line }, q);
+        }
+        if let Some(&t) = crate::ui::star::PENCIL.get() {
+            let r = R::new(edit.x + 17.0, edit.y + 17.0, 28.0, 28.0);
+            let q = p.quad(r).kind(prism_engine::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([a; 4]);
+            p.push(z + 1, t, q);
+        }
+        self.hits.push((favr, Hit::Fav));
+        self.hits.push((edit, Hit::Edit));
+        if !g.also_in.is_empty() {
+            let stores = store_options(g);
+            let store = stores[self.store_pick % stores.len()].clone();
+            let (sw, _) = measure(&store, 19.0);
+            let sr = R::new(edit.x + edit.w + 14.0, by, sw + 24.0 * 2.0 + 24.0, 62.0);
+            p.glass(z, sr, 31.0, None, [0.11, 0.11, 0.13, 0.42], a, false);
+            let (stw, _) = p.text(z + 1, "tv.pg.store", &store, HEAD, 19.0, 600, sr.x + 24.0, sr.y + 18.0, Anchor::Start, white(a), 0.0);
+            p.text(z + 1, "tv.pg.caret", "▾", SYM, 16.0, 400, sr.x + 24.0 + stw + 12.0, sr.y + 19.0, Anchor::Start, white(a), 0.0);
+            self.hits.push((sr, Hit::Store));
         }
 
         // Painéis de vidro com dados reais.
-        let top = oy + 676.0;
+        let top = oy + 620.0;
         let panels = self.section_panels();
         let cols = panels.len().max(4) as f32;
         let pw = (r.w - 144.0 - 22.0 * (cols - 1.0)) / cols;
-        let ph = (r.h - 676.0 - 40.0).clamp(120.0, 330.0);
+        let ph = (r.h - 620.0 - 40.0).clamp(120.0, 300.0);
         for (k, sections::Panel { cap, value, note, big, open }) in panels.iter().enumerate() {
             let pr = R::new(ox + 72.0 + k as f32 * (pw + 22.0), top, pw, ph);
             p.glass(z, pr, 22.0, None, [0.11, 0.11, 0.13, 0.42], a, false);
@@ -1483,15 +1454,8 @@ impl TvScreen {
             if self.pf == 4 && self.panel == k {
                 p.stroke(z + 1, pr, 22.0, 3.0, white(a));
             }
-            if self.section == EDIT_SECTION && k == crate::ui::edit::LOGO_ACTION {
-                // Chave liga/desliga da logo.
-                let lit = value == "Ligada";
-                let tr = R::new(pr.x + pw - 92.0, pr.y + 60.0, 64.0, 34.0);
-                p.rect(z + 1, tr, 17.0, if lit { [0.30, 0.78, 0.45, a] } else { white(0.22 * a) });
-                p.rect(z + 2, R::new(if lit { tr.x + 34.0 } else { tr.x + 4.0 }, tr.y + 4.0, 26.0, 26.0), 13.0, white(a));
-            }
             p.text(z + 1, &format!("tv.pg.k{k}"), &cap.to_uppercase(), BODY, 13.0, 600, pr.x + 28.0, pr.y + 28.0, Anchor::Start, [0.706, 0.706, 0.737, a], 0.0);
-            let vs = if *big { 56.0 } else if self.section == EDIT_SECTION { 28.0 } else { 34.0 };
+            let vs = if *big { 56.0 } else { 34.0 };
             p.text(z + 1, &format!("tv.pg.v{k}"), value, HEAD, vs, 700, pr.x + 28.0, pr.y + ph * 0.5 - vs * 0.6, Anchor::Start, white(a), pw - 56.0);
             p.text(z + 1, &format!("tv.pg.n{k}"), note, BODY, 17.0, 400, pr.x + 28.0, pr.y + ph - 28.0 - 22.0, Anchor::Start, [0.769, 0.769, 0.796, a], pw - 56.0);
         }
@@ -1595,49 +1559,7 @@ fn store_options(g: &Game) -> Vec<String> {
     v
 }
 
-fn size_text(bytes: u64) -> String {
-    let gb = bytes as f64 / 1_073_741_824.0;
-    if gb >= 1.0 {
-        format!("{:.1} GB", gb).replace('.', ",")
-    } else {
-        format!("{} MB", bytes / 1_048_576)
-    }
-}
 
-fn meta_line(g: &Game) -> String {
-    let mut parts = vec![store_name(g)];
-    if let Some(s) = g.size {
-        parts.push(size_text(s));
-    }
-    if let Some(e) = &g.engine {
-        parts.push(e.clone());
-    }
-    if g.also_in.len() > 0 {
-        parts.push(format!("também em {} loja{}", g.also_in.len(), if g.also_in.len() > 1 { "s" } else { "" }));
-    }
-    parts.join(" · ")
-}
-
-type Panel = (String, String, String, bool);
-
-fn overview_panels(g: &Game) -> Vec<Panel> {
-    let launch = match &g.launch {
-        Launch::Uri(_) => "Abre pela loja".to_string(),
-        Launch::Exe { .. } => "Executável direto".to_string(),
-        Launch::Appx { .. } => "Pacote da Microsoft Store".to_string(),
-        Launch::Emulator { emulator, .. } => format!("Pelo {emulator}, sem a interface dele"),
-    };
-    let plat = if g.platform.key() == "pc" { "PC".to_string() } else { g.platform.label().to_string() };
-    let dir = g.install_dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "Pasta não informada pela loja".into());
-    let detect = g.engine.clone().unwrap_or_else(|| if g.confidence >= 100 { "Loja".into() } else { format!("{}%", g.confidence) });
-    let signals = if g.signals.is_empty() { "Encontrado pela loja".to_string() } else { g.signals.iter().take(3).cloned().collect::<Vec<_>>().join(" · ") };
-    vec![
-        ("Loja".into(), store_name(g), match store_options(g).len().saturating_sub(1) { 0 => "Só nesta loja".to_string(), 1 => "Também em 1 outra loja".to_string(), n => format!("Também em {n} outras lojas") }, false),
-        ("Plataforma".into(), plat, launch, false),
-        ("Instalação".into(), g.size.map(size_text).unwrap_or_else(|| "—".into()), dir, g.size.is_some()),
-        ("Detecção".into(), detect, signals, false),
-    ]
-}
 
 
 /// Largura aproximada de um texto (para posicionar antes de desenhar).

@@ -1,8 +1,8 @@
-//! "Editar jogo" (X no jogo em foco): buscar capa online, voltar à arte automática, trocar
-//! uma imagem por um arquivo, renomear e esconder. A busca de capa é a mesma tela do Android:
-//! campo com o nome do jogo, resultados da Steam (e do SteamGridDB com chave) com miniatura.
+//! Popup "Editar jogo" (botão do lápis nos detalhes do jogo): aba Jogo (nome, local, tirar da
+//! biblioteca) e aba Capas (todos os espaços de arte com prévia, busca online e a logo sobre a
+//! capa). A busca de capa é a mesma tela do Android.
 
-use prism_library::{ArtMatch, Game};
+use prism_library::{ArtKind, ArtMatch, Game, Launch};
 use prism_ui::input::NavAction;
 use prism_ui::motion::Spring;
 use prism_ui::Direction;
@@ -19,46 +19,71 @@ pub struct Ctx<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Opt {
-    SearchArt,
-    PickCover,
-    ResetArt,
-    LogoOver,
-    Rename,
+enum Item {
+    Tab(usize),
+    Name,
+    Location,
     Hide,
+    Slot(ArtKind),
+    Search,
+    LogoOver,
+    Reset,
 }
 
-const OPTS: [(Opt, char, &str, &str); 6] = [
-    (Opt::SearchArt, ic::SEARCH, "Buscar capa online", "Steam, SteamGridDB e Wikipedia"),
-    (Opt::PickCover, ic::FOLDER, "Escolher imagem do PC", "Uma capa vertical (png, jpg ou webp)"),
-    (Opt::ResetArt, ic::BACK, "Voltar à arte automática", "Desfaz as escolhas de arte"),
-    (Opt::LogoOver, ic::EDIT, "Logo sobre a capa", "Mostra o nome ou a logo do jogo por cima"),
-    (Opt::Rename, ic::EDIT, "Renomear", "O nome que aparece no hub"),
-    (Opt::Hide, ic::WARN, "Tirar da biblioteca", "Não volta no próximo scan"),
+/// Espaços de arte, na ordem em que aparecem (rótulo, para que serve, proporção largura/altura).
+const SLOTS: [(ArtKind, &str, &str, f32); 5] = [
+    (ArtKind::Cover, "Capa", "Grade e carrossel", 2.0 / 3.0),
+    (ArtKind::Wide, "Larga", "Cartões deitados", 460.0 / 215.0),
+    (ArtKind::Hero, "Fundo", "Atrás dos detalhes", 16.0 / 9.0),
+    (ArtKind::Logo, "Logo", "Nome do jogo", 2.0),
+    (ArtKind::Icon, "Ícone", "Listas e atalhos", 1.0),
 ];
 
-/// Painéis da aba "Editar" dos detalhes (rótulo, valor, nota), na mesma ordem de `OPTS`.
-pub fn actions(g: &Game, confirm_hide: bool) -> [(&'static str, &'static str, &'static str); 6] {
-    let lit = crate::screens::handheld::logo_overlay(g);
-    [
-        ("Capa", "Buscar online", "Steam e SteamGridDB"),
-        ("Capa", "Do PC", "Escolher uma imagem"),
-        ("Arte", "Automática", "Desfaz suas escolhas"),
-        ("Logo na capa", if lit { "Ligada" } else { "Desligada" }, "Logo sobre a capa"),
-        ("Nome", "Renomear", "Como aparece no hub"),
-        ("Biblioteca", if confirm_hide { "Confirmar?" } else { "Tirar" }, "Não volta no scan"),
-    ]
+/// Linhas focáveis do popup em cada aba.
+fn rows(tab: usize) -> Vec<Vec<Item>> {
+    let mut v = vec![vec![Item::Tab(0), Item::Tab(1)]];
+    if tab == 0 {
+        v.extend([vec![Item::Name], vec![Item::Location], vec![Item::Hide]]);
+    } else {
+        v.push(SLOTS.iter().map(|s| Item::Slot(s.0)).collect());
+        v.push(vec![Item::Search, Item::LogoOver, Item::Reset]);
+    }
+    v
 }
 
-/// Posição do liga/desliga da logo em `actions`.
-pub const LOGO_ACTION: usize = 3;
-/// Posição de "tirar da biblioteca" em `actions` (pede confirmação).
-pub const HIDE_ACTION: usize = 5;
+fn art_path(g: &Game, k: ArtKind) -> Option<&PathBuf> {
+    let a = &g.art;
+    match k {
+        ArtKind::Cover => a.cover.as_ref(),
+        ArtKind::Wide => a.wide.as_ref(),
+        ArtKind::Hero => a.hero.as_ref(),
+        ArtKind::Logo => a.logo.as_ref(),
+        ArtKind::Icon => a.icon.as_ref(),
+    }
+}
+
+/// Imagem escolhida à mão (o `set_art_file` grava com esse prefixo).
+fn is_user_art(p: &std::path::Path) -> bool {
+    p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("user_"))
+}
+
+fn location(g: &Game) -> String {
+    match &g.launch {
+        Launch::Uri(u) => u.clone(),
+        Launch::Exe { path, .. } => path.display().to_string(),
+        Launch::Appx { aumid } => aumid.clone(),
+        Launch::Emulator { rom, .. } => rom.display().to_string(),
+    }
+}
 
 enum Page {
-    Menu { cur: usize, confirm_hide: bool },
+    Main { tab: usize, row: usize, col: usize, confirm_hide: bool },
     Art { query: TextField, seq: u64, results: Option<Vec<(ArtMatch, Option<PathBuf>)>>, cur: usize, in_field: bool },
     Rename { name: TextField },
+}
+
+const fn main_page(tab: usize, row: usize, col: usize) -> Page {
+    Page::Main { tab, row, col, confirm_hide: false }
 }
 
 pub struct EditView {
@@ -71,8 +96,6 @@ pub struct EditView {
     seq: u64,
     close_f: bool,
     pf: crate::ui::paint::PageFade,
-    /// Aberta direto numa subtela pelos detalhes do jogo: sair dela volta para os detalhes.
-    direct: bool,
 }
 
 impl Default for EditView {
@@ -83,7 +106,7 @@ impl Default for EditView {
 
 impl EditView {
     pub fn new() -> Self {
-        Self { open: false, game: None, page: Page::Menu { cur: 0, confirm_hide: false }, toast: Toast::default(), appear: Spring::expand(0.0), out: Default::default(), seq: 0, close_f: false, pf: Default::default(), direct: false }
+        Self { open: false, game: None, page: main_page(0, 0, 0), toast: Toast::default(), appear: Spring::expand(0.0), out: Default::default(), seq: 0, close_f: false, pf: Default::default() }
     }
 
     pub fn is_open(&self) -> bool {
@@ -93,37 +116,20 @@ impl EditView {
     /// Foco atual, para o som de mover.
     pub fn focus_key(&self) -> u64 {
         match &self.page {
-            Page::Menu { cur, .. } => super::focus_hash(&[0, *cur]),
+            Page::Main { tab, row, col, .. } => super::focus_hash(&[0, *tab, *row, *col]),
             Page::Art { cur, in_field, .. } => super::focus_hash(&[1, *cur, usize::from(*in_field)]),
             Page::Rename { .. } => super::focus_hash(&[2]),
         }
     }
 
-    /// Executa a ação `k` de `actions` (chamada pela aba Editar dos detalhes).
-    pub fn run(&mut self, game: Game, k: usize, cx: &Ctx) {
-        let Some(&(opt, ..)) = OPTS.get(k) else { return };
-        match opt {
-            Opt::SearchArt | Opt::Rename => {
-                self.open(game);
-                self.page = Page::Menu { cur: k, confirm_hide: false };
-                self.nav(NavAction::Confirm, cx);
-                self.direct = true;
-            }
-            Opt::PickCover => {
-                if let Some(p) = dialogs::pick(cx.hwnd, Pick::Image, "Escolha a capa do jogo") {
-                    cx.svc.send(Cmd::SetArtFile { id: game.id.clone(), file: p });
-                }
-            }
-            Opt::ResetArt => {
-                prism_library::art::set_logo_override(&game.id, None);
-                cx.svc.send(Cmd::ResetArt(game.id.clone()));
-            }
-            Opt::LogoOver => {
-                let now = crate::screens::handheld::logo_overlay(&game);
-                prism_library::art::set_logo_override(&game.id, Some(!now));
-            }
-            Opt::Hide => cx.svc.send(Cmd::Hide(game.id.clone())),
-        }
+    pub fn open(&mut self, game: Game) {
+        self.game = Some(game);
+        self.page = main_page(0, 1, 0);
+        self.close_f = false;
+        self.open = true;
+        self.out.cancel();
+        self.appear.snap(0.0);
+        self.appear.set_target(1.0);
     }
 
     fn close(&mut self) {
@@ -131,14 +137,51 @@ impl EditView {
         self.out.start();
     }
 
-    pub fn open(&mut self, game: Game) {
-        self.direct = false;
-        self.game = Some(game);
-        self.page = Page::Menu { cur: 0, confirm_hide: false };
-        self.open = true;
-        self.out.cancel();
-        self.appear.snap(0.0);
-        self.appear.set_target(1.0);
+    /// Faz o que o item focado manda.
+    fn activate(&mut self, item: Item, game: &Game, cx: &Ctx) {
+        match item {
+            Item::Tab(t) => self.page = main_page(t, 0, t),
+            Item::Name => {
+                let mut n = TextField::new(80);
+                n.paste(&game.title);
+                self.page = Page::Rename { name: n };
+            }
+            Item::Location => {
+                let pick = if matches!(game.launch, Launch::Emulator { .. }) { Pick::Rom } else { Pick::Exe };
+                if let Some(file) = dialogs::pick(cx.hwnd, pick, "Onde está o jogo") {
+                    cx.svc.send(Cmd::SetLocation { id: game.id.clone(), file });
+                }
+            }
+            Item::Hide => {
+                if let Page::Main { confirm_hide, .. } = &mut self.page {
+                    if *confirm_hide {
+                        cx.svc.send(Cmd::Hide(game.id.clone()));
+                        self.close();
+                    } else {
+                        *confirm_hide = true;
+                    }
+                }
+            }
+            Item::Slot(kind) => {
+                if let Some(file) = dialogs::pick(cx.hwnd, Pick::Image, "Escolha a imagem") {
+                    cx.svc.send(Cmd::SetArtFile { id: game.id.clone(), kind, file });
+                }
+            }
+            Item::Search => {
+                let mut q = TextField::new(80);
+                q.paste(&game.title);
+                self.page = Page::Art { query: q, seq: 0, results: None, cur: 0, in_field: false };
+                self.send_search(cx.svc);
+            }
+            Item::LogoOver => {
+                let now = crate::screens::handheld::logo_overlay(game);
+                prism_library::art::set_logo_override(&game.id, Some(!now));
+            }
+            Item::Reset => {
+                prism_library::art::set_logo_override(&game.id, None);
+                cx.svc.send(Cmd::ResetArt(game.id.clone()));
+            }
+        }
     }
 
     pub fn wants_text(&self) -> bool {
@@ -224,14 +267,23 @@ impl EditView {
         }
         let mut confirm = false;
         match &mut self.page {
-            Page::Menu { cur, confirm_hide } => {
-                if (100..100 + OPTS.len() as u32).contains(&id) {
-                    let i = (id - 100) as usize;
-                    if *cur != i {
-                        *cur = i;
-                        *confirm_hide = false;
+            Page::Main { tab, row, col, confirm_hide } => {
+                let grid = rows(*tab);
+                if (150..160).contains(&id) {
+                    if act {
+                        if let (Some(g), Some(s)) = (&self.game, SLOTS.get((id - 150) as usize)) {
+                            cx.svc.send(Cmd::ClearArt { id: g.id.clone(), kind: s.0 });
+                        }
                     }
-                    confirm = act;
+                } else if id >= 100 {
+                    let flat = grid.iter().enumerate().flat_map(|(r, v)| (0..v.len()).map(move |c| (r, c))).nth((id - 100) as usize);
+                    if let Some((r, c)) = flat {
+                        if (*row, *col) != (r, c) {
+                            (*row, *col) = (r, c);
+                            *confirm_hide = false;
+                        }
+                        confirm = act;
+                    }
                 }
             }
             Page::Art { cur, in_field, results, .. } => {
@@ -275,7 +327,7 @@ impl EditView {
             return;
         }
         let at_top = match &self.page {
-            Page::Menu { cur, .. } => *cur == 0,
+            Page::Main { row, .. } => *row == 0,
             Page::Art { in_field, .. } => *in_field,
             _ => true,
         };
@@ -284,63 +336,36 @@ impl EditView {
             return;
         }
         match &mut self.page {
-            Page::Menu { cur, confirm_hide } => match a {
-                NavAction::Back => {
-                    self.open = false;
-                    self.out.start();
-                }
-                NavAction::Move(Direction::Up) => {
-                    *cur = cur.saturating_sub(1);
-                    *confirm_hide = false;
-                }
-                NavAction::Move(Direction::Down) => {
-                    *cur = (*cur + 1).min(OPTS.len() - 1);
-                    *confirm_hide = false;
-                }
-                NavAction::Confirm => match OPTS[*cur].0 {
-                    Opt::SearchArt => {
-                        let mut q = TextField::new(80);
-                        q.paste(&game.title);
-                        self.page = Page::Art { query: q, seq: 0, results: None, cur: 0, in_field: false };
-                        self.send_search(cx.svc);
-                    }
-                    Opt::PickCover => {
-                        if let Some(p) = dialogs::pick(cx.hwnd, Pick::Image, "Escolha a capa do jogo") {
-                            cx.svc.send(Cmd::SetArtFile { id: game.id.clone(), file: p });
+            Page::Main { tab, row, col, .. } => {
+                let (tab, mut r, mut c) = (*tab, *row, *col);
+                let grid = rows(tab);
+                let item = grid[r][c.min(grid[r].len() - 1)];
+                match a {
+                    NavAction::Back => self.close(),
+                    NavAction::TabPrev | NavAction::TabNext => self.page = main_page(1 - tab, 0, 1 - tab),
+                    NavAction::Options => {
+                        if let Item::Slot(kind) = item {
+                            cx.svc.send(Cmd::ClearArt { id: game.id.clone(), kind });
                         }
                     }
-                    Opt::ResetArt => {
-                        prism_library::art::set_logo_override(&game.id, None);
-                        cx.svc.send(Cmd::ResetArt(game.id.clone()));
-                    }
-                    Opt::LogoOver => {
-                        let now = crate::screens::handheld::logo_overlay(&game);
-                        prism_library::art::set_logo_override(&game.id, Some(!now));
-                        self.toast.show(if now { "Logo sobre a capa: desligada" } else { "Logo sobre a capa: ligada" }.to_string());
-                    }
-                    Opt::Rename => {
-                        let mut n = TextField::new(80);
-                        n.paste(&game.title);
-                        self.page = Page::Rename { name: n };
-                    }
-                    Opt::Hide => {
-                        if *confirm_hide {
-                            cx.svc.send(Cmd::Hide(game.id.clone()));
-                            self.open = false;
-                            self.out.start();
-                        } else {
-                            *confirm_hide = true;
+                    NavAction::Confirm => self.activate(item, &game, cx),
+                    NavAction::Move(d) => {
+                        match d {
+                            Direction::Up => r = r.saturating_sub(1),
+                            Direction::Down => r = (r + 1).min(grid.len() - 1),
+                            Direction::Left => c = c.saturating_sub(1),
+                            Direction::Right => c += 1,
                         }
+                        self.page = main_page(tab, r, c.min(grid[r].len() - 1));
                     }
-                },
-                _ => {}
-            },
+                    _ => {}
+                }
+            }
             Page::Art { results, cur, in_field, .. } => {
                 let n = results.as_ref().map_or(0, Vec::len);
                 match a {
                     NavAction::Back if *in_field => *in_field = false,
-                    NavAction::Back if self.direct => self.close(),
-                    NavAction::Back => self.page = Page::Menu { cur: 0, confirm_hide: false },
+                    NavAction::Back => self.page = main_page(1, 2, 0),
                     NavAction::Confirm if *in_field => {
                         *in_field = false;
                         self.send_search(cx.svc);
@@ -356,26 +381,19 @@ impl EditView {
                         if let Some((m, _)) = results.as_ref().and_then(|v| v.get(*cur)) {
                             cx.svc.send(Cmd::ApplyArt { id: game.id.clone(), choice: m.clone() });
                             self.toast.show(format!("Baixando a arte de {}…", m.name));
-                            self.page = Page::Menu { cur: 0, confirm_hide: false };
-                            if self.direct {
-                                self.close();
-                            }
+                            self.page = main_page(1, 2, 0);
                         }
                     }
                     _ => {}
                 }
             }
             Page::Rename { name } => match a {
-                NavAction::Back if self.direct => self.close(),
-                NavAction::Back => self.page = Page::Menu { cur: 4, confirm_hide: false },
+                NavAction::Back => self.page = main_page(0, 1, 0),
                 NavAction::Confirm => {
                     if !name.is_empty() {
                         cx.svc.send(Cmd::Rename { id: game.id.clone(), title: name.text.trim().to_string() });
                     }
-                    self.page = Page::Menu { cur: 4, confirm_hide: false };
-                    if self.direct {
-                        self.close();
-                    }
+                    self.page = main_page(0, 1, 0);
                 }
                 _ => {}
             },
@@ -402,78 +420,134 @@ impl EditView {
         crate::ui::paint::set_close_focus(self.close_f);
         p.close_button(z + 30, Rect::new(w - 48.0 * s - 52.0 * s, 48.0 * s, 52.0 * s, 52.0 * s), ic::CLOSE);
         let key = match &self.page {
-            Page::Menu { .. } => 0,
-            Page::Art { .. } => 1,
-            _ => 2,
+            Page::Main { tab, .. } => *tab,
+            Page::Art { .. } => 2,
+            _ => 3,
         };
-        crate::ui::paint::set_fade(self.pf.level(key) * k);
-        let m = 48.0 * s;
-        let col_w = (440.0 * s).min(w * 0.34);
-        let aside = Rect::new(m, m, col_w, h - 2.0 * m);
-        p.glass_alpha(z + 1, aside, 32.0 * s, 0.93);
-
-        // Arte atual do jogo no topo da coluna.
-        // A imagem cede altura para as cinco opções caberem sempre dentro do painel.
-        let rows_h = OPTS.len() as f32 * 60.0 * s;
-        let pic_h = ((aside.w - 56.0 * s) * 9.0 / 16.0).min(aside.h - 28.0 * s - 96.0 * s - rows_h - 20.0 * s).max(60.0 * s);
-        let pic = Rect::new(aside.x + 28.0 * s, aside.y + 28.0 * s, aside.w - 56.0 * s, pic_h);
-        p.rect(z + 2, pic, 20.0 * s, white(0.06));
-        draw_picture(p, z + 3, &game, pic, 20.0 * s);
-        p.text(z + 2, "edit.title", &ellipsize(&game.title, 34), Txt::new(24.0 * s, 700, TEXT), aside.x + 28.0 * s, pic.bottom() + 18.0 * s);
-        let meta = if game.platform.key() == "pc" { game.source.label().to_string() } else { format!("{} · {}", game.platform.label(), game.source.label()) };
-        p.text(z + 2, "edit.meta", &meta, Txt::new(14.0 * s, 500, TEXT2), aside.x + 28.0 * s, pic.bottom() + 54.0 * s);
-
-        let main = Rect::new(aside.right() + 32.0 * s, m, w - aside.right() - 32.0 * s - m, h - 2.0 * m);
+        crate::ui::paint::set_fade(self.pf.level(key as u32) * k);
+        // Popup central.
+        let pw = (1040.0 * s).min(w - 96.0 * s);
+        let ph = (640.0 * s).min(h - 96.0 * s);
+        let pop = Rect::new((w - pw) * 0.5, (h - ph) * 0.5, pw, ph);
+        p.glass_alpha(z + 1, pop, 32.0 * s, 0.93);
+        let main = Rect::new(pop.x + 36.0 * s, pop.y + 30.0 * s, pop.w - 72.0 * s, pop.h - 60.0 * s);
         match &self.page {
-            Page::Menu { cur, confirm_hide } => {
-                let mut y = pic.bottom() + 96.0 * s;
-                let step = ((aside.bottom() - 20.0 * s - y) / OPTS.len() as f32).clamp(52.0 * s, 78.0 * s);
-                for (i, (opt, glyph, label, detail)) in OPTS.iter().enumerate() {
-                    let on = i == *cur;
-                    let b = Rect::new(aside.x + 24.0 * s, y, aside.w - 48.0 * s, step - 6.0 * s);
-                    p.rect(z + 2, b, 20.0 * s, if on { white(1.0) } else { white(0.06) });
-                    p.hot(z + 5, b, 100 + i as u32);
-                    let fg = if on { BLACK } else { TEXT };
-                    p.icon(z + 3, &format!("edit.o.{i}.i"), *glyph, 20.0 * s, fg, b.x + 30.0 * s, b.y + b.h * 0.5);
-                    let (l, d) = if *opt == Opt::Hide && *confirm_hide && on {
-                        ("Confirmar: tirar da biblioteca", "A de novo para confirmar, B cancela")
-                    } else if *opt == Opt::LogoOver {
-                        (*label, if crate::screens::handheld::logo_overlay(&game) { "Ligada: a logo aparece sobre a capa" } else { "Desligada: só a capa" })
-                    } else {
-                        (*label, *detail)
-                    };
-                    p.text(z + 3, &format!("edit.o.{i}.t"), l, Txt::new(18.0 * s, 600, fg), b.x + 58.0 * s, b.y + b.h * 0.5 - 23.0 * s);
-                    p.text(z + 3, &format!("edit.o.{i}.d"), d, Txt::new(13.0 * s, 500, if on { gray(0.0, 0.7) } else { white(0.7) }), b.x + 58.0 * s, b.y + b.h * 0.5 + 6.0 * s);
-                    if *opt == Opt::LogoOver {
-                        // Botão liga/desliga: o estado fica visível sem ler o texto.
-                        let lit = crate::screens::handheld::logo_overlay(&game);
-                        let tr = Rect::new(b.right() - 20.0 * s - 52.0 * s, b.y + (b.h - 28.0 * s) * 0.5, 52.0 * s, 28.0 * s);
-                        let (track, knob) = if lit { (rgba(0.30, 0.78, 0.45, 1.0), white(1.0)) } else if on { (gray(0.0, 0.25), white(1.0)) } else { (white(0.22), white(0.9)) };
-                        p.rect(z + 3, tr, 14.0 * s, track);
-                        let kx = if lit { tr.right() - 24.0 * s } else { tr.x + 4.0 * s };
-                        p.rect(z + 4, Rect::new(kx, tr.y + 4.0 * s, 20.0 * s, 20.0 * s), 10.0 * s, knob);
-                    }
-                    y += step;
-                }
-            }
-            Page::Art { query, results, cur, in_field, .. } => {
-                p.glass_alpha(z + 1, Rect::new(main.x - 20.0 * s, main.y - 10.0 * s, main.w + 40.0 * s, main.h + 20.0 * s), 32.0 * s, 0.84);
-                self.draw_art(p, z + 2, main, query, results.as_deref(), *cur, *in_field)
-            }
+            Page::Main { tab, row, col, confirm_hide } => self.draw_main(p, z + 2, main, &game, *tab, (*row, *col), *confirm_hide),
+            Page::Art { query, results, cur, in_field, .. } => self.draw_art(p, z + 2, main, query, results.as_deref(), *cur, *in_field),
             Page::Rename { name } => {
-                p.text(z + 2, "edit.rn.h", "Renomear", Txt::new(36.0 * s, 700, TEXT), main.x + 6.0 * s, main.y + 6.0 * s);
-                let f = Rect::new(main.x, main.y + 80.0 * s, main.w.min(760.0 * s), 60.0 * s);
+                p.text(z + 2, "edit.rn.h", "Renomear", Txt::new(28.0 * s, 700, TEXT), main.x, main.y);
+                let f = Rect::new(main.x, main.y + 70.0 * s, main.w, 60.0 * s);
                 draw_field(p, z + 2, "edit.rn.f", f, &name.text, "Nome do jogo", true);
-                p.text(z + 2, "edit.rn.k", "Enter salva    Esc volta", Txt::new(13.0 * s, 600, TEXT3), main.x + 6.0 * s, f.bottom() + 16.0 * s);
+                p.text(z + 2, "edit.rn.k", "Enter salva    Esc volta", Txt::new(13.0 * s, 600, TEXT3), main.x, f.bottom() + 16.0 * s);
             }
         }
         self.toast.draw(p, z + 30, w * 0.5, h - 24.0 * s);
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn draw_main(&self, p: &mut Painter, z: u32, r: Rect, game: &Game, tab: usize, focus: (usize, usize), confirm_hide: bool) {
+        let s = p.s;
+        p.text(z, "edit.title", &ellipsize(&game.title, 44), Txt::new(28.0 * s, 700, TEXT), r.x, r.y);
+        let grid = rows(tab);
+        let mut flat = 0u32;
+        for (ri, row) in grid.iter().enumerate() {
+            for (ci, item) in row.iter().enumerate() {
+                let on = focus == (ri, ci) && !self.close_f;
+                let id = 100 + flat;
+                flat += 1;
+                let slot = format!("edit.m.{tab}.{ri}.{ci}");
+                match *item {
+                    Item::Tab(t) => {
+                        let b = Rect::new(r.x + t as f32 * 132.0 * s, r.y + 52.0 * s, 120.0 * s, 44.0 * s);
+                        p.rect(z, b, 22.0 * s, if t == tab { white(1.0) } else { white(0.08) });
+                        if on {
+                            p.focus_ring(z + 1, b, 22.0 * s);
+                        }
+                        p.text(z + 1, &slot, ["Jogo", "Capas"][t], Txt::new(17.0 * s, 600, if t == tab { BLACK } else { TEXT }), b.x + 36.0 * s, b.y + 10.0 * s);
+                        p.hot(z + 5, b, id);
+                    }
+                    Item::Slot(kind) => {
+                        let k = SLOTS.iter().position(|x| x.0 == kind).unwrap_or(0);
+                        let (_, label, use_, ratio) = SLOTS[k];
+                        let cw = (r.w - 4.0 * 14.0 * s) / 5.0;
+                        let b = Rect::new(r.x + ci as f32 * (cw + 14.0 * s), r.y + 120.0 * s, cw, 250.0 * s);
+                        p.rect(z, b, 20.0 * s, white(0.06));
+                        if on {
+                            p.focus_ring(z + 1, b, 20.0 * s);
+                        }
+                        // A prévia na proporção real do espaço, dentro de uma área fixa.
+                        let area = Rect::new(b.x + 10.0 * s, b.y + 10.0 * s, b.w - 20.0 * s, 160.0 * s);
+                        let vw = area.w.min(area.h * ratio);
+                        let vh = vw / ratio;
+                        let v = Rect::new(area.x + (area.w - vw) * 0.5, area.y + (area.h - vh) * 0.5, vw, vh);
+                        p.rect(z + 1, v, 10.0 * s, white(0.06));
+                        let path = art_path(game, kind);
+                        match path {
+                            Some(path) => {
+                                p.image_contain(z + 2, path, v, 1.0);
+                            }
+                            None => {
+                                p.text(z + 2, &format!("{slot}.e"), "Vazio", Txt::new(14.0 * s, 500, TEXT3), v.x + v.w * 0.5 - 20.0 * s, v.y + v.h * 0.5 - 9.0 * s);
+                            }
+                        }
+                        p.text(z + 2, &slot, label, Txt::new(17.0 * s, 600, TEXT), b.x + 12.0 * s, b.y + 178.0 * s);
+                        p.text(z + 2, &format!("{slot}.u"), use_, Txt::new(12.0 * s, 500, TEXT2), b.x + 12.0 * s, b.y + 204.0 * s);
+                        let user = path.is_some_and(|p| is_user_art(p));
+                        let state = if user { "Sua escolha" } else if path.is_some() { "Automática" } else { "Escolher" };
+                        p.text(z + 2, &format!("{slot}.s"), state, Txt::new(12.0 * s, 500, TEXT3), b.x + 12.0 * s, b.y + 224.0 * s);
+                        p.hot(z + 5, b, id);
+                        if user {
+                            let x = Rect::new(b.right() - 62.0 * s, b.y + 218.0 * s, 54.0 * s, 26.0 * s);
+                            p.rect(z + 3, x, 13.0 * s, white(0.14));
+                            p.text(z + 4, &format!("{slot}.x"), "Limpar", Txt::new(12.0 * s, 600, TEXT), x.x + 8.0 * s, x.y + 4.0 * s);
+                            p.hot(z + 6, x, 150 + k as u32);
+                        }
+                    }
+                    Item::Name | Item::Location | Item::Hide => {
+                        let b = Rect::new(r.x, r.y + 120.0 * s + (ri - 1) as f32 * 96.0 * s, r.w, 82.0 * s);
+                        let (label, value) = match item {
+                            Item::Name => ("Nome", game.title.clone()),
+                            Item::Location => ("Localização", location(game)),
+                            _ if confirm_hide => ("Confirmar: tirar da biblioteca", "Toque de novo para confirmar".to_string()),
+                            _ => ("Tirar da biblioteca", "Não volta no próximo scan".to_string()),
+                        };
+                        p.rect(z, b, 20.0 * s, if on { white(1.0) } else { white(0.06) });
+                        let fg = if on { BLACK } else { TEXT };
+                        p.text(z + 1, &slot, label, Txt::new(18.0 * s, 600, fg), b.x + 24.0 * s, b.y + 16.0 * s);
+                        p.text(z + 1, &format!("{slot}.v"), &ellipsize(&value, 90), Txt::new(14.0 * s, 500, if on { gray(0.0, 0.7) } else { white(0.7) }), b.x + 24.0 * s, b.y + 46.0 * s);
+                        p.hot(z + 5, b, id);
+                    }
+                    Item::Search | Item::LogoOver | Item::Reset => {
+                        let cw = (r.w - 2.0 * 14.0 * s) / 3.0;
+                        let b = Rect::new(r.x + ci as f32 * (cw + 14.0 * s), r.y + 392.0 * s, cw, 64.0 * s);
+                        p.rect(z, b, 32.0 * s, if on { white(1.0) } else { white(0.08) });
+                        let fg = if on { BLACK } else { TEXT };
+                        let label = match item {
+                            Item::Search => "Buscar capa online",
+                            Item::LogoOver => "Logo sobre a capa",
+                            _ => "Voltar à arte automática",
+                        };
+                        p.text(z + 1, &slot, label, Txt::new(17.0 * s, 600, fg), b.x + 26.0 * s, b.y + 20.0 * s);
+                        if *item == Item::LogoOver {
+                            let lit = crate::screens::handheld::logo_overlay(game);
+                            let tr = Rect::new(b.right() - 70.0 * s, b.y + 18.0 * s, 52.0 * s, 28.0 * s);
+                            p.rect(z + 1, tr, 14.0 * s, if lit { rgba(0.30, 0.78, 0.45, 1.0) } else if on { gray(0.0, 0.25) } else { white(0.22) });
+                            let kx = if lit { tr.right() - 24.0 * s } else { tr.x + 4.0 * s };
+                            p.rect(z + 2, Rect::new(kx, tr.y + 4.0 * s, 20.0 * s, 20.0 * s), 10.0 * s, white(1.0));
+                        }
+                        p.hot(z + 5, b, id);
+                    }
+                }
+            }
+        }
+        let hint = if tab == 1 { "A escolhe imagem    X limpa    LB/RB troca de aba    B fecha" } else { "A altera    LB/RB troca de aba    B fecha" };
+        p.text(z, "edit.k", hint, Txt::new(13.0 * s, 600, TEXT3), r.x, r.bottom() - 16.0 * s);
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn draw_art(&self, p: &mut Painter, z: u32, r: Rect, query: &TextField, results: Option<&[(ArtMatch, Option<PathBuf>)]>, cur: usize, in_field: bool) {
         let s = p.s;
-        p.text(z, "edit.art.h", "Qual jogo é este?", Txt::new(36.0 * s, 700, TEXT), r.x + 6.0 * s, r.y + 6.0 * s);
+        p.text(z, "edit.art.h", "Qual jogo é este?", Txt::new(28.0 * s, 700, TEXT), r.x + 6.0 * s, r.y + 6.0 * s);
         let f = Rect::new(r.x, r.y + 64.0 * s, r.w, 60.0 * s);
         draw_field(p, z, "edit.art.f", f, &query.text, "Nome do jogo", in_field);
         p.hot(z + 5, f, 200);

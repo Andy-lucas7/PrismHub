@@ -7,7 +7,7 @@ use prism_library::Game;
 use super::library::Frame;
 use super::paint::{alpha, lerp, Font, GlassLook, Painter, Rect, BODY, DISPLAY, FRONT_Z};
 use super::PowerAct;
-use super::{wide_art, Handheld, Hit, QuickItem, SECTIONS};
+use super::{wide_art, Handheld, Hit, QuickItem};
 use crate::screens::status::{cat_mark, draw_status};
 use crate::system::Connection;
 
@@ -246,68 +246,58 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     let play_s = play.scaled(if hh.sheet_focus == 0 { hh.press.value } else { 1.0 });
     p.rect(zi, play_s, play.h * 0.5, alpha(WHITE, inner));
     p.text_centered(zi + 1, "hh.sh.play", "▶  Jogar", Font::new(DISPLAY, f.s(19.0), 700), play_s.center(), [0.0, 0.0, 0.0, inner]);
-    let store_label = g.source.label().to_string();
-    let sf = Font::new(DISPLAY, f.s(17.0), 600);
-    let sl = p.measure("hh.sh.store", &store_label, sf, 0.0);
-    let store = Rect::new(play.right() + f.s(10.0), play.y, sl.width + f.s(40.0), f.s(52.0));
-    p.panel(zi, store, store.h * 0.5, [0.11, 0.11, 0.133, 0.55 * inner], 0.0, [0.0; 4]);
-    p.text_centered(zi + 1, "hh.sh.store", &store_label, sf, store.center(), alpha(WHITE, inner));
+    // Favorito e editar ao lado do Jogar; a loja só aparece quando há mais de uma.
+    let favr = Rect::new(play.right() + f.s(10.0), play.y, f.s(52.0), f.s(52.0));
+    let edit = Rect::new(favr.right() + f.s(10.0), play.y, f.s(52.0), f.s(52.0));
+    for r in [favr, edit] {
+        p.panel(zi, r, r.h * 0.5, [0.11, 0.11, 0.133, 0.55 * inner], 0.0, [0.0; 4]);
+    }
+    let fav_on = hh.prefs.favorites.contains(&g.id);
+    if let Some(&(full, line)) = crate::ui::star::STARS.get() {
+        let c = if fav_on { [1.0, 0.843, 0.416, 1.0] } else { WHITE };
+        let h = f.s(11.0);
+        let q = QuadInstance::new(favr.center(), [h, h], [1.0, 0.0, 0.0, 1.0], 1.0).kind(QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([c[0] * inner, c[1] * inner, c[2] * inner, inner]);
+        p.quad(zi + 1, if fav_on { full } else { line }, q);
+    }
+    if let Some(&t) = crate::ui::star::PENCIL.get() {
+        let h = f.s(11.0);
+        let q = QuadInstance::new(edit.center(), [h, h], [1.0, 0.0, 0.0, 1.0], 1.0).kind(QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([inner; 4]);
+        p.quad(zi + 1, t, q);
+    }
     p.hit(zi, play, Hit::SheetPlay);
-    p.hit(zi, store, Hit::SheetStore);
-    let focused = if hh.sheet_focus == 0 { play } else { store };
-    focus_ring(p, zi + 2, focused, focused.h * 0.5, f.u, inner);
-
-    // Seções.
-    let secf = Font::new(DISPLAY, f.s(18.0), 600);
-    let mut sx = r.x + f.s(40.0);
-    let sy = r.y + f.s(466.0);
-    for (i, s) in SECTIONS.iter().enumerate() {
-        let on = i == hh.section;
-        let (w, h) = p.text(zi, &format!("hh.sh.sec.{i}"), s, secf, [sx, sy + f.s(10.0)], alpha(if on { WHITE } else { [0.557, 0.557, 0.588, 1.0] }, inner));
-        if on {
-            p.rect(zi, Rect::new(sx, sy + f.s(10.0) + h + f.s(8.0), w, f.s(2.0)), 0.0, alpha(WHITE, inner));
-        }
-        p.hit(zi, Rect::new(sx - f.s(10.0), sy, w + f.s(20.0), h + f.s(28.0)), Hit::Section(i));
-        sx += w + f.s(28.0);
+    p.hit(zi, favr, Hit::Fav);
+    p.hit(zi, edit, Hit::Edit);
+    let mut store = edit;
+    if !g.also_in.is_empty() {
+        let store_label = g.source.label().to_string();
+        let sf = Font::new(DISPLAY, f.s(17.0), 600);
+        let sl = p.measure("hh.sh.store", &store_label, sf, 0.0);
+        store = Rect::new(edit.right() + f.s(10.0), play.y, sl.width + f.s(40.0), f.s(52.0));
+        p.panel(zi, store, store.h * 0.5, [0.11, 0.11, 0.133, 0.55 * inner], 0.0, [0.0; 4]);
+        p.text_centered(zi + 1, "hh.sh.store", &store_label, sf, store.center(), alpha(WHITE, inner));
+        p.hit(zi, store, Hit::SheetStore);
+    }
+    if hh.sheet_panel.is_none() {
+        let focused = [play, favr, edit, store][hh.sheet_focus.min(3)];
+        focus_ring(p, zi + 2, focused, focused.h * 0.5, f.u, inner);
     }
 
-    // Painéis: só dados que a biblioteca conhece de verdade.
-    let grid = Rect::new(r.x + f.s(40.0), r.y + f.s(534.0), r.w - f.s(80.0), (r.bottom() - f.s(24.0) - (r.y + f.s(534.0))).clamp(f.s(80.0), f.s(190.0)));
-    let panels: Vec<(String, String, String)> = if hh.section == 0 {
-        let size = g.size.map(|b| format!("{:.1} GB", b as f64 / 1e9)).unwrap_or_else(|| "—".into());
-        let folder = g.install_dir.as_ref().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        vec![
-            ("Plataforma".into(), g.platform.label().into(), g.source.label().into()),
-            ("Tamanho".into(), size, folder),
-            ("Engine".into(), g.engine.clone().unwrap_or_else(|| "—".into()), g.signals.first().cloned().unwrap_or_default()),
-            (
-                "Também em".into(),
-                if g.also_in.is_empty() { "Só aqui".into() } else { format!("{} {}", g.also_in.len(), if g.also_in.len() == 1 { "loja" } else { "lojas" }) },
-                if hh.prefs.favorites.contains(&g.id) { "Favorito".into() } else { String::new() },
-            ),
-        ]
-    } else if hh.section == super::EDIT_SECTION {
-        crate::ui::edit::actions(g, hh.confirm_hide).into_iter().map(|(k, v, n)| (k.into(), v.into(), n.into())).collect()
-    } else {
-        vec![(SECTIONS[hh.section].into(), "Em breve".into(), "Ainda não lemos isso deste jogo.".into())]
-    };
+    // Painéis: só o que serve num hub.
+    let top = f.s(480.0);
+    let grid = Rect::new(r.x + f.s(40.0), r.y + top, r.w - f.s(80.0), (r.bottom() - f.s(24.0) - (r.y + top)).clamp(f.s(80.0), f.s(190.0)));
+    let panels = crate::screens::tv::sections::details(g);
     let cols = panels.len().max(1) as f32;
     let gap = f.s(14.0);
     let pw = (grid.w - gap * (cols - 1.0)) / cols;
-    for (i, (k, v, note)) in panels.iter().enumerate() {
+    for (i, panel) in panels.iter().enumerate() {
+        let (k, v, note) = (&panel.cap, &panel.value, &panel.note);
         let pr = Rect::new(grid.x + i as f32 * (pw + gap), grid.y, pw, grid.h);
         p.panel(zi, pr, f.s(18.0), [1.0, 1.0, 1.0, 0.06 * inner], 0.0, [0.0; 4]);
-        if hh.section == super::EDIT_SECTION {
+        if panel.open.is_some() {
             p.hit(zi, pr, Hit::Panel(i));
-            if hh.sheet_panel == Some(i) {
-                focus_ring(p, zi + 2, pr, f.s(18.0), f.u, inner);
-            }
-            if i == crate::ui::edit::LOGO_ACTION {
-                let lit = v == "Ligada";
-                let tr = Rect::new(pr.right() - f.s(60.0), pr.y + f.s(16.0), f.s(44.0), f.s(24.0));
-                p.rect(zi + 1, tr, f.s(12.0), if lit { [0.30, 0.78, 0.45, inner] } else { alpha(WHITE, 0.22 * inner) });
-                p.rect(zi + 2, Rect::new(if lit { tr.x + f.s(23.0) } else { tr.x + f.s(3.0) }, tr.y + f.s(3.0), f.s(18.0), f.s(18.0)), f.s(9.0), alpha(WHITE, inner));
-            }
+        }
+        if hh.sheet_panel == Some(i) {
+            focus_ring(p, zi + 2, pr, f.s(18.0), f.u, inner);
         }
         p.text(zi + 1, &format!("hh.sh.pk.{i}"), &k.to_uppercase(), Font::new(BODY, f.s(11.0), 600).caps(0.14), [pr.x + f.s(20.0), pr.y + f.s(20.0)], [0.706, 0.706, 0.737, inner]);
         let vf = Font::new(DISPLAY, f.s(if v.chars().count() > 10 { 24.0 } else { 34.0 }), 700);

@@ -34,7 +34,9 @@ pub enum Cmd {
     ApplyArt { id: String, choice: ArtMatch },
     ResetArt(String),
     /// Capa escolhida do disco.
-    SetArtFile { id: String, file: PathBuf },
+    SetArtFile { id: String, kind: prism_library::ArtKind, file: PathBuf },
+    ClearArt { id: String, kind: prism_library::ArtKind },
+    SetLocation { id: String, file: PathBuf },
     /// Chave do SteamGridDB (`None` = remover). Validada antes de salvar.
     SetSgdbKey(Option<String>),
     /// Liga ou desliga a busca de arte na internet.
@@ -171,10 +173,19 @@ fn run(lib: &mut Library, cmd: Cmd, send: &impl Fn(Reply), again: &impl Fn(Cmd))
             send(games(lib));
             send(Reply::Done(if ok { format!("Arte de {} aplicada", choice.name) } else { "Não deu para baixar a arte agora".into() }));
         }
-        Cmd::SetArtFile { id, file } => {
-            let ok = lib.set_art_file(&id, prism_library::ArtKind::Cover, &file);
+        Cmd::ClearArt { id, kind } => {
+            lib.clear_art(&id, kind);
             send(games(lib));
-            send(Reply::Done(if ok { "Capa trocada".into() } else { "Não deu para copiar a imagem".into() }));
+        }
+        Cmd::SetLocation { id, file } => {
+            lib.set_location(&id, &file);
+            send(games(lib));
+            send(Reply::Done("Local trocado".into()));
+        }
+        Cmd::SetArtFile { id, kind, file } => {
+            let ok = lib.set_art_file(&id, kind, &file);
+            send(games(lib));
+            send(Reply::Done(if ok { "Imagem trocada".into() } else { "Não deu para copiar a imagem".into() }));
         }
         Cmd::ResetArt(id) => {
             lib.reset_art(&id);

@@ -383,6 +383,30 @@ impl Library {
         let _ = self.save();
     }
 
+    /// Troca o arquivo que o jogo abre (exe, atalho ou ROM). Como `rename`, vira cópia manual.
+    pub fn set_location(&mut self, id: &str, file: &Path) {
+        let Some(mut g) = self.game(id).cloned() else { return };
+        let dir = file.parent().map(Path::to_path_buf);
+        g.launch = match g.launch {
+            Launch::Emulator { emulator, exe, mut args, rom } => {
+                let old = rom.to_string_lossy().into_owned();
+                let new = file.to_string_lossy().into_owned();
+                for a in &mut args {
+                    *a = a.replace(&old, &new);
+                }
+                Launch::Emulator { emulator, exe, args, rom: file.to_path_buf() }
+            }
+            Launch::Exe { args, .. } => Launch::Exe { path: file.to_path_buf(), args, cwd: dir.clone() },
+            _ => Launch::Exe { path: file.to_path_buf(), args: Vec::new(), cwd: dir.clone() },
+        };
+        g.install_dir = dir;
+        g.also_in.clear();
+        self.snap.manual.retain(|m| m.id != g.id);
+        self.snap.manual.push(g);
+        self.rebuild();
+        let _ = self.save();
+    }
+
     // ---------- arte ----------
 
     /// Pasta da arte baixada e dos ícones extraídos.
@@ -563,6 +587,7 @@ impl Library {
         let e = self.art_entry(id);
         let slot = match kind {
             crate::art::ArtKind::Cover => &mut e.user.cover,
+            crate::art::ArtKind::Wide => &mut e.user.wide,
             crate::art::ArtKind::Hero => &mut e.user.hero,
             crate::art::ArtKind::Logo => &mut e.user.logo,
             crate::art::ArtKind::Icon => &mut e.user.icon,
@@ -571,6 +596,21 @@ impl Library {
         self.rebuild();
         let _ = self.save();
         true
+    }
+
+    /// Limpa um espaço de arte escolhido à mão (volta o automático só nele).
+    pub fn clear_art(&mut self, id: &str, kind: crate::art::ArtKind) {
+        if let Some(e) = self.snap.art.iter_mut().find(|e| e.id == id) {
+            match kind {
+                crate::art::ArtKind::Cover => e.user.cover = None,
+                crate::art::ArtKind::Wide => e.user.wide = None,
+                crate::art::ArtKind::Hero => e.user.hero = None,
+                crate::art::ArtKind::Logo => e.user.logo = None,
+                crate::art::ArtKind::Icon => e.user.icon = None,
+            }
+        }
+        self.rebuild();
+        let _ = self.save();
     }
 
     /// Volta para a arte automática (apaga as escolhas do usuário deste jogo).

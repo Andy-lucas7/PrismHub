@@ -43,6 +43,7 @@ pub struct ArtEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ArtKind {
     Cover,
+    Wide,
     Hero,
     Logo,
     Icon,
