@@ -38,10 +38,14 @@ pub fn next_open(v: &[Panel], from: usize, fwd: bool) -> Option<usize> {
 /// controle e conquistas só quando há algo para abrir.
 pub fn details(g: &Game) -> Vec<Panel> {
     let store = match &g.launch {
-        Launch::Emulator { emulator, .. } => emulator.clone(),
+        Launch::Emulator { emulator, .. } => emulator_name(emulator),
         _ => g.source.label().to_string(),
     };
-    let plat = if g.platform.key() == "pc" { "PC".to_string() } else { g.platform.label().to_string() };
+    let plat = match g.platform.key() {
+        "pc" => "PC".to_string(),
+        "switch" if g.extra("title_id").is_some_and(|t| t.starts_with("04")) => "Nintendo Switch 2".to_string(),
+        _ => g.platform.label().to_string(),
+    };
     let mut v = vec![panel("Plataforma", plat, store, None)];
     let mut extra = |list: Vec<Panel>| v.extend(list.into_iter().find(|p| p.open.is_some() && p.cap != "Pasta do jogo"));
     extra(saves(g));
@@ -50,6 +54,40 @@ pub fn details(g: &Game) -> Vec<Panel> {
         extra(achievements(g));
     }
     v
+}
+
+/// O "sobre" do jogo: descrição e linhas (rótulo, valor). O que vem da rede chega depois.
+pub fn about(g: &Game) -> (String, Vec<(&'static str, String)>) {
+    let info = prism_library::info::get(g, true).unwrap_or_default();
+    let mut rows = vec![("Desenvolvedora", info.developer)];
+    if rows[0].1 != info.publisher {
+        rows.push(("Publicadora", info.publisher));
+    }
+    rows.push(("Lançamento", info.released));
+    rows.push(("Gênero", info.genres));
+    rows.push(("Tamanho", g.size.map(size_text).unwrap_or_default()));
+    rows.push(("Engine", g.engine.clone().unwrap_or_default()));
+    rows.retain(|r| !r.1.is_empty());
+    let mut text = info.about;
+    if text.chars().count() > 300 {
+        text = text.chars().take(300).collect::<String>();
+        text.truncate(text.rfind(' ').unwrap_or(text.len()));
+        text.push('…');
+    }
+    (text, rows)
+}
+
+fn size_text(bytes: u64) -> String {
+    let gb = bytes as f64 / (1u64 << 30) as f64;
+    if gb >= 1.0 {
+        format!("{gb:.1} GB").replace('.', ",")
+    } else {
+        format!("{} MB", (bytes >> 20).max(1))
+    }
+}
+
+fn emulator_name(id: &str) -> String {
+    prism_library::emu::profile(id).map_or_else(|| id.to_string(), |p| p.name.clone())
 }
 
 fn appid(g: &Game) -> Option<&str> {
@@ -143,7 +181,7 @@ fn saves(g: &Game) -> Vec<Panel> {
         let dir = exe.parent().map(Path::to_path_buf);
         return vec![panel(
             "Saves",
-            emulator.clone(),
+            emulator_name(emulator),
             "Ficam na pasta do emulador (estados rápidos pelo painel da sobreposição)",
             dir.map(|d| d.display().to_string()),
         )];
@@ -175,7 +213,7 @@ fn controller(g: &Game) -> Vec<Panel> {
         ];
     }
     if let Launch::Emulator { emulator, exe, .. } = &g.launch {
-        return vec![panel("Controle", emulator.clone(), "O mapeamento fica nas configurações do emulador", Some(exe.display().to_string()))];
+        return vec![panel("Controle", emulator_name(emulator), "O mapeamento fica nas configurações do emulador", Some(exe.display().to_string()))];
     }
     vec![
         panel("Controle", "Do próprio jogo", "O jogo usa o layout dele. Para remapear, adicione-o à Steam e use o Steam Input", None),

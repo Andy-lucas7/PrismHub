@@ -459,6 +459,78 @@ struct Held {
     next_fire: f32,
 }
 
+/// Vários controles ao mesmo tempo (físico + cópia virtual, aparelho com eixo preso): quem manda
+/// no analógico é o último que mexeu de verdade, nunca o mais inclinado. Um eixo parado no canto
+/// não segura mais a direção de ninguém.
+#[derive(Debug)]
+pub struct StickMux<K> {
+    /// (controle, posição atual, posição da última mexida de verdade)
+    pads: Vec<(K, (i16, i16), (i16, i16))>,
+    active: Option<K>,
+}
+
+impl<K: Copy + PartialEq> Default for StickMux<K> {
+    fn default() -> Self {
+        Self { pads: Vec::new(), active: None }
+    }
+}
+
+impl<K: Copy + PartialEq> StickMux<K> {
+    /// Abaixo disso é ruído do analógico parado.
+    const NOISE: i32 = 3000;
+
+    pub fn set(&mut self, id: K, x: i16, y: i16) {
+        let i = self.pads.iter().position(|p| p.0 == id).unwrap_or_else(|| {
+            self.pads.push((id, (0, 0), (0, 0)));
+            self.pads.len() - 1
+        });
+        let p = &mut self.pads[i];
+        p.1 = (x, y);
+        if (i32::from(x) - i32::from(p.2 .0)).abs() > Self::NOISE || (i32::from(y) - i32::from(p.2 .1)).abs() > Self::NOISE {
+            p.2 = (x, y);
+            self.active = Some(id);
+        }
+    }
+
+    /// Um botão apertado também diz qual controle está na mão.
+    pub fn touch(&mut self, id: K) {
+        self.active = Some(id);
+    }
+
+    pub fn remove(&mut self, id: K) {
+        self.pads.retain(|p| p.0 != id);
+        if self.active == Some(id) {
+            self.active = None;
+        }
+    }
+
+    /// Posição do controle em uso (parado, se nenhum).
+    pub fn value(&self) -> (i16, i16) {
+        self.active.and_then(|a| self.pads.iter().find(|p| p.0 == a)).map_or((0, 0), |p| p.1)
+    }
+}
+
+/// Aparelho em uso, para os ícones de botão: 0 teclado, 1..=4 famílias de controle; bit 7 = A/B trocados.
+static DEVICE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Rótulo do botão (ou tecla) de `a` no aparelho usado por último. As legendas chamam na pintura.
+pub fn hint(a: NavAction) -> &'static str {
+    let d = DEVICE.load(std::sync::atomic::Ordering::Relaxed);
+    let kind = match d & 0x7F {
+        1 => PadKind::Xbox,
+        2 => PadKind::PlayStation,
+        3 => PadKind::Nintendo,
+        4 => PadKind::Generic,
+        _ => return InputSource::key_glyph(a),
+    };
+    let a = match (d & 0x80 != 0, a) {
+        (true, NavAction::Confirm) => NavAction::Back,
+        (true, NavAction::Back) => NavAction::Confirm,
+        _ => a,
+    };
+    kind.glyph(a)
+}
+
 /// Collects raw input and produces [`NavAction`]s, including repeats for held directions.
 ///
 /// Feed events as they arrive, then call [`poll`](Self::poll) once per frame.
@@ -522,6 +594,27 @@ impl InputRouter {
 
     pub fn set_pad_kind(&mut self, k: PadKind) {
         self.pad_kind = k;
+        if self.last_source == InputSource::Gamepad {
+            self.publish();
+        }
+    }
+
+    /// O mouse não troca os ícones: valem os do último teclado ou controle.
+    fn publish(&self) {
+        let d = match self.last_source {
+            InputSource::Pointer => return,
+            InputSource::Keyboard => 0,
+            InputSource::Gamepad => {
+                let k = match self.pad_kind {
+                    PadKind::Xbox => 1,
+                    PadKind::PlayStation => 2,
+                    PadKind::Nintendo => 3,
+                    PadKind::Generic => 4,
+                };
+                k | if self.swap_confirm { 0x80 } else { 0 }
+            }
+        };
+        DEVICE.store(d, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Glyph for `a` matching the last device used (controller family or keyboard).
@@ -622,6 +715,7 @@ impl InputRouter {
     /// the router does its own timing.
     pub fn key_down(&mut self, key: Key, is_repeat: bool) {
         self.last_source = InputSource::Keyboard;
+        self.publish();
         if !is_repeat {
             self.press_action(key.action());
         }
@@ -634,6 +728,7 @@ impl InputRouter {
     /// Tecla pelo código virtual do Windows, já com o remapeamento do usuário.
     pub fn key_down_vk(&mut self, vk: u32, is_repeat: bool) {
         self.last_source = InputSource::Keyboard;
+        self.publish();
         if is_repeat {
             return;
         }
@@ -653,6 +748,7 @@ impl InputRouter {
 
     pub fn pad_down(&mut self, b: PadButton) {
         self.last_source = InputSource::Gamepad;
+        self.publish();
         if offer(Captured::Pad(b)) {
             return;
         }
@@ -672,6 +768,9 @@ impl InputRouter {
     /// Swap confirm/back between the bottom and right face buttons (user remap).
     pub fn set_swap_confirm(&mut self, on: bool) {
         self.swap_confirm = on;
+        if self.last_source == InputSource::Gamepad {
+            self.publish();
+        }
     }
 
     pub fn swap_confirm(&self) -> bool {
@@ -728,6 +827,7 @@ impl InputRouter {
         match self.stick_dir {
             None if mag >= self.stick.press => {
                 self.last_source = InputSource::Gamepad;
+                self.publish();
                 self.stick_dir = Some(dir);
                 self.press_action(NavAction::Move(dir));
             }
@@ -862,6 +962,22 @@ mod tests {
         assert_eq!(r.glyph(NavAction::Confirm), "✕");
         r.key_down(Key::Enter, false);
         assert_eq!(r.glyph(NavAction::Confirm), "Enter");
+    }
+
+    #[test]
+    fn stuck_pad_does_not_win() {
+        let mut m = StickMux::<u32>::default();
+        m.set(9, 32767, 0); // aparelho com o eixo preso à direita
+        assert_eq!(m.value(), (32767, 0));
+        m.set(1, -30000, 0); // o controle na mão vai para a esquerda
+        assert_eq!(m.value(), (-30000, 0));
+        m.set(1, 200, -100);
+        assert_eq!(m.value(), (200, -100));
+        m.set(9, 32760, 10); // ruído do preso não rouba a vez
+        assert_eq!(m.value(), (200, -100));
+        m.set(9, 32767, 0);
+        m.touch(1); // D-pad no controle na mão
+        assert_eq!(m.value(), (200, -100));
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! Create [`SdlGamepads`] on the UI thread and call [`SdlGamepads::pump`]
 //! once per frame (or when woken) before [`InputRouter::poll`].
 
-use crate::input::{InputRouter, PadButton, PadKind, TouchPoint};
+use crate::input::{InputRouter, PadButton, PadKind, StickMux, TouchPoint};
 use std::path::Path;
 use sdl3::event::Event;
 use sdl3::gamepad::{Axis, Button, Gamepad, GamepadType};
@@ -21,8 +21,10 @@ pub struct SdlGamepads {
     subsystem: GamepadSubsystem,
     pump: EventPump,
     pads: Vec<Gamepad>,
-    left: (f32, f32),
-    triggers: [bool; 2],
+    left: StickMux<u32>,
+    right: StickMux<u32>,
+    /// Botões apertados e quem os apertou: a cópia virtual do mesmo controle não conta de novo.
+    held: Vec<(PadButton, u32)>,
 }
 
 impl SdlGamepads {
@@ -35,7 +37,7 @@ impl SdlGamepads {
         let sdl = sdl3::init().map_err(|e| e.to_string())?;
         let subsystem = sdl.gamepad().map_err(|e| e.to_string())?;
         let pump = sdl.event_pump().map_err(|e| e.to_string())?;
-        let mut s = Self { _sdl: sdl, subsystem, pump, pads: Vec::new(), left: (0.0, 0.0), triggers: [false; 2] };
+        let mut s = Self { _sdl: sdl, subsystem, pump, pads: Vec::new(), left: StickMux::default(), right: StickMux::default(), held: Vec::new() };
         // SDL3 already ships the community mapping database; an extra `gamecontrollerdb.txt`
         // next to the exe or in %LOCALAPPDATA%\PrismHub adds controllers it does not know.
         let mut dirs: Vec<std::path::PathBuf> = Vec::new();
@@ -110,7 +112,10 @@ impl SdlGamepads {
                     router.set_pad_kind(self.kind());
                 }
                 Event::GamepadRemoved { which, .. } => {
-                    self.pads.retain(|p| p.id().ok() != Some(which));
+                    self.pads.retain(|p| p.id().ok().map(u32::from) != Some(u32::from(which)));
+                    self.left.remove(which.into());
+                    self.right.remove(which.into());
+                    self.held.retain(|h| h.1 != u32::from(which));
                     router.reset();
                     router.set_pad_kind(self.kind());
                 }
@@ -124,74 +129,87 @@ impl SdlGamepads {
                     router.touch_up();
                 }
                 Event::GamepadButtonDown { which, button, .. } => {
-                    if let Some(p) = self.pads.iter().find(|p| p.id().ok() == Some(which)) {
-                        router.set_pad_kind(kind_of(p.r#type()));
-                    }
                     if let Some(b) = map_button(button) {
-                        router.pad_down(b);
+                        self.button_down(router, which.into(), b);
                     }
                 }
-                Event::GamepadButtonUp { button, .. } => {
+                Event::GamepadButtonUp { which, button, .. } => {
                     if let Some(b) = map_button(button) {
-                        router.pad_up(b);
+                        self.button_up(router, which.into(), b);
                     }
                 }
-                Event::GamepadAxisMotion { axis, value, .. } => match axis {
-                    Axis::LeftX | Axis::LeftY => {
-                        // Estado vivo de todos os controles (o mais inclinado vence): um controle
-                        // duplicado (Steam Input, DS4Windows) parado não desfaz o outro.
-                        let (mut x, mut y) = (0i16, 0i16);
-                        for p in &self.pads {
-                            let (px, py) = (p.axis(Axis::LeftX), p.axis(Axis::LeftY));
-                            if px.unsigned_abs() > x.unsigned_abs() {
-                                x = px;
+                Event::GamepadAxisMotion { which, axis, value, .. } => {
+                    let id: u32 = which.into();
+                    let Some(p) = self.pads.iter().find(|p| p.id().ok().map(u32::from) == Some(id)) else { continue };
+                    let (lx, ly, ry, kind) = (p.axis(Axis::LeftX), p.axis(Axis::LeftY), p.axis(Axis::RightY), kind_of(p.r#type()));
+                    match axis {
+                        Axis::LeftX | Axis::LeftY => {
+                            self.left.set(id, lx, ly);
+                            if lx.unsigned_abs().max(ly.unsigned_abs()) > 16_000 {
+                                router.set_pad_kind(kind);
                             }
-                            if py.unsigned_abs() > y.unsigned_abs() {
-                                y = py;
+                            let (x, y) = self.left.value();
+                            router.stick(norm(x), norm(y));
+                        }
+                        Axis::RightY => {
+                            self.right.set(id, 0, ry);
+                            router.right_stick(norm(self.right.value().1));
+                        }
+                        Axis::TriggerLeft | Axis::TriggerRight => {
+                            let b = if axis == Axis::TriggerRight { PadButton::RightTrigger } else { PadButton::LeftTrigger };
+                            if value >= TRIGGER_PRESS && !self.held.iter().any(|h| h.0 == b) {
+                                self.button_down(router, id, b);
+                            } else if value <= TRIGGER_RELEASE {
+                                self.button_up(router, id, b);
                             }
                         }
-                        let _ = value;
-                        self.left = ((x as f32 / 32767.0).clamp(-1.0, 1.0), (y as f32 / 32767.0).clamp(-1.0, 1.0));
-                        router.stick(self.left.0, self.left.1);
+                        _ => {}
                     }
-                    Axis::RightY => {
-                        let mut y = 0i16;
-                        for p in &self.pads {
-                            let py = p.axis(Axis::RightY);
-                            if py.unsigned_abs() > y.unsigned_abs() {
-                                y = py;
-                            }
-                        }
-                        router.right_stick((y as f32 / 32767.0).clamp(-1.0, 1.0));
-                    }
-                    Axis::TriggerLeft | Axis::TriggerRight => {
-                        let i = usize::from(axis == Axis::TriggerRight);
-                        let b = if i == 0 { PadButton::LeftTrigger } else { PadButton::RightTrigger };
-                        if !self.triggers[i] && value >= TRIGGER_PRESS {
-                            self.triggers[i] = true;
-                            router.pad_down(b);
-                        } else if self.triggers[i] && value <= TRIGGER_RELEASE {
-                            self.triggers[i] = false;
-                            router.pad_up(b);
-                        }
-                    }
-                    _ => {}
-                },
+                }
                 _ => {}
             }
         }
-        // Botão ou eixo solto sem evento (troca de foco, driver): se nenhum controle segura mais
-        // direção nenhuma, a repetição para.
+        // Botão ou eixo solto sem evento (troca de foco, driver): se o controle em uso não segura
+        // mais direção nenhuma, a repetição para.
         let dpad = [Button::DPadUp, Button::DPadDown, Button::DPadLeft, Button::DPadRight];
-        let active = self.pads.iter().any(|p| {
-            dpad.iter().any(|b| p.button(*b))
-                || p.axis(Axis::LeftX).unsigned_abs() > 11_000
-                || p.axis(Axis::LeftY).unsigned_abs() > 11_000
-        });
+        let (x, y) = self.left.value();
+        let active = x.unsigned_abs().max(y.unsigned_abs()) > 11_000 || self.pads.iter().any(|p| dpad.iter().any(|b| p.button(*b)));
         if !active {
             router.release_pad_directions();
         }
     }
+
+    fn button_down(&mut self, router: &mut InputRouter, id: u32, b: PadButton) {
+        let kind = self.pads.iter().find(|p| p.id().ok().map(u32::from) == Some(id)).map(|p| kind_of(p.r#type()));
+        if self.held.iter().any(|h| h.0 == b && h.1 != id) {
+            // Cópia (Steam Input, DS4Windows): o controle de verdade é o que não se diz Xbox.
+            if let Some(k) = kind.filter(|k| *k != PadKind::Xbox) {
+                router.set_pad_kind(k);
+            }
+            return;
+        }
+        if let Some(k) = kind {
+            router.set_pad_kind(k);
+        }
+        // O analógico passa a ser o deste controle antes do botão valer.
+        self.left.touch(id);
+        self.right.touch(id);
+        let (x, y) = self.left.value();
+        router.stick(norm(x), norm(y));
+        self.held.push((b, id));
+        router.pad_down(b);
+    }
+
+    fn button_up(&mut self, router: &mut InputRouter, id: u32, b: PadButton) {
+        if let Some(i) = self.held.iter().position(|h| *h == (b, id)) {
+            self.held.remove(i);
+            router.pad_up(b);
+        }
+    }
+}
+
+fn norm(v: i16) -> f32 {
+    (f32::from(v) / 32767.0).clamp(-1.0, 1.0)
 }
 
 fn kind_of(t: GamepadType) -> PadKind {

@@ -786,6 +786,7 @@ impl Handheld {
         let mut v = vec![QuickItem::Wifi, QuickItem::Bluetooth];
         v.push(if self.dev.power_mode.is_some() { QuickItem::Power } else { QuickItem::Settings });
         v.push(QuickItem::NightLight);
+        v.push(QuickItem::Add);
         if self.volume.is_some() {
             v.push(QuickItem::Volume);
         }
@@ -869,13 +870,16 @@ impl Handheld {
                 let sliders: Vec<usize> = items.iter().enumerate().filter(|(_, x)| x.is_slider()).map(|(i, _)| i).collect();
                 let close = items.iter().position(|x| *x == QuickItem::Close).unwrap_or(tiles);
                 let f = self.quick_focus;
-                let last_above = sliders.last().copied().unwrap_or(2);
+                let last_above = sliders.last().copied().unwrap_or(tiles);
                 match (cur, dir) {
                     (c, Direction::Left | Direction::Right) if c.is_slider() => {
                         self.nudge_slider(cur, if dir == Direction::Right { 0.05 } else { -0.05 });
                     }
                     (_, Direction::Left) if f < tiles && f % 2 == 1 => self.quick_focus -= 1,
                     (_, Direction::Right) if f < tiles && f % 2 == 0 => self.quick_focus += 1,
+                    (QuickItem::Add, Direction::Down) => self.quick_focus = sliders.first().copied().unwrap_or(close),
+                    (QuickItem::Add, Direction::Up) => self.quick_focus = 2,
+                    (QuickItem::Add, _) => {}
                     (QuickItem::Close, Direction::Right) => self.focus_item(QuickItem::Shutdown),
                     (QuickItem::Shutdown, Direction::Left) => self.focus_item(QuickItem::Close),
                     // Seta para cima no botão de desligar: o menu de energia cresce para cima.
@@ -895,7 +899,7 @@ impl Handheld {
                         self.quick_focus = if f < 2 {
                             f + 2
                         } else if f < tiles {
-                            sliders.first().copied().unwrap_or(close)
+                            tiles
                         } else if cur.is_slider() {
                             sliders.iter().copied().find(|&s| s > f).unwrap_or(close)
                         } else {
@@ -904,7 +908,7 @@ impl Handheld {
                     }
                     (_, Direction::Up) => {
                         self.quick_focus = if cur.is_slider() {
-                            sliders.iter().rev().copied().find(|&s| s < f).unwrap_or(2)
+                            sliders.iter().rev().copied().find(|&s| s < f).unwrap_or(tiles)
                         } else if f >= 2 && f < tiles {
                             f - 2
                         } else {
@@ -939,6 +943,10 @@ impl Handheld {
                                 self.toast("O Windows não deixou trocar o modo de energia");
                             }
                         }
+                    }
+                    QuickItem::Add => {
+                        self.set_quick(false);
+                        return Some(Command::Add);
                     }
                     QuickItem::Volume | QuickItem::Brightness => {}
                     QuickItem::Close => return Some(Command::Quit),
@@ -1617,6 +1625,8 @@ pub enum QuickItem {
     Power,
     Settings,
     NightLight,
+    /// Linha inteira "Adicionar jogos", logo abaixo dos blocos.
+    Add,
     Volume,
     Brightness,
     /// Fechar o hub (botão redondo com X).

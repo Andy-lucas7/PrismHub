@@ -69,7 +69,7 @@ impl RomEntry {
 /// Plataforma pela extensão (quando não é ambígua).
 fn platform_by_ext(ext: &str) -> Option<Platform> {
     Some(match ext {
-        "nsp" | "xci" | "nca" | "nro" | "nso" => Platform::Switch,
+        "nsp" | "xci" | "nca" | "nro" | "nso" | "nup" => Platform::Switch,
         "nes" | "fds" | "unf" => Platform::Nes,
         "sfc" | "smc" => Platform::Snes,
         "z64" | "n64" | "v64" => Platform::N64,
@@ -113,12 +113,36 @@ fn switch_tid(name: &str) -> Option<u64> {
         let after = &rest[i + 1..];
         let end = after.find(']')?;
         let inner = &after[..end];
-        if inner.len() == 16 && inner.chars().all(|c| c.is_ascii_hexdigit()) && inner.starts_with("01") {
-            return u64::from_str_radix(inner, 16).ok();
+        if let Some(t) = title_id(inner) {
+            return Some(t);
         }
         rest = &after[end..];
     }
     None
+}
+
+/// 16 dígitos hexadecimais começando em 01 (Switch) ou 04 (Switch 2).
+fn title_id(s: &str) -> Option<u64> {
+    let ok = s.len() == 16 && s.chars().all(|c| c.is_ascii_hexdigit()) && (s.starts_with("01") || s.starts_with("04"));
+    ok.then(|| u64::from_str_radix(s, 16).ok()).flatten()
+}
+
+/// Nome que começa direto no id ("0400486024dec000_v131072.nup").
+fn leading_tid(name: &str) -> Option<u64> {
+    title_id(name.get(..16)?)
+}
+
+pub fn is_switch2(tid: u64) -> bool {
+    tid >> 56 == 0x04
+}
+
+/// Nome do jogo pela pasta, quando o arquivo só tem o id.
+fn folder_title(f: &Path) -> Option<String> {
+    f.ancestors().skip(1).take(3).map(fsx::dir_name).find(|n| {
+        let k = n.to_ascii_lowercase();
+        !matches!(k.as_str(), "" | "games" | "jogos" | "roms" | "switch" | "switch2" | "nsp" | "nup" | "xci" | "base") && leading_tid(n).is_none()
+    })
+    .map(|n| text::clean_title(&n))
 }
 
 fn disc_number(name: &str) -> Option<u32> {
@@ -212,10 +236,15 @@ pub fn scan(p: &Profile, dirs: &[(PathBuf, bool)], cfg: &Config) -> Vec<RomEntry
                 .or_else(|| platform_by_folders(&f, dir).filter(|pl| plats.is_empty() || plats.contains(pl)))
                 .or_else(|| plats.first().cloned());
             let Some(platform) = platform else { continue };
-            let mut e = RomEntry::new(text::clean_title(&name), f.clone(), platform.clone());
+            let tid = switch_tid(&name).or_else(|| leading_tid(&name)).or_else(|| switch_tid(&fsx::dir_name(f.parent().unwrap_or(Path::new("")))));
+            if p.switch2_only && ext != "nup" && !tid.map_or(false, is_switch2) {
+                continue;
+            }
+            let title = leading_tid(&name).and_then(|_| folder_title(&f)).unwrap_or_else(|| text::clean_title(&name));
+            let mut e = RomEntry::new(title, f.clone(), platform.clone());
             e.size = std::fs::metadata(&f).ok().map(|m| m.len());
             if platform == Platform::Switch {
-                if let Some(tid) = switch_tid(&name) {
+                if let Some(tid) = tid {
                     let base = tid & !0xFFF;
                     // update (0x800) e DLC (outros) ficam com o jogo base
                     if tid & 0xFFF != 0 {
@@ -273,6 +302,11 @@ mod tests {
         assert_eq!(switch_tid("Sonic Mania [01009AA000FAA000][USA][v0]"), Some(0x01009AA000FAA000));
         let upd = switch_tid("KOF XIII [0100DC701A388800][v65536][US]").unwrap();
         assert_ne!(upd & 0xFFF, 0);
+        // Switch 2
+        assert!(is_switch2(switch_tid("Star Fox [0400E88025B1A000]-NSP").unwrap()));
+        assert_eq!(leading_tid("0400486024dec000_v131072"), Some(0x0400486024DEC000));
+        let f = Path::new("E:/Games/Legend of Zelda - Ocarina of Time/games/0400486024dec000_v131072.nup");
+        assert_eq!(folder_title(f).as_deref(), Some("Legend of Zelda - Ocarina of Time"));
         assert_eq!(disc_number("Final Fantasy VII (USA) (Disc 2)"), Some(2));
     }
 }

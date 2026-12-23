@@ -316,7 +316,7 @@ impl Library {
     pub fn add_rom(&mut self, rom: &Path, emulator: Option<&str>) -> Option<Game> {
         let ext = fsx::ext_lower(rom);
         let inst = crate::emu::installed(&self.snap.config);
-        let (p, exe) = inst.into_iter().find(|(p, _)| emulator.map_or_else(|| p.ext.iter().any(|e| *e == ext), |id| p.id == id))?;
+        let (p, exe) = inst.into_iter().find(|(p, _)| emulator.map_or_else(|| (!p.switch2_only || ext == "nup") && p.ext.iter().any(|e| *e == ext), |id| p.id == id))?;
         let platform = p.platforms().first().cloned().unwrap_or(Platform::Other(p.name.clone()));
         let mut e = crate::emu::RomEntry::new(crate::text::clean_title(&fsx::stem(rom)), rom.to_path_buf(), platform);
         e.size = std::fs::metadata(rom).ok().map(|m| m.len());

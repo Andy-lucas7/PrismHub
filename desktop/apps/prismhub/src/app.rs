@@ -462,7 +462,7 @@ impl App {
             }
             return false;
         }
-        self.input.wants_tick()
+        self.input.wants_tick() || prism_library::info::take_fresh()
     }
 
     fn handheld_pointer(&self) -> bool {

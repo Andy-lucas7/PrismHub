@@ -884,7 +884,7 @@ impl Overlay {
         let warns = self.history.len();
         let status = format!("{}    {} {}", self.pad_label(), warns, if warns == 1 { "aviso" } else { "avisos" });
         p.text(12, "ov.status", &status, Txt::new(13.0 * s, 600, TEXT2), x, ly);
-        p.text(12, "ov.legend", "LB RB seções    B retomar    A escolher", Txt::new(13.0 * s, 600, TEXT3), x, ly + 26.0 * s);
+        p.text(12, "ov.legend", &format!("{} {} seções    {} retomar    {} escolher", prism_ui::input::hint(NavAction::TabPrev), prism_ui::input::hint(NavAction::TabNext), prism_ui::input::hint(NavAction::Back), prism_ui::input::hint(NavAction::Confirm)), Txt::new(13.0 * s, 600, TEXT3), x, ly + 26.0 * s);
     }
 
     fn pad_label(&self) -> String {

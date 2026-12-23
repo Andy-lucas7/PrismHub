@@ -290,6 +290,6 @@ impl SearchView {
             }
             super::add_menu::scrollbar(p, z + 2, area, self.top, visible, self.hits.len());
         }
-        p.text(z + 1, "search.legend", "↑↓ escolher    Enter jogar    X ou tecla Menu editar    Esc fechar", Txt::new(13.0 * s, 600, TEXT3), x + 6.0 * s, h - 58.0 * s);
+        p.text(z + 1, "search.legend", &format!("↑↓ escolher    {} jogar    {} editar    {} fechar", prism_ui::input::hint(prism_ui::input::NavAction::Confirm), prism_ui::input::hint(prism_ui::input::NavAction::Options), prism_ui::input::hint(prism_ui::input::NavAction::Back)), Txt::new(13.0 * s, 600, TEXT3), x + 6.0 * s, h - 58.0 * s);
     }
 }

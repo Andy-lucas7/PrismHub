@@ -1415,7 +1415,7 @@ impl TvScreen {
         let col = R::new(ox + 72.0, oy + 40.0, 150.0, 48.0);
         p.glass(z, col, 24.0, None, [0.11, 0.11, 0.13, 0.42], a, false);
         p.stroke(z + 1, R::new(col.x + 10.0, col.y + 9.0, 30.0, 30.0), 15.0, 1.5, white(a));
-        p.text(z + 1, "tv.pg.b", "B", BODY, 14.0, 700, col.x + 25.0, col.y + 15.0, Anchor::Center, white(a), 0.0);
+        p.text(z + 1, "tv.pg.b", prism_ui::input::hint(NavAction::Back), BODY, 14.0, 700, col.x + 25.0, col.y + 15.0, Anchor::Center, white(a), 0.0);
         p.text(z + 1, "tv.pg.col", "Recolher", BODY, 17.0, 500, col.x + 50.0, col.y + 13.0, Anchor::Start, white(a), 0.0);
         self.hits.push((col, Hit::Collapse));
         p.text(z, "tv.pg.clock", clock, HEAD, 22.0, 600, ox + r.w - 72.0, oy + 50.0, Anchor::End, white(a), 0.0);
@@ -1454,6 +1454,26 @@ impl TvScreen {
         }
         self.hits.push((favr, Hit::Fav));
         self.hits.push((edit, Hit::Edit));
+
+        // Sobre o jogo, à direita do logo e dos botões.
+        let cw = (r.w - 144.0 - 620.0).min(640.0);
+        let (text, rows) = sections::about(g);
+        if cw >= 320.0 && (!text.is_empty() || !rows.is_empty()) {
+            let x = ox + r.w - 72.0 - cw;
+            let mut y = oy + 120.0;
+            let th = if text.is_empty() { 0.0 } else { p.measure("tv.ab.t", &text, BODY, 17.0, 400, Anchor::Start, cw - 48.0).1 + 18.0 };
+            p.rect(z, R::new(x, y, cw, 48.0 + th + rows.len() as f32 * 32.0), 22.0, [0.02, 0.02, 0.024, 0.62 * a]);
+            y += 24.0;
+            if !text.is_empty() {
+                p.text(z + 1, "tv.ab.t", &text, BODY, 17.0, 400, x + 24.0, y, Anchor::Start, [0.84, 0.84, 0.87, a], cw - 48.0);
+                y += th;
+            }
+            for (k, (label, value)) in rows.iter().enumerate() {
+                p.text(z + 1, &format!("tv.ab.k{k}"), label, BODY, 15.0, 600, x + 24.0, y + 2.0, Anchor::Start, [0.66, 0.66, 0.7, a], 0.0);
+                p.text(z + 1, &format!("tv.ab.v{k}"), &clip(value, ((cw - 210.0) / 9.0) as usize), BODY, 17.0, 500, x + 186.0, y, Anchor::Start, white(a), 0.0);
+                y += 32.0;
+            }
+        }
 
         // Painéis de vidro com dados reais.
         let top = oy + 620.0;
@@ -1517,7 +1537,7 @@ impl TvScreen {
         p.text(z + 2, "tv.sp.c", "Cancelar", BODY, 17.0, 500, w - 96.0 - lw, h - 48.0 - 26.0, Anchor::Start, [0.604, 0.604, 0.635, op], 0.0);
         let bx = w - 96.0 - lw - 10.0 - 30.0;
         p.stroke(z + 2, R::new(bx, h - 48.0 - 30.0, 30.0, 30.0), 15.0, 1.5, [0.604, 0.604, 0.635, op]);
-        p.text(z + 3, "tv.sp.b", "B", BODY, 13.0, 700, bx + 15.0, h - 48.0 - 24.0, Anchor::Center, [0.604, 0.604, 0.635, op], 0.0);
+        p.text(z + 3, "tv.sp.b", prism_ui::input::hint(NavAction::Back), BODY, 13.0, 700, bx + 15.0, h - 48.0 - 24.0, Anchor::Center, [0.604, 0.604, 0.635, op], 0.0);
         self.hits.push((R::new(bx, h - 90.0, w - bx, 90.0), Hit::CancelSplash));
     }
 }
@@ -1609,4 +1629,13 @@ fn clock_text() -> String {
 #[cfg(not(windows))]
 fn clock_text() -> String {
     String::new()
+}
+
+/// Corta o valor de uma linha do "sobre" para caber sem quebrar.
+fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(max.saturating_sub(1)).collect::<String>())
+    }
 }

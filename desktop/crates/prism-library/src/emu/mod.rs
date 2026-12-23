@@ -26,6 +26,9 @@ pub struct Profile {
     pub ext: Vec<String>,
     pub reader: String,
     pub config: Vec<String>,
+    /// Só fica com os jogos de Switch 2 (os de Switch 1 são dos outros emuladores).
+    #[serde(default)]
+    pub switch2_only: bool,
 }
 
 impl Profile {
@@ -97,6 +100,8 @@ fn bases() -> Vec<PathBuf> {
 /// e entradas de desinstalação (instalar ou extrair um emulador muda alguma delas).
 fn discovery_fp() -> u64 {
     let mut fp = Fp::default();
+    // emulador novo nos perfis: a descoberta guardada no snapshot não vale mais
+    fp.str(include_str!("profiles.json"));
     for b in bases() {
         fp.stat(&b);
         // um nível abaixo das pastas de emuladores (Emulators/Switch/<novo>)

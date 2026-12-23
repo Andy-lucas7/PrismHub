@@ -219,7 +219,7 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     p.panel(zi, back, back.h * 0.5, [0.11, 0.11, 0.133, 0.6 * inner], 0.0, [0.0; 4]);
     let b = Rect::new(back.x + f.s(8.0), back.y + f.s(8.0), f.s(28.0), f.s(28.0));
     p.stroke(zi + 1, b, f.s(14.0), f.s(1.5), alpha(WHITE, inner));
-    p.text_centered(zi + 1, "hh.sh.b", "B", Font::new(BODY, f.s(13.0), 700), b.center(), alpha(WHITE, inner));
+    p.text_centered(zi + 1, "hh.sh.b", prism_ui::input::hint(prism_ui::input::NavAction::Back), Font::new(BODY, f.s(13.0), 700), b.center(), alpha(WHITE, inner));
     p.hit(zi, back, Hit::SheetBack);
     p.text(zi + 1, "hh.sh.back", "Recolher", Font::new(BODY, f.s(15.0), 500), [b.right() + f.s(8.0), back.center()[1] - f.s(10.0)], alpha(WHITE, inner));
 
@@ -260,6 +260,30 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     p.hit(zi, edit, Hit::Edit);
     for (i, r) in [play, favr, edit].into_iter().enumerate() {
         fade_focus(p, ("hh.sh.f", i), zi + 2, r, r.h * 0.5, f.u, inner, hh.sheet_panel.is_none() && hh.sheet_focus.min(2) == i);
+    }
+
+    // Sobre o jogo, à direita do logo e dos botões.
+    let x = r.x + f.s(490.0);
+    let cw = (r.right() - f.s(40.0) - x).min(f.s(520.0));
+    let (text, rows) = crate::screens::tv::sections::about(g);
+    if cw >= f.s(300.0) && (!text.is_empty() || !rows.is_empty()) {
+        let x = r.right() - f.s(40.0) - cw;
+        // De baixo para cima, encostado nos painéis.
+        let tf = Font::new(BODY, f.s(14.0), 400);
+        let th = if text.is_empty() { 0.0 } else { p.measure("hh.ab.t", &text, tf, cw - f.s(32.0)).height + f.s(12.0) };
+        let ch = f.s(28.0) + th + rows.len() as f32 * f.s(24.0);
+        let mut y = (r.y + f.s(466.0) - ch).max(r.y + f.s(16.0));
+        p.rect(zi, Rect::new(x, y, cw, ch), f.s(18.0), [0.02, 0.02, 0.024, 0.66 * inner]);
+        y += f.s(14.0);
+        if !text.is_empty() {
+            p.text_wrapped(zi + 1, "hh.ab.t", &text, tf, cw - f.s(32.0), [x + f.s(16.0), y], [0.84, 0.84, 0.87, inner]);
+            y += th;
+        }
+        for (k, (label, value)) in rows.iter().enumerate() {
+            p.text(zi + 1, &format!("hh.ab.k{k}"), label, Font::new(BODY, f.s(12.0), 600), [x + f.s(16.0), y + f.s(2.0)], [0.66, 0.66, 0.7, inner]);
+            p.text_ellipsis(zi + 1, &format!("hh.ab.v{k}"), value, Font::new(BODY, f.s(14.0), 500), cw - f.s(152.0), [x + f.s(136.0), y], alpha(WHITE, inner));
+            y += f.s(24.0);
+        }
     }
 
     // Painéis: só o que serve num hub.
@@ -378,7 +402,16 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
         p.text_ellipsis(zi + 1, &format!("hh.q.s{i}"), &state, Font::new(BODY, f.s(13.0), 400), r.w - f.s(32.0), [r.x + f.s(16.0), r.y + f.s(40.0)], alpha(fg, 0.75 * op));
         fade_focus(p, ("hh.q", i), zi + 2, r, f.s(20.0), f.u, op, focus == Some(*item));
     }
-    y += f.s(82.0 * 2.0 + 8.0);
+    y += f.s(82.0 * 2.0 + 2.0);
+
+    let add = Rect::new(x0, y, inner_w, f.s(52.0));
+    p.hit(zi, add, Hit::Quick(QuickItem::Add));
+    let on = focus == Some(QuickItem::Add);
+    let add_r = if on { add.scaled(hh.press.value) } else { add };
+    p.panel(zi, add_r, f.s(20.0), [1.0, 1.0, 1.0, 0.1 * op], f.s(1.0), [1.0, 1.0, 1.0, 0.16 * op]);
+    p.text_centered(zi + 1, "hh.q.add", "+  Adicionar jogos", Font::new(DISPLAY, f.s(16.0), 700), add_r.center(), alpha(WHITE, op));
+    fade_focus(p, ("hh.q", 9usize), zi + 2, add_r, f.s(20.0), f.u, op, on);
+    y += f.s(52.0 + 14.0);
 
     // Volume e brilho.
     for item in items.iter().filter(|x| x.is_slider()) {

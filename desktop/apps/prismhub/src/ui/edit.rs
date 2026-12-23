@@ -624,8 +624,9 @@ impl EditView {
                 }
             }
         }
-        let hint = if tab == 2 { "Enter ou A escolhe imagem    X ou tecla Menu limpa    Q/E ou LB/RB troca de aba    Esc ou B fecha" } else { "Enter ou A altera    Q/E ou LB/RB troca de aba    Esc ou B fecha" };
-        p.text(z, "edit.k", hint, Txt::new(13.0 * s, 600, TEXT3), r.x, r.bottom() - 16.0 * s);
+        let [ok, back, opt, l, r_] = [NavAction::Confirm, NavAction::Back, NavAction::Options, NavAction::TabPrev, NavAction::TabNext].map(prism_ui::input::hint);
+        let hint = if tab == 2 { format!("{ok} escolhe imagem    {opt} limpa    {l}/{r_} troca de aba    {back} fecha") } else { format!("{ok} altera    {l}/{r_} troca de aba    {back} fecha") };
+        p.text(z, "edit.k", &hint, Txt::new(13.0 * s, 600, TEXT3), r.x, r.bottom() - 16.0 * s);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -697,7 +698,7 @@ impl EditView {
                 }
             }
         }
-        p.text(z, "edit.art.k", "Enter ou A aplica    X ou tecla Menu edita o nome    Esc ou B volta", Txt::new(13.0 * s, 600, TEXT3), r.x + 6.0 * s, r.bottom() - 18.0 * s);
+        p.text(z, "edit.art.k", &format!("{} aplica    {} edita o nome    {} volta", prism_ui::input::hint(NavAction::Confirm), prism_ui::input::hint(NavAction::Options), prism_ui::input::hint(NavAction::Back)), Txt::new(13.0 * s, 600, TEXT3), r.x + 6.0 * s, r.bottom() - 18.0 * s);
     }
 }
 

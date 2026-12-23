@@ -1,4 +1,7 @@
 [
+  { "id": "fritchii", "name": "Fritchii", "platforms": ["switch"], "exe": ["fritchii.exe"], "args": ["-f", "-g", "{rom}"],
+    "ext": ["nup", "nsp", "xci"], "reader": "qt_gamedirs", "switch2_only": true,
+    "config": ["{exe_dir}/user/config/qt-config.ini", "{appdata}/eden/config/qt-config.ini"] },
   { "id": "eden", "name": "Eden", "platforms": ["switch"], "exe": ["eden.exe"], "args": ["-f", "-g", "{rom}"],
     "ext": ["nsp", "xci", "nca", "nro", "nso"], "reader": "qt_gamedirs",
     "config": ["{appdata}/eden/config/qt-config.ini", "{exe_dir}/user/config/qt-config.ini"] },

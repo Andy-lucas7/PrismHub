@@ -22,6 +22,7 @@ pub mod art;
 pub mod config;
 pub mod emu;
 pub mod hubs;
+pub mod info;
 pub mod library;
 pub mod menu;
 pub mod model;

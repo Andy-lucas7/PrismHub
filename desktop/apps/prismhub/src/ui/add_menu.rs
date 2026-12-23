@@ -6,7 +6,7 @@
 
 use super::fx;
 use prism_library::{AddMenu, BrowseTarget, Candidate, MenuAction, MenuItem, SectionKind};
-use prism_ui::input::NavAction;
+use prism_ui::input::{hint, NavAction};
 use prism_ui::motion::Spring;
 use prism_ui::Direction;
 
@@ -557,13 +557,14 @@ impl AddMenuView {
             }
             y += 86.0 * s;
         }
+        let [ok, back, fav, opt] = [NavAction::Confirm, NavAction::Back, NavAction::Favorite, NavAction::Options].map(hint);
         let legend = match self.page {
-            Page::Sections if self.right => "↑↓ itens    A abrir    ← seções    B voltar",
-            Page::Sections => "↑↓ seções    → / A itens    B fechar",
-            Page::Browse { .. } => "A marcar    Y todos    X adicionar    B voltar",
-            Page::Uri { .. } => "Enter próximo / adicionar    Ctrl+V colar    Esc voltar",
+            Page::Sections if self.right => format!("↑↓ itens    {ok} abrir    ← seções    {back} voltar"),
+            Page::Sections => format!("↑↓ seções    → / {ok} itens    {back} fechar"),
+            Page::Browse { .. } => format!("{ok} marcar    {fav} todos    {opt} adicionar    {back} voltar"),
+            Page::Uri { .. } => "Enter próximo / adicionar    Ctrl+V colar    Esc voltar".to_string(),
         };
-        p.text(z, "add.legend", legend, Txt::new(13.0 * s, 600, TEXT3), x, r.bottom() - pad - 16.0 * s);
+        p.text(z, "add.legend", &legend, Txt::new(13.0 * s, 600, TEXT3), x, r.bottom() - pad - 16.0 * s);
     }
 
     fn draw_items(&mut self, p: &mut Painter, z: u32, r: Rect) {
@@ -727,12 +728,12 @@ impl AddMenuView {
         let addr = Rect::new(r.x, by, 240.0 * s, 52.0 * s);
         p.pill(z + 1, "add.btn.add", &label, Some(ic::ADD), addr, n_pick > 0, false, 16.0 * s);
         p.hot(z + 5, addr, 20);
-        p.text(z + 1, "add.btn.addk", "X", Txt::new(13.0 * s, 700, TEXT3), r.x + 252.0 * s, by + 17.0 * s);
+        p.text(z + 1, "add.btn.addk", hint(NavAction::Options), Txt::new(13.0 * s, 700, TEXT3), r.x + 252.0 * s, by + 17.0 * s);
         if matches!(target, BrowseTarget::Folder(_)) {
             let wr = Rect::new(r.x + 290.0 * s, by, 260.0 * s, 52.0 * s);
             p.pill(z + 1, "add.btn.watch", "Vigiar esta pasta", Some(ic::FOLDER), wr, false, false, 16.0 * s);
             p.hot(z + 5, wr, 21);
-            p.text(z + 1, "add.btn.watchk", "Start", Txt::new(13.0 * s, 700, TEXT3), r.x + 562.0 * s, by + 17.0 * s);
+            p.text(z + 1, "add.btn.watchk", hint(NavAction::Start), Txt::new(13.0 * s, 700, TEXT3), r.x + 562.0 * s, by + 17.0 * s);
         }
     }
 
