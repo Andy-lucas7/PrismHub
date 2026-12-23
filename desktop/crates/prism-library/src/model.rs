@@ -118,6 +118,8 @@ pub enum Platform {
     Xbox360,
     Arcade,
     Other(String),
+    /// No fim: a biblioteca gravada guarda a posição da variante.
+    Switch2,
 }
 
 impl Platform {
@@ -125,6 +127,7 @@ impl Platform {
         match self {
             Self::Pc => "pc",
             Self::Switch => "switch",
+            Self::Switch2 => "switch2",
             Self::Ps1 => "ps1",
             Self::Ps2 => "ps2",
             Self::Ps3 => "ps3",
@@ -157,6 +160,7 @@ impl Platform {
         match self {
             Self::Pc => "PC",
             Self::Switch => "Nintendo Switch",
+            Self::Switch2 => "Nintendo Switch 2",
             Self::Ps1 => "PlayStation",
             Self::Ps2 => "PlayStation 2",
             Self::Ps3 => "PlayStation 3",
@@ -191,6 +195,7 @@ impl Platform {
         Some(match k.as_str() {
             "pc" | "windows" | "win" => Self::Pc,
             "switch" | "nsw" | "ns" | "nintendoswitch" => Self::Switch,
+            "switch2" | "nsw2" | "ns2" | "nintendoswitch2" => Self::Switch2,
             "ps1" | "psx" | "ps" | "playstation" | "playstation1" => Self::Ps1,
             "ps2" | "playstation2" => Self::Ps2,
             "ps3" | "playstation3" => Self::Ps3,

@@ -314,6 +314,8 @@ impl Source for Emu {
     }
     fn fingerprint(&self, cfg: &Config) -> u64 {
         let mut fp = Fp::default();
+        // perfil mudado (extensões, plataformas): relê os jogos deste emulador
+        fp.str(include_str!("profiles.json"));
         fp.stat(&self.exe);
         for c in config_files(self.p, &self.exe) {
             fp.stat(&c);

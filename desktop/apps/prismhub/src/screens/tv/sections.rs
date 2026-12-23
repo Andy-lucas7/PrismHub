@@ -41,11 +41,7 @@ pub fn details(g: &Game) -> Vec<Panel> {
         Launch::Emulator { emulator, .. } => emulator_name(emulator),
         _ => g.source.label().to_string(),
     };
-    let plat = match g.platform.key() {
-        "pc" => "PC".to_string(),
-        "switch" if g.extra("title_id").is_some_and(|t| t.starts_with("04")) => "Nintendo Switch 2".to_string(),
-        _ => g.platform.label().to_string(),
-    };
+    let plat = if g.platform.key() == "pc" { "PC".to_string() } else { g.platform.label().to_string() };
     let mut v = vec![panel("Plataforma", plat, store, None)];
     let mut extra = |list: Vec<Panel>| v.extend(list.into_iter().find(|p| p.open.is_some() && p.cap != "Pasta do jogo"));
     extra(saves(g));

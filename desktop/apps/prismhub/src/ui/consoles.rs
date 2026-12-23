@@ -18,6 +18,7 @@ const LOGOS: &[(&str, &str, &[u8])] = &[
     ("psp", "psp", include_bytes!("../../assets/consoles/psp.webp")),
     ("snes", "snes", include_bytes!("../../assets/consoles/snes.webp")),
     ("switch", "switch_1", include_bytes!("../../assets/consoles/switch_1.webp")),
+    ("switch2", "switch_2", include_bytes!("../../assets/consoles/switch_2.webp")),
     ("vita", "vita", include_bytes!("../../assets/consoles/vita.webp")),
     ("wii", "wii", include_bytes!("../../assets/consoles/wii.webp")),
     ("wiiu", "wii_u", include_bytes!("../../assets/consoles/wii_u.webp")),

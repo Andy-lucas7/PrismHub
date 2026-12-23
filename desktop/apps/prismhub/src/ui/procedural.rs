@@ -9,6 +9,7 @@ use prism_library::Game;
 fn accents(key: &str) -> (u32, u32) {
     match key {
         "switch" => (0xE60012, 0x00B4D8),
+        "switch2" => (0xFF3B30, 0x38BDF8),
         "ps4" => (0x3B82F6, 0x6366F1),
         "ps3" => (0x2563EB, 0x1E40AF),
         "ps2" => (0x1D4ED8, 0x0EA5E9),

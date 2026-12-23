@@ -235,15 +235,18 @@ pub fn scan(p: &Profile, dirs: &[(PathBuf, bool)], cfg: &Config) -> Vec<RomEntry
                 .filter(|pl| plats.is_empty() || plats.contains(pl))
                 .or_else(|| platform_by_folders(&f, dir).filter(|pl| plats.is_empty() || plats.contains(pl)))
                 .or_else(|| plats.first().cloned());
-            let Some(platform) = platform else { continue };
+            let Some(mut platform) = platform else { continue };
             let tid = switch_tid(&name).or_else(|| leading_tid(&name)).or_else(|| switch_tid(&fsx::dir_name(f.parent().unwrap_or(Path::new("")))));
             if p.switch2_only && ext != "nup" && !tid.map_or(false, is_switch2) {
                 continue;
             }
+            if platform == Platform::Switch && (ext == "nup" || tid.map_or(false, is_switch2)) {
+                platform = Platform::Switch2;
+            }
             let title = leading_tid(&name).and_then(|_| folder_title(&f)).unwrap_or_else(|| text::clean_title(&name));
             let mut e = RomEntry::new(title, f.clone(), platform.clone());
             e.size = std::fs::metadata(&f).ok().map(|m| m.len());
-            if platform == Platform::Switch {
+            if matches!(platform, Platform::Switch | Platform::Switch2) {
                 if let Some(tid) = tid {
                     let base = tid & !0xFFF;
                     // update (0x800) e DLC (outros) ficam com o jogo base
