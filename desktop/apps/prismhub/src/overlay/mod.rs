@@ -10,6 +10,7 @@
 //! Layout do canvas (1920×1080): coluna fixa à esquerda (540 px) com jogo, Retomar/Sair,
 //! captura, volume/brilho, as 4 seções com resumo e a legenda; à direita, o conteúdo da seção.
 
+pub mod apps;
 pub mod fps;
 pub mod settings;
 pub mod sys;
@@ -19,14 +20,20 @@ use std::time::{Duration, Instant, SystemTime};
 
 use nivra::compositor::TextureId;
 use prism_library::{Game, Launch};
-use prism_ui::input::NavAction;
+use prism_ui::input::{NavAction, PadButton};
 use prism_ui::motion::Spring;
 use prism_ui::Direction;
 
 use crate::ui::paint::*;
+use crate::system::radios::{self, RadioWhich, Radios};
 use crate::ui::{TextField, Toast};
-use settings::{emu_keys, EmuKeys, Hud, OverlaySettings, Power};
+use settings::{emu_keys, EmuKeys, Hud, OverlaySettings, Power, Shortcut, MAX_SHORTCUTS, SHORTCUT_KEYS};
 use sys::{Foreground, Frame, Probe, Stats};
+
+/// Linhas de resultado na pesquisa de apps.
+const APP_ROWS: usize = 6;
+/// Teclado da pesquisa, para quem está só com o controle.
+const KEY_ROWS: [&str; 4] = ["1234567890", "qwertyuiop", "asdfghjklç", "zxcvbnm \u{8}"];
 
 const SECTIONS: [(&str, char); 4] = [("Jogo", ic::GAME), ("Desempenho", ic::SPEED), ("Controle", ic::PAD), ("Sistema", ic::SETTINGS)];
 
@@ -38,11 +45,17 @@ enum Ctl {
     Shot,
     Clip,
     Record,
+    Keyboard,
+    /// Botão que abre o menu de pesquisa de apps.
+    Apps,
+    AppsKeyboard,
+    App(usize),
+    /// Tecla do teclado da pesquisa (`\u{8}` apaga).
+    Key(char),
     GameVol,
     Brightness,
     Section(usize),
     // Jogo
-    Recent(usize),
     Slot(u8),
     SaveState,
     LoadState,
@@ -58,8 +71,14 @@ enum Ctl {
     // Controle
     SwapAb,
     Vibration,
+    ShortcutKey(usize),
+    ShortcutDel(usize),
+    ShortcutAdd,
     // Sistema
     SysVol,
+    Output,
+    Wifi,
+    Bluetooth,
     Night,
     Warmth,
     BreakReminder,
@@ -68,8 +87,6 @@ enum Ctl {
 /// Pedidos ao app.
 pub enum Out {
     None,
-    /// Trocar de jogo: o atual foi fechado e este deve abrir.
-    Launch(Game),
     /// Mostrar o hub.
     ShowHub,
 }
@@ -97,8 +114,29 @@ pub struct Overlay {
     game_vol: Option<f32>,
     sys_vol: f32,
     confirm_exit: bool,
-    confirm_switch: Option<usize>,
     slot: u8,
+    /// "Novo atalho": esperando os botões (desde quando, e os já apertados).
+    capture: Option<(Instant, Vec<PadButton>)>,
+    outputs: Vec<(String, String)>,
+    output: usize,
+    /// Menu de pesquisa de apps aberto ao lado do painel.
+    apps_open: bool,
+    apps: Vec<apps::App>,
+    apps_read: Option<std::sync::mpsc::Receiver<Vec<apps::App>>>,
+    query: TextField,
+    hits: Vec<usize>,
+    app_sel: usize,
+    /// Teclado da pesquisa à mostra (aberto pelo controle ou pelo botão).
+    keys_shown: bool,
+    /// Tecla em foco (linha, coluna); `None` = o foco está nos resultados.
+    key_at: Option<(usize, usize)>,
+    /// A última entrada foi de um controle (o app avisa).
+    pub pad: bool,
+    /// Algum ícone visível ainda está carregando (pede outro quadro).
+    icons_pending: bool,
+    radios: Radios,
+    radios_read: Option<std::sync::mpsc::Receiver<Radios>>,
+    radios_set: Option<std::sync::mpsc::Receiver<(Radios, bool)>>,
     notes: TextField,
     editing_notes: bool,
     toast: Toast,
@@ -144,8 +182,23 @@ impl Overlay {
             game_vol: None,
             sys_vol: 0.5,
             confirm_exit: false,
-            confirm_switch: None,
             slot: 1,
+            capture: None,
+            outputs: Vec::new(),
+            output: 0,
+            apps_open: false,
+            apps: Vec::new(),
+            apps_read: Some(apps::read()),
+            query: TextField::new(60),
+            hits: Vec::new(),
+            app_sel: 0,
+            keys_shown: false,
+            key_at: None,
+            pad: false,
+            icons_pending: false,
+            radios: Radios::default(),
+            radios_read: None,
+            radios_set: None,
             notes: TextField::new(2000),
             editing_notes: false,
             toast: Toast::default(),
@@ -163,7 +216,7 @@ impl Overlay {
         self.games = games.to_vec();
     }
 
-    /// O hub abriu um jogo: entra nos recentes (para "Trocar de jogo").
+    /// O hub abriu um jogo: entra nos recentes (para reconhecer o jogo de um emulador).
     pub fn launched(&mut self, g: &Game) {
         self.settings.push_recent(&g.id);
     }
@@ -180,11 +233,11 @@ impl Overlay {
 
     /// Foco atual, para o som de mover.
     pub fn focus_key(&self) -> u64 {
-        crate::ui::focus_hash(&[self.section, self.zone, self.focus[0], self.focus[1], usize::from(self.confirm_exit), usize::from(self.confirm_switch.is_some())])
+        crate::ui::focus_hash(&[self.section, self.zone, self.focus[0], self.focus[1], usize::from(self.confirm_exit), usize::from(self.apps_open), self.app_sel, self.key_at.map_or(0, |k| 1 + k.0 * 16 + k.1)])
     }
 
     pub fn wants_text(&self) -> bool {
-        self.open && self.editing_notes
+        self.open && (self.editing_notes || self.apps_open)
     }
 
     /// HUD ligado com a sobreposição fechada.
@@ -245,8 +298,11 @@ impl Overlay {
         self.zone = 0;
         self.focus = [0, 0];
         self.confirm_exit = false;
-        self.confirm_switch = None;
         self.editing_notes = false;
+        self.capture = None;
+        self.apps_open = false;
+        (self.outputs, self.output) = sys::audio_outputs();
+        self.radios_read = Some(radios::read());
         self.appear.snap(0.0);
         self.appear.set_target(1.0);
         self.opened_at = Instant::now();
@@ -263,6 +319,8 @@ impl Overlay {
         self.closing = true;
         self.appear.set_target(0.0);
         self.editing_notes = false;
+        self.capture = None;
+        self.apps_open = false;
         self.save_notes();
         if let Some(f) = &self.fg {
             sys::focus_window(f.hwnd);
@@ -348,6 +406,41 @@ impl Overlay {
                 self.closing = false;
             }
         }
+        if let Some(r) = self.radios_read.as_ref().and_then(|c| c.try_recv().ok()) {
+            self.radios = r;
+            self.radios_read = None;
+            again = true;
+        }
+        if let Some((r, ok)) = self.radios_set.as_ref().and_then(|c| c.try_recv().ok()) {
+            self.radios = r;
+            self.radios_set = None;
+            if !ok {
+                self.say("O Windows não deixou mudar este rádio");
+            }
+            again = true;
+        }
+        while let Some(c) = &self.apps_read {
+            match c.try_recv() {
+                Ok(a) => {
+                    let first = self.apps.is_empty();
+                    self.apps = a;
+                    if self.apps_open && (first || self.query.is_empty()) {
+                        let sel = self.app_sel;
+                        self.filter_apps();
+                        self.app_sel = sel.min(self.hits.len().saturating_sub(1));
+                    }
+                    again = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.apps_read = None,
+            }
+        }
+        // Ícones carregam fora da thread da tela: mais quadros só até os visíveis aparecerem.
+        again |= self.apps_open && (self.icons_pending || self.apps_read.is_some());
+        if self.capture.as_ref().is_some_and(|c| c.0.elapsed() > Duration::from_secs(6)) {
+            self.capture = None;
+            again = true;
+        }
         if self.open {
             again |= self.appear.step(dt) | self.toast.active();
             if let (Some(s), false) = (self.session(), self.break_warned) {
@@ -369,6 +462,13 @@ impl Overlay {
     }
 
     pub fn char_in(&mut self, c: char, hwnd: isize) {
+        if self.apps_open {
+            if !c.is_control() {
+                self.query.push(c);
+                self.filter_apps();
+            }
+            return;
+        }
         if !self.editing_notes {
             return;
         }
@@ -384,12 +484,134 @@ impl Overlay {
     }
 
     pub fn backspace(&mut self, word: bool) {
-        if self.editing_notes {
+        if self.apps_open {
+            if word {
+                self.query.delete_word();
+            } else {
+                self.query.backspace();
+            }
+            self.filter_apps();
+        } else if self.editing_notes {
             if word {
                 self.notes.delete_word();
             } else {
                 self.notes.backspace();
             }
+        }
+    }
+
+    fn toggle_apps(&mut self) {
+        self.apps_open = !self.apps_open;
+        self.capture = None;
+        if self.apps_open {
+            self.editing_notes = false;
+            self.save_notes();
+            self.query = TextField::new(60);
+            // Relê em segundo plano (app recém-instalado aparece); a lista antiga já serve.
+            if self.apps_read.is_none() {
+                self.apps_read = Some(apps::read());
+            }
+            self.keys_shown = self.pad;
+            self.key_at = self.pad.then_some((1, 0));
+            self.filter_apps();
+            self.zone = 1;
+        } else {
+            self.zone = 0;
+            self.focus[1] = 0;
+        }
+    }
+
+    fn filter_apps(&mut self) {
+        self.hits = if self.query.is_empty() {
+            apps::suggestions(&self.apps, &self.settings.recent_apps, APP_ROWS)
+        } else {
+            let mut h = apps::search(&self.apps, &self.query.text);
+            h.truncate(APP_ROWS);
+            h
+        };
+        self.app_sel = 0;
+    }
+
+    /// Roda do mouse no menu de apps (`rows` positivo = descer).
+    pub fn wheel(&mut self, rows: isize) -> bool {
+        if !self.apps_open || self.hits.is_empty() {
+            return false;
+        }
+        self.key_at = None;
+        self.app_sel = (self.app_sel as isize + rows).clamp(0, self.hits.len() as isize - 1) as usize;
+        true
+    }
+
+    fn type_key(&mut self, c: char) {
+        if c == '\u{8}' {
+            self.query.backspace();
+        } else {
+            self.query.push(c);
+        }
+        self.filter_apps();
+    }
+
+    fn apps_nav(&mut self, a: NavAction) {
+        let last = self.hits.len().saturating_sub(1);
+        match (a, self.key_at) {
+            (NavAction::Back | NavAction::Home, _) => self.toggle_apps(),
+            // Atalhos do controle no teclado: X apaga, Y dá espaço, Menu abre o primeiro.
+            (NavAction::Options, _) => self.type_key('\u{8}'),
+            (NavAction::Favorite, _) => self.type_key(' '),
+            (NavAction::Start, _) => self.open_app(self.app_sel),
+            (NavAction::Move(Direction::Up), Some((0, _))) if !self.hits.is_empty() => {
+                self.key_at = None;
+                self.app_sel = last;
+            }
+            (NavAction::Move(d), Some((r, c))) => {
+                let n = |r: usize| KEY_ROWS[r].chars().count();
+                let (r, c) = match d {
+                    Direction::Up => (r.saturating_sub(1), c),
+                    Direction::Down => ((r + 1).min(KEY_ROWS.len() - 1), c),
+                    Direction::Left => (r, (c + n(r) - 1) % n(r)),
+                    Direction::Right => (r, (c + 1) % n(r)),
+                };
+                self.key_at = Some((r, c.min(n(r) - 1)));
+            }
+            (NavAction::Confirm, Some((r, c))) => {
+                if let Some(k) = KEY_ROWS[r].chars().nth(c) {
+                    self.type_key(k);
+                }
+            }
+            (NavAction::Move(Direction::Up), None) => self.app_sel = self.app_sel.saturating_sub(1),
+            (NavAction::Move(Direction::Down), None) if self.app_sel >= last && self.keys_shown => self.key_at = Some((0, 0)),
+            (NavAction::Move(Direction::Down), None) => self.app_sel = (self.app_sel + 1).min(last),
+            (NavAction::Move(Direction::Left), None) => self.zone = 0,
+            (NavAction::Confirm, None) => self.open_app(self.app_sel),
+            _ => {}
+        }
+    }
+
+    /// Controle em foco no menu de apps.
+    fn apps_focus(&self) -> Option<Ctl> {
+        match self.key_at {
+            Some((r, c)) => KEY_ROWS.get(r).and_then(|row| row.chars().nth(c)).map(Ctl::Key),
+            None => Some(Ctl::App(self.app_sel)),
+        }
+    }
+
+    /// Abre o app escolhido e sai da frente, sem devolver o foco ao jogo (o app novo fica com ele).
+    fn open_app(&mut self, i: usize) {
+        let Some(app) = self.hits.get(i).and_then(|&n| self.apps.get(n)).cloned() else { return };
+        match app.launch() {
+            Ok(()) => {
+                self.settings.recent_apps.retain(|x| x != &app.id);
+                self.settings.recent_apps.insert(0, app.id);
+                self.settings.recent_apps.truncate(APP_ROWS);
+                self.settings.save();
+                self.open = false;
+                self.closing = true;
+                self.apps_open = false;
+                self.appear.set_target(0.0);
+                self.save_notes();
+                self.shot = None;
+            }
+            Err(e) => self.say(format!("Não abriu {}: {e}", app.name)),
         }
     }
 
@@ -423,9 +645,59 @@ impl Overlay {
                 self.apply_gamma();
                 self.settings.save();
             }
+            Ctl::ShortcutKey(i) => self.cycle_key(i, if d < 0.0 { -1 } else { 1 }),
             _ => return false,
         }
         true
+    }
+
+    fn cycle_key(&mut self, i: usize, step: isize) {
+        let n = SHORTCUT_KEYS.len() as isize;
+        if let Some(sc) = self.settings.shortcuts.get_mut(i) {
+            let at = SHORTCUT_KEYS.iter().position(|k| k.0 == sc.key).unwrap_or(0) as isize;
+            sc.key = SHORTCUT_KEYS[(at + step).rem_euclid(n) as usize].0;
+            self.settings.save();
+        }
+    }
+
+    /// "Novo atalho" esperando o controle.
+    pub fn capturing(&self) -> bool {
+        self.open && self.capture.is_some()
+    }
+
+    /// Botões apertados durante a captura; `released` = nada mais segurado. O atalho fecha quando
+    /// tudo é solto: o último é o botão, o anterior (se houver) é o que se segura.
+    pub fn capture_pad(&mut self, presses: &[PadButton], released: bool) -> bool {
+        let Some((_, got)) = &mut self.capture else { return false };
+        got.extend(presses.iter().filter(|b| !matches!(b, PadButton::Guide | PadButton::East)));
+        if !released || got.is_empty() {
+            return false;
+        }
+        let button = got[got.len() - 1];
+        let hold = got.len().checked_sub(2).map(|i| got[i]).filter(|h| *h != button);
+        self.capture = None;
+        let (hold, button) = (hold.map(|h| h.key().to_string()), button.key().to_string());
+        self.settings.shortcuts.retain(|s| s.hold != hold || s.button != button);
+        self.settings.shortcuts.push(Shortcut { hold, button, key: SHORTCUT_KEYS[0].0 });
+        self.settings.shortcuts.truncate(MAX_SHORTCUTS);
+        self.settings.save();
+        true
+    }
+
+    /// Botão apertado com um jogo na frente: manda a tecla do atalho (a combinação vence o botão
+    /// sozinho). Fora de um jogo reconhecido, nada acontece.
+    pub fn game_shortcut(&self, b: PadButton, held: impl Fn(PadButton) -> bool, own: &[isize]) {
+        let hit = |combo: bool| {
+            self.settings.shortcuts.iter().find(|s| {
+                s.button == b.key() && s.hold.is_some() == combo && s.hold.as_deref().and_then(PadButton::from_key).map_or(!combo, &held)
+            })
+        };
+        let Some(sc) = hit(true).or_else(|| hit(false)) else { return };
+        let Some(f) = sys::foreground().filter(|f| !own.contains(&f.hwnd)) else { return };
+        let emulator = f.exe.as_ref().and_then(|e| e.file_stem()).is_some_and(|s| emu_keys(&s.to_string_lossy()).is_some());
+        if emulator || self.match_game(&f).is_some() {
+            sys::tap_key(sc.key);
+        }
     }
 
     fn apply_gamma(&mut self) {
@@ -446,6 +718,17 @@ impl Overlay {
         if !self.open {
             return Out::None;
         }
+        if self.apps_open && self.zone == 1 {
+            self.apps_nav(a);
+            return Out::None;
+        }
+        // Capturando um atalho: o controle vira botão do atalho; só B/Esc cancela.
+        if self.capture.is_some() {
+            if a == NavAction::Back {
+                self.capture = None;
+            }
+            return Out::None;
+        }
         if self.editing_notes {
             if a == NavAction::Back {
                 self.editing_notes = false;
@@ -456,9 +739,8 @@ impl Overlay {
         let n = self.ctls[self.zone].len().max(1);
         match a {
             NavAction::Back | NavAction::Home => {
-                if self.confirm_exit || self.confirm_switch.is_some() {
+                if self.confirm_exit {
                     self.confirm_exit = false;
-                    self.confirm_switch = None;
                 } else {
                     self.close();
                 }
@@ -472,11 +754,11 @@ impl Overlay {
                 let c = self.cur();
                 if !c.is_some_and(|c| self.adjust(c, delta)) {
                     // Fileiras de botões andam de lado; fora delas, troca de zona.
-                    let row = c.is_some_and(|c| matches!(c, Ctl::Resume | Ctl::Exit | Ctl::Shot | Ctl::Clip | Ctl::Record | Ctl::Slot(_) | Ctl::HudMode(_) | Ctl::PowerMode(_)));
+                    let row = c.is_some_and(|c| matches!(c, Ctl::Resume | Ctl::Exit | Ctl::Keyboard | Ctl::Apps | Ctl::Shot | Ctl::Clip | Ctl::Record | Ctl::Slot(_) | Ctl::HudMode(_) | Ctl::PowerMode(_) | Ctl::ShortcutDel(_) | Ctl::Wifi | Ctl::Bluetooth));
                     let i = self.focus[self.zone];
                     let same_row = |a: Ctl, b: Ctl| {
                         std::mem::discriminant(&a) == std::mem::discriminant(&b)
-                            || matches!((a, b), (Ctl::Resume, Ctl::Exit) | (Ctl::Exit, Ctl::Resume))
+                            || matches!((a, b), (Ctl::Resume, Ctl::Exit) | (Ctl::Exit, Ctl::Resume) | (Ctl::Keyboard, Ctl::Apps) | (Ctl::Apps, Ctl::Keyboard) | (Ctl::Wifi, Ctl::Bluetooth) | (Ctl::Bluetooth, Ctl::Wifi))
                             || matches!(a, Ctl::Shot | Ctl::Clip | Ctl::Record) && matches!(b, Ctl::Shot | Ctl::Clip | Ctl::Record)
                     };
                     let next = if d == Direction::Right { i + 1 } else { i.wrapping_sub(1) };
@@ -501,9 +783,10 @@ impl Overlay {
     }
 
     fn set_section(&mut self, i: usize) {
+        self.apps_open = false;
         self.section = i;
         self.focus[1] = 0;
-        self.confirm_switch = None;
+        self.capture = None;
     }
 
     fn activate(&mut self, c: Ctl) -> Out {
@@ -544,22 +827,6 @@ impl Overlay {
             Ctl::Section(i) => {
                 self.set_section(i);
                 self.zone = 1;
-            }
-            Ctl::Recent(i) => {
-                if self.confirm_switch == Some(i) {
-                    let g = self.recent_games().into_iter().nth(i);
-                    if let Some(g) = g {
-                        // Só fecha o que é jogo: um navegador na frente fica como está.
-                        if let (Some((_, h)), true) = (pid_hwnd, self.playing()) {
-                            sys::close_window(h);
-                        }
-                        self.open = false;
-                        self.save_notes();
-                        return Out::Launch(g);
-                    }
-                } else {
-                    self.confirm_switch = Some(i);
-                }
             }
             Ctl::Slot(n) => self.slot = n,
             Ctl::SaveState | Ctl::LoadState | Ctl::Fast | Ctl::Disc => {
@@ -667,6 +934,49 @@ impl Overlay {
                 self.break_warned = false;
                 self.settings.save();
             }
+            Ctl::Apps => self.toggle_apps(),
+            Ctl::AppsKeyboard => {
+                self.keys_shown = !self.keys_shown;
+                self.key_at = None;
+            }
+            Ctl::Key(k) => self.type_key(k),
+            Ctl::App(i) => self.open_app(i),
+            Ctl::Keyboard => {
+                self.close();
+                sys::show_keyboard();
+            }
+            Ctl::Output => {
+                if self.outputs.len() > 1 {
+                    let next = (self.output + 1) % self.outputs.len();
+                    if sys::set_audio_output(&self.outputs[next].0) {
+                        self.output = next;
+                        self.sys_vol = sys::system_volume().unwrap_or(self.sys_vol);
+                    } else {
+                        self.say("O Windows não deixou trocar a saída");
+                    }
+                } else {
+                    self.say("Só há uma saída de áudio ligada");
+                }
+            }
+            Ctl::Wifi | Ctl::Bluetooth => {
+                let (which, on) = if c == Ctl::Wifi { (RadioWhich::Wifi, self.radios.wifi) } else { (RadioWhich::Bluetooth, self.radios.bluetooth) };
+                if let (Some(on), None) = (on, &self.radios_set) {
+                    self.radios_set = Some(radios::set(which, !on));
+                }
+            }
+            Ctl::ShortcutKey(i) => self.cycle_key(i, 1),
+            Ctl::ShortcutDel(i) => {
+                if i < self.settings.shortcuts.len() {
+                    self.settings.shortcuts.remove(i);
+                    self.settings.save();
+                }
+            }
+            Ctl::ShortcutAdd => {
+                self.capture = match self.capture {
+                    Some(_) => None,
+                    None => Some((Instant::now(), Vec::new())),
+                };
+            }
             Ctl::GameVol | Ctl::SysVol | Ctl::Brightness | Ctl::Warmth => {}
         }
         Out::None
@@ -677,18 +987,6 @@ impl Overlay {
             let p = self.settings.game(&g.id);
             p.hud.is_some() || p.power.is_some()
         })
-    }
-
-    fn recent_games(&self) -> Vec<Game> {
-        let cur = self.game.as_ref().map(|g| g.id.as_str());
-        self.settings
-            .recent
-            .iter()
-            .filter(|id| Some(id.as_str()) != cur)
-            .filter_map(|id| self.games.iter().find(|g| &g.id == id))
-            .take(4)
-            .cloned()
-            .collect()
     }
 
     /// Pede quadro do vibrador ao abrir (o app aplica nos controles).
@@ -717,6 +1015,7 @@ impl Overlay {
         self.draw_zone.set(1);
         let main = Rect::new(aside.right() + 32.0 * s, 48.0 * s, (860.0 * s).min(w - aside.right() - 96.0 * s), h - 96.0 * s);
         match self.section {
+            _ if self.apps_open => self.draw_apps(p, s, main, &mut ctl1),
             0 => self.draw_game(p, s, main, &mut ctl1),
             1 => self.draw_perf(p, s, main, &mut ctl1),
             2 => self.draw_pad(p, s, main, &mut ctl1),
@@ -724,6 +1023,12 @@ impl Overlay {
         }
         self.draw_hud_box(p, s, w - 60.0 * s, 60.0 * s, true);
         self.ctls = [ctl0, ctl1];
+        if self.apps_open {
+            // O foco do menu segue a seleção (teclado, controle e mouse).
+            if let Some(i) = self.apps_focus().and_then(|f| self.ctls[1].iter().position(|c| *c == f)) {
+                self.focus[1] = i;
+            }
+        }
         for z in 0..2 {
             self.focus[z] = self.focus[z].min(self.ctls[z].len().saturating_sub(1));
         }
@@ -761,6 +1066,16 @@ impl Overlay {
         }
         self.zone = zone;
         self.focus[zone] = idx;
+        match c {
+            Ctl::App(i) => {
+                self.app_sel = i;
+                self.key_at = None;
+            }
+            Ctl::Key(k) => {
+                self.key_at = KEY_ROWS.iter().enumerate().find_map(|(r, row)| row.chars().position(|x| x == k).map(|c| (r, c)));
+            }
+            _ => {}
+        }
         if !act {
             return Out::None;
         }
@@ -835,6 +1150,14 @@ impl Overlay {
             p.pill(12, &format!("ov.cap.{i}"), l, Some(g), r, false, self.focused(0, ctls), 15.0 * s);
             self.reg(p, ctls, c);
         }
+        y += 60.0 * s;
+        let bw2 = (iw - 12.0 * s) / 2.0;
+        let r = Rect::new(x, y, bw2, 48.0 * s);
+        p.pill(12, "ov.kbd", "Teclado virtual", Some(ic::KEYBOARD), r, false, self.focused(0, ctls), 15.0 * s);
+        self.reg(p, ctls, Ctl::Keyboard);
+        let r = Rect::new(x + bw2 + 12.0 * s, y, bw2, 48.0 * s);
+        p.pill(12, "ov.apps", "Pesquisar apps", Some(ic::SEARCH), r, self.apps_open, self.focused(0, ctls), 15.0 * s);
+        self.reg(p, ctls, Ctl::Apps);
         y += 64.0 * s;
 
         // Volume do jogo e brilho.
@@ -895,11 +1218,12 @@ impl Overlay {
         let game = match (&self.emu, self.session()) {
             (Some(e), _) => format!("{} · slot {}", e.name, self.slot),
             (None, Some(d)) => format!("Sessão de {}", fmt_dur(d)),
-            _ => "Trocar de jogo, notas".into(),
+            _ => "Notas e guia".into(),
         };
         let id = self.game.as_ref().map(|g| g.id.as_str());
         let hud = match self.settings.hud_for(id) {
             Hud::Off => "HUD desligado",
+            Hud::Fps => "HUD de FPS",
             Hud::Basic => "HUD básico",
             Hud::Full => "HUD completo",
         };
@@ -908,9 +1232,105 @@ impl Overlay {
             Power::Balanced => "Equilibrado",
             Power::Turbo => "Turbo",
         };
-        let pad = if self.settings.swap_ab { "A e B trocados".into() } else { "Atalhos e vibração".to_string() };
+        let n = self.settings.shortcuts.len();
+        let pad = match (n, self.settings.swap_ab) {
+            (0, false) => "Atalhos e vibração".to_string(),
+            (0, true) => "A e B trocados".to_string(),
+            (1, _) => "1 atalho no jogo".to_string(),
+            _ => format!("{n} atalhos no jogo"),
+        };
         let sysd = format!("Som {}% · {}", (self.sys_vol * 100.0).round(), if self.settings.night_light { "luz noturna" } else { "luz normal" });
         [game, format!("{hud} · {pw}"), pad, sysd]
+    }
+
+    /// Barra de pesquisa ao lado do painel: campo, resultados (ou sugestões) e, no controle, o
+    /// teclado. Fica no alto da tela.
+    fn draw_apps(&mut self, p: &mut Painter, s: f32, m: Rect, ctls: &mut Vec<Ctl>) {
+        let rh = 54.0 * s;
+        let w = (600.0 * s).min(m.w);
+        let results = self.hits.len().max(1) as f32 * rh;
+        let keys = if self.keys_shown { KEY_ROWS.len() as f32 * 52.0 * s + 34.0 * s } else { 0.0 };
+        let card = Rect::new(m.x, m.y, w, 118.0 * s + results + keys);
+        p.glass(20, card, 28.0 * s);
+
+        let kb = 56.0 * s;
+        let f = Rect::new(card.x + 16.0 * s, card.y + 16.0 * s, card.w - 44.0 * s - kb, 56.0 * s);
+        p.panel(21, f, 28.0 * s, white(0.08), 1.0 * s, white(0.35));
+        p.icon(22, "ov.ap.lens", ic::SEARCH, 19.0 * s, TEXT2, f.x + 28.0 * s, f.y + f.h * 0.5);
+        let (t, c) = if self.query.is_empty() { ("Pesquisar apps", TEXT3) } else { (self.query.text.as_str(), TEXT) };
+        let t = ellipsize(t, 36);
+        let st = Txt::new(19.0 * s, 500, c);
+        p.text(23, "ov.ap.q", &t, st, f.x + 54.0 * s, f.y + 16.0 * s);
+        if !self.query.is_empty() {
+            let (tw, _) = p.measure("ov.ap.q", &t, st);
+            p.rect(23, Rect::new(f.x + 56.0 * s + tw, f.y + 17.0 * s, 2.0 * s, 22.0 * s), 1.0 * s, white(0.9));
+        }
+        let r = Rect::new(f.right() + 12.0 * s, f.y, kb, 56.0 * s);
+        p.pill(22, "ov.ap.kb", "", Some(ic::KEYBOARD), r, self.keys_shown, false, 17.0 * s);
+        self.reg(p, ctls, Ctl::AppsKeyboard);
+
+        let cap = if self.query.is_empty() { "Sugeridos" } else { "Resultados" };
+        p.cap(21, "ov.ap.cap", cap, card.x + 24.0 * s, f.bottom() + 14.0 * s);
+        let mut y = f.bottom() + 36.0 * s;
+        if self.hits.is_empty() {
+            let msg = if self.apps.is_empty() { "Procurando os apps…" } else { "Nenhum app com esse nome." };
+            p.text(21, "ov.ap.none", msg, Txt::new(15.0 * s, 500, TEXT2), card.x + 24.0 * s, y + 14.0 * s);
+            y += rh;
+        }
+        self.icons_pending = false;
+        for (i, &n) in self.hits.iter().enumerate() {
+            let r = Rect::new(card.x + 12.0 * s, y, card.w - 24.0 * s, rh - 4.0 * s);
+            let on = self.app_sel == i && self.key_at.is_none();
+            p.rect(21, r, 16.0 * s, white(if on { 0.13 } else { 0.0 }));
+            if on && self.zone == 1 {
+                p.focus_ring(22, r, 16.0 * s);
+            }
+            let ir = Rect::new(r.x + 12.0 * s, r.y + (r.h - 32.0 * s) * 0.5, 32.0 * s, 32.0 * s);
+            let app = &self.apps[n];
+            if !app.icon.as_ref().is_some_and(|path| p.image_cover(23, path, ir, 0.0, 1.0)) {
+                self.icons_pending |= app.icon.is_some();
+                p.icon(23, &format!("ov.ap.{i}.i"), ic::APP, 20.0 * s, TEXT2, ir.x + ir.w * 0.5, ir.y + ir.h * 0.5);
+            }
+            p.text(23, &format!("ov.ap.{i}.t"), &ellipsize(&app.name, 44), Txt::new(17.0 * s, 600, TEXT), r.x + 58.0 * s, r.y + r.h * 0.5 - 12.0 * s);
+            if on {
+                p.text(23, "ov.ap.open", "Abrir", Txt::new(13.0 * s, 600, TEXT2).align(Align::End), r.right() - 16.0 * s, r.y + r.h * 0.5 - 9.0 * s);
+            }
+            p.last = Some(r);
+            self.reg(p, ctls, Ctl::App(i));
+            y += rh;
+        }
+
+        if !self.keys_shown {
+            return;
+        }
+        y += 8.0 * s;
+        let gap = 6.0 * s;
+        let kw = (card.w - 32.0 * s - 9.0 * gap) / 10.0;
+        for (ri, row) in KEY_ROWS.iter().enumerate() {
+            let mut x = card.x + 16.0 * s;
+            for (ci, k) in row.chars().enumerate() {
+                // Na última fileira, espaço e apagar ocupam o resto.
+                let width = match k {
+                    ' ' => kw * 2.0 + gap,
+                    '\u{8}' => kw,
+                    _ => kw,
+                };
+                let label = match k {
+                    ' ' => "espaço".to_string(),
+                    '\u{8}' => "⌫".to_string(),
+                    k => k.to_string(),
+                };
+                let r = Rect::new(x, y + ri as f32 * 52.0 * s, width, 46.0 * s);
+                let on = self.key_at == Some((ri, ci)) && self.zone == 1;
+                p.pill(22, &format!("ov.key.{ri}.{ci}"), &label, None, r, false, on, 16.0 * s);
+                self.reg(p, ctls, Ctl::Key(k));
+                x += width + gap;
+            }
+        }
+        if self.pad {
+            let hint = "X apaga    Y espaço    Menu abre    B fecha";
+            p.text(21, "ov.ap.hint", hint, Txt::new(13.0 * s, 600, TEXT3), card.x + 20.0 * s, y + KEY_ROWS.len() as f32 * 52.0 * s + 2.0 * s);
+        }
     }
 
     fn heading(p: &mut Painter, s: f32, slot: &str, t: &str, r: Rect) -> f32 {
@@ -926,32 +1346,14 @@ impl Overlay {
 
     fn draw_game(&mut self, p: &mut Painter, s: f32, m: Rect, ctls: &mut Vec<Ctl>) {
         let mut y = Self::heading(p, s, "ov.h", "Jogo", m);
-        // Trocar de jogo.
-        let recents = self.recent_games();
-        let rh = 130.0 * s;
-        let card = Rect::new(m.x, y, m.w, rh + 64.0 * s);
-        let iy = Self::card(p, s, "ov.sw.cap", "Trocar de jogo", card);
-        if recents.is_empty() {
-            p.text(21, "ov.sw.none", "Os jogos que você abrir pelo PrismHub aparecem aqui.", Txt::new(15.0 * s, 500, TEXT2), card.x + 20.0 * s, iy + 8.0 * s);
+        if self.game.is_none() {
+            let card = Rect::new(m.x, y, m.w, 164.0 * s);
+            let iy = Self::card(p, s, "ov.no.cap", "Nenhum jogo reconhecido", card);
+            p.text(21, "ov.no.t", "Notas e guia aparecem com um jogo da sua biblioteca na frente.", Txt::new(15.0 * s, 500, TEXT2), card.x + 20.0 * s, iy + 8.0 * s);
             p.pill(21, "ov.hub", "Abrir o hub", Some(ic::HOME), Rect::new(card.x + 20.0 * s, iy + 44.0 * s, 200.0 * s, 48.0 * s), false, self.focused(1, ctls), 15.0 * s);
             self.reg(p, ctls, Ctl::OpenHub);
-        } else {
-            let tw = (card.w - 40.0 * s - 3.0 * 12.0 * s) / 4.0;
-            for (i, g) in recents.iter().enumerate() {
-                let r = Rect::new(card.x + 20.0 * s + i as f32 * (tw + 12.0 * s), iy, tw, tw * 9.0 / 16.0);
-                p.rect(21, r, 14.0 * s, white(0.06));
-                crate::ui::edit::draw_picture(p, 22, g, r, 14.0 * s);
-                let f = self.focused(1, ctls);
-                if f {
-                    p.focus_ring(23, r, 14.0 * s);
-                }
-                let label = if self.confirm_switch == Some(i) { "A de novo: salvar e trocar".to_string() } else { ellipsize(&g.title, 22) };
-                p.text(22, &format!("ov.sw.{i}"), &label, Txt::new(13.0 * s, 600, if self.confirm_switch == Some(i) { TEXT } else { TEXT2 }), r.x, r.bottom() + 8.0 * s);
-                p.last = Some(r);
-                self.reg(p, ctls, Ctl::Recent(i));
-            }
+            y = card.bottom() + 16.0 * s;
         }
-        y = card.bottom() + 16.0 * s;
 
         // Painel do emulador ou notas e guia.
         if let Some(e) = self.emu {
@@ -998,6 +1400,8 @@ impl Overlay {
             self.reg(p, ctls, Ctl::Notes);
             p.pill(21, "ov.guide", "Abrir guia na web", Some(ic::GLOBE), Rect::new(card.x + 20.0 * s, card.bottom() - 66.0 * s, 240.0 * s, 48.0 * s), false, self.focused(1, ctls), 15.0 * s);
             self.reg(p, ctls, Ctl::Guide);
+            p.pill(21, "ov.hub2", "Abrir o hub", Some(ic::HOME), Rect::new(card.x + 272.0 * s, card.bottom() - 66.0 * s, 200.0 * s, 48.0 * s), false, self.focused(1, ctls), 15.0 * s);
+            self.reg(p, ctls, Ctl::OpenHub);
         }
     }
 
@@ -1019,7 +1423,7 @@ impl Overlay {
             card.bottom() + 16.0 * s
         };
         let hud = self.settings.hud_for(id.as_deref());
-        y = row(p, self, ctls, "HUD durante o jogo", "ov.hud", y, &[(Ctl::HudMode(Hud::Off), "Desligado"), (Ctl::HudMode(Hud::Basic), "Básico"), (Ctl::HudMode(Hud::Full), "Completo")], Ctl::HudMode(hud), "Básico: FPS, frametime, CPU e GPU. Completo: com o pior quadro, RAM e relógio.");
+        y = row(p, self, ctls, "HUD durante o jogo", "ov.hud", y, &[(Ctl::HudMode(Hud::Off), "Desligado"), (Ctl::HudMode(Hud::Fps), "FPS"), (Ctl::HudMode(Hud::Basic), "Básico"), (Ctl::HudMode(Hud::Full), "Completo")], Ctl::HudMode(hud), "Básico: FPS, frametime, CPU e GPU. Completo: com o pior quadro, RAM e relógio.");
         let pw = self.settings.power_for(id.as_deref());
         y = row(p, self, ctls, "Energia", "ov.pw", y, &[(Ctl::PowerMode(Power::Quiet), "Silencioso"), (Ctl::PowerMode(Power::Balanced), "Equilibrado"), (Ctl::PowerMode(Power::Turbo), "Turbo")], Ctl::PowerMode(pw), "No PC de mesa o perfil troca o plano de energia do Windows.");
         if self.game.is_some() {
@@ -1069,17 +1473,42 @@ impl Overlay {
             self.reg(p, ctls, c);
             y = card.bottom() + 16.0 * s;
         }
-        let card = Rect::new(m.x, y, m.w, 250.0 * s);
-        let iy = Self::card(p, s, "ov.keys.cap", "Atalhos da sobreposição", card);
+        // Atalhos do controle durante o jogo.
+        let n = self.settings.shortcuts.len();
+        let add = n < MAX_SHORTCUTS;
+        let card = Rect::new(m.x, y, m.w, (46.0 + n as f32 * 54.0 + if add { 62.0 } else { 0.0 } + 34.0) * s);
+        let mut iy = Self::card(p, s, "ov.sc.cap", "Atalhos do controle · viram teclas no jogo", card);
+        for i in 0..n {
+            let (combo, key) = (self.settings.shortcuts[i].combo(), self.settings.shortcuts[i].key_name());
+            p.text(21, &format!("ov.sc.{i}.b"), &combo, Txt::new(17.0 * s, 700, TEXT), card.x + 20.0 * s, iy + 10.0 * s);
+            let r = Rect::new(card.x + 240.0 * s, iy, 220.0 * s, 44.0 * s);
+            p.pill(22, &format!("ov.sc.{i}.k"), &format!("‹  {key}  ›"), None, r, false, self.focused(1, ctls), 15.0 * s);
+            self.reg(p, ctls, Ctl::ShortcutKey(i));
+            let r = Rect::new(card.right() - 160.0 * s, iy, 140.0 * s, 44.0 * s);
+            p.pill(22, &format!("ov.sc.{i}.d"), "Remover", None, r, false, self.focused(1, ctls), 14.0 * s);
+            self.reg(p, ctls, Ctl::ShortcutDel(i));
+            iy += 54.0 * s;
+        }
+        if add {
+            let label = if self.capture.is_some() { "Aperte o botão no controle… (B cancela)" } else { "Novo atalho" };
+            let r = Rect::new(card.x + 20.0 * s, iy, card.w - 40.0 * s, 48.0 * s);
+            p.pill(22, "ov.sc.add", label, Some(ic::PAD), r, self.capture.is_some(), self.focused(1, ctls), 15.0 * s);
+            self.reg(p, ctls, Ctl::ShortcutAdd);
+            iy += 62.0 * s;
+        }
+        p.text(21, "ov.sc.note", "Valem com um jogo da biblioteca na frente. O jogo também continua vendo o botão.", Txt::new(12.0 * s, 500, TEXT3), card.x + 20.0 * s, iy);
+        y = card.bottom() + 16.0 * s;
+
+        let card = Rect::new(m.x, y, m.w, 190.0 * s);
+        let iy = Self::card(p, s, "ov.keys.cap", "Na sobreposição", card);
         let rows = [
             ("Guide ou Ctrl+Shift+H", "abre e fecha"),
             ("LB / RB  ou  Q / E", "troca de seção"),
             ("B ou Esc", "volta ao jogo"),
-            ("← →", "ajusta volume e brilho"),
-            ("Print, Últimos 30 s, Gravar", "usam a Game Bar do Windows"),
+            ("← →", "ajusta volume, brilho e tecla do atalho"),
         ];
         for (i, (k, d)) in rows.iter().enumerate() {
-            let ry = iy + i as f32 * 36.0 * s;
+            let ry = iy + i as f32 * 34.0 * s;
             p.text(21, &format!("ov.k.{i}.k"), k, Txt::new(15.0 * s, 600, TEXT), card.x + 20.0 * s, ry);
             p.text(21, &format!("ov.k.{i}.d"), d, Txt::new(15.0 * s, 500, TEXT2), card.x + card.w * 0.46, ry);
         }
@@ -1088,12 +1517,16 @@ impl Overlay {
     fn draw_system(&mut self, p: &mut Painter, s: f32, m: Rect, ctls: &mut Vec<Ctl>) {
         let mut y = Self::heading(p, s, "ov.h", "Sistema", m);
         // Som.
-        let card = Rect::new(m.x, y, m.w, 116.0 * s);
+        let card = Rect::new(m.x, y, m.w, 176.0 * s);
         let iy = Self::card(p, s, "ov.snd.cap", "Som", card);
         p.text(21, "ov.snd.t", "Sistema", Txt::new(15.0 * s, 600, TEXT2), card.x + 20.0 * s, iy);
         p.text(21, "ov.snd.v", &format!("{}%", (self.sys_vol * 100.0).round()), Txt::new(15.0 * s, 600, TEXT).align(Align::End), card.right() - 20.0 * s, iy);
         p.slider(21, Rect::new(card.x + 20.0 * s, iy + 24.0 * s, card.w - 40.0 * s, 22.0 * s), self.sys_vol, self.focused(1, ctls));
         self.reg(p, ctls, Ctl::SysVol);
+        let name = self.outputs.get(self.output).map_or("sem saída", |o| o.1.as_str());
+        let r = Rect::new(card.x + 20.0 * s, iy + 62.0 * s, card.w - 40.0 * s, 48.0 * s);
+        p.pill(21, "ov.snd.out", &format!("Saída · {}", ellipsize(name, 48)), Some(ic::VOLUME), r, false, self.focused(1, ctls), 15.0 * s);
+        self.reg(p, ctls, Ctl::Output);
         y = card.bottom() + 16.0 * s;
 
         // Conforto.
@@ -1122,6 +1555,22 @@ impl Overlay {
         }
         y = card.bottom() + 16.0 * s;
 
+        // Conexões (só o que o aparelho tem).
+        let radios = [(Ctl::Wifi, "Wi-Fi", self.radios.wifi), (Ctl::Bluetooth, "Bluetooth", self.radios.bluetooth)];
+        if radios.iter().any(|r| r.2.is_some()) {
+            let card = Rect::new(m.x, y, m.w, 116.0 * s);
+            let iy = Self::card(p, s, "ov.net.cap", "Conexões", card);
+            let cw = (card.w - 40.0 * s) / 2.0;
+            for (i, (c, l, on)) in radios.into_iter().enumerate() {
+                let Some(on) = on else { continue };
+                let x = card.x + 20.0 * s + i as f32 * cw;
+                p.text(21, &format!("ov.net.{i}"), l, Txt::new(18.0 * s, 600, TEXT), x, iy + 8.0 * s);
+                p.switch(21, x + cw - 90.0 * s, iy + 6.0 * s, on, self.focused(1, ctls));
+                self.reg(p, ctls, c);
+            }
+            y = card.bottom() + 16.0 * s;
+        }
+
         // Avisos guardados.
         let card = Rect::new(m.x, y, m.w, (m.bottom() - y).clamp(100.0 * s, 240.0 * s));
         let iy = Self::card(p, s, "ov.av.cap", "Avisos guardados", card);
@@ -1143,16 +1592,20 @@ impl Overlay {
         }
         let st = self.stats;
         let mut parts = Vec::new();
-        if let Some(f) = self.frames {
+        if mode == Hud::Fps {
+            parts.push(self.frames.map_or("— FPS".into(), |f| format!("{:.0} FPS", f.fps)));
+        } else if let Some(f) = self.frames {
             parts.push(format!("{:.0} FPS", f.fps));
             parts.push(format!("{:.1} ms", f.frame_ms));
             if mode == Hud::Full {
                 parts.push(format!("pior {:.1} ms", f.worst_ms));
             }
         }
-        parts.push(format!("CPU {:.0}%", st.cpu));
-        if let Some(g) = st.gpu {
-            parts.push(format!("GPU {g:.0}%"));
+        if mode != Hud::Fps {
+            parts.push(format!("CPU {:.0}%", st.cpu));
+            if let Some(g) = st.gpu {
+                parts.push(format!("GPU {g:.0}%"));
+            }
         }
         if mode == Hud::Full {
             parts.push(format!("RAM {:.1} GB", st.ram_used));
@@ -1168,8 +1621,12 @@ impl Overlay {
 
     /// Tamanho da janelinha do HUD (sobreposição fechada).
     pub fn hud_size(&self, s: f32) -> (i32, i32) {
-        let full = self.hud() == Hud::Full;
-        ((if full { 440.0 } else { 220.0 } * s) as i32, (40.0 * s) as i32)
+        let w = match self.hud() {
+            Hud::Full => 440.0,
+            Hud::Fps => 110.0,
+            _ => 220.0,
+        };
+        ((w * s) as i32, (40.0 * s) as i32)
     }
 
     pub fn monitor_of_game(&self) -> Option<windows::Win32::Foundation::RECT> {

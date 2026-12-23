@@ -25,6 +25,8 @@ pub struct SdlGamepads {
     right: StickMux<u32>,
     /// Botões apertados e quem os apertou: a cópia virtual do mesmo controle não conta de novo.
     held: Vec<(PadButton, u32)>,
+    /// Botões apertados desde o último [`SdlGamepads::take_presses`] (atalhos durante o jogo).
+    presses: Vec<PadButton>,
 }
 
 impl SdlGamepads {
@@ -37,7 +39,7 @@ impl SdlGamepads {
         let sdl = sdl3::init().map_err(|e| e.to_string())?;
         let subsystem = sdl.gamepad().map_err(|e| e.to_string())?;
         let pump = sdl.event_pump().map_err(|e| e.to_string())?;
-        let mut s = Self { _sdl: sdl, subsystem, pump, pads: Vec::new(), left: StickMux::default(), right: StickMux::default(), held: Vec::new() };
+        let mut s = Self { _sdl: sdl, subsystem, pump, pads: Vec::new(), left: StickMux::default(), right: StickMux::default(), held: Vec::new(), presses: Vec::new() };
         // SDL3 already ships the community mapping database; an extra `gamecontrollerdb.txt`
         // next to the exe or in %LOCALAPPDATA%\PrismHub adds controllers it does not know.
         let mut dirs: Vec<std::path::PathBuf> = Vec::new();
@@ -81,6 +83,15 @@ impl SdlGamepads {
 
     pub fn kind(&self) -> PadKind {
         self.pads.last().map_or(PadKind::Xbox, |p| kind_of(p.r#type()))
+    }
+
+    /// Botões apertados desde a última chamada, na ordem.
+    pub fn take_presses(&mut self) -> Vec<PadButton> {
+        std::mem::take(&mut self.presses)
+    }
+
+    pub fn is_held(&self, b: PadButton) -> bool {
+        self.held.iter().any(|h| h.0 == b)
     }
 
     pub fn connected(&self) -> usize {
@@ -197,6 +208,9 @@ impl SdlGamepads {
         let (x, y) = self.left.value();
         router.stick(norm(x), norm(y));
         self.held.push((b, id));
+        if self.presses.len() < 16 {
+            self.presses.push(b);
+        }
         router.pad_down(b);
     }
 

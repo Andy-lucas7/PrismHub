@@ -455,6 +455,12 @@ impl App {
             let guide = acts.contains(&NavAction::Home);
             acts.clear();
             self.actions = acts;
+            if let Some(p) = &mut self.pads {
+                let own = [self.hwnd, self.ov.as_ref().map_or(0, |o| o.hwnd)];
+                for b in p.take_presses() {
+                    self.overlay.game_shortcut(b, |h| p.is_held(h), &own);
+                }
+            }
             if guide {
                 self.input.reset();
                 self.open_overlay();
@@ -841,18 +847,11 @@ impl App {
                 self.after_overlay_closed();
                 self.show_hub();
             }
-            overlay::Out::Launch(g) => {
-                self.overlay.launched(&g);
-                self.after_overlay_closed();
-                // O jogo atual recebeu WM_CLOSE; dá um instante para ele salvar e fechar.
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(1500));
-                    if let Err(e) = launch::launch(&g) {
-                        eprintln!("[prismhub] trocar de jogo: {e}");
-                    }
-                });
-            }
         }
+    }
+
+    pub fn overlay_wheel(&mut self, rows: isize) {
+        self.overlay.wheel(rows);
     }
 
     /// Mouse/toque na janela da sobreposição. `down` = botão apertado; `act` = clique/arrasto.
@@ -1241,6 +1240,14 @@ impl App {
 
     /// Lê a entrada e reparte entre as camadas (a de cima fica com a ação). `true` = mexeu.
     fn handle_input(&mut self, dt: f32) -> bool {
+        // Os botões crus só interessam à captura de atalho; fora dela são descartados.
+        if let Some(p) = &mut self.pads {
+            let presses = p.take_presses();
+            if self.overlay.capturing() {
+                let released = !prism_ui::input::PadButton::ALL.into_iter().any(|b| p.is_held(b));
+                self.overlay.capture_pad(&presses, released);
+            }
+        }
         let mut actions = std::mem::take(&mut self.actions);
         self.input.poll(dt, &mut actions);
         self.play_sounds(&actions);
@@ -1268,6 +1275,7 @@ impl App {
         for a in actions.iter().copied() {
             // A sobreposição aberta fica com tudo.
             if self.overlay.open {
+                self.overlay.pad = self.input.last_source() == prism_ui::input::InputSource::Gamepad;
                 let out = self.overlay.nav(a);
                 self.handle_overlay_out(out);
                 continue;

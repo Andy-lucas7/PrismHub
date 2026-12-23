@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use prism_ui::input::PadButton;
 use serde::{Deserialize, Serialize};
 
 use super::sys::vk;
@@ -12,6 +13,8 @@ use super::sys::vk;
 pub enum Hud {
     #[default]
     Off,
+    /// Só o número de FPS.
+    Fps,
     Basic,
     Full,
 }
@@ -23,6 +26,50 @@ pub enum Power {
     Balanced,
     Turbo,
 }
+
+/// Botão (ou combinação) do controle que vira uma tecla no jogo. `hold`/`button` são os nomes
+/// estáveis de [`PadButton::key`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Shortcut {
+    pub hold: Option<String>,
+    pub button: String,
+    pub key: u16,
+}
+
+impl Shortcut {
+    pub fn combo(&self) -> String {
+        let name = |k: &str| PadButton::from_key(k).map_or("?", PadButton::label);
+        match &self.hold {
+            Some(h) => format!("{} + {}", name(h), name(&self.button)),
+            None => name(&self.button).to_string(),
+        }
+    }
+    pub fn key_name(&self) -> &'static str {
+        SHORTCUT_KEYS.iter().find(|k| k.0 == self.key).map_or("?", |k| k.1)
+    }
+}
+
+/// Máximo de atalhos (o que cabe na tela).
+pub const MAX_SHORTCUTS: usize = 4;
+
+/// Teclas que um atalho pode mandar.
+pub const SHORTCUT_KEYS: [(u16, &str); 15] = [
+    (0x1B, "Esc"),
+    (0x09, "Tab"),
+    (0x0D, "Enter"),
+    (0x20, "Espaço"),
+    (0x4D, "M"),
+    (0x49, "I"),
+    (0x4A, "J"),
+    (0x51, "Q"),
+    (0x45, "E"),
+    (0x52, "R"),
+    (0x46, "F"),
+    (0x70, "F1"),
+    (0x74, "F5"),
+    (0x78, "F9"),
+    (0x7B, "F12"),
+];
 
 /// O que pode valer só para um jogo.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -49,6 +96,12 @@ pub struct OverlaySettings {
     /// Últimos jogos abertos pelo hub, mais recente primeiro.
     #[serde(default)]
     pub recent: Vec<String>,
+    /// Apps abertos pela pesquisa, mais recente primeiro.
+    #[serde(default)]
+    pub recent_apps: Vec<String>,
+    /// Atalhos do controle durante o jogo.
+    #[serde(default)]
+    pub shortcuts: Vec<Shortcut>,
 }
 
 impl Default for OverlaySettings {
@@ -64,6 +117,8 @@ impl Default for OverlaySettings {
             break_minutes: 120,
             games: HashMap::new(),
             recent: Vec::new(),
+            shortcuts: Vec::new(),
+            recent_apps: Vec::new(),
         }
     }
 }

@@ -55,6 +55,7 @@ pub mod ic {
     pub const VOLUME: char = '\u{E767}';
     pub const BRIGHT: char = '\u{E706}';
     pub const SEARCH: char = '\u{E721}';
+    pub const KEYBOARD: char = '\u{E765}';
     pub const ADD: char = '\u{E710}';
     pub const FOLDER: char = '\u{E8B7}';
     pub const STORE: char = '\u{E719}';

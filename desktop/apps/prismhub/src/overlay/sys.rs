@@ -15,10 +15,11 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
-    eConsole, eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume,
+    eConsole, eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, DEVICE_STATE_ACTIVE,
     MMDeviceEnumerator,
 };
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ};
 use windows::Win32::System::Performance::{
     PdhAddEnglishCounterW, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW, PDH_FMT_COUNTERVALUE_ITEM_W,
     PDH_FMT_DOUBLE,
@@ -34,7 +35,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsWindow, PostMessageW, SetForegroundWindow, WM_CLOSE,
+    GetDesktopWindow, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsWindow, PostMessageW, SetForegroundWindow, WM_CLOSE,
 };
 
 // ───────────────────────── Jogo em primeiro plano ─────────────────────────
@@ -209,6 +210,138 @@ pub fn send_keys(keys: &[u16]) {
     v.extend(keys.iter().rev().map(|&k| key(k, true)));
     unsafe {
         SendInput(&v, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+/// Aperta e solta com um intervalo curto (jogos que leem o teclado por quadro perdem um toque
+/// instantâneo). Roda numa thread para não travar o hub.
+pub fn tap_key(vk: u16) {
+    std::thread::spawn(move || {
+        key_event(vk, false);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        key_event(vk, true);
+    });
+}
+
+fn key_event(vk: u16, up: bool) {
+    let i = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: 0,
+                dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    unsafe {
+        SendInput(&[i], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+// ───────────────────────── Teclado virtual ─────────────────────────
+
+/// Ponteiro de uma interface COM sem binding no crate `windows`, chamada pela vtable.
+unsafe fn raw_interface(clsid: GUID, iid: GUID) -> Option<windows::core::IUnknown> {
+    let unk: windows::core::IUnknown = CoCreateInstance(&clsid, None, CLSCTX_ALL).ok()?;
+    let mut out = std::ptr::null_mut();
+    unk.query(&iid, &mut out).ok().ok()?;
+    (!out.is_null()).then(|| windows::core::IUnknown::from_raw(out))
+}
+
+/// Abre ou fecha o teclado de toque do Windows (`ITipInvocation::Toggle`).
+fn toggle_touch_keyboard() -> bool {
+    unsafe {
+        let Some(tip) = raw_interface(
+            GUID::from_u128(0x4ce576fa_83dc_4f88_951c_9d0782b4e376),
+            GUID::from_u128(0x37c994e7_432b_4834_a2f7_dce1f13b834b),
+        ) else {
+            return false;
+        };
+        let this = tip.as_raw();
+        let vtbl = *(this as *const *const usize);
+        let toggle: unsafe extern "system" fn(*mut std::ffi::c_void, HWND) -> windows::core::HRESULT = std::mem::transmute(*vtbl.add(3));
+        toggle(this, GetDesktopWindow()).is_ok()
+    }
+}
+
+/// Teclado virtual por cima do jogo. O serviço do teclado de toque só responde com o TabTip no ar;
+/// sem ele, cai no Teclado Virtual clássico (`osk.exe`).
+pub fn show_keyboard() {
+    std::thread::spawn(|| {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        // Espera o foco voltar ao jogo (a sobreposição ainda está sumindo).
+        std::thread::sleep(Duration::from_millis(350));
+        if toggle_touch_keyboard() {
+            return;
+        }
+        let common = std::env::var("CommonProgramFiles").unwrap_or_else(|_| r"C:\Program Files\Common Files".into());
+        if crate::launch::shell_open(&format!(r"{common}\microsoft shared\ink\TabTip.exe")).is_ok() {
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            if toggle_touch_keyboard() {
+                return;
+            }
+        }
+        if let Err(e) = crate::launch::shell_open("osk.exe") {
+            eprintln!("[prismhub] teclado virtual: {e}");
+        }
+    });
+}
+
+// ───────────────────────── Saída de áudio ─────────────────────────
+
+/// Saídas ativas (id, nome) e qual é a padrão.
+pub fn audio_outputs() -> (Vec<(String, String)>, usize) {
+    let mut out = Vec::new();
+    let mut current = 0;
+    unsafe {
+        let Some(en) = enumerator() else { return (out, current) };
+        let default = en.GetDefaultAudioEndpoint(eRender, eConsole).ok().and_then(|d| device_id(&d));
+        let Ok(list) = en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return (out, current) };
+        for i in 0..list.GetCount().unwrap_or(0) {
+            let Ok(dev) = list.Item(i) else { continue };
+            let Some(id) = device_id(&dev) else { continue };
+            let name = dev
+                .OpenPropertyStore(STGM_READ)
+                .and_then(|s| s.GetValue(&PKEY_Device_FriendlyName))
+                .map(|v| v.to_string())
+                .unwrap_or_else(|_| "Saída".into());
+            if Some(&id) == default.as_ref() {
+                current = out.len();
+            }
+            out.push((id, name));
+        }
+    }
+    (out, current)
+}
+
+unsafe fn device_id(d: &IMMDevice) -> Option<String> {
+    let p = d.GetId().ok()?;
+    let s = p.to_string().ok();
+    CoTaskMemFree(Some(p.0 as *const _));
+    s
+}
+
+/// Torna `id` a saída padrão do Windows. Usa a `IPolicyConfig` (a mesma do painel de som, sem
+/// binding público): `SetDefaultEndpoint` é o 14º método da vtable.
+pub fn set_audio_output(id: &str) -> bool {
+    unsafe {
+        let Some(cfg) = raw_interface(
+            GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9),
+            GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8),
+        ) else {
+            return false;
+        };
+        let this = cfg.as_raw();
+        let vtbl = *(this as *const *const usize);
+        let set: unsafe extern "system" fn(*mut std::ffi::c_void, PCWSTR, i32) -> windows::core::HRESULT = std::mem::transmute(*vtbl.add(13));
+        let wide: Vec<u16> = id.encode_utf16().chain([0]).collect();
+        // Console, multimídia e comunicações: o mesmo que "Definir como padrão".
+        (0..3).fold(false, |ok, role| set(this, PCWSTR(wide.as_ptr()), role).is_ok() || ok)
     }
 }
 
