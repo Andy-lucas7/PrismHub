@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-pub use roms::RomEntry;
+pub use roms::{switch_rom, RomEntry};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Profile {

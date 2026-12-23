@@ -178,6 +178,16 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, budget: &mut usize) {
     }
 }
 
+/// Nome e plataforma de um arquivo de Switch: os de Switch 2 (.nup ou id 04) ficam na aba deles,
+/// e um nome que é só o id vira o da pasta.
+pub fn switch_rom(f: &Path) -> (String, Platform) {
+    let name = fsx::stem(f);
+    let tid = switch_tid(&name).or_else(|| leading_tid(&name)).or_else(|| switch_tid(&fsx::dir_name(f.parent().unwrap_or(Path::new("")))));
+    let two = fsx::ext_lower(f) == "nup" || tid.map_or(false, is_switch2);
+    let title = leading_tid(&name).and_then(|_| folder_title(f)).unwrap_or_else(|| text::clean_title(&name));
+    (title, if two { Platform::Switch2 } else { Platform::Switch })
+}
+
 pub fn scan(p: &Profile, dirs: &[(PathBuf, bool)], cfg: &Config) -> Vec<RomEntry> {
     let exts: HashSet<String> = p.ext.iter().map(|e| e.to_ascii_lowercase()).collect();
     let plats = p.platforms();
@@ -309,7 +319,8 @@ mod tests {
         assert!(is_switch2(switch_tid("Star Fox [0400E88025B1A000]-NSP").unwrap()));
         assert_eq!(leading_tid("0400486024dec000_v131072"), Some(0x0400486024DEC000));
         let f = Path::new("E:/Games/Legend of Zelda - Ocarina of Time/games/0400486024dec000_v131072.nup");
-        assert_eq!(folder_title(f).as_deref(), Some("Legend of Zelda - Ocarina of Time"));
+        assert_eq!(switch_rom(f), ("Legend of Zelda - Ocarina of Time".to_string(), Platform::Switch2));
+        assert_eq!(switch_rom(Path::new("x/Sonic Mania [01009AA000FAA000].nsp")).1, Platform::Switch);
         assert_eq!(disc_number("Final Fantasy VII (USA) (Disc 2)"), Some(2));
     }
 }

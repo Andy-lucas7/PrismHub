@@ -317,8 +317,12 @@ impl Library {
         let ext = fsx::ext_lower(rom);
         let inst = crate::emu::installed(&self.snap.config);
         let (p, exe) = inst.into_iter().find(|(p, _)| emulator.map_or_else(|| (!p.switch2_only || ext == "nup") && p.ext.iter().any(|e| *e == ext), |id| p.id == id))?;
-        let platform = p.platforms().first().cloned().unwrap_or(Platform::Other(p.name.clone()));
-        let mut e = crate::emu::RomEntry::new(crate::text::clean_title(&fsx::stem(rom)), rom.to_path_buf(), platform);
+        let mut platform = p.platforms().first().cloned().unwrap_or(Platform::Other(p.name.clone()));
+        let mut title = crate::text::clean_title(&fsx::stem(rom));
+        if platform == Platform::Switch {
+            (title, platform) = crate::emu::switch_rom(rom);
+        }
+        let mut e = crate::emu::RomEntry::new(title, rom.to_path_buf(), platform);
         e.size = std::fs::metadata(rom).ok().map(|m| m.len());
         let mut g = e.into_game(p, &exe);
         g.source = SourceKind::Manual;

@@ -49,7 +49,7 @@ pub fn pick(owner: isize, kind: Pick, title: &str) -> Option<PathBuf> {
             Pick::Rom => vec![
                 COMDLG_FILTERSPEC {
                     pszName: w!("ROMs e imagens de disco"),
-                    pszSpec: w!("*.iso;*.chd;*.cue;*.bin;*.gdi;*.cso;*.rvz;*.wbfs;*.gcm;*.nsp;*.xci;*.nro;*.3ds;*.cia;*.nds;*.gba;*.gbc;*.gb;*.sfc;*.smc;*.nes;*.n64;*.z64;*.v64;*.md;*.gen;*.sms;*.gg;*.pce;*.pbp;*.elf;*.pkg;*.zip;*.7z"),
+                    pszSpec: w!("*.iso;*.chd;*.cue;*.bin;*.gdi;*.cso;*.rvz;*.wbfs;*.gcm;*.nup;*.nsp;*.xci;*.nca;*.nro;*.nso;*.3ds;*.cia;*.nds;*.gba;*.gbc;*.gb;*.sfc;*.smc;*.nes;*.n64;*.z64;*.v64;*.md;*.gen;*.sms;*.gg;*.pce;*.pbp;*.elf;*.pkg;*.zip;*.7z"),
                 },
                 COMDLG_FILTERSPEC { pszName: w!("Todos os arquivos"), pszSpec: w!("*.*") },
             ],
