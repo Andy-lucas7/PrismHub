@@ -11,12 +11,14 @@
 //! A sobreposição (por cima do jogo) tem janela e superfície próprias, pré-criadas e escondidas.
 
 use crate::ui::fx;
-use crate::ui::keys::{Keys, Press as KeyPress};
+use crate::ui::keys::{Keys, Press as KeyPress, COMBOS};
+use prism_stream::live::Frost;
+use prism_ui::input::PadButton;
+use windows::Win32::Graphics::Gdi::{InvalidateRect, MonitorFromRect, MONITOR_DEFAULTTONEAREST};
 use crate::textwatch::TextWatch;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nivra::bake::BackdropBlur;
 use nivra::compositor::Canvas;
 use nivra::gpu::{FrameStatus, GpuContext, NativeHandles, WindowSurface};
 use nivra::Renderer;
@@ -67,8 +69,6 @@ const FONTS: [&[u8]; 10] = [
     include_bytes!("../assets/fonts/inter-700.ttf"),
 ];
 
-/// Fundo da sobreposição: a captura da tela reduzida a 1/4, desfocada e com brilho 0,5.
-const OVERLAY_BLUR: BackdropBlur = BackdropBlur { divisor: 4, sigma: 8.0, brightness: 0.5 };
 
 /// Acorda o laço da janela (InvalidateRect) a partir de qualquer thread.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -159,6 +159,14 @@ pub struct App {
     had_text: bool,
     /// Relógio do Windows no último uso do controle (0 = nunca).
     pad_tick: u32,
+    /// Captura contínua atrás da sobreposição ou do teclado.
+    ov_live: Option<prism_stream::live::Live>,
+    /// Onde está a janela do teclado sobre outro programa.
+    keys_rect: windows::Win32::Foundation::RECT,
+    /// Teclado aberto a pedido (atalho ou botão): não depende de um campo de texto.
+    keys_pinned: bool,
+    /// Desde quando o campo sumiu (a automação de interface falha por instantes).
+    field_gone: Option<Instant>,
     /// Janela da frente e se ela dispensa o teclado (Steam tem o dela).
     front: (isize, bool),
     quit: bool,
@@ -301,6 +309,10 @@ impl App {
             dismissed: 0,
             had_text: false,
             pad_tick: 0,
+            ov_live: None,
+            keys_rect: Default::default(),
+            keys_pinned: false,
+            field_gone: None,
             front: (0, false),
             quit: false,
             ov_closing: false,
@@ -516,44 +528,138 @@ impl App {
             self.front = (fg, own_keyboard);
         }
         let Some(w) = &self.watch else { return false };
-        w.arm(!ours && (pad || phone) && !self.front.1 && !self.cast.is_game(fg));
+        let shown = self.ov.as_ref().is_some_and(|o| o.shown == Shown::Keys) && self.keys.open;
+        // A pedido: só o B, o OK ou o atalho fecham.
+        if shown && self.keys_pinned {
+            return false;
+        }
+        // Com o teclado à vista a procura continua, mesmo com o controle parado.
+        w.arm(!ours && (pad || phone || shown) && !self.front.1 && !self.cast.is_game(fg));
         let field = w.field().filter(|_| !ours);
         let inside = ours && (self.overlay.wants_text() || (!self.overlay.open && self.wants_text() && !self.stream.popup_open()));
         self.cast.text_focus(phone && (inside || field.is_some()));
 
-        let want = field.filter(|f| pad && !phone && f.id != self.dismissed);
-        let shown = self.ov.as_ref().is_some_and(|o| o.shown == Shown::Keys);
+        let want = field.filter(|f| (pad || shown) && !phone && f.id != self.dismissed);
         match want {
-            Some(f) if !shown || self.field != f.id => {
+            Some(f) => {
+                self.field_gone = None;
+                if shown && self.field == f.id {
+                    return false;
+                }
                 self.field = f.id;
-                self.open_keys(fg, f.rect);
+                self.open_keys(fg, Some(f.rect));
                 true
             }
-            None if shown => {
+            // Só fecha se o campo continuar sumido: um instante sem resposta não pisca o teclado.
+            None if shown && self.field_gone.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(700) => {
+                self.field_gone = None;
                 self.close_keys();
                 true
             }
-            _ => false,
+            None => false,
         }
     }
 
-    fn open_keys(&mut self, target: isize, field: windows::Win32::Foundation::RECT) {
-        let r = overlay::sys::monitor_rect(target);
-        let Some(ov) = &mut self.ov else { return };
+    fn open_keys(&mut self, target: isize, field: Option<windows::Win32::Foundation::RECT>) {
+        let m = overlay::sys::monitor_rect(target);
+        let Some(ov) = &self.ov else { return };
+        let (hwnd, shown) = (HWND(ov.hwnd as _), ov.shown);
         let (w, h) = Keys::size(self.scale);
-        let (w, h) = (w.min((r.right - r.left) as f32) as i32, h as i32);
-        let top = field.bottom > r.bottom - h - 40 && field.top > r.top + h + 40;
-        overlay::win::show_keys(HWND(ov.hwnd as _), r, (w, h), top);
-        ov.shown = Shown::Keys;
-        ov.last = Instant::now();
+        let (w, h) = (w.min((m.right - m.left) as f32) as i32, h as i32);
+        // No alto quando o campo está embaixo.
+        let top = field.is_some_and(|f| f.bottom > m.bottom - h - 40 && f.top > m.top + h + 40);
+        let y = if top { m.top + 32 } else { m.bottom - h - 32 };
+        let x = (m.left + m.right - w) / 2;
+        let r = windows::Win32::Foundation::RECT { left: x, top: y, right: x + w, bottom: y + h };
+        if shown == Shown::Keys && self.keys.open && r == self.keys_rect {
+            return;
+        }
+        if shown != Shown::Hidden {
+            overlay::win::hide(hwnd);
+        }
+        let still = overlay::sys::capture(r).map(|f| Frost::still(f.w, f.h, f.rgba));
+        self.keys_rect = r;
+        overlay::win::place(hwnd, r);
+        if let Some(ov) = &mut self.ov {
+            ov.shown = Shown::Keys;
+            ov.last = Instant::now();
+        }
         self.keys.show();
         self.input.reset();
         self.overlay_resize(w as u32, h as u32);
+        self.begin_frost(r, still);
+        self.render_keys();
+        overlay::win::show_keys(hwnd);
+    }
+
+    /// Teclado a pedido (atalho do controle ou botão da sobreposição).
+    fn pin_keys(&mut self, target: isize) {
+        self.keys_pinned = true;
+        self.open_keys(target, None);
+    }
+
+    /// Fundo da janela da sobreposição em `r`: a foto de agora e, quando dá, a captura contínua.
+    fn begin_frost(&mut self, r: windows::Win32::Foundation::RECT, still: Option<Frost>) {
+        self.end_frost();
+        if let Some(f) = still {
+            self.set_frost(f);
+        }
+        let Some(ov) = &self.ov else { return };
+        let hwnd = ov.hwnd;
+        // Transmitindo, o Windows já está capturando a tela para o celular: fica a foto.
+        // `PRISM_CAPTURAVEL=1`: a janela aparece em capturas de tela (e o fundo fica parado).
+        if self.cast.air.phone.is_some() || std::env::var_os("PRISM_CAPTURAVEL").is_some() || !overlay::win::exclude_from_capture(HWND(hwnd as _), true) {
+            return;
+        }
+        let monitor = unsafe { MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST) };
+        self.ov_live = Some(prism_stream::live::Live::start(monitor, r, move || unsafe {
+            let _ = InvalidateRect(HWND(hwnd as _), None, false);
+        }));
+    }
+
+    fn set_frost(&mut self, f: Frost) {
+        let g = &mut self.gfx;
+        let back = &mut self.overlay.back;
+        let parts = [(&mut back.weak, Some(f.weak)), (&mut back.strong, Some(f.strong)), (&mut back.sharp, f.sharp)];
+        for (slot, image) in parts {
+            let Some(i) = image else { continue };
+            if let Some(old) = slot.take() {
+                g.compositor.release_texture(old);
+            }
+            *slot = g.compositor.create_texture_rgba(g.gpu.device(), g.gpu.queue(), i.w, i.h, &i.rgba);
+        }
+    }
+
+    /// Para a captura e solta as texturas.
+    fn end_frost(&mut self) {
+        self.ov_live = None;
+        if let Some(ov) = &self.ov {
+            overlay::win::exclude_from_capture(HWND(ov.hwnd as _), false);
+        }
+        let back = std::mem::take(&mut self.overlay.back);
+        for id in [back.sharp, back.weak, back.strong].into_iter().flatten() {
+            self.gfx.compositor.release_texture(id);
+        }
+    }
+
+    /// Traz o quadro novo da captura. `sharp` = também a imagem nítida (durante um fade).
+    fn pull_frost(&mut self, sharp: bool) {
+        let Some(live) = &self.ov_live else { return };
+        live.set_sharp(sharp);
+        if let Some(f) = live.take() {
+            let t = Instant::now();
+            self.set_frost(f);
+            prof::live_frame(t.elapsed());
+        }
     }
 
     fn close_keys(&mut self) {
         self.keys.hide();
-        self.after_overlay_closed();
+        self.keys_pinned = false;
+        // A janela fica até o teclado descer (render_keys a esconde).
+        if let Some(ov) = &self.ov {
+            overlay::win::invalidate(HWND(ov.hwnd as _));
+        }
     }
 
     /// Tecla do teclado de tela num campo de fora.
@@ -564,6 +670,11 @@ impl App {
             KeyPress::Type(c) => type_text(&c.to_string()),
             KeyPress::Del => type_text("\u{8}"),
             KeyPress::Swap(c) => type_text(&format!("\u{8}{c}")),
+            KeyPress::Chord { vk, ctrl, shift } => {
+                use overlay::sys::vk::{CTRL, SHIFT};
+                let keys: Vec<u16> = [ctrl.then_some(CTRL), shift.then_some(SHIFT), Some(vk)].into_iter().flatten().collect();
+                overlay::sys::send_keys(&keys);
+            }
             KeyPress::Enter | KeyPress::Close => {
                 if k == KeyPress::Enter {
                     type_text("\n");
@@ -593,6 +704,8 @@ impl App {
                 }
             }
             KeyPress::Close => self.keys.hide(),
+            // Os campos do hub não têm atalhos de teclado.
+            KeyPress::Chord { .. } => {}
         }
     }
 
@@ -618,6 +731,9 @@ impl App {
 
     /// Abre e fecha o teclado conforme o campo em foco e o último comando.
     fn track_text(&mut self) {
+        if self.ov.as_ref().is_some_and(|o| o.shown == Shown::Keys) {
+            return;
+        }
         let pad = self.input.last_source() == prism_ui::input::InputSource::Gamepad && !self.cast.phone_types();
         let auto = self.text_opens();
         if auto && !self.had_text && pad {
@@ -640,6 +756,13 @@ impl App {
         let in_overlay = self.overlay.asking();
         let from_overlay = in_overlay.is_some();
         let asking = in_overlay.or_else(|| self.stream.asking());
+        // Só uma captura de tela por vez: a transmissão passa na frente do fundo ao vivo.
+        if self.ov_live.is_some() && (asking.is_some() || self.cast.air.phone.is_some()) {
+            self.ov_live = None;
+            if let Some(ov) = &self.ov {
+                overlay::win::exclude_from_capture(HWND(ov.hwnd as _), false);
+            }
+        }
         let own = [self.hwnd, self.ov.as_ref().map_or(0, |o| o.hwnd)];
         let (mut changed, event) = self.cast.tick(&self.overlay, &own, self.handheld.prefs.share_playing, asking, &self.games);
         if let Some(s) = self.handheld.settings.as_mut() {
@@ -711,26 +834,56 @@ impl App {
         if self.input.wants_tick() || sx.abs().max(sy.abs()) > 0.3 {
             self.pad_tick = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
         }
-        if !self.overlay.open && !self.we_are_foreground() {
+        let held = match &self.pads {
+            Some(p) => self.keys.open && self.keys.hold(p.is_held(PadButton::RightTrigger), p.is_held(PadButton::LeftTrigger)),
+            None => false,
+        };
+        if held {
+            if let Some(ov) = self.ov.as_ref().filter(|o| o.shown == Shown::Keys) {
+                overlay::win::invalidate(HWND(ov.hwnd as _));
+            }
+        }
+        let keys_window = self.ov.as_ref().is_some_and(|o| o.shown == Shown::Keys);
+        if !self.overlay.open && (keys_window || !self.we_are_foreground()) {
             let mut acts = std::mem::take(&mut self.actions);
             self.input.poll(0.016, &mut acts);
             let guide = acts.contains(&NavAction::Home);
-            if !guide && self.ov.as_ref().is_some_and(|o| o.shown == Shown::Keys) {
-                if let Some(p) = &mut self.pads {
-                    p.take_presses();
+            let presses = self.pads.as_mut().map(|p| p.take_presses()).unwrap_or_default();
+            // Atalho do teclado: o último botão da combinação fecha o acorde.
+            let combo = COMBOS[self.handheld.prefs.kbd_combo.min(COMBOS.len() - 1)].1;
+            let chord = !combo.is_empty()
+                && presses.iter().any(|b| combo.contains(b))
+                && self.pads.as_ref().is_some_and(|p| combo.iter().all(|&b| p.is_held(b)));
+            let shown = self.ov.as_ref().is_some_and(|o| o.shown == Shown::Keys) && self.keys.open;
+            if chord {
+                acts.clear();
+                self.actions = acts;
+                self.input.reset();
+                if shown {
+                    self.dismissed = self.field;
+                    self.close_keys();
+                } else {
+                    let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize;
+                    self.pin_keys(fg);
                 }
+                return true;
+            }
+            if !guide && shown {
                 for a in acts.drain(..) {
                     let k = self.keys.nav(a);
                     self.key_outside(k);
                 }
                 self.actions = acts;
+                if let Some(ov) = &self.ov {
+                    overlay::win::invalidate(HWND(ov.hwnd as _));
+                }
                 return true;
             }
             acts.clear();
             self.actions = acts;
-            if let Some(p) = &mut self.pads {
+            if let Some(p) = &self.pads {
                 let own = [self.hwnd, self.ov.as_ref().map_or(0, |o| o.hwnd)];
-                for b in p.take_presses() {
+                for b in presses {
                     self.overlay.game_shortcut(b, |h| p.is_held(h), &own);
                 }
             }
@@ -1039,42 +1192,40 @@ impl App {
     }
 
     fn open_overlay(&mut self) {
-        let Some(ov) = &mut self.ov else { return };
+        let Some(ov) = &self.ov else { return };
+        let (hwnd, shown) = (HWND(ov.hwnd as _), ov.shown);
         let t = Instant::now();
         let own = [self.hwnd, ov.hwnd];
         // Esconde o HUD antes da captura para ele não sair no fundo.
-        if matches!(ov.shown, Shown::Hud | Shown::Keys) {
+        if shown != Shown::Hidden {
             self.keys.hide();
-            overlay::win::hide(HWND(ov.hwnd as _));
+            self.keys_pinned = false;
+            overlay::win::hide(hwnd);
         }
+        self.end_frost();
         let fg = self.overlay.open(&own);
         // Jogo reconhecido na frente: o hub passa a oferecer a volta para ele.
         if let Some(r) = self.overlay.running(true) {
             self.resume.set(r, false);
         }
-        if let Some(old) = self.overlay.take_backdrop_texture() {
-            self.gfx.compositor.release_texture(old);
-        }
-        if let Some(f) = self.overlay.backdrop_frame() {
-            if let Some(id) = {
-                let g = &mut self.gfx;
-                g.images.blurred_backdrop(f.w, f.h, &f.rgba, OVERLAY_BLUR, &mut g.compositor, g.gpu.device(), g.gpu.queue())
-            } {
-                self.overlay.set_backdrop_texture(id);
-            }
-        }
         let r = match &fg {
             Some(f) => overlay::sys::monitor_rect(f.hwnd),
             None => overlay::sys::monitor_rect(self.hwnd),
         };
-        ov.shown = Shown::Full;
-        ov.last = Instant::now();
+        let still = self.overlay.backdrop_frame().map(|f| Frost::still(f.w, f.h, f.rgba.clone()));
+        if let Some(ov) = &mut self.ov {
+            ov.shown = Shown::Full;
+            ov.last = Instant::now();
+        }
         self.ov_closing = false;
         self.input.reset();
-        overlay::win::show_full(HWND(ov.hwnd as _), r);
+        overlay::win::place(hwnd, r);
         // O WM_SIZE do SetWindowPos chega com o App emprestado e é ignorado: ajusta aqui.
         let (w, h) = ((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32);
         self.overlay_resize(w, h);
+        self.begin_frost(r, still);
+        self.render_overlay();
+        overlay::win::show_full(hwnd, r);
         if self.overlay.vibration() {
             if let Some(p) = &mut self.pads {
                 p.rumble(0x3000, 0x3000, 60);
@@ -1084,6 +1235,7 @@ impl App {
     }
 
     pub fn close_overlay(&mut self) {
+        self.keys.hide();
         self.overlay.close();
         self.after_overlay_closed();
     }
@@ -1099,6 +1251,7 @@ impl App {
             return;
         }
         self.ov_closing = false;
+        self.overlay.give_back();
         let Some(ov) = &mut self.ov else { return };
         self.input.reset();
         let hud = self.overlay.hud();
@@ -1106,17 +1259,16 @@ impl App {
             (overlay::settings::Hud::Off, _) | (_, None) => {
                 overlay::win::hide(HWND(ov.hwnd as _));
                 ov.shown = Shown::Hidden;
+                // O fundo capturado não serve para a próxima vez: libera a memória da GPU.
+                self.end_frost();
             }
             (_, Some(r)) => {
                 let size = self.overlay.hud_size(self.scale);
                 overlay::win::show_hud(HWND(ov.hwnd as _), r, size);
                 ov.shown = Shown::Hud;
+                self.end_frost();
                 self.overlay_resize(size.0.max(1) as u32, size.1.max(1) as u32);
             }
-        }
-        // O fundo capturado não serve para a próxima vez: libera a memória da GPU.
-        if let Some(old) = self.overlay.take_backdrop_texture() {
-            self.gfx.compositor.release_texture(old);
         }
     }
 
@@ -1137,10 +1289,18 @@ impl App {
                 }
             }
             overlay::Out::ShowHub => {
+                self.overlay.keep_focus();
                 self.after_overlay_closed();
                 self.show_hub();
             }
+            overlay::Out::Keyboard(target) => {
+                // Sem esperar o sumiço: a mesma janela vira o teclado.
+                self.overlay.finish();
+                self.ov_closing = false;
+                self.pin_keys(target);
+            }
             overlay::Out::Suspend => {
+                self.overlay.keep_focus();
                 // O jogo fica aberto; o hub vem para a frente com o card já em foco.
                 if let Some(r) = self.overlay.running(false) {
                     self.resume.set(r, true);
@@ -1295,6 +1455,7 @@ impl App {
             self.after_overlay_closed();
             return false;
         }
+        self.pull_frost(!self.overlay.open || self.overlay.alpha() < 0.99);
         let Some(ovw) = &mut self.ov else { return false };
         if ovw.shown == Shown::Hidden {
             return false;
@@ -1308,7 +1469,6 @@ impl App {
             let mut p = UiPainter::new(self.gfx.on(&mut ovw.canvas, (w, h), 1.0), self.scale);
             self.overlay.zoom = self.handheld.prefs.ui_scale;
             if full {
-                p.set_opacity(self.overlay.alpha());
                 self.overlay.draw(&mut p);
                 moving |= self.keys.step(dt);
                 self.keys.draw_docked(&mut p, 80, self.scale);
@@ -1339,19 +1499,30 @@ impl App {
 
     /// Quadro do teclado sobre outro programa.
     fn render_keys(&mut self) -> bool {
+        // Os cantos redondos mostram o que está atrás, nítido.
+        self.pull_frost(true);
         let Some(ovw) = &mut self.ov else { return false };
         let dt = ovw.last.elapsed().as_secs_f32().min(0.1);
         ovw.last = Instant::now();
         let mut moving = self.keys.step(dt);
+        if !self.keys.visible() {
+            self.after_overlay_closed();
+            return false;
+        }
         let (w, h) = ovw.size;
         ovw.canvas.begin(w, h);
         fx::frame(1);
         crate::ui::paint::ring_begin(1);
         {
+            let back = self.overlay.back;
             let mut p = UiPainter::new(self.gfx.on(&mut ovw.canvas, (w, h), 1.0), self.scale);
             let r = crate::ui::paint::Rect::new(0.0, 0.0, w as f32, h as f32);
-            p.rect(0, r, 0.0, [0.055, 0.055, 0.07, 1.0]);
-            self.keys.draw(&mut p, 1, self.scale, r);
+            match back.sharp {
+                Some(id) => p.texture(0, id, r, [0.0, 0.0, 1.0, 1.0], 0.0, [1.0; 4]),
+                None => p.rect(0, r, 0.0, [0.055, 0.055, 0.07, 1.0]),
+            }
+            p.frost = back.strong;
+            self.keys.draw_panel(&mut p, 1, self.scale, r, 60.0 * self.scale);
             moving |= p.ring_end();
             self.ov_hot = std::mem::take(&mut p.hot);
         }
@@ -1360,6 +1531,13 @@ impl App {
     }
 
     // ───────────────────────── Quadro ─────────────────────────
+
+    fn hidden_by_overlay(&self) -> bool {
+        use windows::Win32::Graphics::Gdi::MonitorFromWindow;
+        self.ov.as_ref().is_some_and(|o| {
+            o.shown == Shown::Full && unsafe { MonitorFromWindow(HWND(o.hwnd as _), MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(HWND(self.hwnd as _), MONITOR_DEFAULTTONEAREST) }
+        })
+    }
 
     /// Desenha e apresenta um quadro. `true` = pedir outro quadro logo (animação ou swapchain).
     pub fn render(&mut self) -> bool {
@@ -1372,6 +1550,12 @@ impl App {
         let (w, h) = self.size;
         if w == 0 || h == 0 {
             return false; // minimizada
+        }
+        // Coberto pela sobreposição (mesma tela): o Windows segura o `present` de janela encoberta
+        // e, na mesma thread, isso engasga a sobreposição.
+        if self.hidden_by_overlay() {
+            self.last_frame = Instant::now();
+            return false;
         }
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
@@ -1391,7 +1575,8 @@ impl App {
             self.tv.drag_end();
         }
         // Com outro programa na frente, o controle é dele (ou do teclado de tela), mesmo com o hub à vista.
-        if !self.overlay.open && (self.we_are_foreground() || !self.on_pad()) {
+        let keys_window = self.ov.as_ref().is_some_and(|o| o.shown == Shown::Keys);
+        if !self.overlay.open && !keys_window && (self.we_are_foreground() || !self.on_pad()) {
             moving |= self.handle_input(dt);
         }
         self.sound_tick();

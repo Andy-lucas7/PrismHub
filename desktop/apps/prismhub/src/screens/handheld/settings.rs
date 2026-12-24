@@ -208,6 +208,13 @@ impl Settings {
             }
             2 => vec![
                 Row::Toggle { id: "swap_ab", title: "Confirmar com o botão da direita", desc: "Troca A e B (B no Xbox, ○ no PlayStation, A no Switch confirma)".into(), on: prefs.swap_confirm },
+                Row::Choice {
+                    id: "kbd_combo",
+                    title: "Atalho do teclado virtual",
+                    options: crate::ui::keys::COMBOS.iter().map(|c| c.0.to_string()).collect(),
+                    sel: prefs.kbd_combo,
+                    note: "Abre e fecha o teclado sobre qualquer programa ou jogo (nomes de Xbox: LB é L1, X é □)".into(),
+                },
                 Row::Bind { action: bind_of(0), title: "Mover para cima", pad: pad_name(prefs, bind_of(0)), key: key_name(prefs, bind_of(0)) },
                 Row::Bind { action: bind_of(1), title: "Mover para baixo", pad: pad_name(prefs, bind_of(1)), key: key_name(prefs, bind_of(1)) },
                 Row::Bind { action: bind_of(2), title: "Mover para a esquerda", pad: pad_name(prefs, bind_of(2)), key: key_name(prefs, bind_of(2)) },
@@ -510,6 +517,10 @@ impl Settings {
                 prefs.sound = prism_cat::sound::Theme::ALL[sel.min(4)];
                 crate::sfx::configure(prefs.sound, prefs.sound_volume);
                 crate::sfx::preview(prefs.sound);
+                Outcome::PrefsChanged
+            }
+            "kbd_combo" => {
+                prefs.kbd_combo = sel.min(crate::ui::keys::COMBOS.len() - 1);
                 Outcome::PrefsChanged
             }
             "power" => {

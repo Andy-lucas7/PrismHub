@@ -16,6 +16,8 @@ pub mod encoder;
 #[cfg(windows)]
 pub mod input;
 #[cfg(windows)]
+pub mod live;
+#[cfg(windows)]
 mod mft;
 #[cfg(windows)]
 pub mod nvenc;
