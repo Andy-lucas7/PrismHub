@@ -1,0 +1,447 @@
+package com.prismhub.app.stream
+
+import android.content.Context
+import android.net.wifi.WifiManager
+import android.os.Process
+import android.util.Log
+import java.io.IOException
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+
+enum class StreamPhase { LAUNCHING, LIVE, PAUSED, RECONNECTING, ENDED }
+
+data class StreamInfo(val codec: String, val w: Int, val h: Int, val fps: Int, val kbps: Int, val pad: Boolean, val limits: List<String>)
+
+data class StreamStats(
+    val received: Int, val shown: Int, val mbps: Float, val hostMs: Float, val netMs: Float,
+    val decodeMs: Float, val loss: Float, val lostFrames: Int
+) {
+    /** Capture on the PC until the picture is handed to the screen. */
+    val totalMs: Float get() = hostMs + netMs + decodeMs
+}
+
+data class Rumble(val pad: Int, val low: Int, val high: Int)
+
+/** A paired PC: control connection, media in, commands out. Lives apart from the player's screen. */
+class StreamSession internal constructor(
+    context: Context,
+    val pcId: String,
+    val pcName: String,
+    val title: String,
+    private val keys: Keys,
+    first: Socket,
+    private val onOver: (StreamSession) -> Unit
+) {
+    private val app = context.applicationContext
+    private val store = StreamStore.get(app)
+    private val pcAddress: InetAddress = first.inetAddress
+    internal val id = keys.session
+
+    val phase = MutableStateFlow(StreamPhase.LAUNCHING)
+    val reason = MutableStateFlow("")
+    val info = MutableStateFlow<StreamInfo?>(null)
+    val stats = MutableStateFlow<StreamStats?>(null)
+    val pictureSize = MutableStateFlow(16 to 9)
+    val textFocus = MutableStateFlow(false)
+    val rumble = MutableSharedFlow<Rumble>(extraBufferCapacity = 32)
+
+    internal val commands = CommandQueue()
+    @Volatile private var over = false
+    @Volatile private var video: VideoOut? = null
+    private val udp = DatagramSocket(null).apply {
+        receiveBufferSize = 8 shl 20
+        // Voice class: goes ahead of other traffic on Wi-Fi.
+        runCatching { trafficClass = 0xB8 }
+        // A known port helps whoever opens ports by hand; any other one works too.
+        runCatching { bind(InetSocketAddress(Wire.PORT + 1)) }.onFailure { bind(InetSocketAddress(0)) }
+    }
+    private val sender = CommandSender(commands, keys.input, keys.session, ::send)
+    private val outbox = LinkedBlockingQueue<JsonObject>()
+    private val back = SynchronousQueue<Socket>()
+    @Volatile private var audio: AudioOut? = null
+    @Volatile private var hasPad = false
+    @Volatile private var askKey = false
+    /**
+     * Where the PC sends from. The socket itself is never connected: that would tie it to one of the phone's
+     * networks, and a VPN or a second network would silence the video.
+     */
+    @Volatile private var peer: java.net.SocketAddress? = null
+    private val wifi = (app.getSystemService(Context.WIFI_SERVICE) as WifiManager)
+        .createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "PrismHub:stream").apply { setReferenceCounted(false) }
+
+    init {
+        runCatching { wifi.acquire() }
+        hasPad = Devices.pads().isNotEmpty()
+        sayConfig("client")
+        Thread({ control(first) }, "stream-control").start()
+        Thread({ receive() }, "stream-receive").start()
+        sender.start()
+    }
+
+    // ---- What the player asks for
+
+    /** Sends the current options. The PC changes only what is different. */
+    fun reconfigure() = sayConfig("config")
+
+    fun padPlugged(on: Boolean) {
+        if (hasPad != on) {
+            hasPad = on
+            sayConfig("config")
+        }
+    }
+
+    private val alarm = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /** The player left the screen: the PC stops sending and the session waits for a minute. */
+    fun pause() {
+        say("pause")
+        alarm.removeCallbacksAndMessages(null)
+        alarm.postDelayed({ end() }, 60_000)
+    }
+
+    fun resume() {
+        alarm.removeCallbacksAndMessages(null)
+        say("resume")
+        askKey = true
+    }
+
+    /** Ends for both sides. */
+    fun end() {
+        say("bye")
+        finish("")
+    }
+
+    internal fun attach(v: VideoOut?) {
+        video = v
+        if (v != null) {
+            info.value?.let { v.fps = it.fps; v.width = it.w; v.height = it.h }
+            askKey = true
+        }
+    }
+
+    private fun sayConfig(kind: String) {
+        val p = store.prefs.value
+        val screen = Devices.screen(app)
+        outbox.add(buildJsonObject {
+            put("t", kind)
+            put("udp", udp.localPort)
+            putJsonArray("codecs") { Decoders.names(p.codec).forEach { add(it) } }
+            put("height", p.height)
+            put("fps", p.fps)
+            put("kbps", p.kbps)
+            put("fec", p.fec)
+            put("audio", p.audio)
+            put("mute", p.mutePc)
+            put("pad", hasPad)
+            putJsonObject("screen") { put("w", screen.w); put("h", screen.h); put("hz", screen.hz) }
+        })
+    }
+
+    private fun say(t: String) {
+        outbox.add(JsonObject(mapOf("t" to JsonPrimitive(t))))
+    }
+
+    private fun finish(why: String) {
+        synchronized(this) {
+            if (over) return
+            over = true
+        }
+        alarm.removeCallbacksAndMessages(null)
+        reason.value = why
+        phase.value = StreamPhase.ENDED
+        sender.stop()
+        audio?.stop()
+        // The last message still goes out before the connection closes.
+        Thread({
+            Thread.sleep(150)
+            udp.close()
+            outbox.add(JsonObject(emptyMap()))
+        }, "stream-end").start()
+        runCatching { wifi.release() }
+        onOver(this)
+    }
+
+    // ---- Control connection
+
+    /** A connection that says it is this session coming back. False when nobody waits for it. */
+    internal fun rejoin(s: Socket): Boolean = !over && back.offer(s, 2, TimeUnit.SECONDS)
+
+    private fun control(first: Socket) {
+        val up = keys.controlUp.copy()
+        val down = keys.controlDown.copy()
+        var sent = 0L
+        var heard = 0L
+        var sock = first
+        while (!over) {
+            val s = sock
+            val alive = java.util.concurrent.atomic.AtomicBoolean(true)
+            s.tcpNoDelay = true
+            s.soTimeout = 0
+            val writer = Thread({
+                try {
+                    while (alive.get()) {
+                        val m = outbox.poll(1, TimeUnit.SECONDS) ?: continue
+                        if (m.isEmpty()) break
+                        val text = m.toString().toByteArray()
+                        val b = ByteArray(8 + text.size + TAG_BYTES)
+                        val n = ++sent
+                        b.putInt(0, (n ushr 32).toInt())
+                        b.putInt(4, n.toInt())
+                        up.seal(n, b, 0, text, 0, text.size, b, 8)
+                        Wire.writeFrame(s.getOutputStream(), Wire.FRAME_SEALED, b)
+                    }
+                } catch (_: IOException) {
+                }
+                if (over) runCatching { s.close() }
+            }, "stream-control-out").apply { start() }
+            try {
+                val input = s.getInputStream().buffered()
+                while (!over) {
+                    val (kind, b) = Wire.readFrame(input)
+                    if (kind != Wire.FRAME_SEALED || b.size < 8 + TAG_BYTES) throw IOException("unexpected frame")
+                    val n = b.int(0).toLong() shl 32 or (b.int(4).toLong() and 0xffffffffL)
+                    val plain = ByteArray(b.size)
+                    val size = if (n > heard) down.open(n, b, 0, b, 8, b.size - 8, plain, 0) else -1
+                    if (size < 0) throw IOException("not authentic")
+                    heard = n
+                    Wire.json(plain, 0, size)?.let(::handle)
+                }
+            } catch (_: IOException) {
+            }
+            alive.set(false)
+            if (over) {
+                writer.join(2000)
+                runCatching { s.close() }
+                return
+            }
+            runCatching { s.close() }
+            // The PC dials the same port again for 60 s, with the same keys.
+            phase.value = StreamPhase.RECONNECTING
+            writer.join()
+            val until = System.nanoTime() + 60_000_000_000L
+            var fresh: Socket? = null
+            while (!over && fresh == null && System.nanoTime() < until) fresh = back.poll(500, TimeUnit.MILLISECONDS)
+            if (fresh == null) return finish("A conexão com o PC caiu.")
+            sock = fresh
+            askKey = true
+        }
+        runCatching { sock.close() }
+    }
+
+    private fun handle(m: JsonObject) {
+        when (m.str("t")) {
+            "stream" -> {
+                val i = StreamInfo(
+                    m.str("codec"), m.int("w").coerceIn(16, 8192), m.int("h").coerceIn(16, 8192), m.int("fps").coerceIn(1, 240),
+                    m.int("kbps"), m.bool("pad"),
+                    (m["limits"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
+                )
+                video?.let { it.fps = i.fps; it.width = i.w; it.height = i.h }
+                pictureSize.value = i.w to i.h
+                info.value = i
+                if (phase.value == StreamPhase.RECONNECTING) phase.value = StreamPhase.LAUNCHING
+            }
+            "state" -> when (m.str("s")) {
+                "launching" -> phase.value = StreamPhase.LAUNCHING
+                "live" -> phase.value = StreamPhase.LIVE
+                "paused" -> phase.value = StreamPhase.PAUSED
+                "ended" -> finish(m.str("why"))
+            }
+            "rumble" -> rumble.tryEmit(Rumble(m.int("pad"), m.int("low"), m.int("high")))
+            "text" -> textFocus.value = m.bool("on")
+            "bye" -> finish("")
+        }
+    }
+
+    // ---- Media
+
+    private fun send(b: ByteArray, len: Int) {
+        val to = peer ?: return
+        runCatching { udp.send(DatagramPacket(b, len, to)) }
+    }
+
+    private fun receive() {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
+        val media = keys.media.copy()
+        val small = PacketSeal(media, id)
+        val back = PacketSeal(keys.input.copy(), id)
+        val inbox = Inbox(udp)
+        Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+            inbox.read()
+        }, "stream-socket").start()
+        val plain = ByteArray(2048)
+        val body = ByteArray(1300)
+        val out = ByteArray(1400)
+
+        var stamp = 0
+        var hostTenths = 0
+        var arrived = 0L
+        val frames = Assembler(id, keys.media.copy()) { f, n, isKey, us, host, _ ->
+            arrived = System.nanoTime()
+            stamp = us
+            hostTenths = host
+            // Without a screen (app in the background) frames are read and dropped.
+            video?.feed(f, n, isKey, arrived) ?: true
+        }
+
+        val start = System.nanoTime()
+        fun us(now: Long) = ((now - start) / 1000).toInt()
+        var beat = 0L
+        var lastPacket = System.nanoTime()
+        var second = lastPacket
+        var bytes = 0L
+        var loss = 0
+        var echo = 0
+        var offset: Long? = null
+        var hostSum = 0L
+        var netSum = 0L
+        var timed = 0
+        var frameSeen = 0
+        val heardAudio = HashSet<Int>()
+        var silent = false
+
+        while (!over) {
+            // Short waits only while something is missing; otherwise the thread sleeps until a packet comes.
+            val now: Long
+            if (inbox.take(if (frames.waiting) 1_000_000L else 20_000_000L)) {
+                now = inbox.time
+                val buf = inbox.buf
+                val n = inbox.size
+                if (n < 6 || buf.int(2) != id) continue
+                // The first packet of this session tells the port the PC sends from.
+                if (peer == null) {
+                    val from = inbox.sender as? InetSocketAddress
+                    if (from == null || from.address != pcAddress) continue
+                    peer = from
+                }
+                lastPacket = now
+                bytes += n
+                when (buf.u8(0)) {
+                    Wire.VIDEO -> frames.packet(buf, n, now)
+                    Wire.AUDIO -> {
+                        val c = buf.int(6)
+                        if (n == 10 + 4 + AudioOut.BLOCK + TAG_BYTES && c !in heardAudio && small.open(0, buf, n, plain) > 0) {
+                            if (heardAudio.size > 64) heardAudio.clear()
+                            heardAudio.add(c)
+                            val a = audio ?: AudioOut().also { audio = it; it.start() }
+                            a.push(c, plain, 4)
+                        }
+                    }
+                    Wire.CLOCK -> if (small.open(Wire.SPACE_CLOCK, buf, n, plain) == 12) {
+                        // Proven to be the PC: its port may have changed after a drop.
+                        inbox.sender?.let { peer = it }
+                        commands.confirm(plain.int(0))
+                        val e = plain.int(4)
+                        if (e != echo && e != 0) {
+                            echo = e
+                            val d = us(now) - e
+                            if (d in 0..500_000) {
+                                frames.rttNs = (frames.rttNs * 7 + d * 1000L) / 8
+                                val o = plain.int(8).toLong() - us(now) + d / 2
+                                // The quickest round trips give the truest clock.
+                                val old = offset
+                                offset = if (old == null || d * 1000L < frames.rttNs) o else (old * 31 + o) / 32
+                            }
+                        }
+                    }
+                }
+            } else now = System.nanoTime()
+
+            if (frames.frames != frameSeen) {
+                frameSeen = frames.frames
+                offset?.let { o ->
+                    val net = us(arrived) + o - stamp - hostTenths * 100L
+                    hostSum += hostTenths * 100L
+                    netSum += net.coerceIn(0, 1_000_000)
+                    timed++
+                }
+            }
+
+            if (askKey) {
+                askKey = false
+                frames.needKey()
+            }
+            info.value?.let { frames.patienceNs = maxOf(2_000_000_000L / it.fps, 14_000_000L + frames.rttNs) }
+            var len = 7
+            var group = -1
+            frames.missing(now) { frame, shard ->
+                if (group < 0 || body.int(group) != frame || body.u8(group + 4) == 255) {
+                    if (len + 7 > body.size) return@missing
+                    group = len
+                    body.putInt(group, frame)
+                    body[group + 4] = 0
+                    len += 5
+                }
+                if (len + 2 <= body.size) {
+                    body.putShort(len, shard)
+                    len += 2
+                    body[group + 4] = (body.u8(group + 4) + 1).toByte()
+                }
+            }
+            val key = frames.wantsKey(now)
+            if (len > 7 || key || now - beat > 50_000_000L) {
+                beat = now
+                body.putInt(0, us(now).coerceAtLeast(1))
+                body[4] = if (key) 1 else 0
+                body.putShort(5, loss)
+                send(out, back.seal(Wire.FEEDBACK, Wire.SPACE_FEEDBACK, body, len, out))
+            }
+
+            if (now - second >= 1_000_000_000L) {
+                val t = (now - second) / 1e9f
+                second = now
+                loss = frames.takeLoss()
+                val v = video
+                val dec = v?.decoded ?: 0
+                stats.value = StreamStats(
+                    received = (frames.frames - lastFrames).also { lastFrames = frames.frames },
+                    shown = v?.shown ?: 0,
+                    mbps = bytes * 8e-6f / t,
+                    hostMs = if (timed > 0) hostSum / 1000f / timed else 0f,
+                    netMs = if (timed > 0) netSum / 1000f / timed else 0f,
+                    decodeMs = if (dec > 0) (v?.decodeUs ?: 0L) / 1000f / dec else 0f,
+                    loss = loss / 10f,
+                    lostFrames = frames.lost
+                )
+                if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "${stats.value} total ${stats.value?.totalMs} repaired ${frames.repaired}")
+                v?.let { it.shown = 0; it.decoded = 0; it.decodeUs = 0L }
+                bytes = 0
+                hostSum = 0
+                netSum = 0
+                timed = 0
+            }
+            val quiet = now - lastPacket
+            if (quiet > 60_000_000_000L) return finish("O PC parou de responder.")
+            if (quiet > 3_000_000_000L && !silent && phase.value == StreamPhase.LIVE) {
+                silent = true
+                phase.value = StreamPhase.RECONNECTING
+            } else if (silent && quiet < 1_000_000_000L) {
+                silent = false
+                askKey = true
+                if (phase.value == StreamPhase.RECONNECTING) phase.value = StreamPhase.LIVE
+            }
+        }
+    }
+
+    private var lastFrames = 0
+
+    private companion object {
+        const val TAG = "PrismStream"
+    }
+}

@@ -134,6 +134,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.platform.LocalInputModeManager
 import kotlinx.coroutines.delay
+import com.prismhub.app.stream.PairCodeDialog
+import com.prismhub.app.stream.StreamCards
+import com.prismhub.app.stream.StreamSettingsEntry
+import com.prismhub.app.stream.openStreamFromPad
 
 @Composable
 fun PrismHubAppRoot(
@@ -325,6 +329,7 @@ fun PrismHubAppRoot(
                 ControllerAction.ADD_GAME_APK -> openAddModal(selectedConsole)
                 ControllerAction.OPEN_SETTINGS -> showSettings = true
                 ControllerAction.OPEN_SEARCH -> searchVisible = true
+                ControllerAction.OPEN_STREAM -> openStreamFromPad(ctx)
                 ControllerAction.BACK_OR_DISMISS -> when {
                     searchVisible -> { PrismSounds.play(Sfx.BACK); closeSearch() }
                     railFocused || topBarFocused -> focusCards()
@@ -718,6 +723,11 @@ fun PrismHubAppRoot(
                 )
             }
 
+            if (!showIntro) {
+                StreamCards(Modifier.align(Alignment.TopEnd))
+                PairCodeDialog(controllerActive = keyNav)
+            }
+
             LaunchPortalOverlay(controller = portalController, reducedMotion = reducedMotion)
 
             if (showIntro) {
@@ -820,6 +830,8 @@ private fun PrismSettingsDialog(
                 }
             }
 
+            StreamSettingsEntry(controllerActive)
+
             SteamGridDbKeyField(current = steamGridDbKey, onSave = onSaveSteamGridDbKey)
 
             SettingsHeader("BIBLIOTECA")
@@ -871,7 +883,7 @@ private fun SoundThemePicker(current: SoundTheme, onPick: (SoundTheme) -> Unit) 
 }
 
 @Composable
-private fun SettingsSwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SettingsSwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
     val pressed by source.collectIsPressedAsState()
@@ -1078,6 +1090,7 @@ private fun ControlsReference() {
         ControllerAction.TOGGLE_FAVORITE to "Favoritar",
         ControllerAction.ADD_GAME_APK to "Adicionar jogo",
         ControllerAction.OPEN_SEARCH to "Buscar",
+        ControllerAction.OPEN_STREAM to "Jogar o que está no PC",
         ControllerAction.CYCLE_LAYOUT_BACK to "Estilo anterior",
         ControllerAction.CYCLE_LAYOUT to "Próximo estilo",
         ControllerAction.OPEN_SETTINGS to "Configurações",

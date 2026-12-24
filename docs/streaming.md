@@ -176,7 +176,7 @@ Mensagens cifradas:
 
 | `t` | Sentido | Campos |
 |---|---|---|
-| `client` | celular → PC | `udp`, `codecs`, `height`, `fps`, `kbps`, `fec`, `audio`, `mute`, `screen{w,h,hz}` |
+| `client` | celular → PC | `udp`, `codecs`, `height`, `fps`, `kbps`, `fec`, `audio`, `mute`, `pad` (há controle físico no celular), `screen{w,h,hz}` |
 | `stream` | PC → celular | `codec`, `w`, `h`, `fps`, `kbps`, `title`, `monitor{w,h,hz}`, `pad`, `limits[]` |
 | `config` | celular → PC | mesmos campos do `client`, para mudar durante o jogo |
 | `state` | PC → celular | `launching`, `live`, `paused` (tela segura do Windows), `ended` |

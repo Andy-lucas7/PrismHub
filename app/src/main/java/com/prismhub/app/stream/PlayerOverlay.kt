@@ -1,0 +1,219 @@
+package com.prismhub.app.stream
+
+import android.view.WindowManager
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import com.prismhub.app.ui.components.PrismDialog
+import com.prismhub.app.ui.screens.SettingsSwitchRow
+import com.prismhub.app.ui.theme.PrismColors
+import com.prismhub.app.ui.theme.PrismFonts
+import com.prismhub.app.ui.theme.PrismMotion
+import com.prismhub.app.ui.theme.prismButton
+import com.prismhub.app.ui.theme.prismPopupPanel
+import kotlinx.coroutines.flow.StateFlow
+import java.util.Locale
+import androidx.compose.material.icons.Icons as MIcons
+
+@Composable
+internal fun PlayerOverlay(
+    session: StreamSession,
+    ui: StateFlow<PlayerUi>,
+    store: StreamStore,
+    openMenu: (Boolean) -> Unit,
+    keyboard: (Boolean) -> Unit,
+    guide: () -> Unit,
+    quit: () -> Unit
+) {
+    val state by ui.collectAsState()
+    val phase by session.phase.collectAsState()
+    val prefs by store.prefs.collectAsState()
+    var settings by remember { mutableStateOf(false) }
+
+    Box(Modifier.fillMaxSize()) {
+        AnimatedVisibility(phase != StreamPhase.LIVE, enter = fadeIn(PrismMotion.baseTween()), exit = fadeOut(PrismMotion.baseTween())) {
+            Waiting(session, phase)
+        }
+        if (prefs.stats) Stats(session, Modifier.align(Alignment.TopStart).displayCutoutPadding().padding(start = 8.dp, top = if (state.padShown) 72.dp else 6.dp))
+
+        // Small handle for the menu: thin on the screen, wide for the finger
+        if (!state.menu) Box(
+            Modifier
+                .align(Alignment.TopCenter)
+                .size(64.dp, 30.dp)
+                .clickable(remember { MutableInteractionSource() }, indication = null) { openMenu(true) },
+            contentAlignment = Alignment.TopCenter
+        ) { Box(Modifier.padding(top = 5.dp).size(34.dp, 4.dp).clip(CircleShape).background(Color(0x59FFFFFF))) }
+
+        AnimatedVisibility(
+            state.notice != null, Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp),
+            enter = fadeIn(PrismMotion.fastTween()), exit = fadeOut(PrismMotion.fastTween())
+        ) {
+            var last by remember { mutableStateOf("") }
+            state.notice?.let { last = it }
+            Text(
+                last, color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                modifier = Modifier.clip(CircleShape).background(PrismColors.GlassCarbonDense).padding(horizontal = 18.dp, vertical = 10.dp)
+            )
+        }
+    }
+
+    if (state.menu) {
+        PlayerMenu(prefs, store, session, close = { openMenu(false) }, settings = { settings = true }, keyboard = { openMenu(false); keyboard(true) },
+            guide = { openMenu(false); guide() }, quit = quit)
+        if (settings) StreamSettingsDialog(controllerActive = true) { settings = false }
+    }
+}
+
+/** The dialog has a window of its own: without this the system bars come back over the game. */
+@Composable
+private fun KeepFullScreen() {
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
+    LaunchedEffect(window) {
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.systemBars())
+    }
+}
+
+@Composable
+private fun PlayerMenu(
+    prefs: StreamPrefs, store: StreamStore, session: StreamSession, close: () -> Unit, settings: () -> Unit,
+    keyboard: () -> Unit, guide: () -> Unit, quit: () -> Unit
+) {
+    val first = remember { FocusRequester() }
+    val info by session.info.collectAsState()
+    PrismDialog(onDismiss = close, controllerActive = true, initialFocus = first, contentAlignment = Alignment.CenterEnd) {
+        KeepFullScreen()
+        Column(
+            Modifier
+                .padding(12.dp)
+                .width(340.dp)
+                .prismPopupPanel(RoundedCornerShape(30.dp))
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Column(Modifier.padding(start = 6.dp, bottom = 6.dp)) {
+                Text(session.title.ifEmpty { session.pcName }, color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1)
+                Text(
+                    info?.let { "${session.pcName} · ${it.w}×${it.h} · ${it.fps} fps · ${it.codec.uppercase(Locale.ROOT)}" } ?: session.pcName,
+                    color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 11.sp
+                )
+            }
+            MenuRow(MIcons.Rounded.PlayArrow, "Continuar", first, close)
+            MenuRow(MIcons.Rounded.Keyboard, "Teclado", null, keyboard)
+            MenuRow(MIcons.Rounded.SportsEsports, "Guia do Xbox", null, guide)
+            MenuRow(MIcons.Rounded.Tune, "Qualidade e configurações", null, settings)
+            Pills("Controles na tela", null, PadShow.entries, prefs.pad, { it.label }) { v -> store.update { it.copy(pad = v) } }
+            Pills("Toque na tela", null, TouchMode.entries, prefs.touch, { it.label }) { v -> store.update { it.copy(touch = v) } }
+            SettingsSwitchRow("Painel de desempenho", "Fps, Mbps, perda e atraso", prefs.stats) { v -> store.update { it.copy(stats = v) } }
+            MenuRow(MIcons.Rounded.PowerSettingsNew, "Encerrar transmissão", null, quit)
+        }
+    }
+}
+
+@Composable
+private fun MenuRow(icon: ImageVector, label: String, focus: FocusRequester?, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .prismButton(onClick = onClick, shape = RoundedCornerShape(18.dp), focusedScale = 1.02f, invertOnFocus = true, idleTint = Color.Transparent, focusRequester = focus)
+            .padding(horizontal = 10.dp, vertical = 11.dp),
+        Arrangement.spacedBy(12.dp), Alignment.CenterVertically
+    ) {
+        Icon(icon, null, tint = PrismColors.PureWhite, modifier = Modifier.size(19.dp))
+        Text(label, color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun Waiting(session: StreamSession, phase: StreamPhase) {
+    val pcs by StreamHub.pcs.collectAsState()
+    val art = pcs.find { it.pc == session.pcId }?.art
+    val image = remember(art) { art?.asImageBitmap() }
+    // While it comes back, the last picture stays under a dark veil
+    val veil = if (phase == StreamPhase.LAUNCHING) Color.Black else Color(0xB3000000)
+    Box(Modifier.fillMaxSize().background(veil), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (image != null && phase == StreamPhase.LAUNCHING) {
+                Image(image, null, Modifier.size(104.dp, 156.dp).clip(RoundedCornerShape(16.dp)), contentScale = ContentScale.Crop)
+            }
+            Text(
+                when (phase) {
+                    StreamPhase.LAUNCHING -> if (session.title.isEmpty()) "Abrindo no ${session.pcName}" else "Abrindo ${session.title}"
+                    StreamPhase.PAUSED -> "O Windows está em uma tela protegida"
+                    StreamPhase.RECONNECTING -> "Reconectando ao ${session.pcName}"
+                    else -> "Encerrando"
+                },
+                color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.SemiBold, fontSize = 17.sp
+            )
+            if (phase == StreamPhase.PAUSED) {
+                Text("A imagem volta quando ela fechar no PC.", color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 12.sp)
+            } else {
+                CircularProgressIndicator(Modifier.size(22.dp), color = PrismColors.PureWhite, strokeWidth = 2.dp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Stats(session: StreamSession, modifier: Modifier) {
+    val s by session.stats.collectAsState()
+    val i by session.info.collectAsState()
+    val v = s ?: return
+    fun f(x: Float) = String.format(Locale.ROOT, "%.1f", x)
+    Text(
+        "${v.received}/${v.shown} fps  ${i?.h ?: 0}p ${i?.codec.orEmpty()}  ${f(v.mbps)} Mbps  " +
+            "PC ${f(v.hostMs)}  rede ${f(v.netMs)}  decod. ${f(v.decodeMs)}  total ${f(v.totalMs)} ms  perda ${f(v.loss)}%",
+        color = PrismColors.PureWhite, fontFamily = PrismFonts.JetBrainsMono, fontSize = 10.sp,
+        modifier = modifier.clip(RoundedCornerShape(7.dp)).background(Color(0x99000000)).padding(horizontal = 8.dp, vertical = 4.dp)
+    )
+}

@@ -34,7 +34,8 @@ enum class ControllerAction {
     BACK_OR_DISMISS,
     OPEN_SETTINGS,
     TOGGLE_FAVORITE,
-    OPEN_SEARCH
+    OPEN_SEARCH,
+    OPEN_STREAM
 }
 
 object ControllerNavigationMath {
@@ -230,6 +231,7 @@ class ControllerNavigator(context: Context) {
         KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_MENU -> ControllerAction.OPEN_SETTINGS
         KeyEvent.KEYCODE_BUTTON_SELECT -> ControllerAction.TOGGLE_FAVORITE
         KeyEvent.KEYCODE_BUTTON_THUMBL -> ControllerAction.OPEN_SEARCH
+        KeyEvent.KEYCODE_BUTTON_THUMBR -> ControllerAction.OPEN_STREAM
         else -> null
     }
 
@@ -252,6 +254,7 @@ class ControllerNavigator(context: Context) {
             KeyEvent.KEYCODE_N -> ControllerAction.ADD_GAME_APK
             KeyEvent.KEYCODE_F -> ControllerAction.TOGGLE_FAVORITE
             KeyEvent.KEYCODE_SLASH -> ControllerAction.OPEN_SEARCH
+            KeyEvent.KEYCODE_T -> ControllerAction.OPEN_STREAM
             KeyEvent.KEYCODE_M, KeyEvent.KEYCODE_MENU -> ControllerAction.OPEN_SETTINGS
             else -> null
         }

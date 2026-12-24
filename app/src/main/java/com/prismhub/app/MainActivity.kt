@@ -16,6 +16,7 @@ import androidx.activity.viewModels
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import com.prismhub.app.input.ControllerNavigator
+import com.prismhub.app.stream.StreamHub
 import com.prismhub.app.ui.HubViewModel
 import com.prismhub.app.ui.screens.PrismHubAppRoot
 import com.prismhub.app.ui.theme.PrismHubTheme
@@ -81,6 +82,17 @@ class MainActivity : ComponentActivity() {
             preferredDisplayModeId = best.modeId
             preferredRefreshRate = best.refreshRate
         }
+    }
+
+    // Games of this network's PCs: listened to only while the hub is on screen
+    override fun onStart() {
+        super.onStart()
+        StreamHub.enter(this)
+    }
+
+    override fun onStop() {
+        StreamHub.leave()
+        super.onStop()
     }
 
     override fun onPause() {

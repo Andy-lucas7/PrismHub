@@ -1,0 +1,114 @@
+package com.prismhub.app.stream
+
+import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+enum class StreamQuality(val label: String) {
+    MAX("Máxima"), BALANCED("Equilibrada"), ECONOMY("Econômica"), CUSTOM("Personalizada")
+}
+
+enum class PadShow(val label: String) { AUTO("Automático"), ALWAYS("Sempre"), NEVER("Nunca") }
+
+enum class TouchMode(val label: String) { TRACKPAD("Trackpad"), DIRECT("Toque direto") }
+
+@Serializable
+data class StreamPrefs(
+    val quality: StreamQuality = StreamQuality.BALANCED,
+    val height: Int = 1080,
+    val fps: Int = 60,
+    /** 0 = automatic. */
+    val mbps: Int = 0,
+    /** "auto", "hevc" or "h264". */
+    val codec: String = "auto",
+    val smooth: Boolean = false,
+    val fec: Int = 10,
+    val fill: Boolean = false,
+    val audio: Boolean = true,
+    val mutePc: Boolean = false,
+    val pad: PadShow = PadShow.AUTO,
+    val padScale: Float = 1f,
+    val padAlpha: Float = 0.55f,
+    val haptics: Boolean = true,
+    val touch: TouchMode = TouchMode.TRACKPAD,
+    val cursor: Float = 1f,
+    val swapAB: Boolean = false,
+    val stats: Boolean = false,
+    val discover: Boolean = true
+) {
+    val kbps: Int get() = if (mbps > 0) mbps * 1000 else autoMbps(height, fps, codec == "h264") * 1000
+
+    /** The presets write the same three values the custom screen edits. */
+    fun with(q: StreamQuality, screenHeight: Int, screenHz: Int): StreamPrefs = when (q) {
+        StreamQuality.MAX -> {
+            val h = HEIGHTS.lastOrNull { it <= screenHeight.coerceAtLeast(1080) } ?: 1080
+            val f = RATES.last { it <= screenHz.coerceAtLeast(60) }
+            copy(quality = q, height = h, fps = f, mbps = (autoMbps(h, f, codec == "h264") * 3 / 2).coerceAtMost(MAX_MBPS))
+        }
+        StreamQuality.BALANCED -> copy(quality = q, height = 1080, fps = 60, mbps = 0)
+        StreamQuality.ECONOMY -> copy(quality = q, height = 720, fps = 60, mbps = 15)
+        StreamQuality.CUSTOM -> copy(quality = q)
+    }
+
+    companion object {
+        val HEIGHTS = listOf(360, 480, 720, 900, 1080, 1440, 2160)
+        val RATES = listOf(15, 30, 60, 90, 120)
+        const val MAX_MBPS = 300
+
+        fun heightLabel(h: Int) = when (h) {
+            720 -> "HD 720p"
+            1080 -> "Full HD 1080p"
+            1440 -> "2K 1440p"
+            2160 -> "4K 2160p"
+            else -> "${h}p"
+        }
+
+        fun autoMbps(height: Int, fps: Int, h264: Boolean): Int {
+            val base = when {
+                height <= 360 -> 8
+                height <= 480 -> 12
+                height <= 720 -> 30
+                height <= 900 -> 45
+                height <= 1080 -> 65
+                height <= 1440 -> 100
+                else -> 180
+            }
+            val rate = when {
+                fps <= 15 -> 0.4f
+                fps <= 30 -> 0.6f
+                fps <= 60 -> 1f
+                fps <= 90 -> 1.3f
+                else -> 1.6f
+            }
+            return (base * rate * if (h264) 1.4f else 1f).toInt().coerceIn(2, MAX_MBPS)
+        }
+    }
+}
+
+/** Kept in one JSON value, so a new option only needs its default. */
+class StreamStore private constructor(context: Context) {
+    private val file: SharedPreferences = context.applicationContext.getSharedPreferences("stream", Context.MODE_PRIVATE)
+    private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
+    private val state = MutableStateFlow(
+        file.getString("prefs", null)?.let { runCatching { json.decodeFromString<StreamPrefs>(it) }.getOrNull() } ?: StreamPrefs()
+    )
+    val prefs: StateFlow<StreamPrefs> = state.asStateFlow()
+
+    /** Random and made once: tells phones apart on the network without saying whose they are. */
+    val phoneId: String = file.getString("phone", null)
+        ?: randomBytes(16).hex().also { file.edit().putString("phone", it).apply() }
+
+    fun update(change: (StreamPrefs) -> StreamPrefs) {
+        state.value = change(state.value)
+        file.edit().putString("prefs", json.encodeToString(StreamPrefs.serializer(), state.value)).apply()
+    }
+
+    companion object {
+        @Volatile private var one: StreamStore? = null
+        fun get(context: Context): StreamStore = one ?: synchronized(this) { one ?: StreamStore(context).also { one = it } }
+    }
+}
