@@ -42,7 +42,16 @@ impl Library {
     /// Não varre nada: chame `refresh` depois, de preferência numa thread.
     pub fn open(dir: &Path) -> Library {
         let path = dir.join("library.bin");
-        let snap = store::load(&path).unwrap_or_default();
+        let snap = store::load(&path).unwrap_or_else(|| {
+            // Arquivo que esta versão não sabe ler: guardar antes que o scan grave por cima.
+            if path.exists() {
+                let bak = path.with_extension("bin.ilegivel.bak");
+                if !bak.exists() {
+                    let _ = std::fs::copy(&path, &bak);
+                }
+            }
+            Default::default()
+        });
         if let Some(d) = snap.emu_discovery.clone() {
             crate::emu::seed_discovery(d);
         }
