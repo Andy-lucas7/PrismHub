@@ -79,6 +79,7 @@ pub struct Settings {
     brightness_rx: Option<std::sync::mpsc::Receiver<Option<u8>>>,
     brightness_ctl: Option<controls::Brightness>,
     autostart: bool,
+    autostart_min: bool,
     nav_y: super::PillFade,
     scroll: Spring,
     /// Rolagem livre pela roda do mouse (solta quando o teclado ou o controle mexem).
@@ -132,6 +133,7 @@ impl Settings {
             brightness_rx: Some(rx),
             brightness_ctl: None,
             autostart: controls::autostart_enabled(),
+            autostart_min: controls::autostart_minimized(),
             nav_y: super::PillFade::new(0),
             scroll: Spring::carousel(0.0).with_rest(0.5, 1.0),
             free_y: None,
@@ -253,6 +255,9 @@ impl Settings {
                     v.push(Row::Toggle { id: "bluetooth", title: "Bluetooth", desc: "Controles, fones e outros aparelhos".into(), on });
                 }
                 v.push(Row::Toggle { id: "autostart", title: "Abrir com o Windows", desc: "O PrismHub abre sozinho ao entrar".into(), on: self.autostart });
+                if self.autostart {
+                    v.push(Row::Toggle { id: "autostart_min", title: "Iniciar minimizado", desc: "Ao ligar o PC, fica só no ícone perto do relógio".into(), on: self.autostart_min });
+                }
                 v
             }
             _ => {
@@ -560,8 +565,15 @@ impl Settings {
                 return Outcome::Stay;
             }
             "autostart" => {
-                if controls::set_autostart(on) {
+                if controls::set_autostart(on, false) {
                     self.autostart = on;
+                    self.autostart_min = false;
+                }
+                return Outcome::Stay;
+            }
+            "autostart_min" => {
+                if controls::set_autostart(true, on) {
+                    self.autostart_min = on;
                 }
                 return Outcome::Stay;
             }
