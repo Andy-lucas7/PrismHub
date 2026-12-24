@@ -720,6 +720,18 @@ pub fn draw_field(p: &mut Painter, z: u32, slot: &str, f: Rect, value: &str, hin
 }
 
 /// Melhor imagem do jogo em `r`: capa/arte cortada ao centro, ou o ícone centrado num fundo.
+/// Capa como ícone: a arte sem logo no fundo e a logo para pôr no centro. `None` se o jogo não
+/// tem as duas (aí vale a capa como está).
+pub fn card_art(g: &Game) -> Option<(&std::path::Path, &std::path::Path)> {
+    fn ok(p: &Option<std::path::PathBuf>) -> Option<&std::path::Path> {
+        p.as_deref().filter(|p| prism_library::art::is_image(p))
+    }
+    let logo = ok(&g.art.logo)?;
+    // Com "logo por cima" a capa já é limpa; senão só o herói é garantidamente sem logo.
+    let clean = if crate::screens::handheld::logo_overlay(g) { ok(&g.art.cover).or_else(|| ok(&g.art.hero)) } else { ok(&g.art.hero) };
+    Some((clean?, logo))
+}
+
 pub fn draw_picture(p: &mut Painter, z: u32, g: &Game, r: Rect, radius: f32) -> bool {
     match g.art.picture() {
         Some(prism_library::Picture::Cover(path)) | Some(prism_library::Picture::Wide(path)) => {

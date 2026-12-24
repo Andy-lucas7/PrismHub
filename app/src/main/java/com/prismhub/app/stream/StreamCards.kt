@@ -171,8 +171,8 @@ private fun GameCard(title: String, subtitle: String, art: android.graphics.Bitm
             Modifier
                 .matchParentSize()
                 .prismBackdropBlur(backdrop, 22.dp)
-                .background(if (backdrop == null) Color(0xE63A3C44) else Color(0x14FFFFFF))
-                .background(Brush.linearGradient(listOf(Color(0x1AFFFFFF), Color.Transparent)))
+                .background(if (backdrop == null) Color(0xE63A3C44) else Color(0x4DFFFFFF))
+                .background(Brush.linearGradient(listOf(Color(0x2EFFFFFF), Color(0x0AFFFFFF))))
         )
         Row(
             Modifier
@@ -194,7 +194,7 @@ private fun GameCard(title: String, subtitle: String, art: android.graphics.Bitm
                     fontSize = 12.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    subtitle, color = Color(0xBFFFFFFF), fontFamily = PrismFonts.Inter, fontWeight = FontWeight.Medium,
+                    subtitle, color = Color(0xEBFFFFFF), fontFamily = PrismFonts.Inter, fontWeight = FontWeight.Medium,
                     fontSize = 10.sp, lineHeight = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
             }
@@ -223,7 +223,7 @@ private fun CardButton(icon: androidx.compose.ui.graphics.vector.ImageVector, la
             .size(28.dp)
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(CircleShape)
-            .background(if (white) Color.White else Color(0x33FFFFFF))
+            .background(if (white) Color.White else Color(0x47FFFFFF))
             .clickable(source, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {

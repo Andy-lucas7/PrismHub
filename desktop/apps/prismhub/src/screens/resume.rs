@@ -166,21 +166,30 @@ impl ResumeCard {
         p.shadow(z, r, radius, 22.0 * u, 0.0, white((0.10 + 0.22 * pulse) * e));
         // Vidro fosco: blur do que está atrás (raio médio, para as formas continuarem legíveis),
         // véu branco quase transparente e uma luz leve de cima para baixo.
-        let look = GlassLook { blur: 22.0 * u * e, veil: 0.06, tint: [1.0; 3], saturation: 1.45, brightness: 1.12, opacity: e, ..GlassLook::default() };
+        let look = GlassLook { blur: 22.0 * u * e, veil: 0.30, tint: [1.0; 3], saturation: 1.45, brightness: 1.12, opacity: e, ..GlassLook::default() };
         if !p.glass_plate(z + 1, r, radius, look) {
             p.rect(z + 1, r, radius, rgba(0.22, 0.23, 0.26, 0.9 * e));
         }
-        p.gradient(z + 2, r, radius, white(0.09 * e), white(0.0), [0.45, 0.89]);
+        p.gradient(z + 2, r, radius, white(0.18 * e), white(0.04 * e), [0.45, 0.89]);
 
         let pic = Rect::new(r.x + 10.0 * u, r.y + 10.0 * u, 44.0 * u, 44.0 * u);
         p.rect(z + 3, pic, 12.0 * u, white(0.10));
-        if !run.game.as_ref().is_some_and(|g| crate::ui::edit::draw_picture(p, z + 4, g, pic, 12.0 * u)) {
+        let drawn = run.game.as_ref().is_some_and(|g| match crate::ui::edit::card_art(g) {
+            Some((back, logo)) => {
+                let ok = p.image_cover(z + 4, back, pic, 12.0 * u, 0.6 * e);
+                let inner = Rect::new(pic.x + pic.w * 0.04, pic.y + pic.h * 0.12, pic.w * 0.92, pic.h * 0.76);
+                p.image_contain(z + 5, logo, inner, e);
+                ok
+            }
+            None => crate::ui::edit::draw_picture(p, z + 4, g, pic, 12.0 * u),
+        });
+        if !drawn {
             p.icon(z + 4, "resume.pad", ic::GAME, 22.0 * u, TEXT, pic.x + pic.w * 0.5, pic.y + pic.h * 0.5);
         }
         let x = pic.right() + 12.0 * u;
         p.text(z + 4, "resume.t", if self.confirm { "Fechar o jogo?" } else { "Voltar ao jogo" }, Txt::new(16.0 * u, 700, TEXT), x, r.y + 12.0 * u);
         let sub = if self.confirm { format!("{} de novo", hint(NavAction::Dismiss)) } else { ellipsize(&run.title, 20) };
-        p.text(z + 4, "resume.s", &sub, Txt::new(12.0 * u, 500, white(0.75)), x, r.y + 36.0 * u);
+        p.text(z + 4, "resume.s", &sub, Txt::new(12.0 * u, 500, white(0.92)), x, r.y + 36.0 * u);
 
         // Dois botões redondos no centro do card (alinhados à capa), a tecla num selo no canto.
         let d = 34.0 * u;
@@ -193,7 +202,7 @@ impl ResumeCard {
             if self.focus == Some(i) {
                 crate::ui::fx::mark_focus(b);
             }
-            p.rect(z + 3, b, d * 0.5, white((0.20 + 0.80 * lit) * e));
+            p.rect(z + 3, b, d * 0.5, white((0.28 + 0.72 * lit) * e));
             let fg = crate::ui::fx::mix(TEXT, BLACK, lit);
             let (bx, by) = (b.x + d * 0.5, b.y + d * 0.5);
             if i == PLAY {

@@ -272,8 +272,13 @@ impl Cast {
 
     /// Capa em JPEG para o celular, feita uma vez fora da thread da tela.
     fn jpeg(&mut self, g: Option<&Game>) -> Jpeg {
-        let path = match g?.art.picture()? {
-            Picture::Cover(p) | Picture::Wide(p) | Picture::Icon(p) => p.to_path_buf(),
+        let g = g?;
+        // Com arte sem logo e logo separada, o celular recebe o mesmo "ícone" do card do PC.
+        let (path, logo) = match crate::ui::edit::card_art(g) {
+            Some((back, logo)) => (back.to_path_buf(), Some(logo.to_path_buf())),
+            None => match g.art.picture()? {
+                Picture::Cover(p) | Picture::Wide(p) | Picture::Icon(p) => (p.to_path_buf(), None),
+            },
         };
         if let Some(a) = self.art.get(&path) {
             return a.clone();
@@ -281,11 +286,32 @@ impl Cast {
         self.art.insert(path.clone(), None);
         let tx = self.art_tx.clone();
         std::thread::spawn(move || {
-            let a = shrink(&path);
+            let a = match &logo {
+                Some(logo) => compose(&path, logo),
+                None => shrink(&path),
+            };
             let _ = tx.send((path, a));
         });
         None
     }
+}
+
+/// Quadrado 320×320: a arte recortada no centro, um pouco escurecida, e a logo por cima.
+fn compose(back: &std::path::Path, logo: &std::path::Path) -> Jpeg {
+    let open = |p: &std::path::Path| image::ImageReader::open(p).ok()?.with_guessed_format().ok()?.decode().ok();
+    let mut base = open(back)?.resize_to_fill(320, 320, image::imageops::FilterType::Triangle).to_rgba8();
+    for px in base.pixels_mut() {
+        for c in &mut px.0[..3] {
+            *c = (*c as u32 * 160 / 255) as u8;
+        }
+    }
+    let logo = open(logo)?.resize(294, 243, image::imageops::FilterType::Triangle).to_rgba8();
+    let (x, y) = ((320 - logo.width()) / 2, (320 - logo.height()) / 2);
+    image::imageops::overlay(&mut base, &logo, x.into(), y.into());
+    let rgb = image::DynamicImage::ImageRgba8(base).to_rgb8();
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&rgb).ok()?;
+    Some(Arc::new(out))
 }
 
 /// No máximo 320×480, qualidade 85.
