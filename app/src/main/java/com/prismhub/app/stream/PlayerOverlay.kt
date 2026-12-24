@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -161,43 +162,60 @@ private fun PlayerMenu(
         Column(
             Modifier
                 .padding(12.dp)
-                .width(340.dp)
-                .background(PlayerPanel, RoundedCornerShape(30.dp))
-                .prismPopupPanel(RoundedCornerShape(30.dp))
+                .width(360.dp)
+                .glass()
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(Modifier.padding(start = 6.dp, bottom = 6.dp)) {
-                Text(session.title.ifEmpty { session.pcName }, color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1)
+            Column(Modifier.padding(start = 6.dp)) {
+                Text(session.title.ifEmpty { session.pcName }, color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.Bold, fontSize = 20.sp, maxLines = 1)
                 Text(
                     info?.let { "${session.pcName} · ${it.w}×${it.h} · ${it.fps} fps · ${it.codec.uppercase(Locale.ROOT)}" } ?: session.pcName,
-                    color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 11.sp
+                    color = Color(0xB3FFFFFF), fontFamily = PrismFonts.Inter, fontSize = 11.sp
                 )
             }
-            MenuRow(MIcons.Rounded.PlayArrow, "Continuar", first, close)
-            MenuRow(MIcons.Rounded.Keyboard, "Teclado", null, keyboard)
-            MenuRow(MIcons.Rounded.SportsEsports, "Guia do Xbox", null, guide)
-            MenuRow(MIcons.Rounded.Tune, "Qualidade e configurações", null, settings)
-            Pills("Controles na tela", null, PadShow.entries, prefs.pad, { it.label }) { v -> store.update { it.copy(pad = v) } }
-            Pills("Toque na tela", null, TouchMode.entries, prefs.touch, { it.label }) { v -> store.update { it.copy(touch = v) } }
-            SettingsSwitchRow("Painel de desempenho", "Fps, Mbps, perda e atraso", prefs.stats) { v -> store.update { it.copy(stats = v) } }
-            MenuRow(MIcons.Rounded.PowerSettingsNew, "Encerrar transmissão", null, quit)
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                Tile(MIcons.Rounded.PlayArrow, "Continuar", Modifier.weight(1f), first, close)
+                Tile(MIcons.Rounded.Keyboard, "Teclado", Modifier.weight(1f), null, keyboard)
+                Tile(MIcons.Rounded.SportsEsports, "Guia", Modifier.weight(1f), null, guide)
+                Tile(MIcons.Rounded.Tune, "Ajustes", Modifier.weight(1f), null, settings)
+            }
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Color(0x14FFFFFF)).padding(6.dp)) {
+                Pills("Controles na tela", null, PadShow.entries, prefs.pad, { it.label }) { v -> store.update { it.copy(pad = v) } }
+                Pills("Toque na tela", null, TouchMode.entries, prefs.touch, { it.label }) { v -> store.update { it.copy(touch = v) } }
+                SettingsSwitchRow("Painel de desempenho", "Fps, Mbps, perda e atraso", prefs.stats) { v -> store.update { it.copy(stats = v) } }
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .prismButton(onClick = quit, shape = CircleShape, focusedScale = 1.02f, invertOnFocus = true, idleTint = Color(0x40FF453A))
+                    .padding(vertical = 12.dp),
+                Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically
+            ) {
+                Icon(MIcons.Rounded.PowerSettingsNew, null, tint = PrismColors.PureWhite, modifier = Modifier.size(17.dp))
+                Text("Encerrar transmissão", color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
         }
     }
 }
 
+/** Dark glass over the blurred game, with a thin edge of light. */
+internal fun Modifier.glass(): Modifier {
+    val shape = RoundedCornerShape(30.dp)
+    return clip(shape).background(Color(0x80101016)).border(1.dp, Color(0x26FFFFFF), shape)
+}
+
 @Composable
-private fun MenuRow(icon: ImageVector, label: String, focus: FocusRequester?, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .prismButton(onClick = onClick, shape = RoundedCornerShape(18.dp), focusedScale = 1.02f, invertOnFocus = true, idleTint = Color.Transparent, focusRequester = focus)
-            .padding(horizontal = 10.dp, vertical = 11.dp),
-        Arrangement.spacedBy(12.dp), Alignment.CenterVertically
+private fun Tile(icon: ImageVector, label: String, modifier: Modifier, focus: FocusRequester?, onClick: () -> Unit) {
+    Column(
+        modifier
+            .prismButton(onClick = onClick, shape = RoundedCornerShape(20.dp), focusedScale = 1.05f, invertOnFocus = true, idleTint = Color(0x1AFFFFFF), focusRequester = focus)
+            .padding(vertical = 13.dp),
+        Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally
     ) {
-        Icon(icon, null, tint = PrismColors.PureWhite, modifier = Modifier.size(19.dp))
-        Text(label, color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Icon(icon, null, tint = PrismColors.PureWhite, modifier = Modifier.size(22.dp))
+        Text(label, color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 

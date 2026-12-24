@@ -54,6 +54,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     private lateinit var session: StreamSession
     private lateinit var store: StreamStore
     private lateinit var picture: SurfaceView
+    private lateinit var blur: VideoBlur
+    private var blurJob: Job? = null
     private lateinit var touch: TouchLayer
     private lateinit var physical: PhysicalInput
     private val ui = MutableStateFlow(PlayerUi())
@@ -84,6 +86,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
         picture = SurfaceView(this).apply { holder.addCallback(this@StreamActivity) }
+        blur = VideoBlur(this, picture)
         touch = TouchLayer(this, session.commands)
         touch.onMouse = ::mouse
         physical = PhysicalInput(session.commands) { openMenu(true) }
@@ -96,6 +99,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             addView(picture, FrameLayout.LayoutParams(1, 1, Gravity.CENTER))
+            addView(blur, FrameLayout.LayoutParams(1, 1, Gravity.CENTER))
             addView(touch, full)
             addView(overlay, full)
             androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(this) { _, i ->
@@ -207,6 +211,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
             lp.width = pw
             lp.height = ph
             picture.layoutParams = lp
+            blur.layoutParams = FrameLayout.LayoutParams(pw, ph, Gravity.CENTER)
         }
         val x = (root.width - pw) / 2f
         val y = (root.height - ph) / 2f
@@ -287,10 +292,13 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     private fun openMenu(open: Boolean) {
         if (ui.value.menu == open) return
         ui.value = ui.value.copy(menu = open)
+        blurJob?.cancel()
         if (open) {
+            blurJob = lifecycleScope.launch { blur.run() }
             touch.letGo()
             physical.letGo()
         } else {
+            blur.hide()
             touch.requestFocus()
         }
         refreshPad()
