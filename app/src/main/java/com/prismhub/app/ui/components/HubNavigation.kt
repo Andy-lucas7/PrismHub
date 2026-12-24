@@ -427,7 +427,9 @@ fun HubTopBar(
     onCloseSearch: () -> Unit,
     onSearchFocusChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    firstButtonFocusRequester: FocusRequester? = null
+    firstButtonFocusRequester: FocusRequester? = null,
+    /** Small card right after the title (under the row in portrait). */
+    beside: @Composable () -> Unit = {}
 ) {
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
@@ -436,7 +438,7 @@ fun HubTopBar(
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (!isLandscape) PrismLogoSettingsButton(onClick = tools.onMenu, size = 24.dp)
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = if (isLandscape) Modifier.widthIn(max = 220.dp) else Modifier.weight(1f)) {
                 Text(
                     text = title,
                     color = PrismColors.PureWhite,
@@ -450,6 +452,7 @@ fun HubTopBar(
                     Text(subtitle, color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontWeight = FontWeight.Medium, fontSize = 11.sp, maxLines = 1)
                 }
             }
+            if (isLandscape) Box(Modifier.weight(1f)) { beside() }
             if (isLandscape && searchVisible) {
                 HubSearchField(
                     query = searchQuery,
@@ -475,6 +478,7 @@ fun HubTopBar(
                 }
             }
         }
+        if (!isLandscape) beside()
         if (!isLandscape && searchVisible) {
             HubSearchField(
                 query = searchQuery,

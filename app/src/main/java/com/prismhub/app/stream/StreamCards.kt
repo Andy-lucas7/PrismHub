@@ -50,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
@@ -80,7 +81,7 @@ import kotlinx.coroutines.delay
 import androidx.compose.material.icons.Icons as MIcons
 
 /**
- * Games running on this network's PCs, over the hub's top right corner. The card is the PC's
+ * The game running on a PC of this network, small, in the header beside the left-hand items. The card is the PC's
  * "Voltar ao jogo": frosted glass, pulsing bloom and entrance from the right.
  */
 @Composable
@@ -92,7 +93,7 @@ fun StreamCards(modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     // The code's window already shows the same game
     if (code != null) return
-    Column(modifier.padding(top = 82.dp, end = 34.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(modifier) {
         val s = session
         if (s != null) {
             GameCard(
@@ -107,7 +108,7 @@ fun StreamCards(modifier: Modifier = Modifier) {
                 onClose = { s.end() }
             )
         } else {
-            pcs.filter { "${it.pc}/${it.title}" !in hidden }.take(2).forEach { g ->
+            pcs.filter { "${it.pc}/${it.title}" !in hidden }.take(1).forEach { g ->
                 key(g.pc, g.title) {
                     GameCard(
                         title = g.title.ifEmpty { "Jogo no PC" },
@@ -142,13 +143,15 @@ private fun GameCard(title: String, subtitle: String, art: android.graphics.Bitm
     val turn = if (still) null else rememberInfiniteTransition(label = "StreamCard")
         .animateFloat(0f, 1f, infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Restart), label = "pulse")
     val image = remember(art) { art?.asImageBitmap() }
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(16.dp)
     val backdrop = LocalPrismBackdrop.current
 
     Box(
         Modifier
             .graphicsLayer {
                 alpha = enter.value
+                // The bloom draws outside the card: an offscreen layer would cut it in a square
+                compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
                 translationX = (1f - enter.value) * 42.dp.toPx()
             }
             // Soft bloom breathing around the card, no outline
@@ -156,9 +159,9 @@ private fun GameCard(title: String, subtitle: String, art: android.graphics.Bitm
                 val pulse = turn?.let { 0.5f - 0.5f * cos(it.value * 2 * PI.toFloat()) } ?: 0.5f
                 val glow = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                     color = Color.White.copy(alpha = 0.10f + 0.22f * pulse).toArgb()
-                    maskFilter = android.graphics.BlurMaskFilter(16.dp.toPx(), android.graphics.BlurMaskFilter.Blur.OUTER)
+                    maskFilter = android.graphics.BlurMaskFilter(10.dp.toPx(), android.graphics.BlurMaskFilter.Blur.OUTER)
                 }
-                val r = 20.dp.toPx()
+                val r = 16.dp.toPx()
                 drawContext.canvas.nativeCanvas.drawRoundRect(0f, 0f, size.width, size.height, r, r, glow)
             }
             .clip(shape)
@@ -174,34 +177,38 @@ private fun GameCard(title: String, subtitle: String, art: android.graphics.Bitm
         Row(
             Modifier
                 .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onPlay)
-                .size(320.dp, 66.dp)
-                .padding(start = 11.dp, end = 14.dp),
+                .size(284.dp, 52.dp)
+                .padding(start = 8.dp, end = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(Color(0x1AFFFFFF)), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x1AFFFFFF)), contentAlignment = Alignment.Center) {
                 if (image != null) {
                     Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 } else {
-                    Icon(MIcons.Rounded.SportsEsports, null, tint = PrismColors.PureWhite, modifier = Modifier.size(22.dp))
+                    Icon(MIcons.Rounded.SportsEsports, null, tint = PrismColors.PureWhite, modifier = Modifier.size(19.dp))
                 }
             }
-            Column(Modifier.weight(1f).padding(start = 12.dp, end = 10.dp)) {
+            Column(Modifier.weight(1f).padding(start = 8.dp, end = 6.dp)) {
                 Text(
                     title, color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    fontSize = 12.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     subtitle, color = Color(0xBFFFFFFF), fontFamily = PrismFonts.Inter, fontWeight = FontWeight.Medium,
-                    fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    fontSize = 10.sp, lineHeight = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
             }
             // Each button with its controller key centred under it
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 CardButton(MIcons.Rounded.PlayArrow, "Jogar aqui", solid = true, onClick = onPlay)
                 KeyHint(ControllerAction.OPEN_STREAM)
             }
-            Box(Modifier.width(12.dp))
-            CardButton(MIcons.Rounded.Close, "Fechar", solid = false, onClick = onClose)
+            Box(Modifier.width(8.dp))
+            // Same column shape as play, so the two circles stay level
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                CardButton(MIcons.Rounded.Close, "Fechar", solid = false, onClick = onClose)
+                KeyHint(ControllerAction.OPEN_STREAM, Modifier.alpha(0f))
+            }
         }
     }
 }
@@ -216,14 +223,14 @@ private fun CardButton(icon: androidx.compose.ui.graphics.vector.ImageVector, la
     val scale by animateFloatAsState(if (pressed) 0.94f else if (focused) 1.14f else 1f, label = "CardButton")
     Box(
         Modifier
-            .size(34.dp)
+            .size(28.dp)
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(CircleShape)
             .background(if (white) Color.White else Color(0x33FFFFFF))
             .clickable(source, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, label, tint = if (white) PrismColors.PureBlack else PrismColors.PureWhite, modifier = Modifier.size(if (solid) 22.dp else 18.dp))
+        Icon(icon, label, tint = if (white) PrismColors.PureBlack else PrismColors.PureWhite, modifier = Modifier.size(if (solid) 18.dp else 15.dp))
     }
 }
 
