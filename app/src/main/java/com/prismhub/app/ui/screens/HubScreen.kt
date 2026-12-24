@@ -1,5 +1,6 @@
 package com.prismhub.app.ui.screens
 
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.VolumeOff
 import com.prismhub.app.audio.SoundTheme
@@ -56,6 +57,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -138,6 +140,8 @@ import com.prismhub.app.stream.PairCodeDialog
 import com.prismhub.app.stream.PcLibraryDialog
 import com.prismhub.app.stream.StreamCards
 import com.prismhub.app.stream.StreamSettingsEntry
+import com.prismhub.app.update.AppUpdate
+import com.prismhub.app.update.UpdateState
 import com.prismhub.app.stream.openStreamFromPad
 
 @Composable
@@ -841,12 +845,32 @@ private fun PrismSettingsDialog(
             SettingsActionRow(icon = MIcons.Rounded.Refresh, title = "Reescanear apps e buscar capas", onClick = onRescan)
             SettingsActionRow(icon = MIcons.Rounded.Visibility, title = "Restaurar itens ocultos", onClick = onRestoreHidden)
             SettingsActionRow(icon = MIcons.Rounded.AutoAwesome, title = "Rever abertura holográfica", onClick = onReplayIntro)
+            UpdateRow()
 
             SoundThemePicker(soundTheme, onSoundTheme)
             SettingsSwitchRow("Vitrine demo", "Exemplos quando a biblioteca está vazia", showDemo, onToggleDemo)
 
             ControlsReference()
         }
+    }
+}
+
+/** Same states as the PC's "Atualização" row. */
+@Composable
+private fun UpdateRow() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val state by AppUpdate.state.collectAsState()
+    val title = when (val s = state) {
+        is UpdateState.Available -> "Atualizar para a versão ${s.release.version}"
+        is UpdateState.Downloading -> "Baixando a versão ${s.release.version}: ${s.percent}%"
+        is UpdateState.Failed -> "${s.why}. Tentar de novo"
+        UpdateState.Checking -> "Procurando atualização…"
+        UpdateState.Latest -> "Esta é a versão mais recente"
+        UpdateState.Idle -> "Procurar atualização"
+    }
+    SettingsActionRow(icon = MIcons.Rounded.SystemUpdate, title = title) {
+        val s = state
+        if (s is UpdateState.Available || s is UpdateState.Failed && s.release != null) AppUpdate.install(ctx) else AppUpdate.check(ctx)
     }
 }
 

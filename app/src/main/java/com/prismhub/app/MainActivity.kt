@@ -20,6 +20,7 @@ import com.prismhub.app.stream.StreamHub
 import com.prismhub.app.ui.HubViewModel
 import com.prismhub.app.ui.screens.PrismHubAppRoot
 import com.prismhub.app.ui.theme.PrismHubTheme
+import com.prismhub.app.update.AppUpdate
 
 class MainActivity : ComponentActivity() {
     private val viewModel: HubViewModel by viewModels()
@@ -48,6 +49,7 @@ class MainActivity : ComponentActivity() {
         registerReceiver(packageReceiver, pkgFilter, Context.RECEIVER_NOT_EXPORTED)
 
         requestHighestRefreshRate()
+        AppUpdate.checkIfDue(this)
 
         // A game opened: close the hub so it holds no memory, GPU or sound while you play.
         // Launching PrismHub again rebuilds it normally.
