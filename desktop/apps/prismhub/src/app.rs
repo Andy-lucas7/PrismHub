@@ -104,6 +104,26 @@ struct Portal {
     fade: f32,
 }
 
+/// Recurso de GPU, que só existe com o PrismHub acordado (`wake`/`sleep`): com a janela fechada
+/// o processo solta o device inteiro e fica quase sem memória.
+struct Awake<T>(Option<T>);
+
+impl<T> std::ops::Deref for Awake<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.0.as_ref().expect("GPU usada com o PrismHub dormindo")
+    }
+}
+
+impl<T> std::ops::DerefMut for Awake<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.0.as_mut().expect("GPU usada com o PrismHub dormindo")
+    }
+}
+
+/// Fechado por este tempo, sem sobreposição nem teclado na tela, o PrismHub dorme.
+const SLEEP_AFTER: Duration = Duration::from_secs(10);
+
 pub struct App {
     // Ordem de queda: recursos da GPU antes do contexto.
     /// Áreas clicáveis do modo portátil no último quadro.
@@ -117,8 +137,12 @@ pub struct App {
     ov_pending: Option<u64>,
     down_at: (f32, f32),
     ov: Option<OverlayWindow>,
-    surface: WindowSurface,
-    gfx: Renderer,
+    surface: Awake<WindowSurface>,
+    gfx: Awake<Renderer>,
+    handles: NativeHandles,
+    ov_handles: Option<(isize, NativeHandles)>,
+    /// Desde quando não há nada nosso na tela.
+    idle_since: Option<Instant>,
     size: (u32, u32),
     scale: f32,
     /// Escala do Windows (DPI); `scale` é ela vezes a escala escolhida nas configurações.
@@ -165,6 +189,8 @@ pub struct App {
     keys_rect: windows::Win32::Foundation::RECT,
     /// Teclado aberto a pedido (atalho ou botão): não depende de um campo de texto.
     keys_pinned: bool,
+    /// Quando o teclado sobre outro programa apareceu.
+    keys_since: Instant,
     /// Desde quando o campo sumiu (a automação de interface falha por instantes).
     field_gone: Option<Instant>,
     /// Janela da frente e se ela dispensa o teclado (Steam tem o dela).
@@ -192,15 +218,8 @@ impl App {
         height: u32,
         scale: f32,
         waker: Waker,
+        asleep: bool,
     ) -> Result<Self, String> {
-        let (gpu, surface) = GpuContext::new(handles, width.max(1), height.max(1)).map_err(|e| e.to_string())?;
-        eprintln!("[prismhub] adapter: {}", gpu.adapter_name());
-        let mut gfx = Renderer::new(gpu, surface.format());
-        crate::ui::baked::register(&mut gfx.images);
-        for data in FONTS {
-            gfx.text.register_font_data(data.to_vec());
-        }
-
         let image_waker = Arc::clone(&waker);
         nivra::images::set_image_waker(Arc::new(move || image_waker()));
 
@@ -214,29 +233,12 @@ impl App {
 
         let status_waker = Arc::clone(&waker);
         let monitor = StatusMonitor::start(Duration::from_secs(3), Arc::new(move || status_waker()));
-        let mut handheld = Handheld::new(monitor, gfx.gpu.adapter_name());
+        let mut handheld = Handheld::new(monitor, "");
         handheld.sync_games(&games);
 
         let mut overlay = Overlay::new();
         overlay.set_games(&games);
         overlay.restore_gamma();
-        let ov = overlay_handles.and_then(|(h, nh)| {
-            let (w, hgt) = (640, 360);
-            match gfx.gpu.create_surface(nh, w, hgt) {
-                Ok(surface) => Some(OverlayWindow {
-                    hwnd: h,
-                    canvas: gfx.create_canvas(),
-                    surface,
-                    size: (w, hgt),
-                    last: Instant::now(),
-                    shown: Shown::Hidden,
-                }),
-                Err(e) => {
-                    eprintln!("[prismhub] sobreposição indisponível: {e}");
-                    None
-                }
-            }
-        });
         let cast = {
             let w = Arc::clone(&waker);
             crate::cast::Cast::new(Arc::new(move || w()))
@@ -244,16 +246,6 @@ impl App {
         let mut setup = SetupView::new();
         setup.open_first_run_if_needed();
 
-        crate::ui::star::init(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
-        crate::ui::star::init_pencil(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
-        let assets = prism_cat::CatAssets::new(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
-        if assets.is_none() {
-            eprintln!("[prismhub] texturas do gato recusadas pela GPU");
-        }
-
-        if let Some(a) = &assets {
-            let _ = crate::screens::tv::MARK.set(a.clone());
-        }
         let mut input = InputRouter::new();
         let pads = prism_ui::sdl::SdlGamepads::new()
             .map_err(|e| eprintln!("[prismhub] controles indisponíveis: {e}"))
@@ -261,26 +253,22 @@ impl App {
         if let Some(p) = &pads {
             input.set_pad_kind(p.kind());
         }
-        let saber = pads
-            .as_ref()
-            .and_then(|p| p.audio().and_then(|a| SaberHum::new(&a)).map_err(|e| eprintln!("[prismhub] sem áudio: {e}")).ok());
-
-        let sfx_engine = pads
-            .as_ref()
-            .and_then(|p| p.audio().and_then(|a| sfx::Engine::new(&a)).map_err(|e| eprintln!("[prismhub] sons da interface: {e}")).ok());
         sfx::configure(handheld.prefs.sound, handheld.prefs.sound_volume);
         sfx::prepare(handheld.prefs.sound);
 
-        Ok(Self {
+        let mut app = Self {
             hits: Vec::new(),
             ui_hot: Vec::new(),
             ov_hot: Vec::new(),
             pending: None,
             ov_pending: None,
             down_at: (0.0, 0.0),
-            ov,
-            surface,
-            gfx,
+            ov: None,
+            surface: Awake(None),
+            gfx: Awake(None),
+            handles,
+            ov_handles: overlay_handles,
+            idle_since: None,
             size: (width, height),
             scale,
             dpi_scale: scale,
@@ -290,7 +278,7 @@ impl App {
             svc,
             hwnd,
             handheld,
-            cat: CatLayer::new(assets),
+            cat: CatLayer::new(None),
             add: AddMenuView::new(),
             search: SearchView::new(),
             portal: None,
@@ -313,23 +301,125 @@ impl App {
             ov_live: None,
             keys_rect: Default::default(),
             keys_pinned: false,
+            keys_since: Instant::now(),
             field_gone: None,
             front: (0, false),
             quit: false,
             ov_closing: false,
             input,
             pads,
-            saber,
-            _sfx: sfx_engine,
+            saber: None,
+            _sfx: None,
             snd: SoundTrack::default(),
             actions: Vec::with_capacity(16),
             last_frame: Instant::now(),
-        })
+        };
+        if !asleep {
+            app.wake()?;
+        }
+        Ok(app)
+    }
+
+    /// Cria o device, as superfícies, as texturas fixas e o áudio. Nada a fazer se já acordado.
+    fn wake(&mut self) -> Result<(), String> {
+        self.idle_since = None;
+        if self.gfx.0.is_some() {
+            return Ok(());
+        }
+        let t = Instant::now();
+        let (width, height) = self.size;
+        let (gpu, surface) = GpuContext::new(self.handles, width.max(1), height.max(1)).map_err(|e| e.to_string())?;
+        eprintln!("[prismhub] adapter: {}", gpu.adapter_name());
+        self.handheld.gpu_name = gpu.adapter_name().to_string();
+        let mut gfx = Renderer::new(gpu, surface.format());
+        crate::ui::baked::register(&mut gfx.images);
+        for data in FONTS {
+            gfx.text.register_font_data(data.to_vec());
+        }
+        self.ov = self.ov_handles.and_then(|(h, nh)| {
+            let (w, hgt) = (640, 360);
+            match gfx.gpu.create_surface(nh, w, hgt) {
+                Ok(surface) => Some(OverlayWindow {
+                    hwnd: h,
+                    canvas: gfx.create_canvas(),
+                    surface,
+                    size: (w, hgt),
+                    last: Instant::now(),
+                    shown: Shown::Hidden,
+                }),
+                Err(e) => {
+                    eprintln!("[prismhub] sobreposição indisponível: {e}");
+                    None
+                }
+            }
+        });
+        // Compositor novo, mesma ordem: as texturas voltam com os mesmos ids guardados em `OnceLock`.
+        crate::ui::star::init(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
+        crate::ui::star::init_pencil(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
+        let assets = prism_cat::CatAssets::new(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
+        if assets.is_none() {
+            eprintln!("[prismhub] texturas do gato recusadas pela GPU");
+        }
+        if let Some(a) = &assets {
+            let _ = crate::screens::tv::MARK.set(a.clone());
+        }
+        self.cat.set_assets(assets);
+        self.surface = Awake(Some(surface));
+        self.gfx = Awake(Some(gfx));
+
+        let audio = self.pads.as_ref().and_then(|p| p.audio().map_err(|e| eprintln!("[prismhub] sem áudio: {e}")).ok());
+        if let Some(a) = &audio {
+            self.saber = SaberHum::new(a).map_err(|e| eprintln!("[prismhub] sem áudio: {e}")).ok();
+            self._sfx = sfx::Engine::new(a).map_err(|e| eprintln!("[prismhub] sons da interface: {e}")).ok();
+        }
+        self.last_frame = Instant::now();
+        eprintln!("[prismhub] acordou em {} ms", t.elapsed().as_millis());
+        Ok(())
+    }
+
+    fn wake_or_log(&mut self) -> bool {
+        self.wake().map_err(|e| eprintln!("[prismhub] não acordou: {e}")).is_ok()
+    }
+
+    /// Dorme quando a janela está fechada e nada nosso aparece: solta a GPU e o áudio. Controles,
+    /// atalhos, biblioteca e celular continuam.
+    fn sleep_when_idle(&mut self) {
+        if self.gfx.0.is_none() {
+            return;
+        }
+        let busy = unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(HWND(self.hwnd as _)) }.as_bool()
+            || self.overlay.open
+            || self.ov_closing
+            || self.keys.open
+            || self.ov_live.is_some()
+            || self.ov.as_ref().is_some_and(|o| o.shown != Shown::Hidden);
+        if busy {
+            self.idle_since = None;
+            return;
+        }
+        if self.idle_since.get_or_insert_with(Instant::now).elapsed() < SLEEP_AFTER {
+            return;
+        }
+        self.idle_since = None;
+        self.end_frost();
+        self.saber = None;
+        self._sfx = None;
+        // Superfícies antes do device.
+        self.ov = None;
+        self.surface = Awake(None);
+        self.gfx = Awake(None);
+        unsafe {
+            use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+            let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+        }
+        eprintln!("[prismhub] dormindo");
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
         self.size = (width, height);
-        self.surface.resize(width, height);
+        if let Some(s) = &mut self.surface.0 {
+            s.resize(width, height);
+        }
     }
 
     pub fn set_scale(&mut self, scale: f32) {
@@ -374,7 +464,12 @@ impl App {
     fn wants_text(&self) -> bool {
         self.overlay.wants_text()
             || (!self.overlay.open
-                && (self.setup.wants_text() || self.edit.wants_text() || self.search.wants_text() || self.add.wants_text() || self.stream.wants_text()))
+                && (self.setup.wants_text()
+                    || self.edit.wants_text()
+                    // Com o Editar por cima da busca, Q/E voltam a ser as abas dele.
+                    || (self.search.wants_text() && !self.edit.is_open())
+                    || self.add.wants_text()
+                    || self.stream.wants_text()))
     }
 
     fn any_view_open(&self) -> bool {
@@ -501,6 +596,7 @@ impl App {
         let cast = self.sync_cast();
         let pads = self.poll_pads();
         let keys = self.sync_text();
+        self.sleep_when_idle();
         cast | pads | keys
     }
 
@@ -562,6 +658,9 @@ impl App {
     }
 
     fn open_keys(&mut self, target: isize, field: Option<windows::Win32::Foundation::RECT>) {
+        if !self.wake_or_log() {
+            return;
+        }
         let m = overlay::sys::monitor_rect(target);
         let Some(ov) = &self.ov else { return };
         let (hwnd, shown) = (HWND(ov.hwnd as _), ov.shown);
@@ -584,6 +683,9 @@ impl App {
         if let Some(ov) = &mut self.ov {
             ov.shown = Shown::Keys;
             ov.last = Instant::now();
+        }
+        if shown != Shown::Keys {
+            self.keys_since = Instant::now();
         }
         self.keys.show();
         self.input.reset();
@@ -619,7 +721,7 @@ impl App {
     }
 
     fn set_frost(&mut self, f: Frost) {
-        let g = &mut self.gfx;
+        let g: &mut Renderer = &mut self.gfx;
         let back = &mut self.overlay.back;
         let parts = [(&mut back.weak, Some(f.weak)), (&mut back.strong, Some(f.strong)), (&mut back.sharp, f.sharp)];
         for (slot, image) in parts {
@@ -803,6 +905,7 @@ impl App {
                     // Pedido do celular: o hub vem para a frente (o jogo herda o foco) e abre direto,
                     // porque escondido na bandeja não há quadro para animar a abertura.
                     (Some(g), _) if remote => {
+                        self.wake_or_log();
                         let _ = unsafe {
                             use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOW};
                             ShowWindow(HWND(self.hwnd as _), SW_SHOW)
@@ -860,7 +963,11 @@ impl App {
                 acts.clear();
                 self.actions = acts;
                 self.input.reset();
-                if shown {
+                // Num campo de texto o primeiro botão do atalho já faz o teclado aparecer sozinho:
+                // o acorde que vem logo atrás quer abrir, não fechar.
+                if shown && !self.keys_pinned && self.keys_since.elapsed() < Duration::from_secs(1) {
+                    self.keys_pinned = true;
+                } else if shown {
                     self.dismissed = self.field;
                     self.close_keys();
                 } else {
@@ -1193,6 +1300,9 @@ impl App {
     }
 
     fn open_overlay(&mut self) {
+        if !self.wake_or_log() {
+            return;
+        }
         let Some(ov) = &self.ov else { return };
         let (hwnd, shown) = (HWND(ov.hwnd as _), ov.shown);
         let t = Instant::now();
@@ -1426,7 +1536,9 @@ impl App {
         }
     }
 
-    pub fn show_hub(&self) {
+    pub fn show_hub(&mut self) {
+        // Antes de mostrar: a janela já aparece desenhada.
+        self.wake_or_log();
         use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW};
         unsafe {
             // Restaurar só a minimizada: numa maximizada, SW_RESTORE a encolheria.
@@ -1557,6 +1669,12 @@ impl App {
         let (w, h) = self.size;
         if w == 0 || h == 0 {
             return false; // minimizada
+        }
+        if self.gfx.0.is_none() {
+            let visible = unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(HWND(self.hwnd as _)) }.as_bool();
+            if !visible || !self.wake_or_log() {
+                return false;
+            }
         }
         // Coberto pela sobreposição (mesma tela): o Windows segura o `present` de janela encoberta
         // e, na mesma thread, isso engasga a sobreposição.

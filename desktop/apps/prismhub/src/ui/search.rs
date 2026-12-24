@@ -24,6 +24,23 @@ const TIPS: [(&str, &str); 6] = [
     ("pirata", "jogos com crack ou fora de loja"),
 ];
 
+/// O final de `s` que cabe em `max` de largura.
+fn tail(p: &mut Painter, s: &str, st: Txt, max: f32) -> String {
+    let w = p.measure("search.q.m", s, st).0;
+    if w <= max {
+        return s.to_string();
+    }
+    let n = s.chars().count();
+    let mut skip = ((n as f32 * (w - max) / w) as usize).max(1);
+    loop {
+        let cut = format!("…{}", s.chars().skip(skip).collect::<String>());
+        if skip >= n || p.measure("search.q.m", &cut, st).0 <= max {
+            return cut;
+        }
+        skip += 1;
+    }
+}
+
 pub enum Out {
     Stay,
     Closed,
@@ -70,6 +87,12 @@ impl SearchView {
 
     pub fn open(&mut self) {
         self.open = true;
+        // Cada busca começa vazia.
+        self.query = TextField::new(80);
+        self.seq += 1;
+        self.hits.clear();
+        self.waiting = false;
+        self.close_f = false;
         self.out.cancel();
         self.appear.snap(0.0);
         self.appear.set_target(1.0);
@@ -211,7 +234,8 @@ impl SearchView {
         p.set_opacity(k * (1.0 - veil));
         crate::ui::paint::set_close_focus(self.close_f);
         p.close_button(z + 30, Rect::new(w - 48.0 * s - 52.0 * s, 64.0 * s, 52.0 * s, 52.0 * s), ic::CLOSE);
-        let cw = (980.0 * s).min(w - 96.0 * s);
+        // Sobra dos dois lados para o X não cair em cima do campo.
+        let cw = (980.0 * s).min(w - 232.0 * s);
         let x = (w - cw) * 0.5;
         let y0 = 64.0 * s - (1.0 - k) * 20.0 * s;
         let f = Rect::new(x, y0, cw, 68.0 * s);
@@ -224,7 +248,9 @@ impl SearchView {
         // Texto deslocado para caber o ícone.
         let shown = if self.query.text.is_empty() { "Buscar jogos, plataformas, lojas…" } else { self.query.text.as_str() };
         let color = if self.query.text.is_empty() { TEXT3 } else { TEXT };
-        let (tw, th) = p.text(z + 3, "search.q", shown, Txt::new(22.0 * s, 500, color), f.x + 58.0 * s, f.y + 19.0 * s);
+        // Texto maior que o campo: aparece o final, onde se está digitando.
+        let shown = tail(p, shown, Txt::new(22.0 * s, 500, color), f.w - 58.0 * s - 28.0 * s);
+        let (tw, th) = p.text(z + 3, "search.q", &shown, Txt::new(22.0 * s, 500, color), f.x + 58.0 * s, f.y + 19.0 * s);
         let cx = if self.query.text.is_empty() { f.x + 58.0 * s } else { f.x + 60.0 * s + tw };
         if self.query.sel && !self.query.text.is_empty() {
             p.rect(z + 2, Rect::new(f.x + 56.0 * s, f.y + 16.0 * s, tw + 6.0 * s, th.max(30.0 * s) + 4.0 * s), 6.0 * s, [0.35, 0.55, 1.0, 0.45]);
@@ -285,7 +311,7 @@ impl SearchView {
                 }
                 p.text(z + 2, &format!("search.r.{slot}.d"), &meta, Txt::new(14.0 * s, 500, sub), th.right() + 18.0 * s, b.y + 47.0 * s);
                 if on {
-                    p.text(z + 2, "search.play", "A  Jogar", Txt::new(14.0 * s, 700, BLACK).align(Align::End), b.right() - 22.0 * s, b.y + 32.0 * s);
+                    p.text(z + 2, "search.play", &format!("{}  Jogar", prism_ui::input::hint(NavAction::Confirm)), Txt::new(14.0 * s, 700, BLACK).align(Align::End), b.right() - 22.0 * s, b.y + 32.0 * s);
                 }
             }
             super::add_menu::scrollbar(p, z + 2, area, self.top, visible, self.hits.len());

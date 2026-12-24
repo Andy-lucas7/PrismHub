@@ -136,6 +136,8 @@ pub struct Overlay {
     game_vol: Option<f32>,
     sys_vol: f32,
     confirm_exit: bool,
+    /// Onde cada controle de `ctls` foi desenhado, para o cima/baixo seguir a tela.
+    rects: std::cell::RefCell<[Vec<Rect>; 2]>,
     slot: u8,
     /// "Novo atalho": esperando os botões (desde quando, e os já apertados).
     capture: Option<(Instant, Vec<PadButton>)>,
@@ -212,6 +214,7 @@ impl Overlay {
             game_vol: None,
             sys_vol: 0.5,
             confirm_exit: false,
+            rects: Default::default(),
             slot: 1,
             capture: None,
             outputs: Vec::new(),
@@ -848,8 +851,7 @@ impl Overlay {
             }
             NavAction::TabPrev => self.set_section((self.section + 3) % 4),
             NavAction::TabNext => self.set_section((self.section + 1) % 4),
-            NavAction::Move(Direction::Up) => self.focus[self.zone] = self.focus[self.zone].saturating_sub(1),
-            NavAction::Move(Direction::Down) => self.focus[self.zone] = (self.focus[self.zone] + 1).min(n - 1),
+            NavAction::Move(d @ (Direction::Up | Direction::Down)) => self.focus[self.zone] = self.vertical(d == Direction::Down, n),
             NavAction::Move(d @ (Direction::Left | Direction::Right)) => {
                 let delta = if d == Direction::Right { 0.05 } else { -0.05 };
                 let c = self.cur();
@@ -881,6 +883,31 @@ impl Overlay {
             _ => {}
         }
         Out::None
+    }
+
+    /// Cima e baixo: a fileira vizinha, no controle mais perto na horizontal.
+    fn vertical(&self, down: bool, n: usize) -> usize {
+        let i = self.focus[self.zone];
+        let all = self.rects.borrow();
+        let rects = &all[self.zone];
+        // Sem desenho ainda: anda na ordem.
+        if rects.len() != n || i >= n {
+            return if down { (i + 1).min(n - 1) } else { i.saturating_sub(1) };
+        }
+        let mid = |r: &Rect| (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        let (cur, (cx, cy)) = (rects[i], mid(&rects[i]));
+        let sign = if down { 1.0 } else { -1.0 };
+        let ahead: Vec<(usize, f32, f32)> = rects
+            .iter()
+            .enumerate()
+            .filter_map(|(j, r)| {
+                let (x, y) = mid(r);
+                let dy = (y - cy) * sign;
+                (r.h > 0.0 && dy > cur.h.min(r.h) * 0.5).then_some((j, dy, (x - cx).abs()))
+            })
+            .collect();
+        let row = ahead.iter().map(|a| a.1).fold(f32::INFINITY, f32::min);
+        ahead.iter().filter(|a| a.1 <= row + cur.h * 0.5).min_by(|a, b| a.2.total_cmp(&b.2)).map_or(i, |a| a.0)
     }
 
     fn set_section(&mut self, i: usize) {
@@ -1132,6 +1159,7 @@ impl Overlay {
         let turn = self.turn.value.clamp(0.0, 1.0);
         let mut ctl0 = Vec::new();
         let mut ctl1 = Vec::new();
+        *self.rects.borrow_mut() = Default::default();
         let off = (1.0 - k) * -40.0 * s;
         let aside = Rect::new(48.0 * s + off, 48.0 * s, (540.0 * s).min(w * 0.36), h - 96.0 * s);
         self.draw_zone.set(0);
@@ -1165,9 +1193,11 @@ impl Overlay {
 
     /// Registra o controle recém-desenhado: foco por teclado e área de clique.
     fn reg(&self, p: &mut Painter, ctls: &mut Vec<Ctl>, c: Ctl) {
-        if let Some(r) = p.last.take() {
+        let r = p.last.take();
+        if let Some(r) = r {
             p.hot(50, r, (self.draw_zone.get() * 1000 + 100 + ctls.len()) as u32);
         }
+        self.rects.borrow_mut()[self.draw_zone.get().min(1)].push(r.unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)));
         ctls.push(c);
     }
 
@@ -1261,7 +1291,7 @@ impl Overlay {
         let can_exit = self.can_exit();
         let bw = if can_exit { (iw - 12.0 * s) / 2.0 } else { iw };
         let r = Rect::new(x, y, bw, 56.0 * s);
-        p.pill(12, "ov.resume", "Retomar", Some(ic::PLAY), r, true, self.focused(0, ctls), 17.0 * s);
+        p.pill(12, "ov.resume", "Retomar", Some(ic::PLAY), r, false, self.focused(0, ctls), 17.0 * s);
         self.reg(p, ctls, Ctl::Resume);
         // Sem programa na frente não há do que sair.
         if can_exit {

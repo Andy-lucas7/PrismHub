@@ -96,7 +96,7 @@ pub struct Handheld {
     pub(crate) dev: DeviceStatus,
     /// Celular que recebe a transmissão agora (o app atualiza).
     pub(crate) casting: Option<String>,
-    gpu_name: String,
+    pub gpu_name: String,
 
     // Biblioteca.
     tab: usize,
@@ -851,7 +851,8 @@ impl Handheld {
     fn open_confirm(&mut self, act: PowerAct) {
         self.confirm_act = act;
         self.confirm = true;
-        self.confirm_sel = 1;
+        // O Wi-Fi já nasce no Cancelar: a pergunta existe contra o Enter repetido.
+        self.confirm_sel = usize::from(act != PowerAct::WifiOff);
         self.confirm_t.set_target(1.0);
     }
 
@@ -862,12 +863,18 @@ impl Handheld {
 
     /// Faz a ação de energia (já confirmada) e fecha o painel.
     fn run_power(&mut self, act: PowerAct) {
+        if act == PowerAct::WifiOff {
+            self.close_confirm();
+            self.toggle_radio(RadioWhich::Wifi, false);
+            return;
+        }
         self.set_quick(false);
         match act {
             PowerAct::Shutdown => controls::shutdown(),
             PowerAct::Suspend => controls::suspend(),
             PowerAct::Hibernate => controls::hibernate(),
             PowerAct::Restart => controls::restart(),
+            PowerAct::WifiOff => {}
         }
     }
 
@@ -952,7 +959,8 @@ impl Handheld {
                 self.press.set_target(1.0);
                 match cur {
                     QuickItem::Wifi => match self.radios.wifi {
-                        Some(on) => self.toggle_radio(RadioWhich::Wifi, !on),
+                        Some(true) => self.open_confirm(PowerAct::WifiOff),
+                        Some(false) => self.toggle_radio(RadioWhich::Wifi, true),
                         None => controls::open_windows_settings("network-wifi"),
                     },
                     QuickItem::Bluetooth => match self.radios.bluetooth {
@@ -1694,6 +1702,8 @@ pub enum PowerAct {
     Suspend,
     Hibernate,
     Restart,
+    /// Desligar o Wi-Fi: é o primeiro foco do painel, e um Enter a mais derrubava a rede.
+    WifiOff,
 }
 
 impl PowerAct {
@@ -1703,6 +1713,7 @@ impl PowerAct {
             PowerAct::Suspend => "Suspender o computador?",
             PowerAct::Hibernate => "Hibernar o computador?",
             PowerAct::Restart => "Reiniciar o computador?",
+            PowerAct::WifiOff => "Desligar o Wi-Fi?",
         }
     }
     pub fn body(self) -> &'static str {
@@ -1711,6 +1722,7 @@ impl PowerAct {
             PowerAct::Suspend => "O computador entra em espera e volta de onde parou ao ser acordado.",
             PowerAct::Hibernate => "Tudo é salvo no disco e o computador desliga. Ao ligar, o Windows volta como estava.",
             PowerAct::Restart => "O Windows fecha todos os apps e reinicia. Salve o que estiver aberto antes.",
+            PowerAct::WifiOff => "O computador sai da rede: downloads, jogos online e o celular param até você religar.",
         }
     }
     pub fn button(self) -> &'static str {
@@ -1719,6 +1731,7 @@ impl PowerAct {
             PowerAct::Suspend => "Suspender",
             PowerAct::Hibernate => "Hibernar",
             PowerAct::Restart => "Reiniciar",
+            PowerAct::WifiOff => "Desligar",
         }
     }
 }

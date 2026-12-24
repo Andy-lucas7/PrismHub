@@ -38,6 +38,11 @@ pub struct CatLayer {
 }
 
 impl CatLayer {
+    /// O device foi recriado.
+    pub fn set_assets(&mut self, assets: Option<CatAssets>) {
+        self.assets = assets;
+    }
+
     pub fn new(assets: Option<CatAssets>) -> Self {
         // O som é gerado numa thread (alguns ms) e toca junto com a entrada.
         let _ = std::thread::Builder::new().name("prismhub-intro-sound".into()).spawn(|| {

@@ -96,10 +96,16 @@ impl CatAssets {
         let glow_frame = Frame::new(BODY_BOX, 3.5 * GLOW_SIGMA, GLOW_RES);
         let body_poly = raster::smooth_polygon(&BODY, 8);
         let ear_poly = raster::smooth_polygon(&EAR, 8);
-        let body = raster::bake_body(&body_poly, BODY_BOX, body_frame);
-        let ear = raster::bake_ear(&ear_poly, EAR_BOX, ear_frame, 1.3);
-        let silhouette = raster::bake_silhouette(&body_poly, &ear_poly, glow_frame);
-        let glow = raster::kawase_blur(&silhouette, &raster::kawase_passes(GLOW_SIGMA * GLOW_RES));
+        // Em paralelo: o PrismHub refaz as texturas a cada vez que acorda, e isso entra no tempo
+        // de abrir a sobreposição.
+        let (body, ear, glow) = std::thread::scope(|t| {
+            let body = t.spawn(|| raster::bake_body(&body_poly, BODY_BOX, body_frame));
+            let ear = t.spawn(|| raster::bake_ear(&ear_poly, EAR_BOX, ear_frame, 1.3));
+            let silhouette = raster::bake_silhouette(&body_poly, &ear_poly, glow_frame);
+            let glow = raster::kawase_blur(&silhouette, &raster::kawase_passes(GLOW_SIGMA * GLOW_RES));
+            (body.join(), ear.join(), glow)
+        });
+        let (body, ear) = (body.ok()?, ear.ok()?);
         let mut upload = |img: &Image, mipped: bool| {
             let rgba = img.to_rgba8();
             if mipped {

@@ -60,6 +60,12 @@ impl Library {
         l
     }
 
+    /// Há um arquivo de biblioteca que não dá para ler (ele vai ser refeito; a cópia fica ao lado).
+    pub fn unreadable(dir: &Path) -> bool {
+        let path = dir.join("library.bin");
+        path.exists() && store::load(&path).is_none()
+    }
+
     /// Pasta padrão de dados (`%LOCALAPPDATA%\PrismHub`).
     pub fn default_dir() -> PathBuf {
         fsx::env_dir("LOCALAPPDATA").or_else(|| fsx::env_dir("HOME").map(|h| h.join(".local/share"))).unwrap_or_default().join("PrismHub")

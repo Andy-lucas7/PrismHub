@@ -196,6 +196,9 @@ pub fn run() -> Result<(), WindowError> {
             Some(Err(e)) => crate::update::notify(format!("Não deu para restaurar: {e}")),
             None => {}
         }
+        if prism_library::Library::unreadable(&prism_library::Library::default_dir()) {
+            crate::update::notify("A biblioteca salva estava corrompida e foi refeita. Cópia em library.bin.ilegivel.bak".to_string());
+        }
         let module = GetModuleHandleW(None).map_err(|e| WindowError::Os(e.to_string()))?;
         let hinstance = HINSTANCE(module.0);
 
@@ -263,7 +266,7 @@ pub fn run() -> Result<(), WindowError> {
         // Sobreposição pré-aquecida: janela e superfície criadas agora, escondidas.
         let overlay = crate::overlay::win::create(hinstance)
             .and_then(|h| native_handles(h, hinstance).ok().map(|nh| (h.0 as isize, nh)));
-        let app = App::new(handles, raw, overlay, width, height, scale, waker).map_err(WindowError::Gpu)?;
+        let app = App::new(handles, raw, overlay, width, height, scale, waker, minimized).map_err(WindowError::Gpu)?;
         let _ = RegisterHotKey(hwnd, OVERLAY_HOTKEY, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 0x48);
         // Controles (SDL3) não acordam o laço Win32: consulta a cada ~16 ms, barato sem eventos.
         let _ = SetTimer(hwnd, INPUT_TIMER, 16, None);

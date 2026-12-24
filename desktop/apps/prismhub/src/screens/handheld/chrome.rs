@@ -621,6 +621,7 @@ fn confirm_popup(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
         PowerAct::Suspend => ICON_SLEEP,
         PowerAct::Hibernate => ICON_HIBERNATE,
         PowerAct::Restart => ICON_RESTART,
+        PowerAct::WifiOff => "\u{E701}",
     };
     icon(p, zi + 1, "hh.cf.ic", glyph, f.s(26.0), ic.center(), alpha(WHITE, t));
     let ty = ic.bottom() + f.s(18.0);
