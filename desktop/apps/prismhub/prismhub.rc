@@ -4,8 +4,8 @@
 2 ICON "assets/icons/tray.ico"
 
 1 VERSIONINFO
-FILEVERSION 0,1,0,0
-PRODUCTVERSION 0,1,0,0
+FILEVERSION 0,1,2,0
+PRODUCTVERSION 0,1,2,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -16,8 +16,8 @@ BEGIN
       VALUE "CompanyName", "PrismHub"
       VALUE "FileDescription", "PrismHub"
       VALUE "ProductName", "PrismHub"
-      VALUE "FileVersion", "0.1.0"
-      VALUE "ProductVersion", "0.1.0"
+      VALUE "FileVersion", "0.1.2"
+      VALUE "ProductVersion", "0.1.2"
       VALUE "InternalName", "PrismHub"
       VALUE "OriginalFilename", "PrismHub.exe"
     END

@@ -1217,7 +1217,7 @@ dependencies = [
 
 [[package]]
 name = "prism-cat"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "image",
  "nivra",
@@ -1228,7 +1228,7 @@ dependencies = [
 
 [[package]]
 name = "prism-library"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "image",
  "postcard",
@@ -1241,7 +1241,7 @@ dependencies = [
 
 [[package]]
 name = "prism-stream"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "aes-gcm",
  "getrandom",
@@ -1258,7 +1258,7 @@ dependencies = [
 
 [[package]]
 name = "prism-ui"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "sdl3",
  "serde",
@@ -1268,7 +1268,7 @@ dependencies = [
 
 [[package]]
 name = "prismhub"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "embed-resource",
  "image",
