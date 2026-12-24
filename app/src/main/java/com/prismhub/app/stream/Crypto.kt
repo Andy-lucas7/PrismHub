@@ -177,6 +177,17 @@ private val SPAKE_N = P256.decode("03d8bbd6c639c62937b04d997f38c3770719c629d7014
 internal fun codeSecret(code: String, salt: ByteArray, pc: String, phone: String): BigInteger =
     BigInteger(1, hkdf(salt, code.toByteArray(), "prismhub-stream-v1 w$pc$phone".toByteArray(), 48)).mod(P256.N)
 
+/** The long-lived key both ends keep after the code (docs/streaming.md, section 4.1). */
+internal fun linkKey(ke: ByteArray): ByteArray = hkdf(null, ke, "prismhub-stream-v1 link".toByteArray(), 32)
+
+/** Proof that this end ("pc" or "phone") holds the key, tied to both draws. */
+internal fun linkProof(key: ByteArray, who: String, na: ByteArray, nb: ByteArray, pc: String, phone: String): ByteArray =
+    hmac(key, "prismhub-stream-v1 ".toByteArray(), who.toByteArray(), na, nb, pc.toByteArray(), phone.toByteArray())
+
+/** Fresh session keys on every connection without a code. */
+internal fun linkSession(key: ByteArray, na: ByteArray, nb: ByteArray): Keys =
+    Keys(hkdf(na + nb, key, "prismhub-stream-v1 session".toByteArray(), 16))
+
 /** The phone's end ("B") of SPAKE2 (RFC 9382). */
 internal class Spake(private val w: BigInteger, private val y: BigInteger = BigInteger(1, randomBytes(48)).mod(P256.N)) {
     val share: ByteArray = P256.encode(P256.add(P256.mul(SPAKE_N, w), P256.mul(P256.G, y)))

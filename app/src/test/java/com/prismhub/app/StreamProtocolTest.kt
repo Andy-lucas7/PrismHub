@@ -203,6 +203,16 @@ class StreamProtocolTest {
     }
 
     @Test
+    fun linkKeyMatchesThePc() {
+        val k = linkKey(ByteArray(16) { 9 })
+        assertEquals("7375b244ddd559618b7fa7b35f92306e8ba9d8142929daaba4ff3fc7266ad13e", k.hex())
+        val na = ByteArray(16) { 1 }
+        val nb = ByteArray(16) { 2 }
+        assertEquals("f0609faefee29f5c26c808faed2c79577e8cc433bcaec7fa86b3d24feb6c4574", linkProof(k, "pc", na, nb, "pc", "cel").hex())
+        assertEquals(1998063547, linkSession(k, na, nb).session)
+    }
+
+    @Test
     fun codesAreReadable() {
         repeat(500) {
             val c = newCode()

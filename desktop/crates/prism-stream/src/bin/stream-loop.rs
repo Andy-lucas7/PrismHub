@@ -31,7 +31,7 @@ fn main() {
     let air = UdpSocket::bind("127.0.0.1:0").unwrap();
     std::env::set_var("PRISM_STREAM_PEER", air.local_addr().unwrap().to_string());
     let (id, code, salt) = ("teste", "K7M2QX", crypto::random::<16>());
-    let host = Host::new("pc-teste".into(), "PC".into(), Arc::new(|| {}));
+    let host = Host::new("pc-teste".into(), "PC".into(), Arc::new(|| {}), std::env::temp_dir().join("prism-stream-loop.json"));
     let art = Arc::new(vec![7u8; 20_000]);
     host.announce(Some(Offer { title: "Teste".into(), art: Some(art.clone()), playing: true, window: 0 }), true);
 

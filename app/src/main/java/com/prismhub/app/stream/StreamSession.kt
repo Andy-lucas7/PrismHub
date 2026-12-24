@@ -45,6 +45,8 @@ class StreamSession internal constructor(
     val title: String,
     private val keys: Keys,
     first: Socket,
+    /** A game picked from the PC's library; null joins what is open. */
+    private val game: String?,
     private val onOver: (StreamSession) -> Unit
 ) {
     private val app = context.applicationContext
@@ -139,6 +141,7 @@ class StreamSession internal constructor(
         val screen = Devices.screen(app)
         outbox.add(buildJsonObject {
             put("t", kind)
+            if (kind == "client" && game != null) put("game", game)
             put("udp", udp.localPort)
             putJsonArray("codecs") { Decoders.names(p.codec).forEach { add(it) } }
             put("height", p.height)

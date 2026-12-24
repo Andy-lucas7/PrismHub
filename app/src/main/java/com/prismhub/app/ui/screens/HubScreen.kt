@@ -135,6 +135,7 @@ import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.platform.LocalInputModeManager
 import kotlinx.coroutines.delay
 import com.prismhub.app.stream.PairCodeDialog
+import com.prismhub.app.stream.PcLibraryDialog
 import com.prismhub.app.stream.StreamCards
 import com.prismhub.app.stream.StreamSettingsEntry
 import com.prismhub.app.stream.openStreamFromPad
@@ -727,6 +728,7 @@ fun PrismHubAppRoot(
 
             if (!showIntro) {
                 PairCodeDialog(controllerActive = keyNav)
+                PcLibraryDialog(controllerActive = keyNav)
             }
 
             LaunchPortalOverlay(controller = portalController, reducedMotion = reducedMotion)

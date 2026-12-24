@@ -177,6 +177,33 @@ fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, o
                 SettingsSwitchRow("Trocar A/B e X/Y", "Ordem da Nintendo nos controles da tela", p.swapAB) { v -> set { it.copy(swapAB = v) } }
             }
 
+            val pcs by store.paired.collectAsState()
+            Group("APARELHOS PAREADOS") {
+                if (pcs.isEmpty()) {
+                    Text(
+                        "Nenhum ainda. Depois do primeiro código, o PC conecta sem pedir outro.",
+                        color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 11.sp, modifier = Modifier.padding(8.dp)
+                    )
+                }
+                pcs.forEach { paired ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(paired.name, color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                "Última conexão: " + android.text.format.DateUtils.getRelativeTimeSpanString(paired.last),
+                                color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 11.sp
+                            )
+                        }
+                        Text(
+                            "Esquecer", color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontWeight = FontWeight.Medium, fontSize = 12.sp,
+                            modifier = Modifier
+                                .prismButton(onClick = { store.forgetPc(paired.id) }, shape = CircleShape, invertOnFocus = true)
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+
             Group("GERAL") {
                 SettingsSwitchRow("Painel de desempenho", "Fps, Mbps, perda e atraso no canto do player", p.stats) { v -> set { it.copy(stats = v) } }
                 SettingsSwitchRow("Mostrar jogos da rede", "O card aparece quando alguém joga com o PrismHub no PC", p.discover) { v -> set { it.copy(discover = v) } }

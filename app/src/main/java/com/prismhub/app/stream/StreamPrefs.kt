@@ -16,6 +16,10 @@ enum class PadShow(val label: String) { AUTO("Automático"), ALWAYS("Sempre"), N
 
 enum class TouchMode(val label: String) { TRACKPAD("Trackpad"), DIRECT("Toque direto") }
 
+/** A PC that typed this phone's code once: from then on it connects without one. */
+@Serializable
+data class PairedPc(val id: String, val name: String, val key: String, val last: Long)
+
 /** The PC's monitor as it is now: the most the stream can carry. */
 @Serializable
 data class PcScreen(val w: Int, val h: Int, val hz: Int)
@@ -136,6 +140,27 @@ class StreamStore private constructor(context: Context) {
     }
 
     private val app = context.applicationContext
+
+    private val listOfPcs = kotlinx.serialization.builtins.ListSerializer(PairedPc.serializer())
+    private val links = MutableStateFlow(
+        file.getString("paired", null)?.let { runCatching { json.decodeFromString(listOfPcs, it) }.getOrNull() }.orEmpty()
+    )
+
+    /** Most recently used first. */
+    val paired: StateFlow<List<PairedPc>> = links.asStateFlow()
+
+    fun pairedPc(id: String) = links.value.find { it.id == id }
+
+    @Synchronized
+    fun keepPc(pc: PairedPc) = savePcs((listOf(pc) + links.value.filter { it.id != pc.id }).take(16))
+
+    @Synchronized
+    fun forgetPc(id: String) = savePcs(links.value.filter { it.id != id })
+
+    private fun savePcs(all: List<PairedPc>) {
+        links.value = all
+        file.edit().putString("paired", json.encodeToString(listOfPcs, all)).apply()
+    }
 
     /** The choices, within what the PC's monitor and this screen allow. */
     fun effective(): StreamPrefs = Devices.screen(app).let { state.value.forPc(pc.value, it.h, it.hz) }

@@ -15,6 +15,7 @@ use crate::capture::{self, Capture, Lost};
 use crate::crypto::Keys;
 use crate::encoder::Encoder;
 use crate::input::Injector;
+use crate::links::{self, Link, Links};
 use crate::net::{self, Ident, Offer, Outbox, PairError, Phone, Radar};
 use crate::wire::{self, Frame, FrameMeta};
 use crate::{audio, input, Codec};
@@ -40,6 +41,17 @@ pub enum Failure {
     Network,
     Other(String),
 }
+
+/// Um jogo da biblioteca, como o celular o vê.
+pub struct Item {
+    pub id: String,
+    pub title: String,
+    /// Capa em JPEG, lida só quando a lista é pedida.
+    pub art: Box<dyn Fn() -> Option<Vec<u8>> + Send>,
+}
+
+/// Monta a biblioteca fora da thread da tela: as capas são lidas e reduzidas na hora.
+pub type Catalog = Box<dyn FnOnce() -> Vec<Item> + Send>;
 
 /// O que o celular pediu.
 #[derive(Clone, Debug, PartialEq)]
@@ -112,6 +124,11 @@ struct Shared {
     attempt: AtomicI64,
     wake: Waker,
     text_focus: AtomicBool,
+    links: Mutex<Links>,
+    /// A sessão veio de um celular emparelhado; dentro, o jogo que ele escolheu.
+    called: Mutex<Option<Option<String>>>,
+    /// Chamada em andamento: o celular repete o pedido até a conexão chegar.
+    dialing: Mutex<Option<String>>,
 }
 
 impl Shared {
@@ -142,10 +159,13 @@ pub struct Host {
 }
 
 impl Host {
-    pub fn new(id: String, name: String, wake: Waker) -> Self {
+    pub fn new(id: String, name: String, wake: Waker, links: std::path::PathBuf) -> Self {
         let me = Arc::new(Ident { id, name });
+        let links = Links::load(links);
+        let radar = Radar::new(me.clone(), wake.clone());
+        radar.knows(links.all().iter().map(|l| l.id.clone()).collect());
         Self {
-            radar: Radar::new(me.clone(), wake.clone()),
+            radar,
             sh: Arc::new(Shared {
                 me,
                 status: Mutex::new(Status::Idle),
@@ -155,8 +175,101 @@ impl Host {
                 attempt: AtomicI64::new(0),
                 wake,
                 text_focus: AtomicBool::new(false),
+                links: Mutex::new(links),
+                called: Mutex::new(None),
+                dialing: Mutex::new(None),
             }),
         }
+    }
+
+    /// Os celulares emparelhados, do mais recente ao mais antigo.
+    pub fn links(&self) -> Vec<Link> {
+        self.sh.links.lock().unwrap().all().to_vec()
+    }
+
+    /// Esquece o celular: a próxima conexão pede o código de novo. Se ele está no ar, encerra.
+    pub fn forget(&self, id: &str) {
+        let name = self.sh.links.lock().unwrap().get(id).map(|l| l.name);
+        self.sh.links.lock().unwrap().forget(id);
+        self.share_links();
+        if matches!(self.status(), Status::On { phone, .. } if Some(&phone) == name.as_ref()) {
+            self.stop();
+        }
+    }
+
+    fn share_links(&self) {
+        self.radar.knows(self.sh.links.lock().unwrap().all().iter().map(|l| l.id.clone()).collect());
+    }
+
+    /// Celular emparelhado pedindo conexão agora.
+    pub fn caller(&self) -> Option<Phone> {
+        let links = self.sh.links.lock().unwrap();
+        if links.all().is_empty() {
+            return None;
+        }
+        let dialing = self.sh.dialing.lock().unwrap().is_some();
+        self.radar.phones().into_iter().find(|p| !dialing && p.call && links.get(&p.id).is_some())
+    }
+
+    /// Atende o celular: manda a biblioteca ou começa a transmitir, conforme o que ele pedir.
+    /// `playing` é o título do jogo aberto, para quando o celular só quer entrar nele.
+    pub fn answer(&self, phone: Phone, playing: String, catalog: Catalog) {
+        let Some(link) = self.sh.links.lock().unwrap().get(&phone.id) else { return };
+        {
+            let mut d = self.sh.dialing.lock().unwrap();
+            if d.is_some() {
+                return;
+            }
+            *d = Some(phone.id.clone());
+        }
+        let sh = self.sh.clone();
+        std::thread::spawn(move || {
+            let free = || *sh.dialing.lock().unwrap() = None;
+            let Ok((mut tcp, keys)) = net::call(&sh.me, &phone, &link) else {
+                // Pausa para um celular que já esqueceu este PC não ser discado sem parar.
+                std::thread::sleep(Duration::from_secs(2));
+                return free();
+            };
+            let mut last = 0u64;
+            let Ok(first) = net::read_control(&mut tcp, &keys.control_up, &mut last) else { return free() };
+            sh.links.lock().unwrap().keep(Link { last: links::now(), ..link });
+            match first["t"].as_str() {
+                Some("library") => {
+                    let _ = send_library(&mut tcp, &keys, &first, catalog());
+                    (sh.wake)();
+                    free();
+                }
+                Some("client") => {
+                    // O mesmo celular pedindo de novo troca a sessão; outro celular espera a vez.
+                    let other = matches!(&*sh.status.lock().unwrap(), Status::On { phone: p, .. } if *p != phone.name);
+                    if other {
+                        let out = Outbox::new(&tcp, keys.control_down.clone());
+                        out.send(json!({"t": "state", "s": "ended", "why": "O PC já está transmitindo para outro celular."}));
+                        return free();
+                    }
+                    let asked = first["game"].as_str().map(str::to_owned);
+                    let title = asked.as_ref().and_then(|id| catalog().into_iter().find(|i| &i.id == id)).map_or(playing, |i| i.title);
+                    let attempt = sh.attempt.fetch_add(1, Relaxed) + 1;
+                    if let Some(l) = sh.live.lock().unwrap().take() {
+                        l.out.send(json!({"t": "bye"}));
+                        l.stop.store(true, Relaxed);
+                        l.out.close();
+                    }
+                    *sh.title.lock().unwrap() = title;
+                    sh.window.store(0, Relaxed);
+                    *sh.called.lock().unwrap() = Some(asked);
+                    sh.set(Status::Idle);
+                    free();
+                    run(sh, attempt, phone, tcp, keys, first, last);
+                }
+                _ => free(),
+            }
+        });
+    }
+
+    /// Depois de `Status::On`: `Some` se a sessão veio de um celular emparelhado.
+    pub fn take_called(&self) -> Option<Option<String>> {
+        self.sh.called.lock().unwrap().take()
     }
 
     /// O que os celulares veem. `asking`: o popup do código está aberto.
@@ -213,6 +326,8 @@ impl Host {
             self.sh.set(Status::Failed(if all.is_empty() { Failure::NoPhone } else { Failure::NoCode }));
             return;
         }
+        // A janela da sessão anterior não vale para esta: o app informa a nova ao ver `On`.
+        self.sh.window.store(0, Relaxed);
         let me = self.sh.attempt.fetch_add(1, Relaxed) + 1;
         self.sh.set(Status::Pairing);
         let (sh, code) = (self.sh.clone(), code.to_owned());
@@ -232,7 +347,14 @@ impl Host {
                     return;
                 }
                 match r {
-                    Ok((s, k)) => return run(sh, me, p, s, k),
+                    Ok((mut s, k, key)) => {
+                        sh.links.lock().unwrap().keep(Link { id: p.id.clone(), name: p.name.clone(), key, last: links::now() });
+                        let mut last = 0;
+                        return match net::read_control(&mut s, &k.control_up, &mut last) {
+                            Ok(first) if first["t"] == "client" => run(sh, me, p, s, k, first, last),
+                            _ => sh.set(Status::Failed(Failure::Network)),
+                        };
+                    }
                     Err(PairError::Network) => fail = Failure::Network,
                     Err(PairError::WrongCode) => {}
                 }
@@ -258,12 +380,24 @@ impl Drop for Host {
     }
 }
 
-fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream, keys: Keys) {
-    let mut last = 0u64;
-    let first = match net::read_control(&mut tcp, &keys.control_up, &mut last) {
-        Ok(v) if v["t"] == "client" => v,
-        _ => return sh.set(Status::Failed(Failure::Network)),
-    };
+/// Envia a lista e, depois dela, as capas que o celular ainda não tem.
+fn send_library(tcp: &mut std::net::TcpStream, keys: &Keys, ask: &Value, items: Vec<Item>) -> std::io::Result<()> {
+    let have: std::collections::HashSet<&str> = ask["have"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let hash = |a: &Vec<u8>| crate::crypto::hex(&net::art_hash(a));
+    let arts: Vec<Option<Vec<u8>>> = items.iter().map(|i| (i.art)()).collect();
+    let games: Vec<Value> = items.iter().zip(&arts).map(|(i, a)| json!({"id": i.id, "title": i.title, "art": a.as_ref().map(hash)})).collect();
+    let out = Outbox::new(tcp, keys.control_down.clone());
+    out.send(json!({"t": "library", "games": games}));
+    for art in arts.iter().flatten() {
+        if !have.contains(hash(art).as_str()) {
+            net::write_art(tcp, art)?;
+        }
+    }
+    out.send(json!({"t": "end"}));
+    Ok(())
+}
+
+fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream, keys: Keys, first: Value, mut last: u64) {
     let udp = first["udp"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(0);
     let peer = SocketAddr::new(phone.addr.ip(), udp);
     let Ok(sock) = open_udp(peer) else { return sh.set(Status::Failed(Failure::Network)) };

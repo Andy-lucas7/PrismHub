@@ -13,6 +13,7 @@ use windows::Win32::Foundation::HWND;
 
 use crate::capture;
 use crate::crypto::{self, Cipher, Keys, Side, Spake};
+use crate::links::Link;
 
 pub const PORT: u16 = 47650;
 const MAGIC: &[u8] = b"PRSM1";
@@ -46,6 +47,8 @@ pub struct Phone {
     pub name: String,
     pub addr: SocketAddr,
     pub waiting: bool,
+    /// Celular emparelhado pedindo para este PC conectar.
+    pub call: bool,
     salt: Vec<u8>,
     want: String,
     seen: Instant,
@@ -56,6 +59,8 @@ struct Air {
     offer: Option<Offer>,
     /// Muda a cada anúncio novo: dispara o `bye` do anterior.
     fast: bool,
+    /// Celulares emparelhados: com algum, o PC se anuncia mesmo sem jogo.
+    knows: Vec<String>,
     phones: HashMap<String, Phone>,
     sent_art: HashMap<(String, String), Instant>,
     stop: bool,
@@ -133,6 +138,15 @@ impl Radar {
         }
     }
 
+    pub fn knows(&self, ids: Vec<String>) {
+        let mut a = self.air.lock().unwrap();
+        if a.knows != ids {
+            a.knows = ids;
+            drop(a);
+            self.thread.unpark();
+        }
+    }
+
     pub fn phones(&self) -> Vec<Phone> {
         self.air.lock().unwrap().phones.values().cloned().collect()
     }
@@ -156,9 +170,9 @@ fn scan(air: Arc<Mutex<Air>>, me: Arc<Ident>, wake: Arc<dyn Fn() + Send + Sync>)
     let mut screen = Value::Null;
     let mut buf = [0u8; 1024];
     loop {
-        let (offer, fast, stop) = {
+        let (offer, fast, knows, stop) = {
             let a = air.lock().unwrap();
-            (a.offer.clone(), a.fast, a.stop)
+            (a.offer.clone(), a.fast, a.knows.clone(), a.stop)
         };
         let send = |socks: &[(UdpSocket, SocketAddrV4, u32)], v: &Value| {
             let m = [MAGIC, v.to_string().as_bytes()].concat();
@@ -169,7 +183,7 @@ fn scan(air: Arc<Mutex<Air>>, me: Arc<Ident>, wake: Arc<dyn Fn() + Send + Sync>)
                 let _ = s.send_to(&m, p);
             }
         };
-        if offer.is_none() || stop {
+        if (offer.is_none() && knows.is_empty()) || stop {
             if last.take().is_some() {
                 for _ in 0..3 {
                     send(&socks, &json!({"v": 1, "pc": me.id, "state": "bye"}));
@@ -188,7 +202,9 @@ fn scan(air: Arc<Mutex<Air>>, me: Arc<Ident>, wake: Arc<dyn Fn() + Send + Sync>)
             swept = false;
             continue;
         }
-        let o = offer.unwrap();
+        // Sem jogo: só a presença, para o celular emparelhado poder chamar.
+        let idle = offer.is_none();
+        let o = offer.unwrap_or(Offer { title: String::new(), art: None, playing: false, window: 0 });
         if last.as_ref() != Some(&o) {
             next = Instant::now();
             last = Some(o.clone());
@@ -222,10 +238,10 @@ fn scan(air: Arc<Mutex<Air>>, me: Arc<Ident>, wake: Arc<dyn Fn() + Send + Sync>)
         }
         let hash = o.hash().map(|h| crypto::hex(&h)).unwrap_or_default();
         let msg = json!({"v": 1, "pc": me.id, "name": me.name, "title": o.title, "art": hash,
-            "state": if o.playing { "playing" } else { "offer" }, "monitor": screen});
+            "state": if idle { "idle" } else if o.playing { "playing" } else { "offer" }, "monitor": screen, "knows": knows});
         if now >= next {
             send(&socks, &msg);
-            next = now + if fast { Duration::from_millis(250) } else { Duration::from_secs(1) };
+            next = now + Duration::from_millis(if fast { 250 } else if idle { 1500 } else { 1000 });
         }
         // Roteador que descarta broadcast: pergunta a cada endereço da sub-rede, uma vez.
         if fast && !swept && quiet_since.elapsed() > Duration::from_millis(1500) && air.lock().unwrap().phones.is_empty() {
@@ -241,7 +257,7 @@ fn scan(air: Arc<Mutex<Air>>, me: Arc<Ident>, wake: Arc<dyn Fn() + Send + Sync>)
         let mut changed = false;
         for (s, ..) in &socks {
             while let Ok((n, from)) = s.recv_from(&mut buf) {
-                if let Some(p) = read_hello(&buf[..n], from) {
+                if let Some(p) = read_hello(&buf[..n], from, &me.id) {
                     let mut a = air.lock().unwrap();
                     if p.want == hash && !hash.is_empty() {
                         let k = (p.id.clone(), hash.clone());
@@ -254,7 +270,7 @@ fn scan(air: Arc<Mutex<Air>>, me: Arc<Ident>, wake: Arc<dyn Fn() + Send + Sync>)
                     }
                     if a.phones.len() < 32 || a.phones.contains_key(&p.id) {
                         let old = a.phones.insert(p.id.clone(), p.clone());
-                        changed |= old.map_or(true, |o| o.waiting != p.waiting);
+                        changed |= old.map_or(true, |o| o.waiting != p.waiting || o.call != p.call);
                     }
                 }
             }
@@ -268,11 +284,11 @@ fn scan(air: Arc<Mutex<Air>>, me: Arc<Ident>, wake: Arc<dyn Fn() + Send + Sync>)
         if changed {
             wake();
         }
-        std::thread::park_timeout(Duration::from_millis(if fast { 15 } else { 60 }));
+        std::thread::park_timeout(Duration::from_millis(if fast { 15 } else if idle { 150 } else { 60 }));
     }
 }
 
-fn read_hello(b: &[u8], from: SocketAddr) -> Option<Phone> {
+fn read_hello(b: &[u8], from: SocketAddr, pc: &str) -> Option<Phone> {
     let v: Value = serde_json::from_slice(b.strip_prefix(MAGIC)?).ok()?;
     let s = |k: &str| v[k].as_str().unwrap_or_default().chars().filter(|c| !c.is_control()).take(48).collect::<String>();
     let id = s("phone");
@@ -284,6 +300,7 @@ fn read_hello(b: &[u8], from: SocketAddr) -> Option<Phone> {
         name: s("name"),
         addr: SocketAddr::new(from.ip(), u16::try_from(v["tcp"].as_u64()?).ok()?),
         waiting: v["code"] == true,
+        call: v["call"].as_str() == Some(pc),
         salt: crypto::unhex(&s("salt")).unwrap_or_default(),
         want: s("want"),
         seen: Instant::now(),
@@ -348,7 +365,7 @@ pub enum PairError {
 }
 
 /// Tenta o código com um celular. Só o que gerou o código confirma.
-pub fn pair(me: &Ident, phone: &Phone, code: &str) -> Result<(TcpStream, Keys), PairError> {
+pub fn pair(me: &Ident, phone: &Phone, code: &str) -> Result<(TcpStream, Keys, [u8; 32]), PairError> {
     let net = |_| PairError::Network;
     let mut s = dial(phone.addr).map_err(net)?;
     let w = crypto::code_secret(code, &phone.salt, &me.id, &phone.id);
@@ -365,7 +382,33 @@ pub fn pair(me: &Ident, phone: &Phone, code: &str) -> Result<(TcpStream, Keys), 
     if !crypto::same(&cb, &c.theirs) {
         return Err(PairError::WrongCode);
     }
-    Ok((s, Keys::derive(&c.ke)))
+    Ok((s, Keys::derive(&c.ke), crypto::link_key(&c.ke)))
+}
+
+/// Conecta num celular emparelhado, sem código (seção 4.1): as duas pontas provam que têm a chave.
+pub fn call(me: &Ident, phone: &Phone, link: &Link) -> io::Result<(TcpStream, Keys)> {
+    let mut s = dial(phone.addr)?;
+    let na = crypto::random::<16>();
+    write_json(&mut s, json!({"t": "hi", "v": 1, "pc": me.id, "name": me.name, "n": crypto::hex(&na)}))?;
+    let r = read_json(&mut s)?;
+    let nb = r["n"].as_str().and_then(crypto::unhex).filter(|n| n.len() == 16).ok_or_else(bad)?;
+    let theirs = r["c"].as_str().and_then(crypto::unhex).ok_or_else(bad)?;
+    if !crypto::same(&theirs, &crypto::link_proof(&link.key, "phone", &na, &nb, &me.id, &phone.id)) {
+        return Err(bad());
+    }
+    let mine = crypto::link_proof(&link.key, "pc", &na, &nb, &me.id, &phone.id);
+    write_json(&mut s, json!({"t": "confirm", "c": crypto::hex(&mine)}))?;
+    Ok((s, crypto::link_session(&link.key, &na, &nb)))
+}
+
+/// Capa na conexão de controle: 8 bytes do hash e o JPEG.
+pub fn write_art(s: &mut impl Write, art: &[u8]) -> io::Result<()> {
+    write_frame(s, ART, &[&art_hash(art)[..], art].concat())
+}
+
+pub fn art_hash(art: &[u8]) -> [u8; 8] {
+    use sha2::Digest;
+    sha2::Sha256::digest(art)[..8].try_into().unwrap()
 }
 
 /// Volta à mesma sessão depois de uma queda.
@@ -473,6 +516,7 @@ mod tests {
             name: String::new(),
             addr: l.local_addr().unwrap(),
             waiting: true,
+            call: false,
             salt: salt.clone(),
             want: String::new(),
             seen: Instant::now(),
@@ -486,7 +530,7 @@ mod tests {
         let (a, ta) = phone_at("K7M2QX");
         let (b, tb) = phone_at("9ABCDE");
         assert_eq!(pair(&me, &a, "9ABCDE").err(), Some(PairError::WrongCode));
-        let (_, k) = pair(&me, &b, "9ABCDE").unwrap();
+        let (_, k, _) = pair(&me, &b, "9ABCDE").unwrap();
         assert!(ta.join().unwrap().is_none());
         let kb = tb.join().unwrap().unwrap();
         assert_eq!(k.session, kb.session);
@@ -504,10 +548,10 @@ mod tests {
     fn resposta_malformada() {
         let from = "10.0.0.2:5".parse().unwrap();
         for b in [&b""[..], b"PRSM1", b"PRSM1{}", b"PRSM1{\"v\":1,\"phone\":\"a\",\"tcp\":99999999}", b"xx{\"v\":1}"] {
-            assert!(read_hello(b, from).is_none());
+            assert!(read_hello(b, from, "pc").is_none());
         }
         let h = phone::hello("a", 80, true, &[1, 2], "");
-        assert_eq!(read_hello(&h, from).unwrap().addr, "10.0.0.2:80".parse().unwrap());
+        assert_eq!(read_hello(&h, from, "pc").unwrap().addr, "10.0.0.2:80".parse().unwrap());
         assert!(read_frame(&mut &[0xff, 0xff, 0xff, 0xff, 1][..]).is_err());
     }
 }

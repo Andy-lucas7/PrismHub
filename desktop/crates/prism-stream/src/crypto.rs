@@ -148,6 +148,30 @@ impl Spake {
     }
 }
 
+/// Chave de longa duração que as duas pontas guardam depois do código (seção 4.1).
+pub fn link_key(ke: &[u8; 16]) -> [u8; 32] {
+    let mut k = [0u8; 32];
+    Hkdf::<Sha256>::new(None, ke).expand(b"prismhub-stream-v1 link", &mut k).unwrap();
+    k
+}
+
+/// Prova de que esta ponta (`"pc"` ou `"phone"`) tem a chave, amarrada aos dois sorteios.
+pub fn link_proof(key: &[u8; 32], who: &str, na: &[u8], nb: &[u8], pc: &str, phone: &str) -> [u8; 32] {
+    let mut m = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key).unwrap();
+    for part in [b"prismhub-stream-v1 " as &[u8], who.as_bytes(), na, nb, pc.as_bytes(), phone.as_bytes()] {
+        m.update(part);
+    }
+    m.finalize().into_bytes().into()
+}
+
+/// Chaves novas a cada conexão sem código.
+pub fn link_session(key: &[u8; 32], na: &[u8], nb: &[u8]) -> Keys {
+    let mut ke = [0u8; 16];
+    let salt = [na, nb].concat();
+    Hkdf::<Sha256>::new(Some(&salt), key).expand(b"prismhub-stream-v1 session", &mut ke).unwrap();
+    Keys::derive(&ke)
+}
+
 /// Comparação sem atalho no primeiro byte diferente.
 pub fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
@@ -248,6 +272,15 @@ mod tests {
         assert!(k.media.open(5, b"aad", &mut d, &t));
         assert_eq!(&d, b"prismhub");
         assert!(!k.media.open(6, b"aad", &mut d.clone(), &t));
+    }
+
+    /// Valores fixos conferidos também no teste do Kotlin.
+    #[test]
+    fn chave_do_emparelhamento() {
+        let k = link_key(&[9u8; 16]);
+        assert_eq!(hex(&k), "7375b244ddd559618b7fa7b35f92306e8ba9d8142929daaba4ff3fc7266ad13e");
+        assert_eq!(hex(&link_proof(&k, "pc", &[1; 16], &[2; 16], "pc", "cel")), "f0609faefee29f5c26c808faed2c79577e8cc433bcaec7fa86b3d24feb6c4574");
+        assert_eq!(link_session(&k, &[1; 16], &[2; 16]).session, 1998063547);
     }
 
     #[test]

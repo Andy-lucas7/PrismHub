@@ -641,7 +641,17 @@ impl App {
         let from_overlay = in_overlay.is_some();
         let asking = in_overlay.or_else(|| self.stream.asking());
         let own = [self.hwnd, self.ov.as_ref().map_or(0, |o| o.hwnd)];
-        let (mut changed, event) = self.cast.tick(&self.overlay, &own, self.handheld.prefs.share_playing, asking);
+        let (mut changed, event) = self.cast.tick(&self.overlay, &own, self.handheld.prefs.share_playing, asking, &self.games);
+        if let Some(s) = self.handheld.settings.as_mut() {
+            if let Some(id) = s.forget.take() {
+                self.cast.forget(&id);
+            }
+            let list = self.cast.paired();
+            if s.phones != list {
+                s.phones = list;
+                changed = true;
+            }
+        }
         let air = self.cast.air.clone();
         let code = if from_overlay { Some(&mut self.overlay.code) } else { self.stream.code() };
         if let Some(b) = code {
@@ -659,13 +669,23 @@ impl App {
             }
         }
         match event {
-            Some(Event::Connected { phone, launch }) => {
+            Some(Event::Connected { phone, launch, remote }) => {
                 self.toast.show(format!("Transmitindo para {phone}"));
                 self.stream.close();
                 if from_overlay {
                     self.close_overlay();
                 }
                 match (launch, self.cast.playing()) {
+                    // Pedido do celular: o hub vem para a frente (o jogo herda o foco) e abre direto,
+                    // porque escondido na bandeja não há quadro para animar a abertura.
+                    (Some(g), _) if remote => {
+                        let _ = unsafe {
+                            use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOW};
+                            ShowWindow(HWND(self.hwnd as _), SW_SHOW)
+                        };
+                        overlay::sys::focus_window(self.hwnd);
+                        let _ = self.launch_now(&g);
+                    }
                     (Some(g), _) => {
                         let _ = self.launch_game(&g);
                     }

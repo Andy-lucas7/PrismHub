@@ -17,7 +17,7 @@ fn main() {
         use windows::Win32::UI::HiDpi::*;
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    let host = Host::new("pc-teste".into(), "PC de teste".into(), Arc::new(|| {}));
+    let host = Host::new("0000000000000000000000000000c0de".into(), "PC de teste".into(), Arc::new(|| {}), std::env::temp_dir().join("prism-stream-host.json"));
     host.announce(Some(Offer { title: "Jogo de teste".into(), art, playing: true, window: 0 }), true);
     let (start, mut last, mut used) = (Instant::now(), Status::Idle, String::new());
     let mut seen = 0;

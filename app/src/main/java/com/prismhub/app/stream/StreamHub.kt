@@ -17,9 +17,13 @@ import java.util.concurrent.Semaphore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 
 /** A PC on this network with a game to show. */
 data class PcGame(
@@ -31,8 +35,29 @@ data class PcGame(
     val art: Bitmap?,
     internal val artHash: String,
     internal val since: Long,
-    internal val seen: Long
+    internal val seen: Long,
+    /** Both ends hold the key: no code needed. */
+    val paired: Boolean = false
 )
+
+/** A paired PC with PrismHub open right now, playing or not. */
+data class PcHost(val pc: String, val name: String, internal val seen: Long)
+
+data class PcTitle(val id: String, val title: String, internal val artHash: String, val art: Bitmap? = null)
+
+/** The "Jogar no PC" window: the library of one paired PC. */
+data class PcLibrary(
+    val pc: String,
+    val name: String,
+    /** Null while it is on its way. */
+    val games: List<PcTitle>? = null,
+    /** The game chosen, while the PC has not connected yet. */
+    val opening: String? = null,
+    val error: String = ""
+)
+
+/** What this phone asked of a paired PC; the PC answers by connecting. */
+private data class Want(val pc: String, val library: Boolean, val game: String?, val at: Long = System.currentTimeMillis())
 
 /** The `monitor` of an announcement or of the stream, when it makes sense. */
 internal fun JsonObject.pcScreen(): PcScreen? = (this["monitor"] as? JsonObject)
@@ -56,6 +81,7 @@ data class PairCode(val text: String, val bornMs: Long, internal val salt: ByteA
 object StreamHub {
     private const val TAG = "PrismStream"
     private const val GONE_MS = 4000L
+    private const val CALL_MS = 6000L
     private const val MAX_TRIES = 8
 
     private val games = MutableStateFlow<List<PcGame>>(emptyList())
@@ -67,7 +93,14 @@ object StreamHub {
     val code: StateFlow<PairCode?> = current.asStateFlow()
     val session: StateFlow<StreamSession?> = live.asStateFlow()
 
+    private val online = MutableStateFlow<List<PcHost>>(emptyList())
+    private val shelf = MutableStateFlow<PcLibrary?>(null)
+    val hosts: StateFlow<List<PcHost>> = online.asStateFlow()
+    val library: StateFlow<PcLibrary?> = shelf.asStateFlow()
+    @Volatile private var want: Want? = null
+
     private val art = ConcurrentHashMap<String, Bitmap>()
+    private val covers = ConcurrentHashMap<String, Bitmap>()
     private var users = 0
     private var radar: Radar? = null
 
@@ -92,6 +125,33 @@ object StreamHub {
         radar = null
         current.value = null
         games.value = emptyList()
+        online.value = emptyList()
+        shelf.value = null
+        want = null
+    }
+
+    /** A card was tapped: a paired PC connects on its own, any other one needs the code. */
+    fun play(g: PcGame) = if (g.paired) ask(Want(g.pc, library = false, game = null)) else showCode()
+
+    fun openLibrary(host: PcHost) {
+        shelf.value = PcLibrary(host.pc, host.name)
+        ask(Want(host.pc, library = true, game = null))
+    }
+
+    fun playFromLibrary(id: String) {
+        val l = shelf.value ?: return
+        shelf.value = l.copy(opening = id, error = "")
+        ask(Want(l.pc, library = false, game = id))
+    }
+
+    fun closeLibrary() {
+        shelf.value = null
+        want = null
+    }
+
+    private fun ask(w: Want) {
+        want = w
+        radar?.sayHello()
     }
 
     fun showCode() {
@@ -169,26 +229,37 @@ object StreamHub {
             if (m.str("state") == "bye") {
                 from.remove(pc)
                 games.value = games.value.filter { it.pc != pc }
+                online.value = online.value.filter { it.pc != pc }
                 return
             }
-            if (!store.prefs.value.discover && current.value == null) {
-                if (games.value.isNotEmpty()) games.value = emptyList()
-                return
-            }
-            if (from.size > 16 && !from.containsKey(pc)) return
-            from[pc] = addr
             fun clean(k: String) = m.str(k).filter { !it.isISOControl() }.take(80)
             val now = System.currentTimeMillis()
+            // Paired only while both sides remember it: the PC lists the phones it knows.
+            val knows = (m["knows"] as? JsonArray)?.any { (it as? JsonPrimitive)?.content == store.phoneId } == true
+            val paired = knows && store.pairedPc(pc) != null
+            val idle = m.str("state") == "idle"
+            val show = !idle && (store.prefs.value.discover || current.value != null)
+            if (!show && games.value.any { it.pc == pc }) games.value = games.value.filter { it.pc != pc }
+            if (!paired && !show) return
+            if (from.size > 16 && !from.containsKey(pc)) return
+            from[pc] = addr
+            online.value = online.value.filter { it.pc != pc } +
+                listOfNotNull(if (paired) PcHost(pc, clean("name").ifEmpty { "PC" }, now) else null)
+            if (!show) {
+                if (live.value == null) store.sawPc(m.pcScreen())
+                hello(addr, pc, "")
+                return
+            }
             val hash = m.str("art").takeIf { it.length == 16 }.orEmpty()
             val old = games.value.find { it.pc == pc }
             val g = PcGame(
                 pc, clean("name").ifEmpty { "PC" }, clean("title"), m.str("state") == "playing", art[hash], hash,
-                since = old?.takeIf { it.title == clean("title") }?.since ?: now, seen = now
+                since = old?.takeIf { it.title == clean("title") }?.since ?: now, seen = now, paired = paired
             )
             games.value = (games.value.filter { it.pc != pc } + g).sortedByDescending { it.since }
             // While playing, the PC on the screen tells its own.
             if (live.value == null && games.value.first().pc == pc) store.sawPc(m.pcScreen())
-            hello(addr, hash)
+            hello(addr, pc, hash)
         }
 
         private fun tidy() {
@@ -197,16 +268,26 @@ object StreamHub {
             if (wanted != lock.isHeld) runCatching { if (wanted) lock.acquire() else lock.release() }
             val now = System.currentTimeMillis()
             if (games.value.any { now - it.seen > GONE_MS }) games.value = games.value.filter { now - it.seen <= GONE_MS }
+            if (online.value.any { now - it.seen > GONE_MS }) online.value = online.value.filter { now - it.seen <= GONE_MS }
+            val w = want
+            if (w != null && now - w.at > CALL_MS) {
+                want = null
+                when {
+                    w.library || w.game != null -> shelf.value = shelf.value?.copy(opening = null, error = "O PC não respondeu.")
+                    // It may have forgotten this phone: the code still works.
+                    else -> showCode()
+                }
+            }
             val c = current.value
             if (c != null && now - c.bornMs > PairCode.LIFE_MS) showCode()
         }
 
         /** Tells the PCs right away that a code appeared or left. */
         fun sayHello() {
-            Thread({ for (a in from.values) hello(a, "") }, "stream-hello").start()
+            Thread({ for ((pc, a) in from) hello(a, pc, "") }, "stream-hello").start()
         }
 
-        private fun hello(to: InetSocketAddress, hash: String) {
+        private fun hello(to: InetSocketAddress, pc: String, hash: String) {
             val c = current.value
             val m = buildJsonObject {
                 put("v", 1)
@@ -216,6 +297,7 @@ object StreamHub {
                 put("want", if (hash.isEmpty() || art.containsKey(hash)) "" else hash)
                 put("code", c != null)
                 put("salt", c?.salt?.hex().orEmpty())
+                if (want?.pc == pc) put("call", pc)
             }
             val b = (Wire.MAGIC + m).toByteArray()
             runCatching { air?.send(DatagramPacket(b, b.size, to)) }
@@ -257,6 +339,7 @@ object StreamHub {
             return when (m.str("t")) {
                 "resume" -> live.value?.takeIf { it.id.toLong() and 0xffffffffL == m.str("session").toLongOrNull() }?.rejoin(s) ?: false
                 "pair" -> pair(s, m)
+                "hi" -> answer(s, m)
                 else -> false
             }
         }
@@ -274,6 +357,108 @@ object StreamHub {
             if (art.size > 12) art.clear()
             art[hash] = pic
             games.value = games.value.map { if (it.artHash == hash) it.copy(art = pic) else it }
+        }
+
+        /** A paired PC connecting because this phone asked: both prove they hold the key. */
+        private fun answer(s: Socket, m: JsonObject): Boolean {
+            val pc = m.str("pc").take(64)
+            fun say(v: JsonObject) = Wire.writeFrame(s.getOutputStream(), Wire.FRAME_PLAIN, v.toString().toByteArray())
+            val link = store.pairedPc(pc)
+            val key = link?.key?.unhex()
+            val na = m.str("n").unhex()?.takeIf { it.size == 16 }
+            // Nothing starts that was not asked for here.
+            if (key == null || na == null || want?.pc != pc) {
+                say(buildJsonObject { put("t", "no") })
+                return false
+            }
+            val phone = store.phoneId
+            val nb = randomBytes(16)
+            say(buildJsonObject { put("t", "hi"); put("n", nb.hex()); put("c", linkProof(key, "phone", na, nb, pc, phone).hex()) })
+            val (kind, body) = Wire.readFrame(s.getInputStream())
+            val theirs = if (kind == Wire.FRAME_PLAIN) Wire.json(body)?.str("c")?.unhex() else null
+            if (theirs == null || !java.security.MessageDigest.isEqual(theirs, linkProof(key, "pc", na, nb, pc, phone))) return false
+            val w = synchronized(this) { want?.takeIf { it.pc == pc }?.also { want = null } } ?: return false
+            val pcName = m.str("name").filter { !it.isISOControl() }.take(48).ifEmpty { link.name }
+            store.keepPc(link.copy(name = pcName, last = System.currentTimeMillis()))
+            val keys = linkSession(key, na, nb)
+            if (w.library) {
+                readLibrary(s, keys, pc)
+                return false
+            }
+            val title = if (w.game == null) games.value.find { it.pc == pc }?.title.orEmpty()
+            else shelf.value?.games?.find { it.id == w.game }?.title.orEmpty()
+            shelf.value = null
+            start(s, keys, pc, pcName, title, w.game)
+            return true
+        }
+
+        /** The list, then the covers this phone does not have yet, then the end. */
+        private fun readLibrary(s: Socket, keys: Keys, pc: String) {
+            val down = keys.controlDown.copy()
+            var heard = 0L
+            fun open(b: ByteArray): JsonObject? {
+                if (b.size < 8 + TAG_BYTES) return null
+                val n = b.int(0).toLong() shl 32 or (b.int(4).toLong() and 0xffffffffL)
+                val plain = ByteArray(b.size)
+                val size = if (n > heard) down.open(n, b, 0, b, 8, b.size - 8, plain, 0) else -1
+                if (size < 0) return null
+                heard = n
+                return Wire.json(plain, 0, size)
+            }
+            fun show(change: (PcLibrary) -> PcLibrary) {
+                shelf.value = shelf.value?.takeIf { it.pc == pc }?.let(change) ?: shelf.value
+            }
+            runCatching {
+                s.soTimeout = 15_000
+                val ask = buildJsonObject {
+                    put("t", "library")
+                    putJsonArray("have") { covers.keys.forEach { add(it) } }
+                }.toString().toByteArray()
+                val b = ByteArray(8 + ask.size + TAG_BYTES)
+                b.putInt(4, 1)
+                keys.controlUp.seal(1, b, 0, ask, 0, ask.size, b, 8)
+                Wire.writeFrame(s.getOutputStream(), Wire.FRAME_SEALED, b)
+                val input = s.getInputStream().buffered()
+                while (shelf.value?.pc == pc) {
+                    val (kind, body) = Wire.readFrame(input)
+                    if (kind == Wire.FRAME_ART) {
+                        keepCover(body)?.let { (hash, pic) ->
+                            show { l -> l.copy(games = l.games?.map { if (it.artHash == hash) it.copy(art = pic) else it }) }
+                        }
+                        continue
+                    }
+                    val m = open(body) ?: throw IOException("not authentic")
+                    if (m.str("t") == "end") break
+                    val list = (m["games"] as? JsonArray).orEmpty().mapNotNull { e ->
+                        val g = e as? JsonObject ?: return@mapNotNull null
+                        val hash = g.str("art")
+                        PcTitle(g.str("id"), g.str("title").filter { !it.isISOControl() }.take(80), hash, covers[hash])
+                    }
+                    show { it.copy(games = list, error = "") }
+                }
+            }.onFailure {
+                Log.w(TAG, "library", it)
+                show { l -> if (l.games == null) l.copy(error = "A biblioteca não chegou.") else l }
+            }
+        }
+
+        private fun keepCover(b: ByteArray): Pair<String, Bitmap>? {
+            if (b.size < 100) return null
+            val hash = b.copyOfRange(0, 8).hex()
+            if (sha256(b.copyOfRange(8, b.size)).copyOf(8).hex() != hash) return null
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(b, 8, b.size - 8, o)
+            if (o.outWidth !in 1..2048 || o.outHeight !in 1..2048) return null
+            val pic = BitmapFactory.decodeByteArray(b, 8, b.size - 8) ?: return null
+            if (covers.size > 500) covers.clear()
+            covers[hash] = pic
+            return hash to pic
+        }
+
+        private fun start(s: Socket, keys: Keys, pc: String, pcName: String, title: String, game: String?) {
+            live.value?.end()
+            live.value = StreamSession(app, pc, pcName, title, keys, s, game, StreamHub::over)
+            app.startActivity(Intent(app, StreamActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
 
         private fun pair(s: Socket, m: JsonObject): Boolean {
@@ -297,13 +482,9 @@ object StreamHub {
                 return false
             }
             say(buildJsonObject { put("t", "confirm"); put("c", k.mine.hex()) })
-            val game = games.value.find { it.pc == pc }
-            live.value?.end()
-            val session = StreamSession(
-                app, pc, m.str("name").filter { !it.isISOControl() }.take(48).ifEmpty { "PC" }, game?.title.orEmpty(), Keys(k.ke), s, StreamHub::over
-            )
-            live.value = session
-            app.startActivity(Intent(app, StreamActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            val pcName = m.str("name").filter { !it.isISOControl() }.take(48).ifEmpty { "PC" }
+            store.keepPc(PairedPc(pc, pcName, linkKey(k.ke).hex(), System.currentTimeMillis()))
+            start(s, Keys(k.ke), pc, pcName, games.value.find { it.pc == pc }?.title.orEmpty(), null)
             return true
         }
 

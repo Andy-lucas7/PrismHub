@@ -1,6 +1,16 @@
 package com.prismhub.app.stream
 
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import com.prismhub.app.ui.theme.prismButton
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
@@ -84,16 +94,19 @@ import androidx.compose.material.icons.Icons as MIcons
  * The game running on a PC of this network, small, in the header beside the left-hand items. The card is the PC's
  * "Voltar ao jogo": frosted glass, pulsing bloom and entrance from the right.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StreamCards(modifier: Modifier = Modifier) {
     val pcs by StreamHub.pcs.collectAsState()
     val session by StreamHub.session.collectAsState()
     val code by StreamHub.code.collectAsState()
+    val hosts by StreamHub.hosts.collectAsState()
     val hidden = remember { mutableStateListOf<String>() }
     val ctx = LocalContext.current
     // The code's window already shows the same game
     if (code != null) return
-    Column(modifier) {
+    // Side by side where there is room, as in the landscape header; wrapped where there is not
+    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val s = session
         if (s != null) {
             GameCard(
@@ -114,8 +127,20 @@ fun StreamCards(modifier: Modifier = Modifier) {
                         title = g.title.ifEmpty { "Jogo no PC" },
                         subtitle = if (g.playing) "Jogando no ${g.name}" else "${g.name} quer transmitir",
                         art = g.art,
-                        onPlay = StreamHub::showCode,
+                        onPlay = { StreamHub.play(g) },
                         onClose = { hidden.add("${g.pc}/${g.title}") }
+                    )
+                }
+            }
+            hosts.firstOrNull { it.pc !in hidden }?.let { h ->
+                key(h.pc) {
+                    GameCard(
+                        title = "Jogar no PC",
+                        subtitle = "Biblioteca do ${h.name}",
+                        art = null,
+                        onPlay = { StreamHub.openLibrary(h) },
+                        onClose = { hidden.add(h.pc) },
+                        keyHint = pcs.isEmpty()
                     )
                 }
             }
@@ -129,13 +154,18 @@ fun openStreamFromPad(context: android.content.Context) {
         context.startActivity(
             android.content.Intent(context, StreamActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
         )
-    } else if (StreamHub.pcs.value.isNotEmpty()) {
-        StreamHub.showCode()
+    } else {
+        StreamHub.pcs.value.firstOrNull()?.let(StreamHub::play)
+            ?: StreamHub.hosts.value.firstOrNull()?.let(StreamHub::openLibrary)
     }
 }
 
 @Composable
-private fun GameCard(title: String, subtitle: String, art: android.graphics.Bitmap?, onPlay: () -> Unit, onClose: () -> Unit) {
+private fun GameCard(
+    title: String, subtitle: String, art: android.graphics.Bitmap?, onPlay: () -> Unit, onClose: () -> Unit,
+    /** Only the card the controller button opens shows its key. */
+    keyHint: Boolean = true
+) {
     val ctx = LocalContext.current
     val still = remember(ctx) { PrismMotion.isPowerSaveOrReducedMotion(ctx) }
     val enter = remember { Animatable(if (still) 1f else 0f) }
@@ -202,7 +232,7 @@ private fun GameCard(title: String, subtitle: String, art: android.graphics.Bitm
             // Buttons sit on the card's centre line, level with the art; the key hint is a corner badge
             Box {
                 CardButton(MIcons.Rounded.PlayArrow, "Jogar aqui", solid = true, onClick = onPlay)
-                KeyHint(ControllerAction.OPEN_STREAM, Modifier.align(Alignment.BottomEnd).offset(7.dp, 7.dp))
+                if (keyHint) KeyHint(ControllerAction.OPEN_STREAM, Modifier.align(Alignment.BottomEnd).offset(7.dp, 7.dp))
             }
             Box(Modifier.width(10.dp))
             CardButton(MIcons.Rounded.Close, "Fechar", solid = false, onClick = onClose)
@@ -228,6 +258,79 @@ private fun CardButton(icon: androidx.compose.ui.graphics.vector.ImageVector, la
         contentAlignment = Alignment.Center
     ) {
         Icon(icon, label, tint = if (white) PrismColors.PureBlack else PrismColors.PureWhite, modifier = Modifier.size(if (solid) 18.dp else 15.dp))
+    }
+}
+
+/** "Jogar no PC": the paired PC's library. Picking a game opens it there and streams it here, without a code. */
+@Composable
+fun PcLibraryDialog(controllerActive: Boolean) {
+    val library by StreamHub.library.collectAsState()
+    val l = library ?: return
+    val close = remember { FocusRequester() }
+    PrismDialog(onDismiss = StreamHub::closeLibrary, controllerActive = controllerActive, initialFocus = close) {
+        Column(
+            Modifier
+                .padding(16.dp)
+                .widthIn(max = 720.dp)
+                .fillMaxWidth()
+                .background(PlayerPanel, RoundedCornerShape(30.dp))
+                .prismPopupPanel(RoundedCornerShape(30.dp))
+                .padding(horizontal = 22.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Jogar no PC", color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+                    Text(
+                        l.error.ifEmpty { if (l.opening != null) "Abrindo no ${l.name}…" else "Biblioteca do ${l.name}" },
+                        color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(
+                    Modifier.size(34.dp).prismButton(onClick = StreamHub::closeLibrary, shape = PrismShapes.Pill, focusRequester = close),
+                    contentAlignment = Alignment.Center
+                ) { Icon(MIcons.Rounded.Close, "Fechar", tint = PrismColors.PureWhite, modifier = Modifier.size(18.dp)) }
+            }
+            val games = l.games
+            if (games.isNullOrEmpty()) {
+                Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        when { l.error.isNotEmpty() -> l.error; games == null -> "Buscando os jogos…"; else -> "Nenhum jogo na biblioteca do PC." },
+                        color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 13.sp
+                    )
+                }
+            } else {
+                LazyVerticalGrid(
+                    GridCells.Adaptive(96.dp),
+                    Modifier.heightIn(max = 460.dp),
+                    contentPadding = PaddingValues(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(games, key = { it.id }) { g ->
+                        val image = remember(g.art) { g.art?.asImageBitmap() }
+                        Column(
+                            Modifier
+                                .prismButton(onClick = { StreamHub.playFromLibrary(g.id) }, shape = RoundedCornerShape(14.dp))
+                                .padding(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(
+                                Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp)).background(Color(0x1AFFFFFF)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (image != null) Image(image, g.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                else Icon(MIcons.Rounded.SportsEsports, null, tint = PrismColors.PureWhite, modifier = Modifier.size(28.dp))
+                            }
+                            Text(
+                                g.title, color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontWeight = FontWeight.Medium,
+                                fontSize = 10.sp, lineHeight = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

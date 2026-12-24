@@ -42,7 +42,7 @@ São metas de projeto. Os números medidos ficam na seção 14.
 
 ---
 
-## 2. Os dois caminhos de uso
+## 2. Os caminhos de uso
 
 ### A. Já estou jogando no PC
 
@@ -66,6 +66,16 @@ São metas de projeto. Os números medidos ficam na seção 14.
 Se já houver um jogo rodando, ele é o primeiro da grade, com a marca "Jogando agora", e escolhê-lo
 pula a abertura.
 
+### C. Aparelhos já pareados
+
+Depois do primeiro pareamento pelo código, o PC e o celular se reconhecem (seção 4.1):
+
+- Com um jogo aberto no PC, o card do jogo aparece no celular e o toque começa a transmitir, **sem
+  código**.
+- Com o PrismHub PC aberto, mesmo escondido na bandeja, aparece no topo do celular o card
+  **"Jogar no PC"**. O toque mostra a biblioteca atual do PC; escolher um jogo abre o jogo no PC e
+  começa a transmitir, sem código.
+
 ### Encerrar
 
 - No celular: botão voltar duas vezes, ou menu do player › **Encerrar transmissão**.
@@ -84,6 +94,7 @@ rede ativa (placas virtuais e VPN ficam de fora), e só quando há o que anuncia
 |---|---|---|
 | `playing` | jogo aberto pelo PrismHub em execução | 1 s |
 | `offer` | popup do código aberto | 250 ms |
+| `idle` | há celular pareado e nada para anunciar | 1,5 s |
 | `bye` | o jogo fechou ou o popup foi cancelado | 3 vezes, 50 ms |
 
 Anúncio (texto UTF-8, `PRSM1` seguido de JSON):
@@ -95,6 +106,7 @@ Anúncio (texto UTF-8, `PRSM1` seguido de JSON):
 - `pc`: identificador aleatório de 16 bytes, criado uma vez por instalação.
 - `art`: os 8 primeiros bytes do SHA-256 da capa em JPEG (320×480 no máximo, qualidade 85).
 - `monitor`: resolução e hertz atuais do monitor do jogo, lidos a cada anúncio.
+- `knows`: identificadores dos celulares pareados (até 16).
 
 O celular responde em unicast, para o endereço e a porta de onde veio o anúncio:
 
@@ -104,6 +116,7 @@ O celular responde em unicast, para o endereço e a porta de onde veio o anúnci
 
 - `tcp`: porta do servidor do celular. `want`: capa que falta. `code`: há um código na tela.
 - `salt`: 16 bytes novos a cada código.
+- `call`: identificador do PC que o celular pareado quer que conecte agora.
 
 **A resposta passa pelo firewall** porque é a volta de uma conversa que o PC começou. Se em 1,5 s
 com o popup aberto nenhum celular responder, o PC repete o anúncio em unicast para cada endereço da
@@ -158,6 +171,34 @@ repete na mesma chave.
 
 ---
 
+### 4.1 Aparelhos pareados
+
+Quando o código confere, as duas pontas guardam uma chave que não muda:
+`HKDF-SHA256(Ke, "prismhub-stream-v1 link")`, 32 bytes. Cada lado guarda até 16 aparelhos, com nome
+e data da última conexão. O PC grava em `paired-phones.json`; o celular, nas preferências do app.
+
+O celular considera um PC pareado quando tem a chave dele **e** está na lista `knows` do anúncio.
+Esquecer o aparelho em qualquer um dos lados faz a próxima conexão pedir o código de novo.
+
+Sem código, o celular pede (`call`), o PC disca e os dois provam que têm a chave, em quadros do
+tipo 1:
+
+```
+PC → celular : {"t":"hi","v":1,"pc","name","n": na}
+celular → PC : {"t":"hi","n": nb,"c": prova("phone")}     ou {"t":"no"}
+PC → celular : {"t":"confirm","c": prova("pc")}
+prova(quem)  = HMAC(chave, "prismhub-stream-v1 " || quem || na || nb || pc || phone)
+Ke da sessão = HKDF-SHA256(ikm = chave, salt = na || nb, info = "prismhub-stream-v1 session")[16]
+```
+
+As quatro chaves saem desse `Ke` como na sessão com código. A primeira mensagem cifrada do celular
+diz o que ele quer: `client` (transmitir; `game` opcional escolhe o jogo da biblioteca) ou `library`
+(`have`: hashes das capas que ele já tem). A biblioteca volta como
+`{"t":"library","games":[{id,title,art}]}`, as capas que faltam em quadros do tipo 2 e
+`{"t":"end"}`. Se o PC não atender em 6 s, o celular volta ao código.
+
+---
+
 ## 5. Conexão de controle (TCP)
 
 O PC conecta na porta `tcp` do celular, com `TCP_NODELAY`. Quadros: `u32 tamanho || u8 tipo || dados`,
@@ -177,7 +218,7 @@ Mensagens cifradas:
 
 | `t` | Sentido | Campos |
 |---|---|---|
-| `client` | celular → PC | `udp`, `codecs`, `height`, `fps`, `kbps`, `fec`, `audio`, `mute`, `pad` (há controle físico no celular), `screen{w,h,hz}` |
+| `client` | celular → PC | `game` (opcional), `udp`, `codecs`, `height`, `fps`, `kbps`, `fec`, `audio`, `mute`, `pad` (há controle físico no celular), `screen{w,h,hz}` |
 | `stream` | PC → celular | `codec`, `w`, `h`, `fps`, `kbps`, `title`, `monitor{w,h,hz}`, `pad`, `limits[]` |
 | `config` | celular → PC | mesmos campos do `client`, para mudar durante o jogo |
 | `state` | PC → celular | `launching`, `live`, `paused` (tela segura do Windows), `ended` |
@@ -435,6 +476,8 @@ teclado em uso, nada aparece.
 | conexão caiu | "O celular saiu da rede." |
 
 - **Menu de sobreposição:** botão "Transmitir" e, ao abrir, o mesmo campo de código no painel lateral.
+- **Configurações › Biblioteca:** "Celulares emparelhados", cada um com a última conexão e o botão
+  "Esquecer".
 
 ### Android
 
@@ -442,7 +485,9 @@ teclado em uso, nada aparece.
   entrada pela direita).
 - **Código:** seis casas grandes, o anel do tempo, a capa ao fundo escurecida e "Digite este código
   no PC". Cancelar volta.
-- **Configurações › Transmissão:** seção 12.
+- **Card "Jogar no PC":** ao lado do card do jogo, só para PC pareado. Abre a biblioteca do PC em
+  grade de capas 2:3.
+- **Configurações › Transmissão:** seção 12, e a lista "Aparelhos pareados" com "Esquecer".
 
 ---
 

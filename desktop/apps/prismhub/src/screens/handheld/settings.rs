@@ -42,6 +42,8 @@ enum Row {
     Slider { id: &'static str, title: &'static str, value: f32 },
     Action { id: &'static str, title: &'static str, desc: String, button: &'static str },
     Info { title: &'static str, value: String },
+    /// Um celular emparelhado, com o botão de esquecer.
+    Device { id: String, name: String, desc: String },
     /// Os três perfis de energia do Windows numa pill, com o nome do modo embaixo.
     Power { sel: usize, note: String },
     /// Uma ação de navegação remapeável: um botão de controle e uma tecla.
@@ -62,6 +64,10 @@ impl Row {
 const SCALES: [(&str, f32); 5] = [("80%", 0.8), ("90%", 0.9), ("100%", 1.0), ("110%", 1.1), ("120%", 1.2)];
 
 pub struct Settings {
+    /// Celulares emparelhados (id, nome, quando conectou), mantidos pelo app.
+    pub phones: Vec<(String, String, String)>,
+    /// Pedido de esquecer um deles, para o app atender.
+    pub forget: Option<String>,
     cat: usize,
     in_nav: bool,
     /// Foco no botão de fechar (seta para cima na primeira categoria).
@@ -114,6 +120,8 @@ impl Settings {
             let _ = tx.send(controls::read_brightness());
         });
         Self {
+            phones: Vec::new(),
+            forget: None,
             cat: 0,
             in_nav: true,
             close_f: false,
@@ -181,7 +189,7 @@ impl Settings {
                 } else {
                     counts.iter().map(|(s, n)| format!("{s} {n}")).collect::<Vec<_>>().join(" · ")
                 };
-                vec![
+                let mut v = vec![
                     Row::Toggle { id: "all_together", title: "Tudo junto", desc: "Uma biblioteca só, sem abas de plataforma".into(), on: prefs.all_together },
                     Row::Toggle { id: "share", title: "Mostrar na rede o que estou jogando", desc: "O PrismHub do celular, no mesmo Wi-Fi, vê o nome e a capa e pode receber a imagem".into(), on: prefs.share_playing },
                     Row::Info { title: "Jogos encontrados", value: format!("{}", games.len()) },
@@ -189,7 +197,14 @@ impl Settings {
                     Row::Action { id: "add", title: "Adicionar jogos", desc: "Executável, ROM, pasta, loja, emulador ou endereço".into(), button: "Adicionar" },
                     Row::Action { id: "setup", title: "Capas online e pastas", desc: "Busca automática de capas, chave do SteamGridDB e pastas de jogos".into(), button: "Abrir" },
                     Row::Action { id: "rescan", title: "Procurar jogos de novo", desc: "Lê lojas, emuladores e pastas agora".into(), button: "Procurar" },
-                ]
+                ];
+                let n = match self.phones.len() {
+                    0 => "Nenhum ainda: o primeiro código digitado emparelha".into(),
+                    n => format!("{n}"),
+                };
+                v.push(Row::Info { title: "Celulares emparelhados", value: n });
+                v.extend(self.phones.iter().map(|(id, name, desc)| Row::Device { id: id.clone(), name: name.clone(), desc: desc.clone() }));
+                v
             }
             2 => vec![
                 Row::Toggle { id: "swap_ab", title: "Confirmar com o botão da direita", desc: "Troca A e B (B no Xbox, ○ no PlayStation, A no Switch confirma)".into(), on: prefs.swap_confirm },
@@ -369,6 +384,7 @@ impl Settings {
                     Row::Toggle { id, on, .. } => return self.apply_toggle(id, !on, prefs),
                     Row::Bind { action, .. } => self.begin_capture(action),
                     Row::Power { sel, .. } => return self.apply_choice("power", (sel + 1) % 3, prefs, status, dev),
+                    Row::Device { id, .. } => self.forget = Some(id),
                     Row::Action { id, .. } => {
                         match id {
                             "reset_binds" => {
@@ -412,7 +428,7 @@ impl Settings {
                 self.in_nav = false;
                 self.row = r;
                 match self.rows(prefs, dev, games).get(r) {
-                    Some(Row::Toggle { .. } | Row::Action { .. }) => self.action(NavAction::Confirm, prefs, status, dev, games),
+                    Some(Row::Toggle { .. } | Row::Action { .. } | Row::Device { .. }) => self.action(NavAction::Confirm, prefs, status, dev, games),
                     _ => Outcome::Stay,
                 }
             }
@@ -853,6 +869,16 @@ impl Settings {
                 }
                 Row::Action { title, desc, button, .. } => {
                     row_text(p, zr, idx, r, title, desc, u, a);
+                    let bf = Font::new(DISPLAY, s(18.0), 600);
+                    let bl = p.measure(&format!("set.r{idx}.b"), button, bf, 0.0);
+                    let b = Rect::new(r.right() - s(28.0) - bl.width - s(48.0), r.center()[1] - s(24.0), bl.width + s(48.0), s(48.0));
+                    let b = if focused { b.scaled(self.press.value) } else { b };
+                    p.panel(zr, b, s(24.0), [1.0, 1.0, 1.0, lerp(0.08, 0.95, fk) * a], s(1.0), [1.0, 1.0, 1.0, 0.22 * a]);
+                    p.text_centered(zr + 1, &format!("set.r{idx}.b"), button, bf, b.center(), fx::mix(alpha(WHITE, a), [0.0, 0.0, 0.0, a], fk));
+                }
+                Row::Device { name, desc, .. } => {
+                    let button = "Esquecer";
+                    row_text(p, zr, idx, r, name, desc, u, a);
                     let bf = Font::new(DISPLAY, s(18.0), 600);
                     let bl = p.measure(&format!("set.r{idx}.b"), button, bf, 0.0);
                     let b = Rect::new(r.right() - s(28.0) - bl.width - s(48.0), r.center()[1] - s(24.0), bl.width + s(48.0), s(48.0));

@@ -2,6 +2,7 @@
 
 pub mod crypto;
 pub mod fec;
+pub mod links;
 pub mod wire;
 
 pub mod net;

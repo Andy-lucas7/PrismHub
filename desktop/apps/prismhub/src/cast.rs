@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use prism_library::{Game, Library, Picture};
 use prism_stream::net::Offer;
-use prism_stream::session::{Failure, Host, Status};
+use prism_stream::session::{Failure, Host, Item, Status};
 
 use crate::overlay::{sys, Overlay};
 
@@ -48,7 +48,8 @@ impl Air {
 
 pub enum Event {
     /// Conectou: fechar os popups e, se for o caso, abrir este jogo.
-    Connected { phone: String, launch: Option<Game> },
+    /// `remote`: o pedido veio do celular emparelhado, com o PrismHub talvez escondido.
+    Connected { phone: String, launch: Option<Game>, remote: bool },
     /// O código foi recusado: as casas tremem e limpam.
     Refused,
     Ended(String),
@@ -90,7 +91,7 @@ impl Cast {
         let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into());
         let (art_tx, art_rx) = mpsc::channel();
         Self {
-            host: Host::new(pc_id(), name, wake),
+            host: Host::new(pc_id(), name, wake, Library::default_dir().join("paired-phones.json")),
             air: Air::default(),
             status: Status::Idle,
             playing: None,
@@ -113,6 +114,16 @@ impl Cast {
         let title = self.target.as_ref().map(|t| t.title.clone()).unwrap_or_default();
         self.host.clear_failure();
         self.host.connect(code, &title);
+    }
+
+    /// Celulares emparelhados, para as configurações: id, nome e quando conectou.
+    pub fn paired(&self) -> Vec<(String, String, String)> {
+        let now = prism_stream::links::now();
+        self.host.links().into_iter().map(|l| (l.id, l.name, since(now.saturating_sub(l.last)))).collect()
+    }
+
+    pub fn forget(&mut self, id: &str) {
+        self.host.forget(id);
     }
 
     pub fn clear_failure(&mut self) {
@@ -143,13 +154,40 @@ impl Cast {
     }
 
     /// Anda tudo. `asking` = o que o popup do código (aberto) quer transmitir.
-    pub fn tick(&mut self, ov: &Overlay, own: &[isize], share: bool, asking: Option<Target>) -> (bool, Option<Event>) {
+    pub fn tick(&mut self, ov: &Overlay, own: &[isize], share: bool, asking: Option<Target>, games: &[Game]) -> (bool, Option<Event>) {
         let mut event = None;
         while let Ok((p, a)) = self.art_rx.try_recv() {
             self.art.insert(p, a);
         }
+        if let Some(phone) = self.host.caller() {
+            let games = games.to_vec();
+            let playing = self.playing.as_ref().map(|p| p.title.clone()).unwrap_or_default();
+            self.host.answer(phone, playing, Box::new(move || games.into_iter().map(item).collect()));
+        }
         let status = self.host.status();
-        if status != self.status {
+        let called = matches!(status, Status::On { .. }).then(|| self.host.take_called()).flatten();
+        if let (Some(asked), Status::On { phone, .. }) = (called, &status) {
+            let wanted = asked.and_then(|id| {
+                let open = self.playing().filter(|t| t.game.as_ref().is_some_and(|g| g.id == id));
+                open.or_else(|| games.iter().find(|g| g.id == id).map(|g| Target { title: g.title.clone(), game: Some(g.clone()), hwnd: 0 }))
+            });
+            match wanted.or_else(|| self.playing()) {
+                Some(t) => {
+                    self.host.set_window(t.hwnd);
+                    let launch = if t.hwnd == 0 { t.game.clone() } else { None };
+                    self.opening = launch.clone().map(|g| (g, Instant::now()));
+                    self.lost = None;
+                    self.target = Some(t);
+                    self.status = status.clone();
+                    event = Some(Event::Connected { phone: phone.clone(), launch, remote: true });
+                }
+                None => {
+                    self.host.stop();
+                    self.status = Status::Idle;
+                    event = Some(Event::Ended("Não há jogo aberto para transmitir.".into()));
+                }
+            }
+        } else if status != self.status {
             match (&self.status, &status) {
                 (Status::Idle | Status::Pairing | Status::Failed(_), Status::On { phone, .. }) => {
                     let t = self.target.clone();
@@ -157,9 +195,11 @@ impl Cast {
                     let launch = t.filter(|t| t.hwnd == 0).and_then(|t| t.game);
                     self.opening = launch.clone().map(|g| (g, Instant::now()));
                     self.lost = None;
-                    event = Some(Event::Connected { phone: phone.clone(), launch });
+                    event = Some(Event::Connected { phone: phone.clone(), launch, remote: false });
                 }
                 (Status::Pairing, Status::Failed(Failure::WrongCode | Failure::Network)) => event = Some(Event::Refused),
+                // A primeira imagem saiu: a sessão continua.
+                (Status::On { .. }, Status::On { .. }) => {}
                 (Status::On { .. }, Status::Failed(Failure::Other(e))) => event = Some(Event::Ended(e.clone())),
                 (Status::On { .. }, _) => event = Some(Event::Ended("A transmissão acabou".into())),
                 _ => {}
@@ -169,7 +209,7 @@ impl Cast {
             }
             self.status = status.clone();
         }
-        let on = matches!(status, Status::On { .. });
+        let on = matches!(self.status, Status::On { .. });
 
         if self.checked.elapsed() >= LOOK {
             self.checked = Instant::now();
@@ -293,6 +333,24 @@ impl Cast {
             let _ = tx.send((path, a));
         });
         None
+    }
+}
+
+/// Um jogo na biblioteca do celular. A capa só é lida se o celular pedir a lista.
+fn item(g: Game) -> Item {
+    let (id, title) = (g.id.clone(), g.title.clone());
+    let art = Box::new(move || match g.art.picture()? {
+        Picture::Cover(p) | Picture::Wide(p) | Picture::Icon(p) => shrink(p).map(|a| a.to_vec()),
+    });
+    Item { id, title, art }
+}
+
+fn since(secs: u64) -> String {
+    match secs {
+        0..=119 => "Conectou agora há pouco".into(),
+        120..=7199 => format!("Última conexão há {} min", secs / 60),
+        7200..=172_799 => format!("Última conexão há {} h", secs / 3600),
+        _ => format!("Última conexão há {} dias", secs / 86_400),
     }
 }
 
