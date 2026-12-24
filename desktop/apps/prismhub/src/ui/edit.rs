@@ -509,39 +509,40 @@ impl EditView {
                         let (_, label, use_, ratio) = SLOTS[k];
                         let cw = (r.w - 4.0 * 14.0 * s) / 5.0;
                         let b = Rect::new(r.x + ci as f32 * (cw + 14.0 * s), r.y + 120.0 * s, cw, 272.0 * s);
-                        p.panel(z, b, 20.0 * s, white(0.05), 1.5 * s, white(0.24));
+                        let lit = fx::on(("edit.slot", k), on);
+                        p.panel(z, b, 20.0 * s, fx::mix(white(0.05), white(1.0), lit), 1.5 * s, white(0.24));
                         if on {
-                            p.focus_ring(z + 1, b, 20.0 * s);
+                            p.mark(b);
                         }
                         // A prévia na proporção real do espaço, dentro de uma área fixa.
                         let area = Rect::new(b.x + 10.0 * s, b.y + 10.0 * s, b.w - 20.0 * s, 160.0 * s);
                         let vw = area.w.min(area.h * ratio);
                         let vh = vw / ratio;
                         let v = Rect::new(area.x + (area.w - vw) * 0.5, area.y + (area.h - vh) * 0.5, vw, vh);
-                        p.rect(z + 1, v, 10.0 * s, white(0.06));
+                        p.rect(z + 1, v, 10.0 * s, fx::mix(white(0.06), gray(0.0, 0.08), lit));
                         let path = art_path(game, kind);
                         match path {
                             Some(path) => {
                                 p.image_contain(z + 2, path, v, 1.0);
                             }
                             None => {
-                                p.text(z + 2, &format!("{slot}.e"), "Vazio", Txt::new(14.0 * s, 500, TEXT3).align(Align::Center), v.x + v.w * 0.5, v.y + v.h * 0.5 - 9.0 * s);
+                                p.text(z + 2, &format!("{slot}.e"), "Vazio", Txt::new(14.0 * s, 500, fx::mix(TEXT3, gray(0.0, 0.6), lit)).align(Align::Center), v.x + v.w * 0.5, v.y + v.h * 0.5 - 9.0 * s);
                             }
                         }
-                        p.text(z + 2, &slot, label, Txt::new(17.0 * s, 600, TEXT), b.x + 12.0 * s, b.y + 178.0 * s);
-                        p.text(z + 2, &format!("{slot}.u"), use_, Txt::new(12.0 * s, 500, TEXT2), b.x + 12.0 * s, b.y + 204.0 * s);
+                        p.text(z + 2, &slot, label, Txt::new(17.0 * s, 600, fx::mix(TEXT, BLACK, lit)), b.x + 12.0 * s, b.y + 178.0 * s);
+                        p.text(z + 2, &format!("{slot}.u"), use_, Txt::new(12.0 * s, 500, fx::mix(TEXT2, gray(0.0, 0.7), lit)), b.x + 12.0 * s, b.y + 204.0 * s);
                         let user = path.is_some_and(|p| is_user_art(p));
                         // Botão visível em cada espaço; "Limpar" só existe quando há escolha sua.
                         let verb = if path.is_some() { "Trocar" } else { "Escolher" };
                         let w = if user { (b.w - 28.0 * s) * 0.5 } else { b.w - 20.0 * s };
                         let go = Rect::new(b.x + 10.0 * s, b.bottom() - 42.0 * s, w, 32.0 * s);
-                        p.rect(z + 3, go, 16.0 * s, white(1.0));
-                        p.text(z + 4, &format!("{slot}.s"), verb, Txt::new(14.0 * s, 700, BLACK).align(Align::Center), go.x + go.w * 0.5, go.y + 7.0 * s);
+                        p.rect(z + 3, go, 16.0 * s, fx::mix(white(1.0), BLACK, lit));
+                        p.text(z + 4, &format!("{slot}.s"), verb, Txt::new(14.0 * s, 700, fx::mix(BLACK, TEXT, lit)).align(Align::Center), go.x + go.w * 0.5, go.y + 7.0 * s);
                         p.hot(z + 5, b, id);
                         if user {
                             let x = Rect::new(go.right() + 8.0 * s, go.y, w, go.h);
-                            p.panel(z + 3, x, 16.0 * s, white(0.09), 1.5 * s, white(0.28));
-                            p.text(z + 4, &format!("{slot}.x"), "Limpar", Txt::new(14.0 * s, 600, TEXT).align(Align::Center), x.x + x.w * 0.5, x.y + 7.0 * s);
+                            p.panel(z + 3, x, 16.0 * s, fx::mix(white(0.09), gray(0.0, 0.08), lit), 1.5 * s, fx::mix(white(0.28), gray(0.0, 0.3), lit));
+                            p.text(z + 4, &format!("{slot}.x"), "Limpar", Txt::new(14.0 * s, 600, fx::mix(TEXT, BLACK, lit)).align(Align::Center), x.x + x.w * 0.5, x.y + 7.0 * s);
                             p.hot(z + 6, x, 150 + k as u32);
                         }
                     }
@@ -719,6 +720,18 @@ pub fn draw_field(p: &mut Painter, z: u32, slot: &str, f: Rect, value: &str, hin
 }
 
 /// Melhor imagem do jogo em `r`: capa/arte cortada ao centro, ou o ícone centrado num fundo.
+/// Capa como ícone: a arte sem logo no fundo e a logo para pôr no centro. `None` se o jogo não
+/// tem as duas (aí vale a capa como está).
+pub fn card_art(g: &Game) -> Option<(&std::path::Path, &std::path::Path)> {
+    fn ok(p: &Option<std::path::PathBuf>) -> Option<&std::path::Path> {
+        p.as_deref().filter(|p| prism_library::art::is_image(p))
+    }
+    let logo = ok(&g.art.logo)?;
+    // Com "logo por cima" a capa já é limpa; senão só o herói é garantidamente sem logo.
+    let clean = if crate::screens::handheld::logo_overlay(g) { ok(&g.art.cover).or_else(|| ok(&g.art.hero)) } else { ok(&g.art.hero) };
+    Some((clean?, logo))
+}
+
 pub fn draw_picture(p: &mut Painter, z: u32, g: &Game, r: Rect, radius: f32) -> bool {
     match g.art.picture() {
         Some(prism_library::Picture::Cover(path)) | Some(prism_library::Picture::Wide(path)) => {

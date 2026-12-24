@@ -122,14 +122,14 @@ pub fn icon_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
     path
 }
 
-/// Leque cheio do Wi-Fi, como na barra do Android: `level` de 1 a 3.
+/// Wi-Fi em três arcos de pontas redondas; `level` (1 a 3) é quantos acendem.
 fn wifi_fan(p: &mut nivra::Painter<'_>, z: u32, r: Rect, level: usize, color: [f32; 4]) {
     static FILES: std::sync::OnceLock<[std::path::PathBuf; 3]> = std::sync::OnceLock::new();
     let files = FILES.get_or_init(|| {
         [
-            icon_file("wifi1.png", include_bytes!("../../assets/icons/wifi1.png")),
-            icon_file("wifi2.png", include_bytes!("../../assets/icons/wifi2.png")),
-            icon_file("wifi3.png", include_bytes!("../../assets/icons/wifi3.png")),
+            icon_file("arc1.png", include_bytes!("../../assets/icons/arc1.png")),
+            icon_file("arc2.png", include_bytes!("../../assets/icons/arc2.png")),
+            icon_file("arc3.png", include_bytes!("../../assets/icons/arc3.png")),
         ]
     });
     p.image_contain(z, &files[level - 1], r, [0.5, 0.5], color);

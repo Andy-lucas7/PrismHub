@@ -1,5 +1,6 @@
 package com.prismhub.app.stream
 
+import androidx.compose.foundation.layout.offset
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
@@ -50,7 +51,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
@@ -171,8 +171,8 @@ private fun GameCard(title: String, subtitle: String, art: android.graphics.Bitm
             Modifier
                 .matchParentSize()
                 .prismBackdropBlur(backdrop, 22.dp)
-                .background(if (backdrop == null) Color(0xE63A3C44) else Color(0x14FFFFFF))
-                .background(Brush.linearGradient(listOf(Color(0x1AFFFFFF), Color.Transparent)))
+                .background(if (backdrop == null) Color(0xE63A3C44) else Color(0x4DFFFFFF))
+                .background(Brush.linearGradient(listOf(Color(0x2EFFFFFF), Color(0x0AFFFFFF))))
         )
         Row(
             Modifier
@@ -194,21 +194,18 @@ private fun GameCard(title: String, subtitle: String, art: android.graphics.Bitm
                     fontSize = 12.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    subtitle, color = Color(0xBFFFFFFF), fontFamily = PrismFonts.Inter, fontWeight = FontWeight.Medium,
+                    subtitle, color = Color(0xEBFFFFFF), fontFamily = PrismFonts.Inter, fontWeight = FontWeight.Medium,
                     fontSize = 10.sp, lineHeight = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
             }
             // Each button with its controller key centred under it
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            // Buttons sit on the card's centre line, level with the art; the key hint is a corner badge
+            Box {
                 CardButton(MIcons.Rounded.PlayArrow, "Jogar aqui", solid = true, onClick = onPlay)
-                KeyHint(ControllerAction.OPEN_STREAM)
+                KeyHint(ControllerAction.OPEN_STREAM, Modifier.align(Alignment.BottomEnd).offset(7.dp, 7.dp))
             }
-            Box(Modifier.width(8.dp))
-            // Same column shape as play, so the two circles stay level
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                CardButton(MIcons.Rounded.Close, "Fechar", solid = false, onClick = onClose)
-                KeyHint(ControllerAction.OPEN_STREAM, Modifier.alpha(0f))
-            }
+            Box(Modifier.width(10.dp))
+            CardButton(MIcons.Rounded.Close, "Fechar", solid = false, onClick = onClose)
         }
     }
 }
@@ -226,7 +223,7 @@ private fun CardButton(icon: androidx.compose.ui.graphics.vector.ImageVector, la
             .size(28.dp)
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(CircleShape)
-            .background(if (white) Color.White else Color(0x33FFFFFF))
+            .background(if (white) Color.White else Color(0x47FFFFFF))
             .clickable(source, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {

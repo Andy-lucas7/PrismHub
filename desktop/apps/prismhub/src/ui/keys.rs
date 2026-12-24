@@ -256,13 +256,16 @@ impl Keys {
     #[allow(clippy::too_many_arguments)]
     fn key(&self, p: &mut Painter, z: u32, s: f32, r: Rect, label: &str, on: bool, at: (usize, usize)) {
         let focus = (self.row, self.col) == at && self.open;
-        let fill = if on { white(0.92) } else { white(0.09) };
-        p.panel(z + 1, r, 14.0 * s, fill, 1.0 * s, white(0.12));
+        // Tecla apertável: branca no foco; uma já branca (maiúsculas ligada) cresce.
+        let lit = super::fx::on(("vk.f", at.0, at.1), focus);
+        let r = if on { Rect::new(r.x - 2.0 * s * lit, r.y - 2.0 * s * lit, r.w + 4.0 * s * lit, r.h + 4.0 * s * lit) } else { r };
         if focus {
-            p.focus_ring(z + 3, r, 14.0 * s);
+            super::fx::mark_focus(r);
         }
+        let fill = if on { white(0.92) } else { super::fx::mix(white(0.09), white(1.0), lit) };
+        p.panel(z + 1, r, 14.0 * s, fill, 1.0 * s, white(0.12));
         let slot = format!("vk.{}.{}", at.0, at.1);
-        let st = Txt::new(19.0 * s, 600, if on { BLACK } else { TEXT }).align(Align::Center);
+        let st = Txt::new(19.0 * s, 600, if on { BLACK } else { super::fx::mix(TEXT, BLACK, lit) }).align(Align::Center);
         let (_, th) = p.measure(&slot, label, st);
         p.text(z + 2, &slot, label, st, r.x + r.w * 0.5, r.y + (r.h - th) * 0.5);
         if self.open {

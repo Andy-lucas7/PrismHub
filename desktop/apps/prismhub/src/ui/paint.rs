@@ -326,11 +326,15 @@ impl Painter<'_> {
     pub fn close_button(&mut self, z: u32, r: Rect, glyph: char) {
         let s = self.s;
         self.glass(z, r, r.h * 0.5);
-        if CLOSE_FOCUS.load(std::sync::atomic::Ordering::Relaxed) {
-            let o = 3.0 * s;
-            self.fade_ring(z + 4, Rect::new(r.x - o, r.y - o, r.w + 2.0 * o, r.h + 2.0 * o), r.h * 0.5 + o, 2.5 * s, 0.0);
+        let focus = CLOSE_FOCUS.load(std::sync::atomic::Ordering::Relaxed);
+        if focus {
+            super::fx::mark_focus(r);
         }
-        self.icon(z + 2, "ui.close", glyph, 20.0 * s, TEXT, r.x + r.w * 0.5, r.y + r.h * 0.5);
+        let t = super::fx::on("ui.close.f", focus);
+        if t > 0.0 {
+            self.rect(z + 1, r, r.h * 0.5, white(t));
+        }
+        self.icon(z + 2, "ui.close", glyph, 20.0 * s, super::fx::mix(TEXT, BLACK, t), r.x + r.w * 0.5, r.y + r.h * 0.5);
         self.hot(z + 3, r, HOT_BACK);
     }
 
@@ -410,11 +414,32 @@ impl Painter<'_> {
         self.text_spaced(z, slot, &text.to_uppercase(), st, 0.14, x, y).0
     }
 
-    /// Botão-pílula: fundo branco quando `on` (texto preto), vidro quando não.
+    /// Botão de apertar: fica branco (texto preto) com o foco. Um que já é branco (`on`)
+    /// cresce um pouco, como o `pressAndFocusScale` do Android.
     #[allow(clippy::too_many_arguments)]
     pub fn pill(&mut self, z: u32, slot: &str, label: &str, glyph: Option<char>, r: Rect, on: bool, focus: bool, size: f32) {
-        let s = self.s;
         self.last = Some(r);
+        if focus {
+            super::fx::mark_focus(r);
+        }
+        let g = super::fx::on(("pill.g", slot), on && focus);
+        let grown = Rect::new(r.x - r.w * 0.025 * g, r.y - r.h * 0.025 * g, r.w * (1.0 + 0.05 * g), r.h * (1.0 + 0.05 * g));
+        self.pill_body(z, slot, label, glyph, grown, on || focus, size);
+    }
+
+    /// Opção de um grupo (seletor): branca quando escolhida, anel no foco.
+    #[allow(clippy::too_many_arguments)]
+    pub fn choice(&mut self, z: u32, slot: &str, label: &str, glyph: Option<char>, r: Rect, on: bool, focus: bool, size: f32) {
+        self.last = Some(r);
+        self.pill_body(z, slot, label, glyph, r, on, size);
+        if focus {
+            self.focus_ring(z + 1, r, r.h.min(56.0 * self.s) * 0.5);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pill_body(&mut self, z: u32, slot: &str, label: &str, glyph: Option<char>, r: Rect, on: bool, size: f32) {
+        let s = self.s;
         let radius = r.h.min(56.0 * s) * 0.5;
         let t = super::fx::on(("pill", slot), on);
         if t < 1.0 {
@@ -422,9 +447,6 @@ impl Painter<'_> {
         }
         if t > 0.0 {
             self.rect(z, r, radius, white(t));
-        }
-        if focus {
-            self.focus_ring(z + 1, r, radius);
         }
         let fg = super::fx::mix(TEXT, BLACK, t);
         let st = Txt::new(size, 600, fg);
@@ -445,13 +467,6 @@ impl Painter<'_> {
         let s = self.s;
         let g = 4.0 * s;
         self.fade_ring(z, Rect::new(r.x - g, r.y - g, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, 3.0 * s, 0.0);
-    }
-
-    /// Como `focus_ring`, com um enchimento branco leve (`fill` = opacidade) que acende junto.
-    pub fn focus_ring_fill(&mut self, z: u32, r: Rect, radius: f32, fill: f32) {
-        let s = self.s;
-        let g = 4.0 * s;
-        self.fade_ring(z, Rect::new(r.x - g, r.y - g, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, 3.0 * s, fill);
     }
 
     /// Registra um anel `rr` (já com a folga) pedido neste quadro; o desenho sai em `ring_end`.

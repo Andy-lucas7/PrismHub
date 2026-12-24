@@ -488,13 +488,10 @@ impl SetupView {
                 p.hot(z + 6, b, 100 + id as u32);
                 // Só um item parece selecionado: o foco do teclado fica no mesmo item aberto.
                 let focused = id == self.focus;
-                let t = crate::ui::fx::on(("set.cat", i), on);
+                let t = crate::ui::fx::on(("set.cat", i), on || focused);
                 p.rect(z + 2, b, 20.0 * s, white(t));
                 if focused {
                     p.mark(b);
-                }
-                if focused && !on {
-                    p.focus_ring_fill(z + 3, b, 20.0 * s, 0.1);
                 }
                 let fg = crate::ui::fx::mix(rgba(0.894, 0.894, 0.918, 1.0), BLACK, t);
                 p.text(z + 4, &format!("set.cat.{i}"), label, Txt::new(21.0 * s, 600, fg), b.x + 22.0 * s, b.y + 10.0 * s);

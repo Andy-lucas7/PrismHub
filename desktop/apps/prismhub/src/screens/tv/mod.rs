@@ -1063,7 +1063,8 @@ impl TvScreen {
         if let Some((r, ..)) = self.hl_target.filter(|_| !self.mouse_led) {
             mark(p, r);
         }
-        if self.hl_a < 0.02 {
+        // Anel só nas abas (seletor); os botões de apertar ficam brancos no próprio desenho.
+        if self.hl_a < 0.02 || !matches!(self.hl_hit, Some(Hit::Tab(_))) {
             return;
         }
         let o = 6.0;
@@ -1072,12 +1073,17 @@ impl TvScreen {
         p.stroke(self.hl_z, r, radius, 3.0, white(self.hl_a));
     }
 
+    /// Quanto o botão `h` está aceso (foco ou mouse), 0..1.
+    fn lit(&self, h: Hit) -> f32 {
+        if self.hl_hit == Some(h) { self.hl_a } else { 0.0 }
+    }
+
     fn draw_header(&mut self, p: &mut Painter, clock: &str) {
         let w = p.w;
         let mid = 72.0;
         // Marca do hub (o gato): toca para abrir o painel.
         let logo = R::new(EDGE, 44.0, 56.0, 56.0);
-        draw_mark(p, 20, R::new(EDGE + 4.0, 48.0, 48.0, 48.0), 1.0);
+        draw_mark(p, 20, grow(R::new(EDGE + 4.0, 48.0, 48.0, 48.0), 3.0 * self.lit(Hit::HomeLogo)), 1.0);
         self.hits.push((logo, Hit::HomeLogo));
 
         // Abas de plataforma num trilho de vidro (o mesmo do modo portátil); a pílula branca
@@ -1120,7 +1126,11 @@ impl TvScreen {
         // Botão de estilo: do lado direito do trilho, da mesma altura, com o ícone do estilo.
         let sb = R::new(rail.x + rail.w + 12.0, rail.y, rail_h, rail_h);
         p.glass(19, sb, rail_h * 0.5, self.bg_cur.as_deref(), tint, 1.0, false);
-        crate::screens::style_icon::draw(p, 21, crate::screens::handheld::paint::Rect::new(sb.x + 14.0, sb.y + 14.0, 24.0, 24.0), self.style, white(1.0));
+        let lit = self.lit(Hit::Style);
+        if lit > 0.0 {
+            p.rect(20, sb, rail_h * 0.5, white(lit));
+        }
+        crate::screens::style_icon::draw(p, 21, crate::screens::handheld::paint::Rect::new(sb.x + 14.0, sb.y + 14.0, 24.0, 24.0), self.style, ink(lit, 1.0));
         self.hits.push((sb, Hit::Style));
         if let Some((a, b)) = crate::screens::style_icon::name_phase(self.style) {
             p.letter_em = 0.09;
@@ -1251,13 +1261,19 @@ impl TvScreen {
         for r in [favr, more] {
             p.glass(40, r, 33.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, false);
         }
+        let (lf, lm) = (self.lit(Hit::Fav), self.lit(Hit::More));
+        for (r, l) in [(favr, lf), (more, lm)] {
+            if l > 0.0 {
+                p.rect(40, r, 33.0, white(l));
+            }
+        }
         if let Some(&(full, line)) = crate::ui::star::STARS.get() {
-            let c = if fav { rgb(0xffd76a, 1.0) } else { white(1.0) };
+            let c = if fav { crate::ui::fx::mix(rgb(0xffd76a, 1.0), ink(1.0, 1.0), lf) } else { ink(lf, 1.0) };
             let r = R::new(favr.x + 18.0, favr.y + 18.0, 30.0, 30.0);
             let q = p.shape(r).kind(nivra::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([c[0], c[1], c[2], 1.0]);
             p.push(41, if fav { full } else { line }, q);
         }
-        p.text(41, "tv.more", "⋯", SYM, 28.0, 700, more.x + 33.0, more.y + 13.0, Anchor::Center, white(1.0), 0.0);
+        p.text(41, "tv.more", "⋯", SYM, 28.0, 700, more.x + 33.0, more.y + 13.0, Anchor::Center, ink(lm, 1.0), 0.0);
         self.hits.push((favr, Hit::Fav));
         self.hits.push((more, Hit::More));
     }
@@ -1373,13 +1389,18 @@ impl TvScreen {
 
         // Jogar · ★ · ⋯
         let play = R::new(EDGE, buttons_y, 196.0, 66.0);
-        p.rect(40, play, 33.0, white(1.0));
+        let pg = grow(play, 5.0 * self.lit(Hit::Play));
+        p.rect(40, pg, pg.h * 0.5, white(1.0));
         play_icon(p, 41, play.x + 46.0, play.y + 24.0, 18.0, [0.0, 0.0, 0.0, 1.0]);
         p.text(41, "tv.play", "Jogar", HEAD, 24.0, 700, play.x + 78.0, play.y + 16.0, Anchor::Start, [0.0, 0.0, 0.0, 1.0], 0.0);
         self.hits.push((play, Hit::Play));
         let favr = R::new(play.x + play.w + 16.0, buttons_y, 66.0, 66.0);
         p.glass(40, favr, 33.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, false);
-        let star_c = if fav { rgb(0xffd76a, 1.0) } else { white(1.0) };
+        let lf = self.lit(Hit::Fav);
+        if lf > 0.0 {
+            p.rect(40, favr, 33.0, white(lf));
+        }
+        let star_c = if fav { crate::ui::fx::mix(rgb(0xffd76a, 1.0), ink(1.0, 1.0), lf) } else { ink(lf, 1.0) };
         if let Some(&(full, line)) = crate::ui::star::STARS.get() {
             let sz = 30.0;
             let r = R::new(favr.x + 33.0 - sz * 0.5, favr.y + 33.0 - sz * 0.5, sz, sz);
@@ -1390,7 +1411,11 @@ impl TvScreen {
         self.hits.push((favr, Hit::Fav));
         let more = R::new(favr.x + 66.0 + 16.0, buttons_y, 66.0, 66.0);
         p.glass(40, more, 33.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, false);
-        p.text(41, "tv.more", "⋯", SYM, 28.0, 700, more.x + 33.0, more.y + 13.0, Anchor::Center, white(1.0), 0.0);
+        let lm = self.lit(Hit::More);
+        if lm > 0.0 {
+            p.rect(40, more, 33.0, white(lm));
+        }
+        p.text(41, "tv.more", "⋯", SYM, 28.0, 700, more.x + 33.0, more.y + 13.0, Anchor::Center, ink(lm, 1.0), 0.0);
         self.hits.push((more, Hit::More));
         let _ = input;
     }
@@ -1424,9 +1449,13 @@ impl TvScreen {
         // Recolher (B) e hora.
         let col = R::new(ox + 72.0, oy + 40.0, 150.0, 48.0);
         p.glass(z, col, 24.0, None, [0.11, 0.11, 0.13, 0.42], a, false);
-        p.stroke(z + 1, R::new(col.x + 10.0, col.y + 9.0, 30.0, 30.0), 15.0, 1.5, white(a));
-        p.text(z + 1, "tv.pg.b", prism_ui::input::hint(NavAction::Back), BODY, 14.0, 700, col.x + 25.0, col.y + 15.0, Anchor::Center, white(a), 0.0);
-        p.text(z + 1, "tv.pg.col", "Recolher", BODY, 17.0, 500, col.x + 50.0, col.y + 13.0, Anchor::Start, white(a), 0.0);
+        let lc = self.lit(Hit::Collapse);
+        if lc > 0.0 {
+            p.rect(z, col, 24.0, white(lc * a));
+        }
+        p.stroke(z + 1, R::new(col.x + 10.0, col.y + 9.0, 30.0, 30.0), 15.0, 1.5, ink(lc, a));
+        p.text(z + 1, "tv.pg.b", prism_ui::input::hint(NavAction::Back), BODY, 14.0, 700, col.x + 25.0, col.y + 15.0, Anchor::Center, ink(lc, a), 0.0);
+        p.text(z + 1, "tv.pg.col", "Recolher", BODY, 17.0, 500, col.x + 50.0, col.y + 13.0, Anchor::Start, ink(lc, a), 0.0);
         self.hits.push((col, Hit::Collapse));
         p.text(z, "tv.pg.clock", clock, HEAD, 22.0, 600, ox + r.w - 72.0, oy + 50.0, Anchor::End, white(a), 0.0);
 
@@ -1440,7 +1469,8 @@ impl TvScreen {
         }
         let by = lb.y + lb.h + 30.0;
         let play = R::new(ox + 72.0, by, 184.0, 62.0);
-        p.rect(z, play, 31.0, white(a));
+        let pg = grow(play, 5.0 * self.lit(Hit::Play));
+        p.rect(z, pg, pg.h * 0.5, white(a));
         play_icon(p, z + 1, play.x + 42.0, play.y + 23.0, 16.0, [0.0, 0.0, 0.0, a]);
         p.text(z + 1, "tv.pg.play", "Jogar", HEAD, 22.0, 700, play.x + 72.0, play.y + 15.0, Anchor::Start, [0.0, 0.0, 0.0, a], 0.0);
         self.hits.push((play, Hit::Play));
@@ -1451,15 +1481,21 @@ impl TvScreen {
         for r in [favr, edit] {
             p.glass(z, r, 31.0, None, [0.11, 0.11, 0.13, 0.42], a, false);
         }
+        let (lf, le) = (self.lit(Hit::Fav), self.lit(Hit::Edit));
+        for (r, l) in [(favr, lf), (edit, le)] {
+            if l > 0.0 {
+                p.rect(z, r, 31.0, white(l * a));
+            }
+        }
         if let Some(&(full, line)) = crate::ui::star::STARS.get() {
-            let c = if fav { rgb(0xffd76a, 1.0) } else { white(1.0) };
+            let c = if fav { crate::ui::fx::mix(rgb(0xffd76a, 1.0), ink(1.0, 1.0), lf) } else { ink(lf, 1.0) };
             let r = R::new(favr.x + 16.0, favr.y + 16.0, 30.0, 30.0);
             let q = p.shape(r).kind(nivra::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([c[0], c[1], c[2], a]);
             p.push(z + 1, if fav { full } else { line }, q);
         }
         if let Some(&t) = crate::ui::star::PENCIL.get() {
             let r = R::new(edit.x + 17.0, edit.y + 17.0, 28.0, 28.0);
-            let q = p.shape(r).kind(nivra::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([1.0, 1.0, 1.0, a]);
+            let q = p.shape(r).kind(nivra::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color(ink(le, a));
             p.push(z + 1, t, q);
         }
         self.hits.push((favr, Hit::Fav));
@@ -1496,7 +1532,7 @@ impl TvScreen {
             p.glass(z, pr, 22.0, None, [0.11, 0.11, 0.13, 0.42], a, false);
             if open.is_some() {
                 // Painel com ação: seta no canto e clicável (Enter abre o primeiro).
-                p.text(z + 1, &format!("tv.pg.o{k}"), "↗", SYM, 20.0, 600, pr.x + pw - 28.0, pr.y + 24.0, Anchor::End, white(0.8 * a), 0.0);
+                p.text(z + 1, &format!("tv.pg.o{k}"), "↗", SYM, 20.0, 600, pr.x + pw - 28.0, pr.y + 24.0, Anchor::End, ink(crate::ui::fx::on(("tv.panel", k), self.pf == 4 && self.panel == k), 0.8 * a), 0.0);
                 self.hits.push((pr, Hit::Panel(k)));
             }
             let on = self.pf == 4 && self.panel == k;
@@ -1505,12 +1541,12 @@ impl TvScreen {
                 mark(p, pr);
             }
             if fk > 0.0 {
-                p.stroke(z + 1, pr, 22.0, 3.0, white(a * fk));
+                p.rect(z, pr, 22.0, white(a * fk));
             }
-            p.text(z + 1, &format!("tv.pg.k{k}"), &cap.to_uppercase(), BODY, 13.0, 600, pr.x + 28.0, pr.y + 28.0, Anchor::Start, [0.706, 0.706, 0.737, a], 0.0);
+            p.text(z + 1, &format!("tv.pg.k{k}"), &cap.to_uppercase(), BODY, 13.0, 600, pr.x + 28.0, pr.y + 28.0, Anchor::Start, crate::ui::fx::mix([0.706, 0.706, 0.737, a], [0.25, 0.25, 0.28, a], fk), 0.0);
             let vs = if *big { 56.0 } else { 34.0 };
-            p.text(z + 1, &format!("tv.pg.v{k}"), value, HEAD, vs, 700, pr.x + 28.0, pr.y + ph * 0.5 - vs * 0.6, Anchor::Start, white(a), pw - 56.0);
-            p.text(z + 1, &format!("tv.pg.n{k}"), note, BODY, 17.0, 400, pr.x + 28.0, pr.y + ph - 28.0 - 22.0, Anchor::Start, [0.769, 0.769, 0.796, a], pw - 56.0);
+            p.text(z + 1, &format!("tv.pg.v{k}"), value, HEAD, vs, 700, pr.x + 28.0, pr.y + ph * 0.5 - vs * 0.6, Anchor::Start, ink(fk, a), pw - 56.0);
+            p.text(z + 1, &format!("tv.pg.n{k}"), note, BODY, 17.0, 400, pr.x + 28.0, pr.y + ph - 28.0 - 22.0, Anchor::Start, crate::ui::fx::mix([0.769, 0.769, 0.796, a], [0.2, 0.2, 0.23, a], fk), pw - 56.0);
         }
     }
 
@@ -1599,6 +1635,16 @@ fn measure(s: &str, size: f32) -> (f32, f32) {
 }
 
 /// Triângulo de "play" feito de três quads finos girados não existe no motor: usa o glifo.
+/// Cor do conteúdo de um botão: branco parado, preto quando o botão acende.
+fn ink(lit: f32, a: f32) -> [f32; 4] {
+    let v = 1.0 - lit;
+    [v, v, v, a]
+}
+
+fn grow(r: R, by: f32) -> R {
+    R::new(r.x - by, r.y - by, r.w + 2.0 * by, r.h + 2.0 * by)
+}
+
 fn play_icon(p: &mut Painter, z: u32, x: f32, y: f32, size: f32, color: [f32; 4]) {
     p.text(z, &format!("tv.playicon.{}", size as u32), "▶", SYM, size, 400, x, y - size * 0.25, Anchor::Center, color, 0.0);
 }

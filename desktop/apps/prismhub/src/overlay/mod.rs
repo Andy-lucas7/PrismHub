@@ -1288,10 +1288,13 @@ impl Overlay {
             let on = i == self.section;
             let f = self.focused(0, ctls);
             let t = crate::ui::fx::on(("ov.s", i), on);
-            p.rect(12, r, 20.0 * s, white(t));
+            // Branco é o foco; a seção aberta sem foco fica só acesa de leve.
+            let lit = crate::ui::fx::on(("ov.s.f", i), f);
+            p.rect(12, r, 20.0 * s, white(lit + (1.0 - lit) * 0.16 * t));
             if f {
-                p.focus_ring(13, r, 20.0 * s);
+                crate::ui::fx::mark_focus(r);
             }
+            let t = lit;
             let fg = crate::ui::fx::mix(TEXT, BLACK, t);
             p.icon(14, &format!("ov.s.{i}.i"), *glyph, 22.0 * s, fg, r.x + 30.0 * s, r.y + r.h * 0.5);
             p.text(14, &format!("ov.s.{i}.t"), label, Txt::new(19.0 * s, 700, fg), r.x + 60.0 * s, r.y + r.h * 0.5 - 22.0 * s);
@@ -1401,9 +1404,11 @@ impl Overlay {
         for (i, &n) in self.hits.iter().enumerate() {
             let r = Rect::new(card.x + 12.0 * s, y, card.w - 24.0 * s, rh - 4.0 * s);
             let on = self.app_sel == i && self.key_at.is_none();
-            p.rect(21, r, 16.0 * s, white(if on { 0.13 } else { 0.0 }));
+            let lit = crate::ui::fx::on(("ov.ap.f", i), on && self.zone == 1);
+            let rest = if on { 0.13 } else { 0.0 };
+            p.rect(21, r, 16.0 * s, white(rest + (1.0 - rest) * lit));
             if on && self.zone == 1 {
-                p.focus_ring(22, r, 16.0 * s);
+                crate::ui::fx::mark_focus(r);
             }
             let ir = Rect::new(r.x + 12.0 * s, r.y + (r.h - 32.0 * s) * 0.5, 32.0 * s, 32.0 * s);
             let app = &self.apps[n];
@@ -1411,9 +1416,9 @@ impl Overlay {
                 self.icons_pending |= app.icon.is_some();
                 p.icon(23, &format!("ov.ap.{i}.i"), ic::APP, 20.0 * s, TEXT2, ir.x + ir.w * 0.5, ir.y + ir.h * 0.5);
             }
-            p.text(23, &format!("ov.ap.{i}.t"), &ellipsize(&app.name, 44), Txt::new(17.0 * s, 600, TEXT), r.x + 58.0 * s, r.y + r.h * 0.5 - 12.0 * s);
+            p.text(23, &format!("ov.ap.{i}.t"), &ellipsize(&app.name, 44), Txt::new(17.0 * s, 600, crate::ui::fx::mix(TEXT, BLACK, lit)), r.x + 58.0 * s, r.y + r.h * 0.5 - 12.0 * s);
             if on {
-                p.text(23, "ov.ap.open", "Abrir", Txt::new(13.0 * s, 600, TEXT2).align(Align::End), r.right() - 16.0 * s, r.y + r.h * 0.5 - 9.0 * s);
+                p.text(23, "ov.ap.open", "Abrir", Txt::new(13.0 * s, 600, crate::ui::fx::mix(TEXT2, gray(0.0, 0.7), lit)).align(Align::End), r.right() - 16.0 * s, r.y + r.h * 0.5 - 9.0 * s);
             }
             p.last = Some(r);
             self.reg(p, ctls, Ctl::App(i));
@@ -1480,7 +1485,7 @@ impl Overlay {
             let sw = 96.0 * s;
             for n in 1..=4u8 {
                 let r = Rect::new(card.x + 20.0 * s + (n - 1) as f32 * (sw + 10.0 * s), iy, sw, 44.0 * s);
-                p.pill(22, &format!("ov.slot.{n}"), &format!("Slot {n}"), None, r, self.slot == n, self.focused(1, ctls), 15.0 * s);
+                p.choice(22, &format!("ov.slot.{n}"), &format!("Slot {n}"), None, r, self.slot == n, self.focused(1, ctls), 15.0 * s);
                 self.reg(p, ctls, Ctl::Slot(n));
             }
             iy += 60.0 * s;
@@ -1530,7 +1535,7 @@ impl Overlay {
             let bw = (card.w - 40.0 * s - 10.0 * s * (items.len() as f32 - 1.0)) / items.len() as f32;
             for (i, (c, l)) in items.iter().enumerate() {
                 let r = Rect::new(card.x + 20.0 * s + i as f32 * (bw + 10.0 * s), iy, bw, 52.0 * s);
-                p.pill(22, &format!("{slot}.{i}"), l, None, r, *c == cur, this.focused(1, ctls), 16.0 * s);
+                p.choice(22, &format!("{slot}.{i}"), l, None, r, *c == cur, this.focused(1, ctls), 16.0 * s);
                 this.reg(p, ctls, *c);
             }
             if !note.is_empty() {

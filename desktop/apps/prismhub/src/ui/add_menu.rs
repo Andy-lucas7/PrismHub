@@ -537,7 +537,7 @@ impl AddMenuView {
             p.rect(z, b, 20.0 * s, fx::mix(white(0.06), white(1.0), t));
             p.hot(z + 4, b, 100 + i as u32);
             if on && focus_left {
-                p.focus_ring(z + 1, b, 20.0 * s);
+                p.mark(b);
             }
             let fg = fx::mix(TEXT, BLACK, t);
             let sub = fx::mix(white(0.72), gray(0.0, 0.72), t);
