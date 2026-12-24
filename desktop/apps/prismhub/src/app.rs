@@ -1587,8 +1587,11 @@ impl App {
             moving |= self.handle_input(dt);
         }
         self.sound_tick();
-        if let Some(news) = crate::update::take_news() {
-            self.toast.show(news);
+        // Atrás da abertura o aviso passaria sem ser lido.
+        if !self.cat.intro_active() && self.tv.splash_alpha() <= 0.0 {
+            if let Some(news) = crate::update::take_news() {
+                self.toast.show(news);
+            }
         }
         let views = self.add.step(dt) | self.search.animating(dt) | self.step_portal(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.stream.animating(dt) | (!keys_window && self.keys.step(dt)) | self.toast.active();
         moving |= views | self.handheld.step(dt) | self.handheld.tick_style(dt);
