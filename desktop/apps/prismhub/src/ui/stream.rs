@@ -419,8 +419,23 @@ impl StreamView {
     }
 }
 
-/// Capa 2:3 cortada ao centro; ícone solto fica centrado num fundo.
+/// Capa como na home: sem logo impressa, leva a logo do jogo por cima, embaixo e com o fundo
+/// escurecido (o nome já está sob o card).
 fn poster(p: &mut Painter, z: u32, g: &Game, r: Rect, radius: f32) -> bool {
+    let drew = cover(p, z, g, r, radius);
+    if drew && crate::screens::handheld::logo_overlay(g) {
+        if let Some(logo) = g.art.logo.as_deref() {
+            let shade = Rect::new(r.x, r.y + r.h * 0.45, r.w, r.h * 0.55);
+            p.gradient(z, shade, radius, [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.62], [0.0, 1.0]);
+            let at = Rect::new(r.x + r.w * 0.11, r.bottom() - 16.0 * p.s - r.h * 0.2, r.w * 0.78, r.h * 0.2);
+            p.image_contain(z + 1, logo, at, 1.0);
+        }
+    }
+    drew
+}
+
+/// Capa 2:3 cortada ao centro; ícone solto fica centrado num fundo.
+fn cover(p: &mut Painter, z: u32, g: &Game, r: Rect, radius: f32) -> bool {
     if let Some(path) = super::procedural::cover(g) {
         return p.image_cover(z, &path, r, radius, 1.0);
     }

@@ -328,7 +328,7 @@ impl Cast {
         std::thread::spawn(move || {
             let a = match &logo {
                 Some(logo) => compose(&path, logo),
-                None => shrink(&path),
+                None => shrink(&path, None),
             };
             let _ = tx.send((path, a));
         });
@@ -339,8 +339,11 @@ impl Cast {
 /// Um jogo na biblioteca do celular. A capa só é lida se o celular pedir a lista.
 fn item(g: Game) -> Item {
     let (id, title) = (g.id.clone(), g.title.clone());
-    let art = Box::new(move || match g.art.picture()? {
-        Picture::Cover(p) | Picture::Wide(p) | Picture::Icon(p) => shrink(p).map(|a| a.to_vec()),
+    let art = Box::new(move || {
+        let logo = g.art.logo.as_deref().filter(|_| crate::screens::handheld::logo_overlay(&g));
+        match g.art.picture()? {
+            Picture::Cover(p) | Picture::Wide(p) | Picture::Icon(p) => shrink(p, logo).map(|a| a.to_vec()),
+        }
     });
     Item { id, title, art }
 }
@@ -372,12 +375,28 @@ fn compose(back: &std::path::Path, logo: &std::path::Path) -> Jpeg {
     Some(Arc::new(out))
 }
 
-/// No máximo 320×480, qualidade 85.
-fn shrink(path: &std::path::Path) -> Jpeg {
+/// No máximo 320×480, qualidade 85. `logo`: por cima da capa, como na home.
+fn shrink(path: &std::path::Path, logo: Option<&std::path::Path>) -> Jpeg {
     let img = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
     let small = if img.width() > 320 || img.height() > 480 { img.resize(320, 480, image::imageops::FilterType::Triangle) } else { img };
     // Transparência (ícone de exe) vira fundo escuro, e não preto recortado.
-    let rgba = small.to_rgba8();
+    let mut rgba = small.to_rgba8();
+    if let Some(l) = logo.and_then(|l| image::ImageReader::open(l).ok()?.with_guessed_format().ok()?.decode().ok()) {
+        let (w, h) = (rgba.width(), rgba.height());
+        // Escurece de 45% para baixo até 62%, e a logo entra nos 78% da largura.
+        let from = h * 45 / 100;
+        for (_, y, px) in rgba.enumerate_pixels_mut() {
+            if y > from {
+                let k = 255 - 158 * (y - from) / (h - from);
+                for c in &mut px.0[..3] {
+                    *c = (*c as u32 * k / 255) as u8;
+                }
+            }
+        }
+        let l = l.resize(w * 78 / 100, h / 5, image::imageops::FilterType::Triangle).to_rgba8();
+        let at = ((w - l.width()) / 2, h.saturating_sub(h / 30 + l.height()));
+        image::imageops::overlay(&mut rgba, &l, at.0.into(), at.1.into());
+    }
     let mut rgb = image::RgbImage::new(rgba.width(), rgba.height());
     for (d, s) in rgb.pixels_mut().zip(rgba.pixels()) {
         let a = s[3] as u32;
