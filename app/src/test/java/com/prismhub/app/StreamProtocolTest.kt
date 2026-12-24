@@ -229,4 +229,28 @@ class StreamProtocolTest {
         assertEquals(1080 to 120, max.forPc(full, 1440, 144).let { it.height to it.fps })
         assertEquals(1440 to 144, max.forPc(PcScreen(2560, 1440, 144), 1440, 144).let { it.height to it.fps })
     }
+
+    @Test
+    fun inboxHandsOverEveryPacketInOrder() {
+        val udp = java.net.DatagramSocket(0, java.net.InetAddress.getByName("127.0.0.1"))
+        val inbox = Inbox(udp)
+        val reader = Thread(inbox::read).apply { isDaemon = true; start() }
+        java.net.DatagramSocket().use { out ->
+            val b = ByteArray(Wire.PACKET)
+            b[0] = Wire.VIDEO.toByte()
+            b.putInt(16, 20 * Wire.SHARD)
+            // The first and the last packets, the ones that wake the reader, are the lost ones.
+            for (i in 1..18) {
+                b.putShort(20, i)
+                out.send(java.net.DatagramPacket(b, b.size, udp.localSocketAddress))
+            }
+        }
+        for (i in 1..18) {
+            var tries = 0
+            while (!inbox.take(20_000_000L)) assertTrue(++tries < 100)
+            assertEquals(i, inbox.buf.u16(20))
+        }
+        udp.close()
+        reader.join(1000)
+    }
 }

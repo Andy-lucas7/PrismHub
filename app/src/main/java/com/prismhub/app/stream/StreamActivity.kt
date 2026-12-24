@@ -33,6 +33,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
@@ -133,15 +134,15 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         lifecycleScope.launch {
             var old = store.prefs.value
             var sent = store.effective()
-            combine(store.prefs, store.pcScreen) { p, _ -> p }.collect { p ->
+            combine(store.prefs, store.pcScreen) { p, _ -> p }.collectLatest { p ->
                 touch.prefs = p
                 refreshPad()
                 fit()
-                if (p.smooth != old.smooth) remakeVideo()
+                if (p.smooth != old.smooth || p.saver != old.saver) remakeVideo()
                 old = p
                 fun net(x: StreamPrefs) = listOf(x.height, x.fps, x.kbps, x.fec, x.audio, x.mutePc, x.codec)
                 if (net(store.effective()) != net(sent)) {
-                    // Several taps in a row become one change.
+                    // A slider passes many values: only the one it stops at reaches the PC.
                     delay(250)
                     val now = store.effective()
                     if (net(now) != net(sent)) {
@@ -189,13 +190,16 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         touch.picture.set(x, y, x + pw, y + ph)
     }
 
-    /** The screen rate that is a multiple of the stream's, so no frame waits for the next refresh. */
+    /**
+     * The screen rate that is a multiple of the stream's, so none is shown for uneven times. The highest one
+     * shows each frame sooner; the lowest one spends less.
+     */
     private fun matchRate(fps: Int) {
         val d = display ?: return
         val cur = d.mode
         val modes = d.supportedModes.filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
         val best = modes.filter { abs(it.refreshRate / fps - (it.refreshRate / fps).roundToInt()) < 0.02f && it.refreshRate > fps - 1 }
-            .maxByOrNull { it.refreshRate } ?: modes.maxByOrNull { it.refreshRate } ?: return
+            .let { l -> if (store.prefs.value.saver) l.minByOrNull { it.refreshRate } else l.maxByOrNull { it.refreshRate } } ?: modes.maxByOrNull { it.refreshRate } ?: return
         window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
         if (picture.holder.surface.isValid) {
             runCatching { picture.holder.surface.setFrameRate(best.refreshRate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE) }
@@ -209,7 +213,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     private fun remakeVideo() {
         dropVideo()
         if (!picture.holder.surface.isValid || session.phase.value == StreamPhase.ENDED) return
-        video = VideoOut(picture.holder.surface, store.prefs.value.smooth) { w, h -> session.pictureSize.value = w to h }
+        video = VideoOut(picture.holder.surface, store.prefs.value.smooth, store.prefs.value.saver) { w, h -> session.pictureSize.value = w to h }
             .also(session::attach)
         session.info.value?.let { matchRate(it.fps) }
     }

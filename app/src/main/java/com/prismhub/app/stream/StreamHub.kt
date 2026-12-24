@@ -192,6 +192,9 @@ object StreamHub {
         }
 
         private fun tidy() {
+            // The lock makes the Wi-Fi chip hand over everyone's broadcasts: not worth it during a game.
+            val wanted = live.value == null
+            if (wanted != lock.isHeld) runCatching { if (wanted) lock.acquire() else lock.release() }
             val now = System.currentTimeMillis()
             if (games.value.any { now - it.seen > GONE_MS }) games.value = games.value.filter { now - it.seen <= GONE_MS }
             val c = current.value

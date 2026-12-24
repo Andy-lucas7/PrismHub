@@ -30,6 +30,8 @@ data class StreamPrefs(
     /** "auto", "hevc" or "h264". */
     val codec: String = "auto",
     val smooth: Boolean = false,
+    /** Screen at the video's own rate and decoder without spare speed: a few milliseconds for less battery. */
+    val saver: Boolean = false,
     val fec: Int = 10,
     val fill: Boolean = false,
     val audio: Boolean = true,
@@ -71,6 +73,9 @@ data class StreamPrefs(
         val HEIGHTS = listOf(360, 480, 720, 900, 1080, 1440, 2160)
         val RATES = listOf(15, 30, 60, 90, 120)
         const val MAX_MBPS = 300
+
+        /** 0 = automatic. Fine steps where the difference shows. */
+        val BITRATES = listOf(0) + (2..10) + (15..50 step 5) + (60..150 step 10) + (175..MAX_MBPS step 25)
 
         /** Up to the monitor's own resolution, which is always the last one. */
         fun heights(pc: PcScreen?) = if (pc == null) HEIGHTS else HEIGHTS.filter { it < pc.h } + pc.h

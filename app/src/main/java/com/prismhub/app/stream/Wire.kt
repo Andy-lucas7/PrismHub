@@ -22,6 +22,9 @@ internal object Wire {
     const val FEEDBACK = 4
     const val CLOCK = 5
 
+    /** Mark of a packet sent again. */
+    const val RESENT = 4
+
     const val HEAD = 28
     const val SHARD = 1344
     const val PACKET = HEAD + SHARD

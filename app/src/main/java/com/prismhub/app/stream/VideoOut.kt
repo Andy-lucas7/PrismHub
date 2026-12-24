@@ -50,6 +50,7 @@ internal object Decoders {
 internal class VideoOut(
     private val surface: Surface,
     private val smooth: Boolean,
+    private val saver: Boolean,
     private val onSize: (w: Int, h: Int) -> Unit
 ) {
     var fps = 60
@@ -211,7 +212,7 @@ internal class VideoOut(
                 }
                 if (level > 1) {
                     // The clocks go up only when a rate above the content's is asked for.
-                    f.setInteger(MediaFormat.KEY_OPERATING_RATE, maxOf(240, fps * 2))
+                    f.setInteger(MediaFormat.KEY_OPERATING_RATE, if (saver) fps * 2 else maxOf(240, fps * 2))
                     for (k in VENDOR_LOW_LATENCY) f.setInteger(k, 1)
                 }
                 free.clear()

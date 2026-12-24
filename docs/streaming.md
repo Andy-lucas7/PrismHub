@@ -331,7 +331,12 @@ junto do pacote seguinte. A opção "Silenciar o PC" corta os alto-falantes e de
      prontos juntos, só o mais novo aparece.
    - *Mais suave*: alinhado ao ritmo da tela, com até um quadro de espera.
 5. **Tela.** Pede ao Android a maior taxa que case com o fps (120 Hz para 60 e 120).
-6. **Som.** `AudioTrack` de baixa latência, com fila de 10 a 25 ms, ajustada pela variação da rede.
+6. **Leveza.** Referência: 1080p60 gastando até uns 10% a mais que um vídeo do YouTube, sem cortar
+   imagem, fps nem resposta. A thread que remonta acorda no começo e no fim do quadro, e não a cada
+   pacote, e o Wi-Fi deixa de entregar os broadcasts da rede durante o jogo. "Poupar bateria"
+   (desligada por padrão) põe a tela na menor taxa que case com o fps e pede ao decodificador só o
+   dobro dele, por alguns milissegundos a mais.
+7. **Som.** `AudioTrack` de baixa latência, com fila de 10 a 25 ms, ajustada pela variação da rede.
    Pacote perdido vira silêncio com transição curta, sem estalo.
 
 ### Painel de desempenho

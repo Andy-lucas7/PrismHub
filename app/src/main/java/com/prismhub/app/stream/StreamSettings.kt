@@ -125,33 +125,38 @@ fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, o
                     StreamQuality.ECONOMY -> "HD a 60 fps com pouca rede e pouca bateria"
                     StreamQuality.CUSTOM -> "Os valores escolhidos abaixo"
                 }, StreamQuality.entries, p.quality, { it.label }) { q -> set { it.with(q, screen.h, screen.hz, pc) } }
-                Pills("Resolução", when {
+                ValueSlider("Resolução", when {
                     p.height > screen.h -> "A tela deste celular tem ${screen.h} linhas: acima disso a diferença é pequena"
                     !Decoders.canPlay(if (p.codec == "h264") H264 else HEVC, p.height * 16 / 9, p.height, p.fps) ->
                         "O decodificador deste celular pode não acompanhar ${p.height}p a ${p.fps} fps"
                     else -> pc?.let { "Vai até ${it.w}×${it.h}, a resolução atual do PC" } ?: "Vai até a resolução atual do PC"
                 }, StreamPrefs.heights(pc), p.height, StreamPrefs::heightLabel) { h -> custom { it.copy(height = h) } }
-                Pills(
+                ValueSlider(
                     "Quadros por segundo",
                     when {
                         p.fps > screen.hz -> "A tela deste celular é de ${screen.hz} Hz"
                         else -> pc?.let { "Vai até ${it.hz}, os hertz atuais do monitor do PC" } ?: "Mais quadros também diminuem o atraso"
                     },
-                    StreamPrefs.rates(pc), p.fps, { "$it" }
+                    StreamPrefs.rates(pc), p.fps, { "$it fps" }
                 ) { f -> custom { it.copy(fps = f) } }
-                Pills(
+                ValueSlider(
                     "Bitrate",
-                    if (p.mbps == 0) "Automático: ${p.kbps / 1000} Mbps para esta resolução e fps" else "${p.mbps} Mbps",
-                    listOf(0, 2, 5, 10, 15, 20, 30, 50, 80, 100, 150, 200, 250, 300).let { l -> if (p.mbps in l) l else (l + p.mbps).sorted() },
+                    if (p.mbps == 0) "${p.kbps / 1000} Mbps para esta resolução e fps" else "Todo à esquerda, o app escolhe pela resolução e pelo fps",
+                    remember(p.mbps) { StreamPrefs.BITRATES.let { l -> if (p.mbps in l) l else (l + p.mbps).sorted() } },
                     p.mbps, { if (it == 0) "Automático" else "$it Mbps" }
                 ) { m -> custom { it.copy(mbps = m) } }
+                SettingsSwitchRow(
+                    "Poupar bateria",
+                    "Tela e decodificador no ritmo do vídeo, por alguns milissegundos a mais. A imagem é a mesma",
+                    p.saver
+                ) { v -> set { it.copy(saver = v) } }
                 Pills("Codec", "HEVC tem mais imagem com a mesma rede; H.264 serve em aparelhos antigos", listOf("auto", "hevc", "h264"), p.codec, {
                     when (it) { "hevc" -> "HEVC"; "h264" -> "H.264"; else -> "Automático" }
                 }) { c -> set { it.copy(codec = c) } }
                 Pills("Apresentação", if (p.smooth) "Até um quadro de espera, no ritmo da tela" else "Cada quadro aparece assim que fica pronto",
                     listOf(false, true), p.smooth, { if (it) "Mais suave" else "Menor latência" }) { s -> set { it.copy(smooth = s) } }
-                Pills("Proteção contra perda", "Dados a mais para refazer o que a rede perder",
-                    listOf(0, 10, 25), p.fec, { when (it) { 0 -> "Desligada"; 10 -> "Baixa 10%"; else -> "Alta 25%" } }) { f -> set { it.copy(fec = f) } }
+                ValueSlider("Proteção contra perda", "Dados a mais para refazer o que a rede perder",
+                    FEC, p.fec, { if (it == 0) "Desligada" else "$it%" }) { f -> set { it.copy(fec = f) } }
                 SettingsSwitchRow("Preencher a tela", "Corta as bordas em vez de mostrar faixas pretas", p.fill) { v -> set { it.copy(fill = v) } }
             }
 
@@ -163,11 +168,11 @@ fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, o
             Group("CONTROLES") {
                 Pills("Controles na tela", "No automático, somem com controle, mouse ou teclado conectado",
                     PadShow.entries, p.pad, { it.label }) { v -> set { it.copy(pad = v) } }
-                Pills("Tamanho", null, listOf(0.7f, 0.85f, 1f, 1.15f, 1.3f, 1.4f), p.padScale, { "${(it * 100).roundToInt()}%" }) { v -> set { it.copy(padScale = v) } }
-                Pills("Opacidade", null, listOf(0.15f, 0.3f, 0.55f, 0.75f, 1f), p.padAlpha, { "${(it * 100).roundToInt()}%" }) { v -> set { it.copy(padAlpha = v) } }
+                Percent("Tamanho", SIZES, p.padScale) { v -> set { it.copy(padScale = v) } }
+                Percent("Opacidade", ALPHAS, p.padAlpha) { v -> set { it.copy(padAlpha = v) } }
                 Pills("Toque na tela", if (p.touch == TouchMode.TRACKPAD) "Arrastar move o cursor, dois dedos rolam" else "O dedo é o cursor",
                     TouchMode.entries, p.touch, { it.label }) { v -> set { it.copy(touch = v) } }
-                Pills("Velocidade do cursor", null, listOf(0.5f, 0.75f, 1f, 1.5f, 2f, 3f), p.cursor, { "${(it * 100).roundToInt()}%" }) { v -> set { it.copy(cursor = v) } }
+                Percent("Velocidade do cursor", SPEEDS, p.cursor) { v -> set { it.copy(cursor = v) } }
                 SettingsSwitchRow("Vibração", "Ao apertar os botões da tela e quando o jogo pede", p.haptics) { v -> set { it.copy(haptics = v) } }
                 SettingsSwitchRow("Trocar A/B e X/Y", "Ordem da Nintendo nos controles da tela", p.swapAB) { v -> set { it.copy(swapAB = v) } }
             }
@@ -178,6 +183,19 @@ fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, o
             }
         }
     }
+}
+
+private val FEC = (0..30 step 5).toList()
+private val SIZES = (70..140 step 5).toList()
+private val ALPHAS = (15..100 step 5).toList()
+private val SPEEDS = (50..300 step 10).toList()
+
+/** A factor kept as a fraction and shown as a percentage. */
+@Composable
+private fun Percent(title: String, stops: List<Int>, value: Float, onPick: (Float) -> Unit) {
+    val now = (value * 100).roundToInt()
+    val near = stops.minBy { kotlin.math.abs(it - now) }
+    ValueSlider(title, null, stops, near, { "$it%" }) { onPick(it / 100f) }
 }
 
 @Composable

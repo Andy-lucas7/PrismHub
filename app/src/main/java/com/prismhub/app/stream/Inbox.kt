@@ -50,8 +50,18 @@ internal class Inbox(private val udp: DatagramSocket) {
             times[at] = System.nanoTime()
             senders[at] = if (t < 64 || pkt.data[0].toInt() == Wire.CLOCK) pkt.socketAddress else null
             tail = t + 1
-            sleeper?.let(LockSupport::unpark)
+            if (urgent(bufs[at], pkt.length) || t + 1 - head >= BATCH) sleeper?.let(LockSupport::unpark)
         }
+    }
+
+    /**
+     * A frame is useless until its last data packet: waking up for each of the ones in the middle only costs
+     * battery. The first one does wake the reader, which from then on looks again every millisecond.
+     */
+    private fun urgent(b: ByteArray, n: Int): Boolean {
+        if (n != Wire.PACKET || b[0].toInt() != Wire.VIDEO || b[1].toInt() and Wire.RESENT != 0) return true
+        val shard = b.u16(20)
+        return shard == 0 || shard >= (b.int(16) + Wire.SHARD - 1) / Wire.SHARD - 1
     }
 
     private val junk = ByteArray(1500)
@@ -83,5 +93,6 @@ internal class Inbox(private val udp: DatagramSocket) {
 
     private companion object {
         const val SIZE = 4096
+        const val BATCH = 32
     }
 }
