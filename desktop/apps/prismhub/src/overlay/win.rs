@@ -39,7 +39,7 @@ pub fn create(hinstance: HINSTANCE) -> Option<HWND> {
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             CLASS,
-            w!("PrismHub · sobreposição"),
+            w!("PrismHub"),
             WS_POPUP,
             0,
             0,
