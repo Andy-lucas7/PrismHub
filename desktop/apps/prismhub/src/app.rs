@@ -11,6 +11,8 @@
 //! A sobreposição (por cima do jogo) tem janela e superfície próprias, pré-criadas e escondidas.
 
 use crate::ui::fx;
+use crate::ui::keys::{Keys, Press as KeyPress};
+use crate::textwatch::TextWatch;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -40,6 +42,7 @@ use crate::ui::paint::Painter as UiPainter;
 use crate::ui::search::{self, SearchView};
 use crate::ui::service::{Cmd, LibraryService, Reply};
 use crate::ui::setup::{self, SetupView};
+use crate::ui::stream::StreamView;
 use crate::ui::Toast;
 
 /// Fundo da janela.
@@ -85,6 +88,8 @@ enum Shown {
     Hidden,
     Hud,
     Full,
+    /// Teclado de tela sobre outro programa.
+    Keys,
 }
 
 /// Portal de lançamento (como no Android): a capa do jogo cresce do cartão até a tela inteira,
@@ -142,6 +147,20 @@ pub struct App {
     /// Card "Voltar ao jogo" do hub.
     resume: crate::screens::resume::ResumeCard,
     overlay: Overlay,
+    stream: StreamView,
+    cast: crate::cast::Cast,
+    /// Teclado de quem está no controle: no hub, nas notas ou sobre outro programa.
+    keys: Keys,
+    watch: Option<TextWatch>,
+    /// Campo de fora que o teclado atende, e o que a pessoa fechou com B.
+    field: u32,
+    dismissed: u32,
+    /// Um campo do hub já estava em foco no quadro anterior.
+    had_text: bool,
+    /// Relógio do Windows no último uso do controle (0 = nunca).
+    pad_tick: u32,
+    /// Janela da frente e se ela dispensa o teclado (Steam tem o dela).
+    front: (isize, bool),
     quit: bool,
     /// A sobreposição fechou e a janela some aos poucos (fade) antes de ser escondida.
     ov_closing: bool,
@@ -209,6 +228,10 @@ impl App {
                 }
             }
         });
+        let cast = {
+            let w = Arc::clone(&waker);
+            crate::cast::Cast::new(Arc::new(move || w()))
+        };
         let mut setup = SetupView::new();
         setup.open_first_run_if_needed();
 
@@ -270,6 +293,15 @@ impl App {
             toast: Toast::default(),
             resume: Default::default(),
             overlay,
+            stream: StreamView::new(),
+            cast,
+            keys: Keys::default(),
+            watch: TextWatch::start(),
+            field: 0,
+            dismissed: 0,
+            had_text: false,
+            pad_tick: 0,
+            front: (0, false),
             quit: false,
             ov_closing: false,
             input,
@@ -329,11 +361,11 @@ impl App {
     fn wants_text(&self) -> bool {
         self.overlay.wants_text()
             || (!self.overlay.open
-                && (self.setup.wants_text() || self.edit.wants_text() || self.search.wants_text() || self.add.wants_text()))
+                && (self.setup.wants_text() || self.edit.wants_text() || self.search.wants_text() || self.add.wants_text() || self.stream.wants_text()))
     }
 
     fn any_view_open(&self) -> bool {
-        self.setup.is_open() || self.edit.is_open() || self.search.is_open() || self.add.is_open()
+        self.setup.is_open() || self.edit.is_open() || self.search.is_open() || self.add.is_open() || self.stream.is_open()
     }
 
     /// Algo cobre o hub (a entrada, o tutorial, uma tela, as configurações)?
@@ -421,6 +453,8 @@ impl App {
             self.search.char_in(c, self.hwnd, svc);
         } else if self.add.is_open() {
             self.add.char_in(c, &add_menu::Ctx { svc, hwnd: self.hwnd });
+        } else if self.stream.is_open() {
+            self.stream.char_in(c, self.hwnd);
         }
     }
 
@@ -435,6 +469,8 @@ impl App {
             self.search.backspace(word, &self.svc);
         } else if self.add.is_open() {
             self.add.backspace(word);
+        } else if self.stream.is_open() {
+            self.stream.backspace(word);
         }
     }
 
@@ -449,13 +485,227 @@ impl App {
     /// Com um jogo na frente, o hub não reage ao controle (o A do jogo não pode abrir outro
     /// jogo): só o Guide passa, e abre a sobreposição.
     pub fn poll_gamepads(&mut self) -> bool {
+        let cast = self.sync_cast();
+        let pads = self.poll_pads();
+        let keys = self.sync_text();
+        cast | pads | keys
+    }
+
+    /// O último comando veio de um controle, e não do mouse ou do teclado.
+    fn on_pad(&self) -> bool {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+        if self.pad_tick == 0 {
+            return false;
+        }
+        let mut i = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+        // Folga: controle que emula mouse (e as teclas deste teclado) vem logo atrás do botão.
+        unsafe { GetLastInputInfo(&mut i) }.as_bool() && (i.dwTime.wrapping_sub(self.pad_tick) as i32) < 350
+    }
+
+    /// Teclado de tela nos outros programas, ou no celular. `true` = redesenhar.
+    fn sync_text(&mut self) -> bool {
+        let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize;
+        let ours = self.overlay.open || self.we_are_foreground();
+        let phone = self.cast.phone_types();
+        let pad = self.on_pad();
+        if fg != self.front.0 {
+            let own_keyboard = overlay::sys::foreground()
+                .and_then(|f| f.exe)
+                .and_then(|e| e.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()))
+                .is_some_and(|n| n.starts_with("steam"));
+            self.front = (fg, own_keyboard);
+        }
+        let Some(w) = &self.watch else { return false };
+        w.arm(!ours && (pad || phone) && !self.front.1 && !self.cast.is_game(fg));
+        let field = w.field().filter(|_| !ours);
+        let inside = ours && (self.overlay.wants_text() || (!self.overlay.open && self.wants_text() && !self.stream.popup_open()));
+        self.cast.text_focus(phone && (inside || field.is_some()));
+
+        let want = field.filter(|f| pad && !phone && f.id != self.dismissed);
+        let shown = self.ov.as_ref().is_some_and(|o| o.shown == Shown::Keys);
+        match want {
+            Some(f) if !shown || self.field != f.id => {
+                self.field = f.id;
+                self.open_keys(fg, f.rect);
+                true
+            }
+            None if shown => {
+                self.close_keys();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn open_keys(&mut self, target: isize, field: windows::Win32::Foundation::RECT) {
+        let r = overlay::sys::monitor_rect(target);
+        let Some(ov) = &mut self.ov else { return };
+        let (w, h) = Keys::size(self.scale);
+        let (w, h) = (w.min((r.right - r.left) as f32) as i32, h as i32);
+        let top = field.bottom > r.bottom - h - 40 && field.top > r.top + h + 40;
+        overlay::win::show_keys(HWND(ov.hwnd as _), r, (w, h), top);
+        ov.shown = Shown::Keys;
+        ov.last = Instant::now();
+        self.keys.show();
+        self.input.reset();
+        self.overlay_resize(w as u32, h as u32);
+    }
+
+    fn close_keys(&mut self) {
+        self.keys.hide();
+        self.after_overlay_closed();
+    }
+
+    /// Tecla do teclado de tela num campo de fora.
+    fn key_outside(&mut self, k: KeyPress) {
+        use prism_stream::input::type_text;
+        match k {
+            KeyPress::None => {}
+            KeyPress::Type(c) => type_text(&c.to_string()),
+            KeyPress::Del => type_text("\u{8}"),
+            KeyPress::Swap(c) => type_text(&format!("\u{8}{c}")),
+            KeyPress::Enter | KeyPress::Close => {
+                if k == KeyPress::Enter {
+                    type_text("\n");
+                }
+                self.dismissed = self.field;
+                self.close_keys();
+            }
+        }
+    }
+
+    /// Tecla do teclado de tela num campo do hub ou da sobreposição.
+    fn key_inside(&mut self, k: KeyPress) {
+        match k {
+            KeyPress::None => {}
+            KeyPress::Type(c) => self.char_in(c),
+            KeyPress::Del => self.backspace(false),
+            KeyPress::Swap(c) => {
+                self.backspace(false);
+                self.char_in(c);
+            }
+            KeyPress::Enter if self.overlay.open => self.char_in('\r'),
+            KeyPress::Enter => {
+                self.keys.hide();
+                // Na busca e na grade o texto já valeu; nos formulários o OK confirma o campo.
+                if self.setup.is_open() || self.edit.is_open() || self.add.is_open() {
+                    self.nav_views(NavAction::Confirm);
+                }
+            }
+            KeyPress::Close => self.keys.hide(),
+        }
+    }
+
+    /// Campo do hub onde o teclado abre sozinho.
+    fn text_opens(&self) -> bool {
+        if self.overlay.open {
+            return self.overlay.wants_keyboard();
+        }
+        !self.setup.is_open() && (self.edit.wants_text() || self.add.wants_text() || (!self.edit.is_open() && self.search.wants_text()))
+    }
+
+    /// Campo do hub onde o teclado abre a pedido: A no campo da chave, Y na busca e na grade.
+    fn text_asked(&self, a: NavAction) -> bool {
+        if self.overlay.open || self.edit.is_open() {
+            return false;
+        }
+        match a {
+            NavAction::Confirm => self.setup.wants_text(),
+            NavAction::Favorite => !self.setup.is_open() && (self.search.is_open() || self.stream.wants_keyboard()),
+            _ => false,
+        }
+    }
+
+    /// Abre e fecha o teclado conforme o campo em foco e o último comando.
+    fn track_text(&mut self) {
+        let pad = self.input.last_source() == prism_ui::input::InputSource::Gamepad && !self.cast.phone_types();
+        let auto = self.text_opens();
+        if auto && !self.had_text && pad {
+            self.keys.show();
+        }
+        self.had_text = auto;
+        let any = auto || (!self.overlay.open && (self.setup.wants_text() || self.stream.wants_keyboard()));
+        if self.keys.open && (!any || !pad) {
+            self.keys.hide();
+        }
+    }
+
+    /// Transmissão: leva o que as telas pediram e traz o que mudou. `true` = redesenhar.
+    fn sync_cast(&mut self) -> bool {
+        use crate::cast::Event;
+        use prism_stream::session::Failure;
+        if self.overlay.take_stop() {
+            self.cast.stop();
+        }
+        let in_overlay = self.overlay.asking();
+        let from_overlay = in_overlay.is_some();
+        let asking = in_overlay.or_else(|| self.stream.asking());
+        let own = [self.hwnd, self.ov.as_ref().map_or(0, |o| o.hwnd)];
+        let (mut changed, event) = self.cast.tick(&self.overlay, &own, self.handheld.prefs.share_playing, asking);
+        let air = self.cast.air.clone();
+        let code = if from_overlay { Some(&mut self.overlay.code) } else { self.stream.code() };
+        if let Some(b) = code {
+            // Quem digitou antes de o celular aparecer não precisa digitar de novo.
+            let early = matches!(air.failure, Some(Failure::NoPhone | Failure::NoCode)) && air.waiting > 0;
+            let send = b.take().or_else(|| b.full().filter(|_| early).map(str::to_owned));
+            if let Some(c) = send {
+                self.cast.connect(&c);
+            } else if air.failure.is_some() && !b.is_empty() && b.full().is_none() {
+                self.cast.clear_failure();
+            }
+            if matches!(event, Some(Event::Refused)) {
+                b.refuse();
+                changed = true;
+            }
+        }
+        match event {
+            Some(Event::Connected { phone, launch }) => {
+                self.toast.show(format!("Transmitindo para {phone}"));
+                self.stream.close();
+                if from_overlay {
+                    self.close_overlay();
+                }
+                match (launch, self.cast.playing()) {
+                    (Some(g), _) => {
+                        let _ = self.launch_game(&g);
+                    }
+                    (None, Some(t)) if !from_overlay => overlay::sys::focus_window(t.hwnd),
+                    _ => {}
+                }
+            }
+            Some(Event::Ended(why)) => self.toast.show(why),
+            _ => {}
+        }
+        if changed {
+            self.handheld.casting = air.phone.clone();
+            self.overlay.air = air;
+        }
+        changed
+    }
+
+    fn poll_pads(&mut self) -> bool {
         if let Some(p) = &mut self.pads {
             p.pump(&mut self.input);
+        }
+        let (sx, sy) = self.input.stick_raw();
+        if self.input.wants_tick() || sx.abs().max(sy.abs()) > 0.3 {
+            self.pad_tick = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
         }
         if !self.overlay.open && !self.we_are_foreground() {
             let mut acts = std::mem::take(&mut self.actions);
             self.input.poll(0.016, &mut acts);
             let guide = acts.contains(&NavAction::Home);
+            if !guide && self.ov.as_ref().is_some_and(|o| o.shown == Shown::Keys) {
+                if let Some(p) = &mut self.pads {
+                    p.take_presses();
+                }
+                for a in acts.drain(..) {
+                    let k = self.keys.nav(a);
+                    self.key_outside(k);
+                }
+                self.actions = acts;
+                return true;
+            }
             acts.clear();
             self.actions = acts;
             if let Some(p) = &mut self.pads {
@@ -489,6 +739,9 @@ impl App {
 
     /// Entrega o clique (ou o passar do mouse, `act = false`) à tela aberta de cima.
     fn view_click(&mut self, id: u32, act: bool) {
+        if let Some(k) = self.keys.click(id, act) {
+            return self.key_inside(k);
+        }
         if act {
             sfx::intent(prism_cat::sound::Sfx::Select);
         }
@@ -509,6 +762,9 @@ impl App {
             }
         } else if self.add.is_open() {
             self.add.click(id, act, &add_menu::Ctx { svc, hwnd });
+        } else if self.stream.is_open() {
+            self.stream.pad = false;
+            self.stream.click(id, act);
         }
     }
 
@@ -767,7 +1023,8 @@ impl App {
         let t = Instant::now();
         let own = [self.hwnd, ov.hwnd];
         // Esconde o HUD antes da captura para ele não sair no fundo.
-        if ov.shown == Shown::Hud {
+        if matches!(ov.shown, Shown::Hud | Shown::Keys) {
+            self.keys.hide();
             overlay::win::hide(HWND(ov.hwnd as _));
         }
         let fg = self.overlay.open(&own);
@@ -880,15 +1137,24 @@ impl App {
 
     /// Mouse/toque na janela da sobreposição. `down` = botão apertado; `act` = clique/arrasto.
     pub fn overlay_pointer(&mut self, x: f32, y: f32, down: bool, drag: bool) -> bool {
-        if !self.overlay.open {
-            return false;
-        }
         let hit = self
             .ov_hot
             .iter()
             .filter(|(_, r, _)| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)
             .max_by_key(|(z, _, _)| *z)
             .map(|(_, r, id)| (*r, *id));
+        // Teclado de tela: age ao tocar, como um teclado.
+        if let Some(k) = hit.and_then(|(_, id)| self.keys.click(id, down && !drag)) {
+            if self.overlay.open {
+                self.key_inside(k);
+            } else {
+                self.key_outside(k);
+            }
+            return true;
+        }
+        if !self.overlay.open {
+            return false;
+        }
         match hit {
             Some(_) if down && !drag => sfx::intent(prism_cat::sound::Sfx::Select),
             _ => {}
@@ -932,7 +1198,7 @@ impl App {
     fn targets(&self) -> Vec<(u64, u32, crate::ui::paint::Rect)> {
         use crate::ui::paint::Rect;
         if self.any_view_open() {
-            let screen = (self.setup.is_open(), self.edit.is_open(), self.search.is_open(), self.add.is_open());
+            let screen = (self.setup.is_open(), self.edit.is_open(), self.search.is_open(), self.add.is_open(), self.stream.popup_open());
             return self.ui_hot.iter().map(|(z, r, id)| (fx::key(("ui", screen, id)), *z, *r)).collect();
         }
         if self.handheld_pointer() {
@@ -993,6 +1259,9 @@ impl App {
         if ovw.shown == Shown::Hidden {
             return false;
         }
+        if ovw.shown == Shown::Keys {
+            return self.render_keys();
+        }
         let now = Instant::now();
         let dt = now.duration_since(ovw.last).as_secs_f32().min(0.1);
         ovw.last = now;
@@ -1021,6 +1290,8 @@ impl App {
             if full {
                 p.set_opacity(self.overlay.alpha());
                 self.overlay.draw(&mut p);
+                moving |= self.keys.step(dt);
+                self.keys.draw_docked(&mut p, 80, self.scale);
                 moving |= p.ring_end();
                 p.set_opacity(1.0);
                 self.ov_hot = std::mem::take(&mut p.hot);
@@ -1044,6 +1315,28 @@ impl App {
         let status = self.gfx.present_canvas(&mut ovw.canvas, &mut ovw.surface, [0.0, 0.0, 0.0, 1.0]);
         let open = full;
         (open && (moving || self.input.wants_tick() || self.gfx.images.take_completed())) || status == FrameStatus::Retry
+    }
+
+    /// Quadro do teclado sobre outro programa.
+    fn render_keys(&mut self) -> bool {
+        let Some(ovw) = &mut self.ov else { return false };
+        let dt = ovw.last.elapsed().as_secs_f32().min(0.1);
+        ovw.last = Instant::now();
+        let mut moving = self.keys.step(dt);
+        let (w, h) = ovw.size;
+        ovw.canvas.begin(w, h);
+        fx::frame(1);
+        crate::ui::paint::ring_begin(1);
+        {
+            let mut p = UiPainter::new(self.gfx.on(&mut ovw.canvas, (w, h), 1.0), self.scale);
+            let r = crate::ui::paint::Rect::new(0.0, 0.0, w as f32, h as f32);
+            p.rect(0, r, 0.0, [0.055, 0.055, 0.07, 1.0]);
+            self.keys.draw(&mut p, 1, self.scale, r);
+            moving |= p.ring_end();
+            self.ov_hot = std::mem::take(&mut p.hot);
+        }
+        let status = self.gfx.present_canvas(&mut ovw.canvas, &mut ovw.surface, [0.0, 0.0, 0.0, 1.0]);
+        moving || status == FrameStatus::Retry
     }
 
     // ───────────────────────── Quadro ─────────────────────────
@@ -1081,7 +1374,7 @@ impl App {
             moving |= self.handle_input(dt);
         }
         self.sound_tick();
-        let views = self.add.step(dt) | self.search.animating(dt) | self.step_portal(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.toast.active();
+        let views = self.add.step(dt) | self.search.animating(dt) | self.step_portal(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.stream.animating(dt) | self.keys.step(dt) | self.toast.active();
         moving |= views | self.handheld.step(dt) | self.handheld.tick_style(dt);
         let (cat_moving, cat_out) = self.cat.update(dt, if self.handheld.is_active() { 0.0 } else { self.tv.splash_alpha() });
         moving |= cat_moving | crate::ui::mark::animating() | crate::screens::style_icon::name_active();
@@ -1128,6 +1421,9 @@ impl App {
                 self.overlay.set_games(&self.games);
                 self.handheld.sync_games(&self.games);
                 self.tv.set_games(self.games.clone());
+                if self.stream.is_open() {
+                    self.stream.set_games(&self.games, self.cast.playing());
+                }
             }
             if let Reply::Done(m) = &r {
                 if !self.any_view_open() {
@@ -1175,7 +1471,9 @@ impl App {
             | u32::from(self.edit.is_open()) << 2
             | u32::from(self.search.is_open()) << 3
             | u32::from(self.add.is_open()) << 4
-            | u32::from(self.cat.tutorial_active()) << 5;
+            | u32::from(self.cat.tutorial_active()) << 5
+            | u32::from(self.stream.is_open()) << 6
+            | u32::from(self.stream.popup_open()) << 7;
         layers |= u32::from(self.handheld.layer_bits()) << 8 | u32::from(self.tv.layer_bits()) << 16;
         if let Some(old) = self.snd.layers {
             let rose = layers & !old;
@@ -1188,7 +1486,9 @@ impl App {
         }
         self.snd.layers = Some(layers);
 
-        let key = if self.overlay.open {
+        let key = if self.keys.open {
+            (9, 0, self.keys.focus_key() as u64)
+        } else if self.overlay.open {
             (1, 0, self.overlay.focus_key())
         } else if self.setup.is_open() {
             (2, 0, self.setup.focus_key())
@@ -1198,6 +1498,8 @@ impl App {
             (4, 0, self.search.focus_key())
         } else if self.add.is_open() {
             (5, 0, self.add.focus_key())
+        } else if self.stream.is_open() {
+            (8, u8::from(self.stream.popup_open()), self.stream.focus_key())
         } else if self.handheld.is_active() || self.handheld.settings_open() || self.handheld.quick_open() {
             let (l, k) = self.handheld.focus_key();
             (6, l, k)
@@ -1299,6 +1601,15 @@ impl App {
             self.tap_focus();
         }
         for a in actions.iter().copied() {
+            if self.keys.open && a != NavAction::Home {
+                let k = self.keys.nav(a);
+                self.key_inside(k);
+                continue;
+            }
+            if self.input.last_source() == prism_ui::input::InputSource::Gamepad && self.text_asked(a) {
+                self.keys.show();
+                continue;
+            }
             // A sobreposição aberta fica com tudo.
             if self.overlay.open {
                 self.overlay.pad = self.input.last_source() == prism_ui::input::InputSource::Gamepad;
@@ -1324,6 +1635,7 @@ impl App {
             tv_actions.push(a);
         }
         self.actions = actions;
+        self.track_text();
 
         // Modo tela (Destaque): também anima sem ação.
         if self.handheld.is_active() {
@@ -1385,6 +1697,11 @@ impl App {
             self.add.nav(a, &add_menu::Ctx { svc, hwnd });
             return true;
         }
+        if self.stream.is_open() {
+            self.stream.pad = self.input.last_source() == prism_ui::input::InputSource::Gamepad;
+            self.stream.nav(a);
+            return true;
+        }
         false
     }
 
@@ -1400,6 +1717,11 @@ impl App {
             Some(Command::Setup) => self.setup.open_settings(&self.svc),
             Some(Command::Add) => self.add.open(&self.svc),
             Some(Command::Quit) => self.quit = true,
+            Some(Command::Stream) if self.cast.streaming() => self.cast.stop(),
+            Some(Command::Stream) => {
+                self.stream.pad = self.input.last_source() == prism_ui::input::InputSource::Gamepad;
+                self.stream.open(&self.games, self.cast.playing());
+            }
             Some(Command::Edit) => {
                 if let Some(g) = self.handheld.focused(&self.games).cloned() {
                     self.edit.open(g);
@@ -1448,6 +1770,7 @@ impl App {
                 p.blur_wash(VIEWS_Z + 50, e);
             }
             self.add.draw(&mut p, VIEWS_Z + 100);
+            self.stream.draw(&mut p, VIEWS_Z + 100, &self.cast.air);
             self.search.draw(&mut p, VIEWS_Z + 200, self.edit.level());
             if let Some(pt) = &self.portal {
                 let e = 1.0 - (1.0 - pt.t).powi(3);
@@ -1468,9 +1791,12 @@ impl App {
             self.edit.draw(&mut p, VIEWS_Z + 300);
             self.setup.draw(&mut p, VIEWS_Z + 400);
             let free = !self.overlay.open && !self.cat.intro_active() && !self.cat.tutorial_active() && self.portal.is_none()
-                && !(self.setup.is_open() || self.edit.is_open() || self.search.is_open() || self.add.is_open())
+                && !(self.setup.is_open() || self.edit.is_open() || self.search.is_open() || self.add.is_open() || self.stream.is_open())
                 && !self.handheld.settings_open() && !self.handheld.quick_open();
             self.resume.draw(&mut p, VIEWS_Z + 450, s, free);
+            if !self.overlay.open {
+                self.keys.draw_docked(&mut p, VIEWS_Z + 470, s);
+            }
             let badge = self.setup.badge();
             self.toast.draw(&mut p, VIEWS_Z + 500, w * 0.5, h - 96.0 * s);
             rings_busy |= p.ring_end();

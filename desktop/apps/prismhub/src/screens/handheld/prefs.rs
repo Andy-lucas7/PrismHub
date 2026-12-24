@@ -100,6 +100,8 @@ pub struct Prefs {
     pub swap_confirm: bool,
     /// Janela em tela cheia sem borda ao abrir (F11 alterna e a escolha fica salva).
     pub fullscreen: bool,
+    /// Celulares na rede veem o jogo aberto (nome e capa).
+    pub share_playing: bool,
     pub favorites: BTreeSet<String>,
     /// Teclas e botões de controle remapeados (uma tecla e um botão por ação).
     pub binds: prism_ui::input::Bindings,
@@ -119,6 +121,7 @@ impl Default for Prefs {
             reduced_motion: false,
             swap_confirm: false,
             fullscreen: true,
+            share_playing: true,
             favorites: BTreeSet::new(),
             binds: prism_ui::input::Bindings::default(),
         }
@@ -178,6 +181,7 @@ impl Prefs {
                 "movimento_reduzido" => p.reduced_motion = on,
                 "trocar_a_b" => p.swap_confirm = on,
                 "tela_cheia" => p.fullscreen = on,
+                "mostrar_na_rede" => p.share_playing = on,
                 "tecla" => {
                     if let Some((a, vk)) = v.split_once(':') {
                         if let (Some(a), Ok(vk)) = (bind_action(a), vk.parse::<u32>()) {
@@ -221,7 +225,7 @@ impl Prefs {
     pub fn save(&self) {
         let b = |v: bool| if v { "1" } else { "0" };
         let mut out = format!(
-            "familia={}\nescala={}\nsom={}\nvolume_sons={}\nestilo={}\nestilo_tela={}\nestilo_portatil={}\ntudo_junto={}\nmovimento_reduzido={}\ntrocar_a_b={}\ntela_cheia={}\n",
+            "familia={}\nescala={}\nsom={}\nvolume_sons={}\nestilo={}\nestilo_tela={}\nestilo_portatil={}\ntudo_junto={}\nmovimento_reduzido={}\ntrocar_a_b={}\ntela_cheia={}\nmostrar_na_rede={}\n",
             self.family.key(),
             self.ui_scale,
             self.sound.key(),
@@ -233,6 +237,7 @@ impl Prefs {
             b(self.reduced_motion),
             b(self.swap_confirm),
             b(self.fullscreen),
+            b(self.share_playing),
         );
         for (a, vk) in &self.binds.keys {
             out.push_str(&format!("tecla={}:{vk}\n", bind_key(*a)));

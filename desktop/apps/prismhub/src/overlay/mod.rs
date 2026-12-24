@@ -24,6 +24,8 @@ use prism_ui::input::{NavAction, PadButton};
 use prism_ui::motion::Spring;
 use prism_ui::Direction;
 
+use crate::cast::{Air, Target};
+use crate::ui::code::{self, CodeBox};
 use crate::ui::paint::*;
 use crate::system::radios::{self, RadioWhich, Radios};
 use crate::ui::{TextField, Toast};
@@ -49,6 +51,10 @@ enum Ctl {
     /// Botão que abre o menu de pesquisa de apps.
     Apps,
     AppsKeyboard,
+    /// Transmitir para o celular, ou parar.
+    Cast,
+    /// Tecla do código do celular.
+    CodeKey(char),
     App(usize),
     /// Tecla do teclado da pesquisa (`\u{8}` apaga).
     Key(char),
@@ -121,6 +127,12 @@ pub struct Overlay {
     capture: Option<(Instant, Vec<PadButton>)>,
     outputs: Vec<(String, String)>,
     output: usize,
+    /// Código do celular aberto ao lado do painel.
+    cast_open: bool,
+    pub code: CodeBox,
+    /// Estado da transmissão (o app atualiza).
+    pub air: Air,
+    stop_cast: bool,
     /// Menu de pesquisa de apps aberto ao lado do painel.
     apps_open: bool,
     apps: Vec<apps::App>,
@@ -188,6 +200,10 @@ impl Overlay {
             capture: None,
             outputs: Vec::new(),
             output: 0,
+            cast_open: false,
+            code: CodeBox::default(),
+            air: Air::default(),
+            stop_cast: false,
             apps_open: false,
             apps: Vec::new(),
             apps_read: Some(apps::read()),
@@ -235,11 +251,16 @@ impl Overlay {
 
     /// Foco atual, para o som de mover.
     pub fn focus_key(&self) -> u64 {
-        crate::ui::focus_hash(&[self.section, self.zone, self.focus[0], self.focus[1], usize::from(self.confirm_exit), usize::from(self.apps_open), self.app_sel, self.key_at.map_or(0, |k| 1 + k.0 * 16 + k.1)])
+        crate::ui::focus_hash(&[self.section, self.zone, self.focus[0], self.focus[1], usize::from(self.confirm_exit), usize::from(self.apps_open), self.app_sel, self.key_at.map_or(0, |k| 1 + k.0 * 16 + k.1), usize::from(self.cast_open), self.code.focus_key()])
     }
 
     pub fn wants_text(&self) -> bool {
-        self.open && (self.editing_notes || self.apps_open)
+        self.open && (self.editing_notes || self.apps_open || self.cast_open)
+    }
+
+    /// Escrevendo nas notas (a pesquisa e o código têm teclado próprio).
+    pub fn wants_keyboard(&self) -> bool {
+        self.open && self.editing_notes
     }
 
     /// HUD ligado com a sobreposição fechada.
@@ -303,6 +324,7 @@ impl Overlay {
         self.editing_notes = false;
         self.capture = None;
         self.apps_open = false;
+        self.cast_open = false;
         (self.outputs, self.output) = sys::audio_outputs();
         self.radios_read = Some(radios::read());
         self.appear.snap(0.0);
@@ -323,6 +345,7 @@ impl Overlay {
         self.editing_notes = false;
         self.capture = None;
         self.apps_open = false;
+        self.cast_open = false;
         self.save_notes();
         if let Some(f) = &self.fg {
             sys::focus_window(f.hwnd);
@@ -341,7 +364,7 @@ impl Overlay {
     }
 
     /// Acha o jogo da biblioteca pelo exe em primeiro plano.
-    fn match_game(&self, f: &Foreground) -> Option<Game> {
+    pub fn match_game(&self, f: &Foreground) -> Option<Game> {
         let exe = f.exe.as_ref()?;
         let norm = |p: &std::path::Path| p.to_string_lossy().to_lowercase().replace('/', "\\");
         let e = norm(exe);
@@ -455,7 +478,7 @@ impl Overlay {
             again = true;
         }
         if self.open {
-            again |= self.appear.step(dt) | self.toast.active();
+            again |= self.appear.step(dt) | self.toast.active() | (self.cast_open && self.code.busy());
             if let (Some(s), false) = (self.session(), self.break_warned) {
                 let m = self.settings.break_minutes;
                 if m > 0 && s.as_secs() >= m as u64 * 60 {
@@ -474,7 +497,42 @@ impl Overlay {
         self.toast.show(m);
     }
 
+    /// O programa na frente, enquanto o campo do código está aberto.
+    pub fn asking(&self) -> Option<Target> {
+        let r = self.running(false).filter(|_| self.open && self.cast_open)?;
+        Some(Target { title: r.title, game: r.game, hwnd: r.hwnd })
+    }
+
+    /// Pediram para parar a transmissão (uma vez).
+    pub fn take_stop(&mut self) -> bool {
+        std::mem::take(&mut self.stop_cast)
+    }
+
+    fn toggle_cast(&mut self) {
+        self.apps_open = false;
+        self.capture = None;
+        self.cast_open = !self.cast_open;
+        self.zone = usize::from(self.cast_open);
+        self.focus[1] = 0;
+        if self.cast_open {
+            self.editing_notes = false;
+            self.save_notes();
+            self.code = CodeBox::new(self.pad);
+        }
+    }
+
     pub fn char_in(&mut self, c: char, hwnd: isize) {
+        if self.cast_open {
+            if c == '\u{16}' {
+                if let Some(t) = crate::ui::dialogs::clipboard_text(hwnd) {
+                    self.code.paste(&t);
+                }
+            } else if !c.is_control() {
+                self.code.key = None;
+                self.code.push(c);
+            }
+            return;
+        }
         if self.apps_open {
             if !c.is_control() {
                 self.query.push(c);
@@ -497,6 +555,9 @@ impl Overlay {
     }
 
     pub fn backspace(&mut self, word: bool) {
+        if self.cast_open {
+            return if word { self.code.clear() } else { self.code.push(code::DEL) };
+        }
         if self.apps_open {
             if word {
                 self.query.delete_word();
@@ -514,6 +575,7 @@ impl Overlay {
     }
 
     fn toggle_apps(&mut self) {
+        self.cast_open = false;
         self.apps_open = !self.apps_open;
         self.capture = None;
         if self.apps_open {
@@ -731,6 +793,12 @@ impl Overlay {
         if !self.open {
             return Out::None;
         }
+        if self.cast_open && self.zone == 1 {
+            if self.code.nav(a) == code::Out::Close {
+                self.toggle_cast();
+            }
+            return Out::None;
+        }
         if self.apps_open && self.zone == 1 {
             self.apps_nav(a);
             return Out::None;
@@ -796,6 +864,7 @@ impl Overlay {
     }
 
     fn set_section(&mut self, i: usize) {
+        self.cast_open = false;
         self.apps_open = false;
         self.section = i;
         self.focus[1] = 0;
@@ -948,6 +1017,9 @@ impl Overlay {
                 self.settings.save();
             }
             Ctl::Apps => self.toggle_apps(),
+            Ctl::Cast if self.air.phone.is_some() => self.stop_cast = true,
+            Ctl::Cast => self.toggle_cast(),
+            Ctl::CodeKey(c) => self.code.push(c),
             Ctl::AppsKeyboard => {
                 self.keys_shown = !self.keys_shown;
                 self.key_at = None;
@@ -1029,6 +1101,7 @@ impl Overlay {
         let main = Rect::new(aside.right() + 32.0 * s, 48.0 * s, (860.0 * s).min(w - aside.right() - 96.0 * s), h - 96.0 * s);
         match self.section {
             _ if self.apps_open => self.draw_apps(p, s, main, &mut ctl1),
+            _ if self.cast_open => self.draw_cast(p, s, main, &mut ctl1),
             0 => self.draw_game(p, s, main, &mut ctl1),
             1 => self.draw_perf(p, s, main, &mut ctl1),
             2 => self.draw_pad(p, s, main, &mut ctl1),
@@ -1087,6 +1160,7 @@ impl Overlay {
             Ctl::Key(k) => {
                 self.key_at = KEY_ROWS.iter().enumerate().find_map(|(r, row)| row.chars().position(|x| x == k).map(|c| (r, c)));
             }
+            Ctl::CodeKey(_) if act => self.code.key = None,
             _ => {}
         }
         if !act {
@@ -1171,7 +1245,19 @@ impl Overlay {
         let r = Rect::new(x + bw2 + 12.0 * s, y, bw2, 48.0 * s);
         p.pill(12, "ov.apps", "Pesquisar apps", Some(ic::SEARCH), r, self.apps_open, self.focused(0, ctls), 15.0 * s);
         self.reg(p, ctls, Ctl::Apps);
-        y += 64.0 * s;
+        y += 60.0 * s;
+        // Transmitir pede um programa na frente; parar, só uma transmissão no ar.
+        if can_exit || self.air.phone.is_some() {
+            let r = Rect::new(x, y, iw, 48.0 * s);
+            let label = match &self.air.phone {
+                Some(n) => format!("Parar transmissão · {}", ellipsize(n, 24)),
+                None => "Transmitir para o celular".into(),
+            };
+            p.pill(12, "ov.cast", &label, Some(ic::CAST), r, self.cast_open || self.air.phone.is_some(), self.focused(0, ctls), 15.0 * s);
+            self.reg(p, ctls, Ctl::Cast);
+            y += 60.0 * s;
+        }
+        y += 4.0 * s;
 
         // Volume do jogo e brilho.
         for (c, label, v, slot) in [
@@ -1259,6 +1345,22 @@ impl Overlay {
         };
         let sysd = format!("Som {}% · {}", (self.sys_vol * 100.0).round(), if self.settings.night_light { "luz noturna" } else { "luz normal" });
         [game, format!("{hud} · {pw}"), pad, sysd]
+    }
+
+    /// Campo do código que o celular mostra.
+    fn draw_cast(&mut self, p: &mut Painter, s: f32, m: Rect, ctls: &mut Vec<Ctl>) {
+        let w = (600.0 * s).min(m.w);
+        let iw = w - 56.0 * s;
+        let card = Rect::new(m.x, m.y, w, CodeBox::height(s, iw) + 132.0 * s);
+        p.glass(20, card, 28.0 * s);
+        let x = card.x + 28.0 * s;
+        p.text(21, "ov.cc.t", "Código do celular", Txt::new(26.0 * s, 700, TEXT), x, card.y + 24.0 * s);
+        p.text(21, "ov.cc.d", "No celular, abra o PrismHub e toque no card do jogo.", Txt::new(15.0 * s, 500, TEXT2), x, card.y + 62.0 * s);
+        let air = self.air.clone();
+        for (r, c) in self.code.draw(p, 22, s, (x, card.y + 106.0 * s), iw, &air) {
+            p.last = Some(r);
+            self.reg(p, ctls, Ctl::CodeKey(c));
+        }
     }
 
     /// Barra de pesquisa ao lado do painel: campo, resultados (ou sugestões) e, no controle, o

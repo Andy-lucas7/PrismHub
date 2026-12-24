@@ -1,0 +1,324 @@
+//! Liga a transmissão (`prism-stream`) ao hub: descobre qual jogo está aberto, anuncia na rede,
+//! pede o código, abre o jogo escolhido e encerra quando ele fecha.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
+
+use prism_library::{Game, Library, Picture};
+use prism_stream::net::Offer;
+use prism_stream::session::{Failure, Host, Status};
+
+use crate::overlay::{sys, Overlay};
+
+/// O que se quer transmitir. Sem janela, o jogo ainda vai ser aberto.
+#[derive(Clone)]
+pub struct Target {
+    pub title: String,
+    pub game: Option<Game>,
+    pub hwnd: isize,
+}
+
+/// O que as telas precisam saber para desenhar.
+#[derive(Clone, Default, PartialEq)]
+pub struct Air {
+    pub phone: Option<String>,
+    pub pairing: bool,
+    /// Celulares que responderam e quantos deles mostram um código.
+    pub phones: usize,
+    pub waiting: usize,
+    pub failure: Option<Failure>,
+}
+
+impl Air {
+    /// Linha de estado do popup do código. O segundo valor: é erro.
+    pub fn message(&self) -> (String, bool) {
+        match &self.failure {
+            Some(Failure::WrongCode) => ("Código não confere. Confira no celular.".into(), true),
+            Some(Failure::Network) => ("O celular saiu da rede. Digite o código de novo.".into(), true),
+            Some(Failure::Other(e)) => (e.clone(), true),
+            _ if self.pairing => ("Conectando…".into(), false),
+            _ if self.phones == 0 => ("Nenhum celular na rede ainda. Abra o PrismHub no celular, no mesmo Wi-Fi.".into(), false),
+            _ if self.waiting == 0 => ("Toque no card do jogo no celular para ver o código.".into(), false),
+            _ => ("Digite o código que está no celular.".into(), false),
+        }
+    }
+}
+
+pub enum Event {
+    /// Conectou: fechar os popups e, se for o caso, abrir este jogo.
+    Connected { phone: String, launch: Option<Game> },
+    /// O código foi recusado: as casas tremem e limpam.
+    Refused,
+    Ended(String),
+}
+
+struct Playing {
+    hwnd: isize,
+    title: String,
+    game: Option<Game>,
+}
+
+type Jpeg = Option<Arc<Vec<u8>>>;
+
+pub struct Cast {
+    host: Host,
+    pub air: Air,
+    status: Status,
+    playing: Option<Playing>,
+    target: Option<Target>,
+    /// Jogo que a transmissão mandou abrir e ainda não tem janela.
+    opening: Option<(Game, Instant)>,
+    /// Desde quando a transmissão está sem janela.
+    lost: Option<Instant>,
+    checked: Instant,
+    art: HashMap<PathBuf, Jpeg>,
+    art_tx: mpsc::Sender<(PathBuf, Jpeg)>,
+    art_rx: mpsc::Receiver<(PathBuf, Jpeg)>,
+}
+
+const LOOK: Duration = Duration::from_millis(500);
+/// Jogo que troca de janela (do lançador para o jogo) tem este tempo para mostrar a nova.
+const GONE: Duration = Duration::from_secs(6);
+/// Sem reconhecer o exe depois disto, vale a janela que estiver na frente.
+const GUESS: Duration = Duration::from_secs(25);
+const GIVE_UP: Duration = Duration::from_secs(180);
+
+impl Cast {
+    pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into());
+        let (art_tx, art_rx) = mpsc::channel();
+        Self {
+            host: Host::new(pc_id(), name, wake),
+            air: Air::default(),
+            status: Status::Idle,
+            playing: None,
+            target: None,
+            opening: None,
+            lost: None,
+            checked: Instant::now(),
+            art: HashMap::new(),
+            art_tx,
+            art_rx,
+        }
+    }
+
+    /// O jogo aberto agora, para o "Jogando agora" da grade.
+    pub fn playing(&self) -> Option<Target> {
+        self.playing.as_ref().map(|p| Target { title: p.title.clone(), game: p.game.clone(), hwnd: p.hwnd })
+    }
+
+    pub fn connect(&mut self, code: &str) {
+        let title = self.target.as_ref().map(|t| t.title.clone()).unwrap_or_default();
+        self.host.clear_failure();
+        self.host.connect(code, &title);
+    }
+
+    pub fn clear_failure(&mut self) {
+        self.host.clear_failure();
+    }
+
+    pub fn stop(&mut self) {
+        self.opening = None;
+        self.host.stop();
+    }
+
+    pub fn text_focus(&self, on: bool) {
+        self.host.text_focus(on);
+    }
+
+    /// Transmitindo para um celular sem controle físico: quem abre o teclado é ele.
+    pub fn phone_types(&self) -> bool {
+        self.streaming() && !self.host.phone_has_pad()
+    }
+
+    /// `hwnd` é o jogo aberto (jogo desenha os próprios campos e não os informa).
+    pub fn is_game(&self, hwnd: isize) -> bool {
+        self.playing.as_ref().is_some_and(|p| p.hwnd == hwnd)
+    }
+
+    pub fn streaming(&self) -> bool {
+        self.air.phone.is_some()
+    }
+
+    /// Anda tudo. `asking` = o que o popup do código (aberto) quer transmitir.
+    pub fn tick(&mut self, ov: &Overlay, own: &[isize], share: bool, asking: Option<Target>) -> (bool, Option<Event>) {
+        let mut event = None;
+        while let Ok((p, a)) = self.art_rx.try_recv() {
+            self.art.insert(p, a);
+        }
+        let status = self.host.status();
+        if status != self.status {
+            match (&self.status, &status) {
+                (Status::Idle | Status::Pairing | Status::Failed(_), Status::On { phone, .. }) => {
+                    let t = self.target.clone();
+                    self.host.set_window(t.as_ref().map_or(0, |t| t.hwnd));
+                    let launch = t.filter(|t| t.hwnd == 0).and_then(|t| t.game);
+                    self.opening = launch.clone().map(|g| (g, Instant::now()));
+                    self.lost = None;
+                    event = Some(Event::Connected { phone: phone.clone(), launch });
+                }
+                (Status::Pairing, Status::Failed(Failure::WrongCode | Failure::Network)) => event = Some(Event::Refused),
+                (Status::On { .. }, Status::Failed(Failure::Other(e))) => event = Some(Event::Ended(e.clone())),
+                (Status::On { .. }, _) => event = Some(Event::Ended("A transmissão acabou".into())),
+                _ => {}
+            }
+            if !matches!(status, Status::On { .. }) {
+                self.opening = None;
+            }
+            self.status = status.clone();
+        }
+        let on = matches!(status, Status::On { .. });
+
+        if self.checked.elapsed() >= LOOK {
+            self.checked = Instant::now();
+            self.look(ov, own);
+            if on && self.follow(own) {
+                self.host.stop();
+                self.status = Status::Idle;
+                event = Some(Event::Ended("O jogo fechou. A transmissão acabou.".into()));
+            }
+        }
+
+        // Na rede aparece o jogo do popup ou, com a opção ligada, o que está aberto.
+        if asking.is_some() {
+            self.target = asking.clone();
+        }
+        let offer = match (&asking, &self.playing) {
+            _ if on => None,
+            (Some(t), _) => {
+                let (title, game) = (t.title.clone(), t.game.clone());
+                Some(Offer { title, art: self.jpeg(game.as_ref()), playing: t.hwnd != 0 })
+            }
+            (None, Some(p)) if share => {
+                let (title, game) = (p.title.clone(), p.game.clone());
+                Some(Offer { title, art: self.jpeg(game.as_ref()), playing: true })
+            }
+            _ => None,
+        };
+        self.host.announce(offer, asking.is_some() && !on);
+
+        let phones = if asking.is_some() { self.host.phones() } else { Vec::new() };
+        let air = Air {
+            phone: match &self.status {
+                Status::On { phone, .. } => Some(phone.clone()),
+                _ => None,
+            },
+            pairing: self.status == Status::Pairing,
+            phones: phones.len(),
+            waiting: phones.iter().filter(|p| p.waiting).count(),
+            failure: match &self.status {
+                Status::Failed(f) => Some(f.clone()),
+                _ => None,
+            },
+        };
+        let changed = air != self.air || event.is_some();
+        self.air = air;
+        (changed, event)
+    }
+
+    /// Procura o jogo em primeiro plano. O que já foi achado vale enquanto a janela existir.
+    fn look(&mut self, ov: &Overlay, own: &[isize]) {
+        if self.playing.as_ref().is_some_and(|p| !sys::window_alive(p.hwnd)) {
+            self.playing = None;
+        }
+        let Some(f) = sys::foreground().filter(|f| !own.contains(&f.hwnd)) else { return };
+        if self.playing.as_ref().is_some_and(|p| p.hwnd == f.hwnd) {
+            return;
+        }
+        if let Some(g) = ov.match_game(&f) {
+            self.playing = Some(Playing { hwnd: f.hwnd, title: g.title.clone(), game: Some(g) });
+        } else if self.playing.is_none() {
+            // Launcher ou emulador desconhecido: depois de um tempo, vale o que está na frente.
+            if let Some((g, at)) = self.opening.as_ref().filter(|(_, at)| at.elapsed() > GUESS) {
+                let shell = f.exe.as_ref().and_then(|e| e.file_name()).is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe"));
+                if !shell && !f.title.is_empty() && at.elapsed() < GIVE_UP {
+                    self.playing = Some(Playing { hwnd: f.hwnd, title: g.title.clone(), game: Some(g.clone()) });
+                }
+            }
+        }
+    }
+
+    /// Mantém a transmissão na janela certa. `true` = o jogo acabou.
+    fn follow(&mut self, own: &[isize]) -> bool {
+        // Transmitindo um programa fora da biblioteca: a janela dele é a referência.
+        if let Some(t) = self.target.as_ref().filter(|t| t.hwnd != 0 && !own.contains(&t.hwnd)) {
+            if sys::window_alive(t.hwnd) {
+                self.lost = None;
+                return false;
+            }
+        }
+        let same = |g: &Option<Game>, p: &Playing| match (g, &p.game) {
+            (Some(a), Some(b)) => a.id == b.id,
+            _ => false,
+        };
+        let wanted = self.target.as_ref().and_then(|t| t.game.clone());
+        if let Some(p) = self.playing.as_ref().filter(|p| same(&wanted, p)) {
+            self.host.set_window(p.hwnd);
+            let hwnd = p.hwnd;
+            if let Some(t) = &mut self.target {
+                t.hwnd = hwnd;
+            }
+            self.opening = None;
+            self.lost = None;
+            return false;
+        }
+        if let Some((_, at)) = &self.opening {
+            return at.elapsed() > GIVE_UP;
+        }
+        self.lost.get_or_insert_with(Instant::now).elapsed() > GONE
+    }
+
+    /// Capa em JPEG para o celular, feita uma vez fora da thread da tela.
+    fn jpeg(&mut self, g: Option<&Game>) -> Jpeg {
+        let path = match g?.art.picture()? {
+            Picture::Cover(p) | Picture::Wide(p) | Picture::Icon(p) => p.to_path_buf(),
+        };
+        if let Some(a) = self.art.get(&path) {
+            return a.clone();
+        }
+        self.art.insert(path.clone(), None);
+        let tx = self.art_tx.clone();
+        std::thread::spawn(move || {
+            let a = shrink(&path);
+            let _ = tx.send((path, a));
+        });
+        None
+    }
+}
+
+/// No máximo 320×480, qualidade 85.
+fn shrink(path: &std::path::Path) -> Jpeg {
+    let img = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
+    let small = if img.width() > 320 || img.height() > 480 { img.resize(320, 480, image::imageops::FilterType::Triangle) } else { img };
+    // Transparência (ícone de exe) vira fundo escuro, e não preto recortado.
+    let rgba = small.to_rgba8();
+    let mut rgb = image::RgbImage::new(rgba.width(), rgba.height());
+    for (d, s) in rgb.pixels_mut().zip(rgba.pixels()) {
+        let a = s[3] as u32;
+        for (i, bg) in [22u32, 22, 30].into_iter().enumerate() {
+            d[i] = ((s[i] as u32 * a + bg * (255 - a)) / 255) as u8;
+        }
+    }
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&rgb).ok()?;
+    Some(Arc::new(out))
+}
+
+/// Identificador deste PC, sorteado uma vez por instalação.
+fn pc_id() -> String {
+    let path = Library::default_dir().join("stream-id.txt");
+    if let Ok(s) = std::fs::read_to_string(&path) {
+        let s = s.trim();
+        if s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return s.to_owned();
+        }
+    }
+    let id = prism_stream::crypto::hex(&prism_stream::crypto::random::<16>());
+    if let Some(d) = path.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = crate::write_whole(&path, id.as_bytes());
+    id
+}

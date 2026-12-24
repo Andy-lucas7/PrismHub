@@ -183,6 +183,7 @@ impl Settings {
                 };
                 vec![
                     Row::Toggle { id: "all_together", title: "Tudo junto", desc: "Uma biblioteca só, sem abas de plataforma".into(), on: prefs.all_together },
+                    Row::Toggle { id: "share", title: "Mostrar na rede o que estou jogando", desc: "O PrismHub do celular, no mesmo Wi-Fi, vê o nome e a capa e pode receber a imagem".into(), on: prefs.share_playing },
                     Row::Info { title: "Jogos encontrados", value: format!("{}", games.len()) },
                     Row::Info { title: "Fontes de jogos", value: sources },
                     Row::Action { id: "add", title: "Adicionar jogos", desc: "Executável, ROM, pasta, loja, emulador ou endereço".into(), button: "Adicionar" },
@@ -518,6 +519,7 @@ impl Settings {
             "all_together" => prefs.all_together = on,
             "swap_ab" => prefs.swap_confirm = on,
             "fullscreen" => prefs.fullscreen = on,
+            "share" => prefs.share_playing = on,
             "wifi" | "bluetooth" => {
                 if self.radio_set_rx.is_none() {
                     let which = if id == "wifi" { RadioWhich::Wifi } else { RadioWhich::Bluetooth };

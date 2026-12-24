@@ -6,6 +6,8 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod cast;
+#[cfg(windows)]
 mod launch;
 mod prof;
 #[cfg(windows)]
@@ -18,6 +20,8 @@ mod screens;
 mod system;
 #[cfg(windows)]
 mod overlay;
+#[cfg(windows)]
+mod textwatch;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]

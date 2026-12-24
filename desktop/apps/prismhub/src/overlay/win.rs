@@ -101,6 +101,21 @@ pub fn show_hud(hwnd: HWND, r: RECT, size: (i32, i32)) {
     }
 }
 
+/// Teclado de tela sobre outro programa: não toma o foco, mas aceita clique. `top` = no alto do
+/// monitor `r`, quando o campo está embaixo.
+pub fn show_keys(hwnd: HWND, r: RECT, size: (i32, i32), top: bool) {
+    unsafe {
+        set_ex(hwnd, true);
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & !(WS_EX_TRANSPARENT.0 as isize);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+        let (w, h) = size;
+        let y = if top { r.top + 32 } else { r.bottom - h - 32 };
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, (r.left + r.right - w) / 2, y, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        let _ = KillTimer(hwnd, HUD_TIMER);
+        let _ = InvalidateRect(hwnd, None, false);
+    }
+}
+
 /// Pede um quadro da janela (o fade de fechar roda sobre quadros pedidos).
 pub fn invalidate(hwnd: HWND) {
     unsafe {

@@ -73,6 +73,8 @@ pub mod ic {
     pub const HOME: char = '\u{E80F}';
     pub const BACK: char = '\u{E72B}';
     pub const CLOSE: char = '\u{E711}';
+    /// Transmitir para outro aparelho.
+    pub const CAST: char = '\u{EC15}';
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

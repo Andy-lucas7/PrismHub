@@ -6,15 +6,18 @@ pub mod add_menu;
 pub mod star;
 pub mod mark;
 pub mod baked;
+pub mod code;
 pub mod consoles;
 pub mod dialogs;
 pub mod edit;
 pub mod fx;
+pub mod keys;
 pub mod paint;
 pub mod procedural;
 pub mod search;
 pub mod service;
 pub mod setup;
+pub mod stream;
 
 use std::time::{Duration, Instant};
 
@@ -83,6 +86,12 @@ impl TextField {
     pub fn is_empty(&self) -> bool {
         self.text.trim().is_empty()
     }
+}
+
+/// As dicas de tecla estão mostrando botões de controle.
+pub fn on_pad() -> bool {
+    use prism_ui::input::{hint, NavAction};
+    hint(NavAction::Confirm) != prism_ui::input::InputSource::key_glyph(NavAction::Confirm)
 }
 
 /// Junta números numa chave de foco (só precisa mudar quando o foco muda).

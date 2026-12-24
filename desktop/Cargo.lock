@@ -1275,6 +1275,7 @@ dependencies = [
  "nivra",
  "prism-cat",
  "prism-library",
+ "prism-stream",
  "prism-ui",
  "raw-window-handle",
  "serde",

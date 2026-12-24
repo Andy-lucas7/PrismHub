@@ -71,6 +71,8 @@ pub enum Command {
     Add,
     /// Abrir o popup "Editar jogo" do jogo em foco.
     Edit,
+    /// Transmitir para o celular, ou parar a transmissão.
+    Stream,
     /// Fecha o hub (o botão X do painel PrismHub).
     Quit,
 }
@@ -84,6 +86,8 @@ pub struct Handheld {
     pub prefs: Prefs,
     status: StatusMonitor,
     pub(crate) dev: DeviceStatus,
+    /// Celular que recebe a transmissão agora (o app atualiza).
+    pub(crate) casting: Option<String>,
     gpu_name: String,
 
     // Biblioteca.
@@ -254,6 +258,7 @@ impl Handheld {
             prefs,
             dev: status.get(),
             status,
+            casting: None,
             gpu_name: gpu_name.to_string(),
             tab: 0,
             tabs: vec![("Tudo".into(), None)],
@@ -785,7 +790,7 @@ impl Handheld {
     fn quick_items(&self) -> Vec<QuickItem> {
         let mut v = vec![QuickItem::Wifi, QuickItem::Bluetooth];
         v.push(if self.dev.power_mode.is_some() { QuickItem::Power } else { QuickItem::Settings });
-        v.push(QuickItem::NightLight);
+        v.push(QuickItem::Stream);
         v.push(QuickItem::Add);
         if self.volume.is_some() {
             v.push(QuickItem::Volume);
@@ -930,7 +935,10 @@ impl Handheld {
                         Some(on) => self.toggle_radio(RadioWhich::Bluetooth, !on),
                         None => controls::open_windows_settings("bluetooth"),
                     },
-                    QuickItem::NightLight => controls::open_windows_settings("nightlight"),
+                    QuickItem::Stream => {
+                        self.set_quick(false);
+                        return Some(Command::Stream);
+                    }
                     QuickItem::Settings => {
                         self.set_quick(false);
                         self.open_settings();
@@ -1624,7 +1632,8 @@ pub enum QuickItem {
     Bluetooth,
     Power,
     Settings,
-    NightLight,
+    /// Transmitir para o celular (ou parar).
+    Stream,
     /// Linha inteira "Adicionar jogos", logo abaixo dos blocos.
     Add,
     Volume,

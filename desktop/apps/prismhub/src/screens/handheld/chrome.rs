@@ -390,7 +390,10 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
             },
             QuickItem::Power => ("Desempenho".into(), hh.dev.power_mode.map(|m| m.label()).unwrap_or("—").into(), true),
             QuickItem::Settings => ("Configurações".into(), "Do PrismHub".into(), false),
-            QuickItem::NightLight => ("Luz noturna".into(), "Ajustes do Windows".into(), false),
+            QuickItem::Stream => match &hh.casting {
+                Some(phone) => ("Parar transmissão".into(), phone.clone(), true),
+                None => ("Transmitir".into(), "Para o celular".into(), false),
+            },
             _ => continue,
         };
         let r = Rect::new(x0 + (i % 2) as f32 * (tile_w + f.s(10.0)), y + (i / 2) as f32 * f.s(82.0), tile_w, f.s(72.0));

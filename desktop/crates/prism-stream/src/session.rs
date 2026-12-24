@@ -51,6 +51,8 @@ struct Wish {
     fec: u32,
     audio: bool,
     mute: bool,
+    /// Há controle físico no celular: o teclado de tela é o do PC.
+    pad: bool,
 }
 
 impl Wish {
@@ -66,6 +68,7 @@ impl Wish {
             fec: n("fec", 10, 0, 30),
             audio: v["audio"].as_bool().unwrap_or(true),
             mute: v["mute"].as_bool().unwrap_or(false),
+            pad: v["pad"].as_bool().unwrap_or(false),
         }
     }
 }
@@ -176,6 +179,11 @@ impl Host {
     /// Janela a transmitir. Nula mostra "abrindo" no celular.
     pub fn set_window(&self, hwnd: isize) {
         self.sh.window.store(hwnd, Relaxed);
+    }
+
+    /// O celular conectado tem controle físico.
+    pub fn phone_has_pad(&self) -> bool {
+        self.sh.live.lock().unwrap().as_ref().is_some_and(|l| l.wish.lock().unwrap().pad)
     }
 
     /// Um campo de texto ganhou ou perdeu o foco no PC.
