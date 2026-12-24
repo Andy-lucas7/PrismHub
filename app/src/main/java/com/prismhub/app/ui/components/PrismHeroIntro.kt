@@ -6,16 +6,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.animation.core.spring
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
 import com.prismhub.app.audio.SaberHum
 import com.prismhub.app.input.InputMode
 import com.prismhub.app.input.ControllerAction
 import com.prismhub.app.audio.Sfx
 import com.prismhub.app.audio.PrismSounds
 import android.graphics.RuntimeShader
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -26,22 +23,15 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentSize
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons as MIcons
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -56,7 +46,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -259,7 +248,7 @@ private fun HeroBeamBackground(
         val h = size.height.coerceAtLeast(1f)
         beamShader.setFloatUniform("uResolution", w, h)
         beamShader.setFloatUniform("uConvergeTarget", w * 0.5f, h * 0.42f)
-        beamShader.setFloatUniform("uTitleCenter", w * 0.5f, lerp(h * 0.42f, h * 0.28f, sweepProg()))
+        beamShader.setFloatUniform("uTitleCenter", w * 0.5f, lerp(h * 0.42f, h * HeroTimeline.TITLE_Y, sweepProg()))
         beamShader.setFloatUniform("uTime", t())
         beamShader.setFloatUniform("uAmbientAngle", ambientAngle?.value ?: 0f)
         val lo = lightOffset()
@@ -273,12 +262,15 @@ private object HeroTimeline {
     const val CAT_READY = 0.22f
     const val SLIDE_START = 0.38f
     /** The right eye closes only as the cat starts sliding into the lockup, over 620 ms. */
-    const val WINK_LENGTH = 620f / PrismMotion.Duration.INTRO
+    // Same share of the timeline as when the intro lasted 6.4 s
+    const val WINK_LENGTH = 620f / 6400f
     const val SLIDE_END = 0.64f
     const val SWEEP_START = 0.50f
     const val SWEEP_END = 0.84f
-    const val CTA_START = 0.78f
-    const val CTA_END = 0.98f
+    const val PHRASE_START = 0.50f
+    const val PHRASE_END = 0.72f
+    /** Where the lockup rests (fraction of the height); the phrase sits right below it. */
+    const val TITLE_Y = 0.44f
     const val SETTLED = 0.82f
 }
 
@@ -301,8 +293,7 @@ fun PrismHeroIntro(
     var introStream by remember { mutableIntStateOf(0) }
     var introSettledNotified by remember { mutableStateOf(false) }
     var heroOriginInRoot by remember { mutableStateOf(Offset.Zero) }
-    var buttonCenterInRoot by remember { mutableStateOf(Offset.Unspecified) }
-    // After the shake easter egg the portal opens from the cat instead of the CTA
+    // After the shake easter egg the portal opens from the cat instead of the title
     var portalFromCat by remember { mutableStateOf(false) }
 
     // Lines of light, peace and a hero's heart, with Revelation 22:13 at the centre
@@ -328,7 +319,13 @@ fun PrismHeroIntro(
             "Remember who you are." to "MUFASA"
         )
     }
-    var phraseIndex by remember { mutableIntStateOf(0) }
+    // One phrase per launch, in order: the intro is too short to rotate them on screen
+    val phraseIndex = remember {
+        val prefs = ctx.getSharedPreferences("prism_intro", android.content.Context.MODE_PRIVATE)
+        val i = prefs.getInt("phrase", 0)
+        prefs.edit().putInt("phrase", (i + 1) % phrases.size).apply()
+        i % phrases.size
+    }
 
     val beamShader = remember { RuntimeShader(HERO_BEAM_AGSL) }
     val portalShader = remember { RuntimeShader(PORTAL_MASK_AGSL) }
@@ -357,23 +354,15 @@ fun PrismHeroIntro(
     val fall = remember { Animatable(0f) }
     val easter = remember { Animatable(0f) }
 
-    fun skipIntro() {
-        // The boot sound is timed to the animation: skipping cuts it
-        PrismSounds.stop(introStream)
-        introStream = 0
-        if (!introSettledNotified) {
-            introSettledNotified = true
-            onIntroSettled()
-        }
-        scope.launch { timeline.snapTo(1f) }
-    }
-
-    fun launchPortal() {
+    // auto = the intro simply finished: its own sound rings out under the portal
+    fun launchPortal(auto: Boolean = false) {
         if (isEntering) return
         isEntering = true
-        PrismSounds.stop(introStream)
-        introStream = 0
-        PrismSounds.play(Sfx.ENTER)
+        if (!auto) {
+            PrismSounds.stop(introStream)
+            introStream = 0
+            PrismSounds.play(Sfx.ENTER)
+        }
         if (!introSettledNotified) {
             introSettledNotified = true
             onIntroSettled()
@@ -475,6 +464,7 @@ fun PrismHeroIntro(
             introSettledNotified = true
             onIntroSettled()
         }
+        if (eggStage == 0) launchPortal(auto = true)
     }
 
     val t = timeline.value
@@ -483,17 +473,8 @@ fun PrismHeroIntro(
     val winkProg = smoothPhase(t, HeroTimeline.SLIDE_START, HeroTimeline.SLIDE_START + HeroTimeline.WINK_LENGTH)
     val slideProg = smoothPhase(t, HeroTimeline.SLIDE_START, HeroTimeline.SLIDE_END)
     val sweepProg = smoothPhase(t, HeroTimeline.SWEEP_START, HeroTimeline.SWEEP_END)
-    val btnProg = smoothPhase(t, HeroTimeline.CTA_START, HeroTimeline.CTA_END)
+    val phraseProg = smoothPhase(t, HeroTimeline.PHRASE_START, HeroTimeline.PHRASE_END)
     val easterActive = eggStage == 2
-
-    val taglineVisible = btnProg > 0.05f
-    LaunchedEffect(taglineVisible) {
-        if (!taglineVisible) return@LaunchedEffect
-        while (true) {
-            delay(3000L) // each line stays 3 s
-            phraseIndex = (phraseIndex + 1) % phrases.size
-        }
-    }
 
     // ── Easter egg: the finger or the stick pull the lights around; a live saber hum
     //    ("won", "wan", "wen") follows the movement ───────────────────────────────
@@ -606,10 +587,8 @@ fun PrismHeroIntro(
                         val stage = kotlin.math.min(size.width * 0.30f, size.height * 0.36f)
                         val headCy = (size.height - stage * PrismCatFigureSpace.SITTING_HEIGHT) * 0.5f + stage * 0.5f
                         Offset(size.width * 0.5f, headCy + stage * 0.55f)
-                    } else if (buttonCenterInRoot != Offset.Unspecified) {
-                        buttonCenterInRoot - heroOriginInRoot
                     } else {
-                        Offset(size.width * 0.5f, size.height * 0.80f)
+                        Offset(size.width * 0.5f, size.height * HeroTimeline.TITLE_Y)
                     }
                     val featherWidth = 120f
                     val maxRadius = hypot(size.width, size.height) * 1.25f
@@ -631,7 +610,7 @@ fun PrismHeroIntro(
         }
 
         val wordScale = lerp(0.92f, 1.0f, sweepProg)
-        val titleCenterY = lerp(screenH * 0.42f, screenH * 0.28f, sweepProg)
+        val titleCenterY = lerp(screenH * 0.42f, screenH * HeroTimeline.TITLE_Y, sweepProg)
         val brandTopY = titleCenterY - fullH * 0.5f
 
         HeroBeamBackground(
@@ -778,49 +757,44 @@ fun PrismHeroIntro(
             modifier = Modifier
                 .fallAway(spin = -16f, lag = 0.05f)
                 .fillMaxWidth()
-                .align(Alignment.Center)
                 .padding(horizontal = 32.dp)
-                .graphicsLayer { alpha = btnProg },
-            contentAlignment = Alignment.Center
+                .graphicsLayer {
+                    translationY = screenH * HeroTimeline.TITLE_Y + fullH * 0.5f + 20.dp.toPx()
+                    alpha = phraseProg
+                },
+            contentAlignment = Alignment.TopCenter
         ) {
-            Crossfade(
-                targetState = phraseIndex,
-                animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing),
-                label = "HeroTaglineCrossfade",
-                modifier = Modifier.widthIn(max = 560.dp)
-            ) { idx ->
-                val (quote, who) = phrases[idx % phrases.size]
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+            val (quote, who) = phrases[phraseIndex]
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth()
+            ) {
+                Text(
+                    text = "\u201C$quote\u201D",
+                    color = Color(0xE6FFFFFF),
+                    fontFamily = PrismFonts.Outfit,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Light,
+                    lineHeight = 22.sp,
+                    textAlign = TextAlign.Center,
+                    maxLines = 3,
                     modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "\u201C$quote\u201D",
-                        color = Color(0xE6FFFFFF),
-                        fontFamily = PrismFonts.Outfit,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Light,
-                        lineHeight = 22.sp,
-                        textAlign = TextAlign.Center,
-                        maxLines = 3,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text(
-                        text = "\u2014\u2009$who",
-                        color = Color(0x99FFFFFF),
-                        fontFamily = PrismFonts.JetBrainsMono,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium,
-                        letterSpacing = 1.6.sp,
-                        textAlign = TextAlign.Center
-                    )
-                }
+                )
+                Text(
+                    text = "\u2014\u2009$who",
+                    color = Color(0x99FFFFFF),
+                    fontFamily = PrismFonts.JetBrainsMono,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 1.6.sp,
+                    textAlign = TextAlign.Center
+                )
             }
         }
 
         // While the animation plays, a controller/keyboard hint says the same button skips it
-        if (btnProg < 0.35f && LocalInputMode.current != InputMode.TOUCH) {
+        if (phraseProg < 0.35f && LocalInputMode.current != InputMode.TOUCH) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -831,57 +805,6 @@ fun PrismHeroIntro(
             ) {
                 KeyHint(ControllerAction.PRIMARY_LAUNCH)
                 Text("Pular", color = Color(0xCCFFFFFF), fontFamily = PrismFonts.Inter, fontSize = 12.sp)
-            }
-        }
-
-        val ctaInteraction = remember { MutableInteractionSource() }
-        Box(
-            modifier = Modifier
-                .fallAway(spin = 22f, lag = 0f)
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = 52.dp)
-                .graphicsLayer {
-                    alpha = btnProg
-                    translationY = (1f - btnProg) * 28.dp.toPx()
-                }
-                .onGloballyPositioned { coords ->
-                    val pos = coords.positionInRoot()
-                    buttonCenterInRoot = Offset(
-                        x = pos.x + coords.size.width * 0.5f,
-                        y = pos.y + coords.size.height * 0.5f
-                    )
-                }
-                .shadow(22.dp, CircleShape, ambientColor = Color.White, spotColor = Color(0xFF8B5CF6))
-                .clip(CircleShape)
-                .background(Color.White)
-                .clickable(
-                    enabled = btnProg > 0.35f && !isEntering && eggStage == 0,
-                    interactionSource = ctaInteraction,
-                    indication = null,
-                    onClick = ::launchPortal
-                )
-                .padding(horizontal = 28.dp, vertical = 15.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                KeyHint(ControllerAction.PRIMARY_LAUNCH, onLight = true)
-                Text(
-                    text = "Entrar no PrismHub",
-                    color = Color.Black,
-                    fontFamily = PrismFonts.Outfit,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.2.sp
-                )
-                Icon(
-                    imageVector = MIcons.AutoMirrored.Rounded.ArrowForward,
-                    contentDescription = null,
-                    tint = Color.Black,
-                    modifier = Modifier.size(18.dp)
-                )
             }
         }
     }

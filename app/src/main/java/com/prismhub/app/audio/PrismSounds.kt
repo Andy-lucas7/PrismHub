@@ -36,7 +36,7 @@ enum class SoundTheme(val label: String, val description: String) {
  */
 object PrismSounds {
     private const val RATE = 44100
-    private const val VERSION = "v7" // bump: regenerates the cached WAVs
+    private const val VERSION = "v8" // bump: regenerates the cached WAVs
 
     private var pool: SoundPool? = null
     private var appContext: Context? = null
@@ -233,18 +233,18 @@ object PrismSounds {
             pads = listOf(Pad(listOf(392.0, 587.33), glideSemis = 0.7, attack = 0.025, decay = 0.13,
                 cutFrom = 400.0, cutPeak = 2600.0, cutTo = 800.0)),
             air = 0.0)
-        // Boot: a low swell that blooms into "wuõõn" as the P ignites (0.68 s), a shimmer
-        // under the light sweep and a soft chord when the button appears (3.9 s)
-        Sfx.INTRO -> modern(5.6, reverb = 0.34,
+        // Boot: a low swell that blooms into "wuõõn" as the P ignites (0.2 s), a shimmer
+        // under the light sweep and a soft chord as the phrase appears (1.2 s)
+        Sfx.INTRO -> modern(2.6, reverb = 0.34,
             pads = listOf(
-                Pad(listOf(130.81, 196.0), attack = 0.55, decay = 1.3,
-                    cutFrom = 180.0, cutPeak = 1100.0, cutTo = 450.0, start = 0.12, level = 0.75),
-                Pad(listOf(261.63, 392.0, 523.25), glideSemis = 1.0, attack = 0.06, decay = 1.1,
-                    cutFrom = 300.0, cutPeak = 2800.0, cutTo = 850.0, start = 0.66),
-                Pad(listOf(659.25, 987.77), attack = 0.9, decay = 0.9,
-                    cutFrom = 500.0, cutPeak = 2300.0, cutTo = 1100.0, start = 2.0, level = 0.45),
-                Pad(listOf(523.25, 783.99, 1046.5), glideSemis = 0.5, attack = 0.05, decay = 0.7,
-                    cutFrom = 600.0, cutPeak = 3000.0, cutTo = 1200.0, start = 3.88, level = 0.6)
+                Pad(listOf(130.81, 196.0), attack = 0.2, decay = 0.5,
+                    cutFrom = 180.0, cutPeak = 1100.0, cutTo = 450.0, start = 0.04, level = 0.75),
+                Pad(listOf(261.63, 392.0, 523.25), glideSemis = 1.0, attack = 0.05, decay = 0.6,
+                    cutFrom = 300.0, cutPeak = 2800.0, cutTo = 850.0, start = 0.21),
+                Pad(listOf(659.25, 987.77), attack = 0.3, decay = 0.5,
+                    cutFrom = 500.0, cutPeak = 2300.0, cutTo = 1100.0, start = 0.62, level = 0.45),
+                Pad(listOf(523.25, 783.99, 1046.5), glideSemis = 0.5, attack = 0.05, decay = 0.5,
+                    cutFrom = 600.0, cutPeak = 3000.0, cutTo = 1200.0, start = 1.21, level = 0.6)
             ),
             air = 0.25, airFrom = 250.0, airTo = 1400.0)
         // Entering: rising "zuããn" with the portal
@@ -373,10 +373,10 @@ object PrismSounds {
         Sfx.LAYOUT -> piano(1.0, listOf(659.25 to 0.0, 880.0 to 0.07), velocity = 0.45)      // E5 → A5
         Sfx.OPEN -> piano(1.2, listOf(523.25 to 0.0, 783.99 to 0.0), velocity = 0.45)        // C5 + G5
         // Low C as the P ignites, an arpeggio climbing with the word, a full chord with the button
-        Sfx.INTRO -> piano(5.8, listOf(
-            130.81 to 0.68, 261.63 to 0.68,
-            392.0 to 1.2, 523.25 to 1.5, 659.25 to 1.8, 783.99 to 2.1, 987.77 to 2.45,
-            261.63 to 3.88, 523.25 to 3.9, 659.25 to 3.94, 783.99 to 3.98, 1046.5 to 4.02
+        Sfx.INTRO -> piano(3.0, listOf(
+            130.81 to 0.21, 261.63 to 0.21,
+            392.0 to 0.38, 523.25 to 0.47, 659.25 to 0.56, 783.99 to 0.66, 987.77 to 0.77,
+            261.63 to 1.21, 523.25 to 1.23, 659.25 to 1.27, 783.99 to 1.31, 1046.5 to 1.35
         ), velocity = 0.5)
         Sfx.ENTER -> piano(1.8, listOf(523.25 to 0.0, 659.25 to 0.03, 783.99 to 0.06, 1046.5 to 0.09, 1318.5 to 0.12), velocity = 0.55)
     }
@@ -430,8 +430,8 @@ object PrismSounds {
         Sfx.LAYOUT -> chiptune(listOf(659.25 to 0.045, 987.77 to 0.07))
         Sfx.OPEN -> chiptune(listOf(783.99 to 0.04, 1046.5 to 0.04, 1318.5 to 0.08))
         Sfx.INTRO -> chiptune(listOf(
-            0.0 to 0.68, 523.25 to 0.09, 659.25 to 0.09, 783.99 to 0.09, 1046.5 to 0.35,
-            0.0 to 2.58, 783.99 to 0.07, 1046.5 to 0.07, 1568.0 to 0.25
+            0.0 to 0.21, 523.25 to 0.09, 659.25 to 0.09, 783.99 to 0.09, 1046.5 to 0.35,
+            0.0 to 0.37, 783.99 to 0.07, 1046.5 to 0.07, 1568.0 to 0.25
         ))
         Sfx.ENTER -> chiptune((0 until 12).map { 392.0 * Math.pow(2.0, it / 6.0) to 0.03 })
     }
@@ -483,9 +483,9 @@ object PrismSounds {
             env(t, 0.004, 0.06) * tone(t, 880.0) * 0.6 + env(t - 0.05, 0.004, 0.08) * tone(t - 0.05, 1318.5) * 0.6
         }
         // Sparkles rising with the word, a bright chime with the button
-        Sfx.INTRO -> chimes(5.4, listOf(
-            1046.5 to 0.68, 1318.5 to 1.3, 1568.0 to 1.7, 2093.0 to 2.1, 2637.0 to 2.5,
-            1568.0 to 3.88, 2093.0 to 3.96, 2637.0 to 4.04
+        Sfx.INTRO -> chimes(2.6, listOf(
+            1046.5 to 0.21, 1318.5 to 0.41, 1568.0 to 0.53, 2093.0 to 0.66, 2637.0 to 0.78,
+            1568.0 to 1.21, 2093.0 to 1.29, 2637.0 to 1.37
         ))
         Sfx.ENTER -> chimes(1.0, listOf(1318.5 to 0.0, 1568.0 to 0.05, 2093.0 to 0.1, 2637.0 to 0.15, 3136.0 to 0.2))
     }

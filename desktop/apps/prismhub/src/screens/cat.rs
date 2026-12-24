@@ -52,7 +52,11 @@ impl CatLayer {
             }
             crate::sfx::prepare(prefs.sound);
         });
-        let intro = assets.as_ref().map(|_| HeroIntro::new());
+        let intro = assets.as_ref().map(|_| {
+            let mut hero = HeroIntro::new();
+            hero.set_phrase(next_phrase());
+            hero
+        });
         Self {
             assets,
             intro,
@@ -94,12 +98,9 @@ impl CatLayer {
     /// Ação do controle/teclado. `true` = a camada usou a ação.
     pub fn action(&mut self, a: NavAction) -> (bool, CatOut) {
         if let Some(hero) = &mut self.intro {
-            if !hero.settled() {
-                // Qualquer botão pula a entrada (como no Android).
-                hero.skip();
+            // Qualquer botão pula a animação e entra (como no toque do Android).
+            if hero.enter() {
                 prism_cat::sound::stop();
-            } else if matches!(a, NavAction::Confirm | NavAction::Back | NavAction::Start) {
-                hero.enter();
             }
             return (true, CatOut::None);
         }
@@ -130,8 +131,8 @@ impl CatLayer {
         }
     }
 
-    /// Clique em coordenadas do desenho (1920×1080 lógico). Na entrada, qualquer clique entra (ou
-    /// pula a animação). No tutorial: "Pular"/"Voltar", "Começar"/"Próximo" e o gato têm cada
+    /// Clique em coordenadas do desenho (1920×1080 lógico). Na entrada, qualquer clique pula a
+    /// animação e entra. No tutorial: "Pular"/"Voltar", "Começar"/"Próximo" e o gato têm cada
     /// um o seu clique; fora deles nada acontece.
     pub fn click(&mut self, x: f32, y: f32, design_w: f32) -> bool {
         if self.intro.is_some() {
@@ -177,7 +178,6 @@ impl CatLayer {
             moving = true;
             if h.entered() {
                 self.intro = None;
-                prism_cat::sound::stop();
                 out = CatOut::Entered;
             }
         }
@@ -241,7 +241,7 @@ impl CatLayer {
                 }
                 let tg = frame.tagline;
                 if tg.opacity > 0.0 {
-                    let (quote, who) = PHRASES[tg.current % PHRASES.len()];
+                    let (quote, who) = PHRASES[tg.phrase];
                     let a = tg.opacity * fade;
                     if let Some((id, l)) = p.text_px("cat.quote", &format!("\u{201C}{quote}\u{201D}"), TITLE_FONT, font_px * 0.3, 300, 0.0) {
                         p.push(CAT_Z + 8, id, mask_quad(tg.center, &l, [1.0, 1.0, 1.0, 0.9 * a]));
@@ -250,19 +250,10 @@ impl CatLayer {
                         p.push(CAT_Z + 8, id, mask_quad([tg.center[0], tg.center[1] + font_px * 0.5], &l, [1.0, 1.0, 1.0, 0.6 * a]));
                     }
                 }
-                let cta = frame.cta;
-                if cta.opacity > 0.0 {
-                    let a = cta.opacity * fade;
+                if frame.skip_hint_opacity > 0.0 {
                     let s = vh / 1080.0;
-                    let pill = QuadInstance::new(cta.center, [190.0 * s, 34.0 * s], IDENTITY, 1.0).radius(34.0 * s).color([1.0, 1.0, 1.0, a]);
-                    p.push(CAT_Z + 8, TextureId::WHITE, pill);
-                    if let Some((id, l)) = p.text_px("cat.cta", "Entrar no PrismHub", TITLE_FONT, 26.0 * s, 700, 0.0) {
-                        p.push(CAT_Z + 9, id, mask_quad(cta.center, &l, [0.0, 0.0, 0.0, a]));
-                    }
-                    if cta.skip_hint_opacity > 0.0 {
-                        if let Some((id, l)) = p.text_px("cat.skip", "Qualquer botão pula", "Inter", 14.0 * s, 500, 0.0) {
-                            p.push(CAT_Z + 8, id, mask_quad([vw * 0.5, vh - 48.0 * s], &l, [1.0, 1.0, 1.0, 0.5 * cta.skip_hint_opacity * fade]));
-                        }
+                    if let Some((id, l)) = p.text_px("cat.skip", "Qualquer botão pula", "Inter", 14.0 * s, 500, 0.0) {
+                        p.push(CAT_Z + 8, id, mask_quad([vw * 0.5, vh - 48.0 * s], &l, [1.0, 1.0, 1.0, 0.5 * frame.skip_hint_opacity * fade]));
                     }
                 }
             }
@@ -302,6 +293,17 @@ impl CatLayer {
             assets.draw(p.canvas, CAT_Z + 3, place, &pose);
         }
     }
+}
+
+/// A frase desta abertura; a próxima abertura mostra a seguinte.
+fn next_phrase() -> usize {
+    let Some(path) = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("PrismHub").join("intro.phrase")) else { return 0 };
+    let i = std::fs::read_to_string(&path).ok().and_then(|s| s.trim().parse::<usize>().ok()).unwrap_or(0) % PHRASES.len();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(&path, ((i + 1) % PHRASES.len()).to_string());
+    i
 }
 
 /// Cartão do tutorial e seus dois botões (design 1920×1080).

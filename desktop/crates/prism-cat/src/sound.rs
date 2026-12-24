@@ -1,7 +1,7 @@
 //! Som da entrada: o mesmo sintetizador do Android (`PrismSounds`, tema Moderno, `Sfx.INTRO`),
-//! portado amostra a amostra. Um "wuõõn" grave que floresce quando o gato acende (0,66 s), um
-//! brilho sob as luzes (2 s) e um acorde suave quando o botão aparece (3,88 s), com reverb de
-//! sala. Fica em sincronia com [`crate::HeroIntro`] (ambos 6,4 s a partir do mesmo instante).
+//! portado amostra a amostra. Um "wuõõn" grave que floresce quando o gato acende (0,21 s), um
+//! brilho sob as luzes (0,62 s) e um acorde suave quando a frase aparece (1,21 s), com reverb de
+//! sala. Fica em sincronia com [`crate::HeroIntro`] (começam no mesmo instante; a cauda do som passa dos 2 s).
 //!
 //! [`intro_wav`] gera o WAV (16 bits, mono, 44,1 kHz) uma vez e guarda. No Windows,
 //! [`play_intro`] toca sem bloquear e [`stop`] corta (ao pular a entrada).
@@ -29,45 +29,45 @@ const INTRO_PADS: [Pad; 4] = [
     Pad {
         notes: &[130.81, 196.0],
         glide_semis: 0.0,
-        attack: 0.55,
-        decay: 1.3,
+        attack: 0.2,
+        decay: 0.5,
         cut_from: 180.0,
         cut_peak: 1100.0,
         cut_to: 450.0,
-        start: 0.12,
+        start: 0.04,
         level: 0.75,
     },
     Pad {
         notes: &[261.63, 392.0, 523.25],
         glide_semis: 1.0,
-        attack: 0.06,
-        decay: 1.1,
+        attack: 0.05,
+        decay: 0.6,
         cut_from: 300.0,
         cut_peak: 2800.0,
         cut_to: 850.0,
-        start: 0.66,
+        start: 0.21,
         level: 1.0,
     },
     Pad {
         notes: &[659.25, 987.77],
         glide_semis: 0.0,
-        attack: 0.9,
-        decay: 0.9,
+        attack: 0.3,
+        decay: 0.5,
         cut_from: 500.0,
         cut_peak: 2300.0,
         cut_to: 1100.0,
-        start: 2.0,
+        start: 0.62,
         level: 0.45,
     },
     Pad {
         notes: &[523.25, 783.99, 1046.5],
         glide_semis: 0.5,
         attack: 0.05,
-        decay: 0.7,
+        decay: 0.5,
         cut_from: 600.0,
         cut_peak: 3000.0,
         cut_to: 1200.0,
-        start: 3.88,
+        start: 1.21,
         level: 0.6,
     },
 ];
@@ -88,7 +88,7 @@ impl Rng {
 
 /// Amostras da intro (−1..1), já com o volume do Android.
 pub fn intro_samples() -> Vec<f32> {
-    let mut out = modern(5.6, 0.34, &INTRO_PADS, 0.25, 250.0, 1400.0);
+    let mut out = modern(2.6, 0.34, &INTRO_PADS, 0.25, 250.0, 1400.0);
     for s in &mut out {
         *s *= INTRO_VOLUME as f32;
     }
@@ -663,9 +663,9 @@ mod tests {
     }
 
     #[test]
-    fn intro_is_5_6_seconds_peak_normalised() {
+    fn intro_is_2_6_seconds_peak_normalised() {
         let s = intro_samples();
-        assert_eq!(s.len(), (5.6 * f64::from(RATE)) as usize);
+        assert_eq!(s.len(), (2.6 * f64::from(RATE)) as usize);
         let peak = s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
         assert!((peak - 0.9 * INTRO_VOLUME as f32).abs() < 0.02, "{peak}");
         // Silêncio antes do primeiro pad (0,12 s), som depois.

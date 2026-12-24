@@ -1,20 +1,19 @@
 //! Entrada do PrismHub no PC: a mesma sequência do app Android (`PrismHeroIntro`), refeita com o
 //! gato vivo e mais fluida.
 //!
-//! Linha do tempo (6,4 s, a mesma do Android e do som da intro):
+//! Linha do tempo (2 s, a mesma do Android e do som da intro), sem botão: ao terminar, o portal
+//! abre sozinho para o hub. Clique ou qualquer botão pula direto para o portal.
 //!
-//! 1. Quatro holofotes coloridos saem dos cantos e se juntam no centro (0–1,4 s).
+//! 1. Quatro holofotes coloridos saem dos cantos e se juntam no centro (0–0,44 s).
 //! 2. No ponto de encontro o gato acende: estica, amassa e assenta, com uma onda de luz e o halo,
-//!    e abre os olhos (0,8–1,6 s).
+//!    e abre os olhos (0,26–0,5 s).
 //! 3. Pisca o olho direito e desliza para a esquerda num pequeno arco, inclinando no movimento,
-//!    enquanto "PrismHub" aparece à direita, saindo do desfoque com o degradê de cor (2,4–4,1 s).
+//!    enquanto "PrismHub" aparece à direita, saindo do desfoque com o degradê de cor (0,76–1,28 s).
 //!    Ao pousar, amassa de leve e reabre o olho.
-//! 4. O conjunto sobe para o alto da tela (3,2–5,4 s), luzes coloridas passam a girar em volta
-//!    do nome, e surgem a frase e o botão "Entrar no PrismHub" (5,0–6,3 s).
-//! 5. Depois disso o gato segue vivo: flutua, respira e pisca.
+//! 4. Luzes coloridas passam a girar em volta do nome e surge a frase logo abaixo (1–1,44 s).
 //!
-//! O texto ("PrismHub", frase, botão) é do app, com o motor de texto: [`HeroFrame`] diz onde,
-//! com que tamanho, opacidade, desfoque e degradê.
+//! O texto ("PrismHub" e a frase) é do app, com o motor de texto: [`HeroFrame`] diz onde, com que
+//! tamanho, opacidade, desfoque e degradê.
 
 use nivra::compositor::Canvas;
 
@@ -23,7 +22,7 @@ use crate::pose::{Cat, CatMode, HeroDrive};
 use crate::render::{CatAssets, CatPlacement};
 
 /// Duração da entrada (s), igual ao Android (`PrismMotion.Duration.INTRO`).
-pub const HERO_SECS: f32 = 6.4;
+pub const HERO_SECS: f32 = 2.0;
 /// Abertura do portal ao entrar (s), igual ao Android (`Duration.HERO`).
 pub const PORTAL_SECS: f32 = 0.65;
 
@@ -32,17 +31,19 @@ pub mod timeline {
     pub const CAT_IGNITE_START: f32 = 0.13;
     pub const CAT_READY: f32 = 0.22;
     pub const SLIDE_START: f32 = 0.38;
-    pub const WINK_LENGTH: f32 = 0.62 / super::HERO_SECS;
+    /// Mesma fração da linha do tempo de quando a entrada durava 6,4 s.
+    pub const WINK_LENGTH: f32 = 0.62 / 6.4;
     pub const SLIDE_END: f32 = 0.64;
     pub const SWEEP_START: f32 = 0.50;
     pub const SWEEP_END: f32 = 0.84;
-    pub const CTA_START: f32 = 0.78;
-    pub const CTA_END: f32 = 0.98;
-    pub const SETTLED: f32 = 0.82;
+    pub const PHRASE_START: f32 = 0.50;
+    pub const PHRASE_END: f32 = 0.72;
+    /// Onde o conjunto gato + nome para (fração da altura); a frase fica logo abaixo.
+    pub const TITLE_Y: f32 = 0.44;
 }
 use timeline::*;
 
-/// Frases que se revezam sob o nome (3 s cada), as mesmas do Android.
+/// Frases sob o nome (uma por abertura, em ordem), as mesmas do Android.
 pub const PHRASES: [(&str, &str); 18] = [
     ("You are the light of the world.", "JESUS"),
     ("Luminous beings are we, not this crude matter.", "YODA"),
@@ -69,9 +70,6 @@ pub const PHRASES: [(&str, &str); 18] = [
     ("If we're kind and polite, the world will be right.", "PADDINGTON"),
     ("Remember who you are.", "MUFASA"),
 ];
-const PHRASE_SECS: f32 = 3.0;
-const PHRASE_FADE_SECS: f32 = 0.9;
-
 /// Degradê que revela "PrismHub": posições (0..1 entre `reveal_x`) e cores RGBA.
 pub const REVEAL_STOPS: [(f32, [f32; 4]); 5] = [
     (0.00, [1.0, 1.0, 1.0, 1.0]),
@@ -109,24 +107,13 @@ pub struct TitleLayout {
     pub glow_opacity: f32,
 }
 
-/// Frase sob o nome: a atual, a próxima e quanto da próxima já entrou (troca suave).
+/// Frase sob o nome.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TaglineLayout {
     pub center: [f32; 2],
     pub opacity: f32,
-    pub current: usize,
-    pub next: usize,
-    pub crossfade: f32,
-}
-
-/// Botão "Entrar no PrismHub" (branco, texto preto) e a dica "Pular".
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CtaLayout {
-    pub center: [f32; 2],
-    pub opacity: f32,
-    /// Aceita clique/A (no Android: depois de 35% visível).
-    pub enabled: bool,
-    pub skip_hint_opacity: f32,
+    /// Índice em [`PHRASES`].
+    pub phrase: usize,
 }
 
 /// Tudo o que o app precisa para este quadro.
@@ -135,7 +122,8 @@ pub struct HeroFrame {
     pub cat: CatPlacement,
     pub title: TitleLayout,
     pub tagline: TaglineLayout,
-    pub cta: CtaLayout,
+    /// Dica "Qualquer botão pula", só enquanto a frase não entrou.
+    pub skip_hint_opacity: f32,
     /// Raio (px) do portal circular que revela o hub ao entrar, a partir de `portal_center`;
     /// `None` enquanto não entrou.
     pub portal: Option<f32>,
@@ -156,6 +144,7 @@ pub struct HeroIntro {
     light_pos: [f32; 2],
     light_vel: [f32; 2],
     portal_t: Option<f32>,
+    phrase: usize,
     last_slide: f32,
     slide_speed: f32,
     landed_at: Option<f32>,
@@ -178,6 +167,7 @@ impl HeroIntro {
             light_pos: [0.0; 2],
             light_vel: [0.0; 2],
             portal_t: None,
+            phrase: 0,
             last_slide: 0.0,
             slide_speed: 0.0,
             landed_at: None,
@@ -198,15 +188,9 @@ impl HeroIntro {
         (self.t / HERO_SECS).clamp(0.0, 1.0)
     }
 
-    /// A animação assentou (o app já pode aceitar "Entrar").
-    pub fn settled(&self) -> bool {
-        self.progress() >= SETTLED
-    }
-
-    /// Pular (qualquer botão durante a entrada, como no Android). O som deve parar junto.
-    pub fn skip(&mut self) {
-        self.t = HERO_SECS;
-        self.landed_at = Some(HERO_SECS);
+    /// Qual frase de [`PHRASES`] mostrar nesta abertura.
+    pub fn set_phrase(&mut self, phrase: usize) {
+        self.phrase = phrase % PHRASES.len();
     }
 
     /// Entrar no hub: abre o portal. Devolve falso se já estava entrando.
@@ -240,6 +224,10 @@ impl HeroIntro {
     pub fn update(&mut self, dt: f32) {
         let dt = dt.clamp(0.0, 0.1);
         self.t = (self.t + dt).min(HERO_SECS);
+        // Sem botão: terminou a animação, entra sozinho.
+        if self.t >= HERO_SECS {
+            self.enter();
+        }
         self.ambient = (self.ambient + dt) % 36.0;
         if let Some(p) = self.portal_t.as_mut() {
             *p = (*p + dt).min(PORTAL_SECS);
@@ -343,10 +331,10 @@ impl HeroIntro {
         let (full_w, full_h) = (title_size[0].max(1.0), title_size[1].max(1.0));
         let slide = self.slide();
         let sweep = smooth_phase(p, SWEEP_START, SWEEP_END);
-        let btn = smooth_phase(p, CTA_START, CTA_END);
+        let phrase = smooth_phase(p, PHRASE_START, PHRASE_END);
 
         let word_scale = lerp(0.92, 1.0, sweep);
-        let title_cy = lerp(h * 0.42, h * 0.28, sweep);
+        let title_cy = lerp(h * 0.42, h * TITLE_Y, sweep);
         let cat_lock = full_h * 1.02;
         let gap = cat_lock * 0.16;
         let lock_left = (w - (cat_lock + gap + full_w)) * 0.5;
@@ -372,24 +360,10 @@ impl HeroIntro {
             glow_opacity: 0.35 * slide,
         };
 
-        let since = (self.t - CTA_START * HERO_SECS).max(0.0);
-        let n = PHRASES.len();
-        let current = (since / PHRASE_SECS) as usize % n;
-        let into = since % PHRASE_SECS;
-        let crossfade = Bez(0.4, 0.0, 0.2, 1.0)
-            .y(((into - (PHRASE_SECS - PHRASE_FADE_SECS)) / PHRASE_FADE_SECS).clamp(0.0, 1.0));
         let tagline = TaglineLayout {
-            center: [w * 0.5, h * 0.5],
-            opacity: btn,
-            current,
-            next: (current + 1) % n,
-            crossfade,
-        };
-        let cta = CtaLayout {
-            center: [w * 0.5, h * 0.86 + (1.0 - btn) * 0.026 * h],
-            opacity: btn,
-            enabled: btn > 0.35 && self.portal_t.is_none(),
-            skip_hint_opacity: if btn < 0.35 { 0.75 } else { 0.0 },
+            center: [w * 0.5, title_cy + full_h * 0.5 + font * 0.65],
+            opacity: phrase,
+            phrase: self.phrase,
         };
         let portal = self.portal_t.map(|pt| {
             let rp = Bez(0.4, 0.0, 0.2, 1.0).y(pt / PORTAL_SECS);
@@ -399,9 +373,9 @@ impl HeroIntro {
             cat,
             title,
             tagline,
-            cta,
+            skip_hint_opacity: if phrase < 0.35 { 0.75 } else { 0.0 },
             portal,
-            portal_center: cta.center,
+            portal_center: [w * 0.5, title_cy],
             title_center: [w * 0.5, title_cy],
         }
     }
@@ -685,9 +659,9 @@ mod tests {
         let mut hero = HeroIntro::new();
         let view = (1920, 1080);
         let size = [title_font_px(1080) * 4.3, title_font_px(1080) * 1.26];
-        run(&mut hero, 0.5);
+        run(&mut hero, 0.15);
         assert!(hero.cat.pose().body.mean_scale() < 0.5, "ainda não acendeu");
-        run(&mut hero, 1.6);
+        run(&mut hero, 0.5);
         let f = hero.frame(view, size);
         assert!(
             (f.cat.to_screen([50.0, 50.0])[0] - 960.0).abs() < 2.0,
@@ -698,8 +672,9 @@ mod tests {
         let f = hero.frame(view, size);
         let cat_x = f.cat.to_screen([50.0, 50.0])[0];
         assert!(cat_x < f.title.left, "gato à esquerda do nome");
-        assert!((f.title.opacity - 1.0).abs() < 1e-4 && f.cta.enabled && hero.settled());
-        assert!(f.cat.to_screen([50.0, 50.0])[1] < 0.35 * 1080.0, "subiu");
+        assert!((f.title.opacity - 1.0).abs() < 1e-4 && f.tagline.opacity > 0.99);
+        assert!((f.title_center[1] - TITLE_Y * 1080.0).abs() < 1.0, "perto do meio");
+        assert!(f.tagline.center[1] > f.title_center[1], "frase abaixo");
     }
 
     #[test]
@@ -714,9 +689,17 @@ mod tests {
     #[test]
     fn portal_opens_and_finishes() {
         let mut hero = HeroIntro::new();
-        hero.skip();
         assert!(hero.enter() && !hero.enter());
         run(&mut hero, PORTAL_SECS + 0.01);
+        assert!(hero.entered());
+    }
+
+    #[test]
+    fn enters_by_itself_when_the_animation_ends() {
+        let mut hero = HeroIntro::new();
+        run(&mut hero, HERO_SECS - 0.1);
+        assert!(!hero.entered());
+        run(&mut hero, 0.1 + PORTAL_SECS + 0.02);
         assert!(hero.entered());
     }
 }

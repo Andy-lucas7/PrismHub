@@ -168,7 +168,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (title_tex, title_layout) = cx
         .text_quad("title", "PrismHub", title_font, font_px, 200, -0.012)
         .ok_or("sem texto")?;
-    let shots = [0.45, 1.0, 1.25, 1.6, 2.75, 3.3, 3.85, 4.4, 5.2, 6.4];
+    let shots = [0.14, 0.31, 0.39, 0.5, 0.86, 1.03, 1.2, 1.38, 1.63, 2.0];
     for (i, secs) in shots.iter().enumerate() {
         let mut hero = HeroIntro::new();
         let mut t = 0.0;
@@ -205,7 +205,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cx.canvas.push(15, BlendKind::Normal, title_tex, q);
         }
         if frame.tagline.opacity > 0.0 {
-            let (quote, who) = PHRASES[frame.tagline.current];
+            let (quote, who) = PHRASES[frame.tagline.phrase];
             let line = format!("\u{201C}{quote}\u{201D}");
             if let Some((id, l)) = cx.text_quad("quote", &line, title_font, font_px * 0.3, 300, 0.0)
             {
@@ -242,32 +242,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .color([1.0, 1.0, 1.0, 0.6 * frame.tagline.opacity])
                 .uv([0.0, 0.0, l.uv_max[0], l.uv_max[1]]);
                 cx.canvas.push(15, BlendKind::Normal, id, q);
-            }
-        }
-        if frame.cta.opacity > 0.0 {
-            let c = frame.cta.center;
-            let pill = QuadInstance::new(c, [190.0, 34.0], [1.0, 0.0, 0.0, 1.0], 1.0)
-                .radius(34.0)
-                .color([1.0, 1.0, 1.0, frame.cta.opacity]);
-            cx.canvas.push(
-                15,
-                BlendKind::Normal,
-                nivra::compositor::TextureId::WHITE,
-                pill,
-            );
-            if let Some((id, l)) =
-                cx.text_quad("cta", "Entrar no PrismHub", title_font, 26.0, 700, 0.0)
-            {
-                let q = QuadInstance::new(
-                    c,
-                    [l.quad_width * 0.5, l.quad_height * 0.5],
-                    [1.0, 0.0, 0.0, 1.0],
-                    1.0,
-                )
-                .kind(QuadKind::Mask)
-                .color([0.0, 0.0, 0.0, frame.cta.opacity])
-                .uv([0.0, 0.0, l.uv_max[0], l.uv_max[1]]);
-                cx.canvas.push(16, BlendKind::Normal, id, q);
             }
         }
         cx.save(&format!("{out}/hero-{i:02}-{secs:.2}s.png"))?;
