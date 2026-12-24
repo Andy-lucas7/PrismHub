@@ -57,6 +57,13 @@
         </activity>
 
         <activity
+            android:name=".stream.PadEditorActivity"
+            android:exported="false"
+            android:label="Controles na tela"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
+            android:screenOrientation="sensorLandscape" />
+
+        <activity
             android:name=".stream.StreamActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
             android:exported="false"

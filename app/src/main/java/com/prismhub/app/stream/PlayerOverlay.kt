@@ -7,6 +7,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,10 +46,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -61,6 +73,8 @@ import com.prismhub.app.ui.theme.prismButton
 import com.prismhub.app.ui.theme.prismPopupPanel
 import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import androidx.compose.material.icons.Icons as MIcons
 
 @Composable
@@ -82,10 +96,19 @@ internal fun PlayerOverlay(
         AnimatedVisibility(phase != StreamPhase.LIVE, enter = fadeIn(PrismMotion.baseTween()), exit = fadeOut(PrismMotion.baseTween())) {
             Waiting(session, phase)
         }
-        if (prefs.stats) Stats(session, Modifier.align(Alignment.TopStart).displayCutoutPadding().padding(start = 8.dp, top = if (state.padShown) 72.dp else 6.dp))
+        if (prefs.stats) Stats(session, store, state.padShown)
 
+        // With a gamepad the handle leaves after 3 s and comes back with a touch on the screen.
+        var handle by remember { mutableStateOf(true) }
+        LaunchedEffect(state.gamepad, state.touched, state.menu) {
+            handle = true
+            if (state.gamepad) {
+                delay(3000)
+                handle = false
+            }
+        }
         // Small handle for the menu: thin on the screen, wide for the finger
-        if (!state.menu) Box(
+        if (!state.menu && handle) Box(
             Modifier
                 .align(Alignment.TopCenter)
                 .size(64.dp, 30.dp)
@@ -208,16 +231,49 @@ private fun Waiting(session: StreamSession, phase: StreamPhase) {
     }
 }
 
+/** Dragged anywhere; a tap switches between everything and just fps and total delay. */
 @Composable
-private fun Stats(session: StreamSession, modifier: Modifier) {
+private fun Stats(session: StreamSession, store: StreamStore, padShown: Boolean) {
     val s by session.stats.collectAsState()
     val i by session.info.collectAsState()
+    val prefs by store.prefs.collectAsState()
     val v = s ?: return
     fun f(x: Float) = String.format(Locale.ROOT, "%.1f", x)
-    Text(
-        "${v.received}/${v.shown} fps  ${i?.h ?: 0}p ${i?.codec.orEmpty()}  ${f(v.mbps)} Mbps  " +
-            "PC ${f(v.hostMs)}  rede ${f(v.netMs)}  decod. ${f(v.decodeMs)}  total ${f(v.totalMs)} ms  perda ${f(v.loss)}%",
-        color = PrismColors.PureWhite, fontFamily = PrismFonts.JetBrainsMono, fontSize = 10.sp,
-        modifier = modifier.clip(RoundedCornerShape(7.dp)).background(Color(0x99000000)).padding(horizontal = 8.dp, vertical = 4.dp)
+    val corner = with(LocalDensity.current) { Offset(8.dp.toPx(), (if (padShown) 72.dp else 6.dp).toPx()) }
+    val cutout = WindowInsets.displayCutout.getLeft(LocalDensity.current, LocalLayoutDirection.current)
+    var room by remember { mutableStateOf(IntSize.Zero) }
+    var own by remember { mutableStateOf(IntSize.Zero) }
+    var drag by remember { mutableStateOf<Offset?>(null) }
+    fun inside(o: Offset) = Offset(
+        o.x.coerceIn(0f, (room.width - own.width).coerceAtLeast(0).toFloat()),
+        o.y.coerceIn(0f, (room.height - own.height).coerceAtLeast(0).toFloat())
     )
+    val saved = if (prefs.statsX < 0) Offset(corner.x + cutout, corner.y) else Offset(prefs.statsX * room.width, prefs.statsY * room.height)
+    Box(Modifier.fillMaxSize().onSizeChanged { room = it }) {
+        Text(
+            if (prefs.statsCompact) "${v.shown} fps  ${f(v.totalMs)} ms" else
+                "${v.received}/${v.shown} fps  ${i?.h ?: 0}p ${i?.codec.orEmpty()}  ${f(v.mbps)} Mbps  " +
+                    "PC ${f(v.hostMs)}  rede ${f(v.netMs)}  decod. ${f(v.decodeMs)}  total ${f(v.totalMs)} ms  perda ${f(v.loss)}%",
+            color = PrismColors.PureWhite, fontFamily = PrismFonts.JetBrainsMono, fontSize = 10.sp,
+            modifier = Modifier
+                .offset { inside(drag ?: saved).let { IntOffset(it.x.roundToInt(), it.y.roundToInt()) } }
+                .onSizeChanged { own = it }
+                .pointerInput(Unit) { detectTapGestures { store.update { it.copy(statsCompact = !it.statsCompact) } } }
+                .pointerInput(room, saved) {
+                    detectDragGestures(
+                        onDragStart = { drag = inside(saved) },
+                        onDragCancel = { drag = null },
+                        onDragEnd = {
+                            val end = drag
+                            if (end != null && room.width > 0) store.update { it.copy(statsX = end.x / room.width, statsY = end.y / room.height) }
+                            drag = null
+                        }
+                    ) { change, by ->
+                        change.consume()
+                        drag = inside((drag ?: saved) + by)
+                    }
+                }
+                .clip(RoundedCornerShape(7.dp)).background(Color(0x99000000)).padding(horizontal = 8.dp, vertical = 5.dp)
+        )
+    }
 }

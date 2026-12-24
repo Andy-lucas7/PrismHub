@@ -1,0 +1,200 @@
+package com.prismhub.app.stream
+
+import android.graphics.Canvas
+import android.graphics.CornerPathEffect
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Typeface
+import kotlinx.serialization.Serializable
+
+enum class PadKind { BUTTON, DPAD, STICK_L, STICK_R }
+
+enum class PadOutline(val label: String) {
+    ROUND("Redondo"), SQUARE("Quadrado"), ROUNDED("Arredondado"), SLANT_L("Ombro esq."), SLANT_R("Ombro dir.")
+}
+
+enum class ActionType { PAD, LT, RT, KEY, MOUSE }
+
+/** One thing a button does: a gamepad bit, a trigger, a key of the PC or a mouse button. */
+@Serializable
+data class PadAction(val type: ActionType, val code: Int = 0)
+
+/**
+ * One control on the screen. [x] and [y] are its middle as a part of the screen; [w] and [h] are in dp
+ * before the size factor. A button with several [actions] presses them all together.
+ */
+@Serializable
+data class PadElement(
+    val kind: PadKind,
+    val x: Float,
+    val y: Float,
+    val w: Float,
+    val h: Float,
+    val outline: PadOutline = PadOutline.ROUND,
+    val label: String = "",
+    val actions: List<PadAction> = emptyList()
+) {
+    /** A, B, X and Y are slid over: between two of them both are pressed. */
+    val face get() = kind == PadKind.BUTTON && actions.isNotEmpty() &&
+        actions.all { it.type == ActionType.PAD && it.code and FACE_BITS != 0 }
+
+    val title get() = label.ifBlank { actions.joinToString("+") { it.name }.ifEmpty { "?" } }
+
+    /** Nintendo's order swaps what each place sends. */
+    fun swapped() = copy(actions = actions.map { a ->
+        if (a.type != ActionType.PAD) a else a.copy(
+            code = when (a.code) {
+                PadState.A -> PadState.B
+                PadState.B -> PadState.A
+                PadState.X -> PadState.Y
+                PadState.Y -> PadState.X
+                else -> a.code
+            }
+        )
+    })
+}
+
+private const val FACE_BITS = PadState.A or PadState.B or PadState.X or PadState.Y
+
+internal object PadKeys {
+    val PAD: List<Pair<PadAction, String>> = listOf(
+        PadState.A to "A", PadState.B to "B", PadState.X to "X", PadState.Y to "Y",
+        PadState.LB to "LB", PadState.RB to "RB", PadState.L3 to "L3", PadState.R3 to "R3",
+        PadState.BACK to "⧉", PadState.START to "☰", PadState.GUIDE to "Guia",
+        PadState.UP to "▲", PadState.DOWN to "▼", PadState.LEFT to "◀", PadState.RIGHT to "▶"
+    ).map { PadAction(ActionType.PAD, it.first) to it.second } +
+        listOf(PadAction(ActionType.LT) to "LT", PadAction(ActionType.RT) to "RT")
+
+    val MOUSE: List<Pair<PadAction, String>> = listOf("Clique", "Clique dir.", "Clique meio", "Mouse 4", "Mouse 5")
+        .mapIndexed { i, n -> PadAction(ActionType.MOUSE, i + 1) to n }
+
+    /** By the place of the key (evdev), as a plugged keyboard sends it. */
+    val KEYBOARD: List<Pair<PadAction, String>> = buildList {
+        fun key(code: Int, name: String) = add(PadAction(ActionType.KEY, code) to name)
+        fun row(first: Int, letters: String) = letters.forEachIndexed { i, c -> key(first + i, c.toString()) }
+        key(1, "Esc"); key(15, "Tab"); key(57, "Espaço"); key(28, "Enter"); key(14, "Apagar")
+        key(42, "Shift"); key(29, "Ctrl"); key(56, "Alt")
+        row(16, "QWERTYUIOP"); row(30, "ASDFGHJKL"); row(44, "ZXCVBNM")
+        row(2, "1234567890")
+        for (i in 1..10) key(58 + i, "F$i")
+        key(87, "F11"); key(88, "F12")
+        key(103, "↑"); key(108, "↓"); key(105, "←"); key(106, "→")
+        key(110, "Insert"); key(111, "Delete"); key(102, "Home"); key(107, "End"); key(104, "PgUp"); key(109, "PgDn")
+    }
+
+    val names: Map<PadAction, String> by lazy { (PAD + MOUSE + KEYBOARD).toMap() }
+}
+
+internal val PadAction.name get() = PadKeys.names[this] ?: "?"
+
+/** The layout made for this screen, used until the person edits it. Sizes are in pixels on the way in. */
+internal fun defaultLayout(width: Float, height: Float, insetL: Int, insetR: Int, dp: Float, scale: Float): List<PadElement> {
+    val u = dp * scale
+    val l = insetL + 14 * dp
+    val r = width - insetR - 14 * dp
+    val out = ArrayList<PadElement>()
+    fun add(kind: PadKind, cx: Float, cy: Float, w: Float, h: Float, action: PadAction? = null) =
+        out.add(PadElement(kind, cx / width, cy / height, w, h, actions = listOfNotNull(action)))
+    fun button(cx: Float, cy: Float, w: Float, h: Float, type: ActionType, code: Int = 0) =
+        add(PadKind.BUTTON, cx, cy, w, h, PadAction(type, code))
+    button(l + 38 * u, 34 * u, 76f, 44f, ActionType.LT)
+    button(l + 122 * u, 34 * u, 76f, 44f, ActionType.PAD, PadState.LB)
+    button(r - 38 * u, 34 * u, 76f, 44f, ActionType.RT)
+    button(r - 122 * u, 34 * u, 76f, 44f, ActionType.PAD, PadState.RB)
+    button(l + 24 * u, 92 * u, 44f, 44f, ActionType.PAD, PadState.L3)
+    button(r - 24 * u, 92 * u, 44f, 44f, ActionType.PAD, PadState.R3)
+    button(width / 2 - 76 * u, 28 * u, 48f, 32f, ActionType.PAD, PadState.BACK)
+    button(width / 2 + 76 * u, 28 * u, 48f, 32f, ActionType.PAD, PadState.START)
+    val fx = r - 92 * u
+    val fy = height - 112 * u
+    val s = 54 * u
+    button(fx, fy + s, 56f, 56f, ActionType.PAD, PadState.A)
+    button(fx + s, fy, 56f, 56f, ActionType.PAD, PadState.B)
+    button(fx - s, fy, 56f, 56f, ActionType.PAD, PadState.X)
+    button(fx, fy - s, 56f, 56f, ActionType.PAD, PadState.Y)
+    val leftX = l + 92 * u
+    add(PadKind.STICK_L, leftX, height - 112 * u, 120f, 120f)
+    add(PadKind.STICK_R, fx - 178 * u, height - 82 * u, 120f, 120f)
+    add(PadKind.DPAD, leftX + 178 * u, height - 82 * u, 120f, 120f)
+    return out
+}
+
+/** Flat fill and a thin line, like the rest of the app. Used by the player and by the editor. */
+internal class PadPainter(private val dp: Float) {
+    var alpha = 0.55f
+
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.DEFAULT, 600, false)
+    }
+    private val box = RectF()
+    private val path = Path()
+
+    private fun white(a: Float) = ((255 * a * alpha).toInt().coerceIn(0, 255) shl 24) or 0xffffff
+
+    fun button(c: Canvas, x: Float, y: Float, w: Float, h: Float, outline: PadOutline, on: Boolean, label: String) {
+        box.set(x - w / 2, y - h / 2, x + w / 2, y + h / 2)
+        fill.color = if (on) white(1.6f) else white(0.22f)
+        line.color = white(0.6f)
+        line.strokeWidth = 1.3f * dp
+        when (outline) {
+            PadOutline.SLANT_L, PadOutline.SLANT_R -> {
+                slant(outline == PadOutline.SLANT_L)
+                val round = CornerPathEffect(minOf(w, h) * 0.22f)
+                fill.pathEffect = round
+                line.pathEffect = round
+                c.drawPath(path, fill)
+                c.drawPath(path, line)
+                fill.pathEffect = null
+                line.pathEffect = null
+            }
+            else -> {
+                val r = minOf(w, h) * when (outline) {
+                    PadOutline.ROUND -> 0.5f
+                    PadOutline.ROUNDED -> 0.28f
+                    else -> 0.06f
+                }
+                c.drawRoundRect(box, r, r, fill)
+                c.drawRoundRect(box, r, r, line)
+            }
+        }
+        text.color = if (on) 0xff000000.toInt() else white(1.7f)
+        text.textSize = minOf(h * 0.38f, 20 * dp)
+        val wide = text.measureText(label)
+        if (wide > w * 0.86f) text.textSize *= w * 0.86f / wide
+        c.drawText(label, x, y - (text.ascent() + text.descent()) / 2, text)
+    }
+
+    /** The outer top corner drops, like a shoulder button. */
+    private fun slant(left: Boolean) {
+        val outer = if (left) box.left else box.right
+        val inner = if (left) box.right else box.left
+        path.reset()
+        path.moveTo(outer, box.top + box.height() * 0.5f)
+        path.lineTo(outer + (inner - outer) * 0.4f, box.top)
+        path.lineTo(inner, box.top)
+        path.lineTo(inner, box.bottom)
+        path.lineTo(outer, box.bottom)
+        path.close()
+    }
+
+    fun dpad(c: Canvas, x: Float, y: Float, r: Float, bits: Int) {
+        val arm = r * 0.62f
+        val side = r * 0.68f
+        button(c, x, y - arm, side, side, PadOutline.ROUND, bits and PadState.UP != 0, "▲")
+        button(c, x, y + arm, side, side, PadOutline.ROUND, bits and PadState.DOWN != 0, "▼")
+        button(c, x - arm, y, side, side, PadOutline.ROUND, bits and PadState.LEFT != 0, "◀")
+        button(c, x + arm, y, side, side, PadOutline.ROUND, bits and PadState.RIGHT != 0, "▶")
+    }
+
+    fun stick(c: Canvas, x: Float, y: Float, r: Float, dx: Float, dy: Float, held: Boolean, click: Boolean) {
+        line.color = white(if (held) 0.8f else 0.4f)
+        line.strokeWidth = 1.3f * dp
+        c.drawCircle(x, y, r, line)
+        fill.color = white(if (click) 1.6f else if (held) 0.7f else 0.28f)
+        c.drawCircle(x + dx * r * 0.7f, y + dy * r * 0.7f, r * 0.42f, fill)
+    }
+}

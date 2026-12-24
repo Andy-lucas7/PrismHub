@@ -175,6 +175,14 @@ fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, o
                 Percent("Velocidade do cursor", SPEEDS, p.cursor) { v -> set { it.copy(cursor = v) } }
                 SettingsSwitchRow("Vibração", "Ao apertar os botões da tela e quando o jogo pede", p.haptics) { v -> set { it.copy(haptics = v) } }
                 SettingsSwitchRow("Trocar A/B e X/Y", "Ordem da Nintendo nos controles da tela", p.swapAB) { v -> set { it.copy(swapAB = v) } }
+                Text(
+                    "Personalizar os botões da tela",
+                    color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .prismButton(onClick = { ctx.startActivity(android.content.Intent(ctx, PadEditorActivity::class.java)) }, shape = RoundedCornerShape(18.dp), invertOnFocus = true)
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                )
             }
 
             val pcs by store.paired.collectAsState()

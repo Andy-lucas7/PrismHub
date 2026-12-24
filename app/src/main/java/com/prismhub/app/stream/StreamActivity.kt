@@ -39,7 +39,15 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
 /** What the player's overlay shows. */
-internal data class PlayerUi(val menu: Boolean = false, val notice: String? = null, val padShown: Boolean = false)
+internal data class PlayerUi(
+    val menu: Boolean = false,
+    val notice: String? = null,
+    val padShown: Boolean = false,
+    /** A physical gamepad is connected. */
+    val gamepad: Boolean = false,
+    /** Counts the touches on the screen. */
+    val touched: Int = 0
+)
 
 /** Full-screen player: picture, touch controls and commands of one [StreamSession]. */
 class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hardware.input.InputManager.InputDeviceListener {
@@ -53,6 +61,11 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     private var noticeJob: Job? = null
     private var backAt = 0L
     private var visible = false
+    /** The keyboard was asked for while the menu still had the focus. */
+    private var keyboardPending = false
+    /** Opened by the person: the PC does not close it. */
+    private var keyboardAsked = false
+    private var keyboardUp = false
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -76,7 +89,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         physical = PhysicalInput(session.commands) { openMenu(true) }
         val overlay = ComposeView(this).apply {
             setContent {
-                PrismHubTheme { PlayerOverlay(session, ui, store, ::openMenu, ::showKeyboard, ::guide, ::quit) }
+                PrismHubTheme { PlayerOverlay(session, ui, store, ::openMenu, ::askKeyboard, ::guide, ::quit) }
             }
         }
         val full = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -85,6 +98,12 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
             addView(picture, FrameLayout.LayoutParams(1, 1, Gravity.CENTER))
             addView(touch, full)
             addView(overlay, full)
+            androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(this) { _, i ->
+                val up = i.isVisible(WindowInsetsCompat.Type.ime())
+                if (keyboardUp && !up) keyboardAsked = false
+                keyboardUp = up
+                i
+            }
             addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
                 if (r - l != or - ol || b - t != ob - ot) post(::fit)
             }
@@ -128,7 +147,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         lifecycleScope.launch {
             session.textFocus.collect { on ->
                 // With a gamepad the keyboard opens on the PC, inside the picture.
-                if (physical.padCount == 0 && !Devices.hasKeyboard()) showKeyboard(on)
+                if (physical.padCount == 0 && !Devices.hasKeyboard() && (on || !keyboardAsked)) showKeyboard(on)
             }
         }
         lifecycleScope.launch {
@@ -248,6 +267,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         physical.sync()
         session.padPlugged(physical.padCount > 0)
         refreshPad()
+        ui.value = ui.value.copy(gamepad = physical.padCount > 0)
         capture()
     }
 
@@ -277,13 +297,20 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         capture()
     }
 
+    private fun askKeyboard(on: Boolean) {
+        keyboardAsked = on
+        showKeyboard(on)
+    }
+
+    /** Android ignores the request while another window, such as the menu, has the focus. */
     private fun showKeyboard(on: Boolean) {
         val ime = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-        if (on) {
+        keyboardPending = on && !hasWindowFocus()
+        if (!on) {
+            ime.hideSoftInputFromWindow(touch.windowToken, 0)
+        } else if (!keyboardPending) {
             touch.requestFocus()
             touch.post { ime.showSoftInput(touch, 0) }
-        } else {
-            ime.hideSoftInputFromWindow(touch.windowToken, 0)
         }
     }
 
@@ -327,6 +354,11 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         finish()
     }
 
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN && ui.value.gamepad) ui.value = ui.value.copy(touched = ui.value.touched + 1)
+        return super.dispatchTouchEvent(e)
+    }
+
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
         if (::physical.isInitialized && !ui.value.menu && physical.key(e)) return true
@@ -359,6 +391,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         if (!::session.isInitialized) return
         if (has) {
             hideBars()
+            if (keyboardPending) showKeyboard(true)
         } else {
             touch.letGo()
             physical.letGo()

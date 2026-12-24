@@ -48,6 +48,12 @@ data class StreamPrefs(
     val cursor: Float = 1f,
     val swapAB: Boolean = false,
     val stats: Boolean = false,
+    /** Where the performance panel was dragged to, as a part of the screen; negative = its own corner. */
+    val statsX: Float = -1f,
+    val statsY: Float = -1f,
+    val statsCompact: Boolean = false,
+    /** The on-screen controls as edited; null = the layout made for the screen. */
+    val layout: List<PadElement>? = null,
     val discover: Boolean = true
 ) {
     val kbps: Int get() = if (mbps > 0) mbps * 1000 else autoMbps(height, fps, codec == "h264") * 1000

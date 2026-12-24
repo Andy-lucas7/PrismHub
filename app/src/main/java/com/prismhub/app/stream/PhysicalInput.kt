@@ -215,12 +215,12 @@ internal class PhysicalInput(private val out: CommandQueue, private val openMenu
         }
     }
 
-    private companion object {
-        val MOUSE_KEYS = listOf(
+    companion object {
+        private val MOUSE_KEYS = listOf(
             MotionEvent.BUTTON_PRIMARY to 1, MotionEvent.BUTTON_SECONDARY to 2, MotionEvent.BUTTON_TERTIARY to 3,
             MotionEvent.BUTTON_BACK to 4, MotionEvent.BUTTON_FORWARD to 5
         )
-        val PAD_KEYS = mapOf(
+        private val PAD_KEYS = mapOf(
             KeyEvent.KEYCODE_DPAD_UP to PadState.UP, KeyEvent.KEYCODE_DPAD_DOWN to PadState.DOWN,
             KeyEvent.KEYCODE_DPAD_LEFT to PadState.LEFT, KeyEvent.KEYCODE_DPAD_RIGHT to PadState.RIGHT,
             KeyEvent.KEYCODE_BUTTON_START to PadState.START, KeyEvent.KEYCODE_MENU to PadState.START,
@@ -230,7 +230,7 @@ internal class PhysicalInput(private val out: CommandQueue, private val openMenu
             KeyEvent.KEYCODE_BUTTON_A to PadState.A, KeyEvent.KEYCODE_BUTTON_B to PadState.B,
             KeyEvent.KEYCODE_BUTTON_X to PadState.X, KeyEvent.KEYCODE_BUTTON_Y to PadState.Y
         )
-        val LOCAL = setOf(
+        private val LOCAL = setOf(
             KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE,
             KeyEvent.KEYCODE_POWER, KeyEvent.KEYCODE_HOME
         )

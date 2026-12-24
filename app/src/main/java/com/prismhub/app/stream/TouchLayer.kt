@@ -3,12 +3,11 @@ package com.prismhub.app.stream
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Paint
 import android.graphics.RectF
-import android.graphics.Typeface
 import android.text.InputType
 import android.view.HapticFeedbackConstants
 import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.BaseInputConnection
@@ -48,20 +47,14 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
     private var insetL = 0
     private var insetR = 0
 
-    private class Key(val bit: Int, val label: String, val lt: Boolean = false, val rt: Boolean = false) {
-        var x = 0f
-        var y = 0f
-        var w = 0f
-        var h = 0f
+    /** A control on the screen, placed. */
+    private class Item(val el: PadElement, val x: Float, val y: Float, val w: Float, val h: Float) {
         var on = 0
-        fun hit(px: Float, py: Float, slack: Float) = abs(px - x) <= w / 2 + slack && abs(py - y) <= h / 2 + slack
-    }
-
-    private class Stick(val left: Boolean) {
-        var restX = 0f
-        var restY = 0f
-        var x = 0f
-        var y = 0f
+        /** Its keys and mouse buttons are down on the PC. */
+        var sent = false
+        // Sticks: where it was born, how far it is pushed
+        var sx = x
+        var sy = y
         var dx = 0f
         var dy = 0f
         var pointer = -1
@@ -69,31 +62,16 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
         var downAt = 0L
         var moved = false
         var click = false
+        fun hit(px: Float, py: Float, slack: Float) = abs(px - x) <= w / 2 + slack && abs(py - y) <= h / 2 + slack
     }
 
-    private val lt = Key(0, "LT", lt = true)
-    private val rt = Key(0, "RT", rt = true)
-    private val lb = Key(PadState.LB, "LB")
-    private val rb = Key(PadState.RB, "RB")
-    private val back = Key(PadState.BACK, "⧉")
-    private val menu = Key(PadState.START, "☰")
-    private val l3 = Key(PadState.L3, "L3")
-    private val r3 = Key(PadState.R3, "R3")
-    private val single = listOf(lt, rt, lb, rb, back, menu, l3, r3)
-    private var face = emptyList<Key>()
-    private val left = Stick(true)
-    private val right = Stick(false)
-    private var padX = 0f
-    private var padY = 0f
-    private var padR = 0f
-    private var faceX = 0f
-    private var faceY = 0f
-    private var stickR = 0f
+    private var items = emptyList<Item>()
 
-    private enum class Role { KEY, FACE, DPAD, STICK_L, STICK_R, MOUSE }
+    private enum class Role { KEY, FACE, DPAD, STICK }
 
-    private class Finger(var role: Role, var key: Key?, var x: Float, var y: Float) {
+    private class Finger(val role: Role, val item: Item?) {
         var bits = 0
+        var faces = emptyList<Item>()
     }
 
     private val fingers = HashMap<Int, Finger>()
@@ -114,90 +92,31 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
 
     private fun place() {
         if (width == 0) return
-        val u = dp * prefs.padScale
         val w = width.toFloat()
         val h = height.toFloat()
-        val l = insetL + 14 * dp
-        val r = w - insetR - 14 * dp
-        fun Key.at(cx: Float, cy: Float, kw: Float, kh: Float) {
-            x = cx; y = cy; this.w = kw; this.h = kh
+        val u = dp * prefs.padScale
+        val elements = (prefs.layout ?: defaultLayout(w, h, insetL, insetR, dp, prefs.padScale))
+            .map { if (prefs.swapAB) it.swapped() else it }
+        val next = elements.map { Item(it, it.x * w, it.y * h, it.w * u, it.h * u) }
+        // Settings that do not move anything must not drop what is being held.
+        if (next.map { listOf(it.el, it.x, it.y, it.w, it.h) } != items.map { listOf(it.el, it.x, it.y, it.w, it.h) }) {
+            letGo()
+            items = next
         }
-        lt.at(l + 38 * u, 34 * u, 76 * u, 44 * u)
-        lb.at(l + 122 * u, 34 * u, 76 * u, 44 * u)
-        rt.at(r - 38 * u, 34 * u, 76 * u, 44 * u)
-        rb.at(r - 122 * u, 34 * u, 76 * u, 44 * u)
-        l3.at(l + 24 * u, 92 * u, 44 * u, 44 * u)
-        r3.at(r - 24 * u, 92 * u, 44 * u, 44 * u)
-        back.at(w / 2 - 76 * u, 28 * u, 48 * u, 32 * u)
-        menu.at(w / 2 + 76 * u, 28 * u, 48 * u, 32 * u)
-        faceX = r - 92 * u
-        faceY = h - 112 * u
-        val s = 54 * u
-        val d = 56 * u
-        // Nintendo's order swaps what each place sends, and the letters with it.
-        val sw = prefs.swapAB
-        face = listOf(
-            Key(if (sw) PadState.B else PadState.A, if (sw) "B" else "A").apply { at(faceX, faceY + s, d, d) },
-            Key(if (sw) PadState.A else PadState.B, if (sw) "A" else "B").apply { at(faceX + s, faceY, d, d) },
-            Key(if (sw) PadState.Y else PadState.X, if (sw) "Y" else "X").apply { at(faceX - s, faceY, d, d) },
-            Key(if (sw) PadState.X else PadState.Y, if (sw) "X" else "Y").apply { at(faceX, faceY - s, d, d) }
-        )
-        stickR = 60 * u
-        left.restX = l + 92 * u
-        left.restY = h - 112 * u
-        right.restX = faceX - 178 * u
-        right.restY = h - 82 * u
-        padX = left.restX + 178 * u
-        padY = h - 82 * u
-        padR = 60 * u
-        for (k in listOf(left, right)) if (k.pointer < 0) {
-            k.x = k.restX
-            k.y = k.restY
-        }
+        painter.alpha = prefs.padAlpha
         invalidate()
     }
 
-    // ---- Drawing: flat fill and a thin line, like the rest of the app
+    // ---- Drawing
 
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.CENTER
-        typeface = Typeface.create(Typeface.DEFAULT, 600, false)
-    }
-    private val box = RectF()
-
-    private fun white(a: Float) = ((255 * a * prefs.padAlpha).toInt().coerceIn(0, 255) shl 24) or 0xffffff
-
-    private fun shape(c: Canvas, x: Float, y: Float, w: Float, h: Float, on: Boolean, label: String) {
-        box.set(x - w / 2, y - h / 2, x + w / 2, y + h / 2)
-        val r = minOf(w, h) / 2
-        fill.color = if (on) white(1.6f) else white(0.22f)
-        c.drawRoundRect(box, r, r, fill)
-        line.color = white(0.6f)
-        line.strokeWidth = 1.3f * dp
-        c.drawRoundRect(box, r, r, line)
-        text.color = if (on) 0xff000000.toInt() else white(1.7f)
-        text.textSize = minOf(h * 0.38f, 20 * dp)
-        c.drawText(label, x, y - (text.ascent() + text.descent()) / 2, text)
-    }
+    private val painter = PadPainter(dp)
 
     override fun onDraw(c: Canvas) {
         if (!padVisible) return
-        for (k in single) shape(c, k.x, k.y, k.w, k.h, k.on > 0, k.label)
-        for (k in face) shape(c, k.x, k.y, k.w, k.h, state.buttons and k.bit != 0, k.label)
-        val arm = padR * 0.62f
-        val side = padR * 0.68f
-        shape(c, padX, padY - arm, side, side, state.buttons and PadState.UP != 0, "▲")
-        shape(c, padX, padY + arm, side, side, state.buttons and PadState.DOWN != 0, "▼")
-        shape(c, padX - arm, padY, side, side, state.buttons and PadState.LEFT != 0, "◀")
-        shape(c, padX + arm, padY, side, side, state.buttons and PadState.RIGHT != 0, "▶")
-        for (s in listOf(left, right)) {
-            line.color = white(if (s.pointer >= 0) 0.8f else 0.4f)
-            line.strokeWidth = 1.3f * dp
-            c.drawCircle(s.x, s.y, stickR, line)
-            fill.color = white(if (s.click) 1.6f else if (s.pointer >= 0) 0.7f else 0.28f)
-            c.drawCircle(s.x + s.dx * stickR * 0.7f, s.y + s.dy * stickR * 0.7f, stickR * 0.42f, fill)
+        for (i in items) when (i.el.kind) {
+            PadKind.BUTTON -> painter.button(c, i.x, i.y, i.w, i.h, i.el.outline, i.on > 0, i.el.title)
+            PadKind.DPAD -> painter.dpad(c, i.x, i.y, i.w / 2, state.buttons)
+            else -> painter.stick(c, i.sx, i.sy, i.w / 2, i.dx, i.dy, i.pointer >= 0, i.click)
         }
     }
 
@@ -206,14 +125,15 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
     /** Releases everything: the pad left the screen, or a menu opened over it. */
     fun letGo() {
         fingers.clear()
-        for (k in single) k.on = 0
-        for (s in listOf(left, right)) {
-            s.pointer = -1
-            s.dx = 0f
-            s.dy = 0f
-            s.click = false
-            s.x = s.restX
-            s.y = s.restY
+        for (i in items) {
+            i.on = 0
+            i.pointer = -1
+            i.dx = 0f
+            i.dy = 0f
+            i.click = false
+            i.sx = i.x
+            i.sy = i.y
+            press(i)
         }
         val was = !state.same(PadState())
         state.clear()
@@ -221,6 +141,18 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
         if (dragging) out.mouseButton(1, false)
         dragging = false
         invalidate()
+    }
+
+    /** Keys and mouse buttons of a button go down with the first finger and up with the last. */
+    private fun press(i: Item) {
+        val down = i.on > 0
+        if (i.sent == down) return
+        i.sent = down
+        for (a in i.el.actions) when (a.type) {
+            ActionType.KEY -> out.key(a.code, down)
+            ActionType.MOUSE -> out.mouseButton(a.code, down)
+            else -> {}
+        }
     }
 
     private fun tick() {
@@ -253,24 +185,34 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
 
     private fun begin(id: Int, x: Float, y: Float, at: Long) {
         val slack = 8 * dp
-        val key = single.filter { it.hit(x, y, slack) }.minByOrNull { hypot(it.x - x, it.y - y) }
-        val reach = 54 * dp * prefs.padScale
+        fun far(i: Item) = hypot(i.x - x, i.y - y)
+        val button = items.filter { it.el.kind == PadKind.BUTTON && !it.el.face && it.hit(x, y, slack) }.minByOrNull(::far)
         val f = when {
-            key != null -> Finger(Role.KEY, key, x, y).also { key.on++; tick() }
-            hypot(x - faceX, y - faceY) < reach * 1.75f -> Finger(Role.FACE, null, x, y)
-            hypot(x - padX, y - padY) < padR * 1.3f -> Finger(Role.DPAD, null, x, y)
+            button != null -> Finger(Role.KEY, button).also {
+                button.on++
+                press(button)
+                tick()
+            }
+            items.any { it.el.face && far(it) < it.w } -> Finger(Role.FACE, null)
             else -> {
-                val s = if (x < width / 2f) left else right
-                if (s.pointer >= 0) return
-                s.pointer = id
-                // The stick is born under the thumb.
-                s.x = x
-                s.y = y
-                s.moved = false
-                s.downAt = at
-                s.click = at - s.tapAt < 280
-                if (s.click) tick()
-                Finger(if (s.left) Role.STICK_L else Role.STICK_R, null, x, y)
+                val dpad = items.filter { it.el.kind == PadKind.DPAD && far(it) < it.w / 2 * 1.3f }.minByOrNull(::far)
+                if (dpad != null) Finger(Role.DPAD, dpad) else {
+                    val sticks = items.filter { it.el.kind == PadKind.STICK_L || it.el.kind == PadKind.STICK_R }
+                    // On a stick, that one; elsewhere, the one of this half of the screen.
+                    val s = sticks.filter { far(it) < it.w / 2 * 1.2f }.minByOrNull(::far)
+                        ?: sticks.firstOrNull { it.el.kind == if (x < width / 2f) PadKind.STICK_L else PadKind.STICK_R }
+                        ?: return
+                    if (s.pointer >= 0) return
+                    s.pointer = id
+                    // The stick is born under the thumb.
+                    s.sx = x
+                    s.sy = y
+                    s.moved = false
+                    s.downAt = at
+                    s.click = at - s.tapAt < 280
+                    if (s.click) tick()
+                    Finger(Role.STICK, s)
+                }
             }
         }
         fingers[id] = f
@@ -283,25 +225,29 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
         when (f.role) {
             Role.FACE -> {
                 // Between two buttons both are pressed: sliding from one to the other never lets go.
-                val r = face[0].w * 0.72f
-                f.bits = face.filter { hypot(it.x - x, it.y - y) < r }.fold(0) { b, k -> b or k.bit }
+                val now = items.filter { it.el.face && hypot(it.x - x, it.y - y) < it.w * 0.72f }
+                for (i in f.faces) if (i !in now) i.on--
+                for (i in now) if (i !in f.faces) i.on++
+                f.faces = now
+                f.bits = now.flatMap { it.el.actions }.fold(0) { b, a -> b or a.code }
             }
             Role.DPAD -> {
-                val dx = x - padX
-                val dy = y - padY
+                val pad = f.item ?: return
+                val dx = x - pad.x
+                val dy = y - pad.y
                 val d = hypot(dx, dy)
                 f.bits = 0
-                if (d > padR * 0.22f) {
+                if (d > pad.w / 2 * 0.22f) {
                     if (dx > d * 0.38f) f.bits = f.bits or PadState.RIGHT
                     if (dx < -d * 0.38f) f.bits = f.bits or PadState.LEFT
                     if (dy > d * 0.38f) f.bits = f.bits or PadState.DOWN
                     if (dy < -d * 0.38f) f.bits = f.bits or PadState.UP
                 }
             }
-            Role.STICK_L, Role.STICK_R -> {
-                val s = if (f.role == Role.STICK_L) left else right
-                var dx = (x - s.x) / stickR
-                var dy = (y - s.y) / stickR
+            Role.STICK -> {
+                val s = f.item ?: return
+                var dx = (x - s.sx) / (s.w / 2)
+                var dy = (y - s.sy) / (s.w / 2)
                 val d = hypot(dx, dy)
                 if (d > 0.18f) s.moved = true
                 if (d > 1f) {
@@ -311,42 +257,55 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
                 s.dx = dx
                 s.dy = dy
             }
-            else -> {}
+            Role.KEY -> {}
         }
         if (f.bits and before.inv() != 0) tick()
     }
 
     private fun finish(id: Int, at: Long) {
         val f = fingers.remove(id) ?: return
-        f.key?.let { it.on-- }
-        val s = when (f.role) {
-            Role.STICK_L -> left
-            Role.STICK_R -> right
-            else -> return
+        for (i in f.faces) i.on--
+        val s = f.item ?: return
+        if (f.role == Role.KEY) {
+            s.on--
+            press(s)
         }
+        if (f.role != Role.STICK) return
         // Two quick taps click the stick; the second one can be held.
         s.tapAt = if (!s.moved && !s.click && at - s.downAt < 220) at else 0
         s.pointer = -1
         s.dx = 0f
         s.dy = 0f
         s.click = false
-        s.x = s.restX
-        s.y = s.restY
+        s.sx = s.x
+        s.sy = s.y
     }
 
     private fun commit() {
         var b = fingers.values.fold(0) { a, f -> a or f.bits }
-        for (k in single) if (k.on > 0) b = b or k.bit
-        if (left.click) b = b or PadState.L3
-        if (right.click) b = b or PadState.R3
-        state.buttons = b
-        state.lt = if (lt.on > 0) 255 else 0
-        state.rt = if (rt.on > 0) 255 else 0
+        var lt = 0
+        var rt = 0
+        for (i in items) if (i.on > 0) for (a in i.el.actions) when (a.type) {
+            ActionType.PAD -> b = b or a.code
+            ActionType.LT -> lt = 255
+            ActionType.RT -> rt = 255
+            else -> {}
+        }
         fun axis(v: Float) = (v * 32767).toInt().coerceIn(-32767, 32767)
-        state.axes[0] = axis(left.dx)
-        state.axes[1] = axis(-left.dy)
-        state.axes[2] = axis(right.dx)
-        state.axes[3] = axis(-right.dy)
+        state.axes.fill(0)
+        for (i in items) {
+            val at = when (i.el.kind) {
+                PadKind.STICK_L -> 0
+                PadKind.STICK_R -> 2
+                else -> continue
+            }
+            if (i.click) b = b or if (at == 0) PadState.L3 else PadState.R3
+            state.axes[at] = axis(i.dx)
+            state.axes[at + 1] = axis(-i.dy)
+        }
+        state.buttons = b
+        state.lt = lt
+        state.rt = rt
         out.pad(padIndex, state)
         invalidate()
     }
@@ -463,6 +422,8 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
 
     // ---- Android's keyboard typing on the PC
 
+    private val typist = Typist(this, out)
+
     override fun onCheckIsTextEditor() = true
 
     override fun onCreateInputConnection(a: EditorInfo): InputConnection {
@@ -475,8 +436,7 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
             private fun replace(new: String) {
                 val same = open.commonPrefixWith(new)
                 val gone = open.codePointCount(same.length, open.length)
-                val s = "\b".repeat(gone) + new.substring(same.length)
-                if (s.isNotEmpty()) out.text(s)
+                typist.type("\b".repeat(gone) + new.substring(same.length))
             }
 
             override fun setComposingText(t: CharSequence, pos: Int): Boolean {
@@ -497,12 +457,22 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
             }
 
             override fun deleteSurroundingText(before: Int, after: Int): Boolean {
-                if (before > 0) out.text("\b".repeat(before.coerceAtMost(200)))
+                if (before > 0) typist.type("\b".repeat(before.coerceAtMost(200)))
+                return true
+            }
+
+            /** Some keyboards send Enter, Delete and digits as keys instead of text. */
+            override fun sendKeyEvent(e: KeyEvent): Boolean {
+                if (e.action == KeyEvent.ACTION_DOWN) {
+                    val code = PhysicalInput.FALLBACK[e.keyCode]
+                    if (code != null) typist.tap(code, e.isShiftPressed)
+                    else if (e.unicodeChar != 0) typist.type(e.unicodeChar.toChar().toString())
+                }
                 return true
             }
 
             override fun performEditorAction(action: Int): Boolean {
-                out.text("\n")
+                typist.type("\n")
                 return true
             }
         }
