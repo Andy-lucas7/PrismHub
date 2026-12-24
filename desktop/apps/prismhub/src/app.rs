@@ -1717,6 +1717,7 @@ impl App {
             Some(Command::Rescan) => self.svc.send(Cmd::Refresh),
             Some(Command::Setup) => self.setup.open_settings(&self.svc),
             Some(Command::Add) => self.add.open(&self.svc),
+            Some(Command::Search) => self.search.open(),
             Some(Command::Quit) => self.quit = true,
             Some(Command::Stream) if self.cast.streaming() => self.cast.stop(),
             Some(Command::Stream) => {

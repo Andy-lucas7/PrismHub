@@ -73,6 +73,8 @@ pub enum Command {
     Edit,
     /// Transmitir para o celular, ou parar a transmissão.
     Stream,
+    /// Abre a busca (View no controle, como no modo Destaque).
+    Search,
     /// Fecha o hub (o botão X do painel PrismHub).
     Quit,
 }
@@ -623,6 +625,7 @@ impl Handheld {
             NavAction::Favorite => self.toggle_favorite(games),
             NavAction::Home => self.set_quick(true),
             NavAction::Start => self.open_settings(),
+            NavAction::Help => return Some(Command::Search),
             _ => {}
         }
         None
