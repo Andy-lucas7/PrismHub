@@ -352,7 +352,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     }
 
     private fun quit() {
-        session.end()
+        session.end(quit = true)
         finish()
     }
 

@@ -47,6 +47,8 @@ data class StreamPrefs(
     val touch: TouchMode = TouchMode.TRACKPAD,
     val cursor: Float = 1f,
     val swapAB: Boolean = false,
+    /** With the on-screen pad: the right stick stays put and the finger elsewhere is the mouse. */
+    val mouseMode: Boolean = false,
     val stats: Boolean = false,
     /** Where the performance panel was dragged to, as a part of the screen; negative = its own corner. */
     val statsX: Float = -1f,

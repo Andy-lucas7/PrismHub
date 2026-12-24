@@ -130,6 +130,9 @@ struct Shared {
     attempt: AtomicI64,
     wake: Waker,
     text_focus: AtomicBool,
+    /// O celular encerrou pedindo para fechar o jogo que ele abriu.
+    close_game: AtomicBool,
+    seen: Box<dyn Fn(&str) -> Option<SocketAddr> + Send + Sync>,
     links: Mutex<Links>,
     /// A sessão veio de um celular emparelhado; dentro, o jogo que ele escolheu.
     called: Mutex<Option<Option<String>>>,
@@ -169,7 +172,8 @@ impl Host {
         let me = Arc::new(Ident { id, name });
         let links = Links::load(links);
         let radar = Radar::new(me.clone(), wake.clone());
-        radar.knows(links.all().iter().map(|l| l.id.clone()).collect());
+        tell(&radar, &links);
+        let seen = radar.finder();
         Self {
             radar,
             sh: Arc::new(Shared {
@@ -181,6 +185,8 @@ impl Host {
                 attempt: AtomicI64::new(0),
                 wake,
                 text_focus: AtomicBool::new(false),
+                close_game: AtomicBool::new(false),
+                seen,
                 links: Mutex::new(links),
                 called: Mutex::new(None),
                 dialing: Mutex::new(None),
@@ -204,7 +210,12 @@ impl Host {
     }
 
     fn share_links(&self) {
-        self.radar.knows(self.sh.links.lock().unwrap().all().iter().map(|l| l.id.clone()).collect());
+        tell(&self.radar, &self.sh.links.lock().unwrap());
+    }
+
+    /// Uma vez por encerramento: o celular pediu para fechar o jogo.
+    pub fn take_close(&self) -> bool {
+        self.sh.close_game.swap(false, Relaxed)
     }
 
     /// Celular emparelhado pedindo conexão agora.
@@ -238,7 +249,7 @@ impl Host {
             };
             let mut last = 0u64;
             let Ok(first) = net::read_control(&mut tcp, &keys.control_up, &mut last) else { return free() };
-            sh.links.lock().unwrap().keep(Link { last: links::now(), ..link });
+            sh.links.lock().unwrap().keep(Link { last: links::now(), ip: ipv4(phone.addr), ..link });
             match first["t"].as_str() {
                 Some("library") => {
                     let _ = send_library(&mut tcp, &keys, &first, catalog());
@@ -356,7 +367,7 @@ impl Host {
                 }
                 match r {
                     Ok((mut s, k, key)) => {
-                        sh.links.lock().unwrap().keep(Link { id: p.id.clone(), name: p.name.clone(), key, last: links::now() });
+                        sh.links.lock().unwrap().keep(Link { id: p.id.clone(), name: p.name.clone(), key, last: links::now(), ip: ipv4(p.addr) });
                         let mut last = 0;
                         return match net::read_control(&mut s, &k.control_up, &mut last) {
                             Ok(first) if first["t"] == "client" => run(sh, me, p, s, k, first, last),
@@ -385,6 +396,17 @@ impl Host {
 impl Drop for Host {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+fn tell(radar: &Radar, links: &Links) {
+    radar.knows(links.all().iter().map(|l| l.id.clone()).collect(), links.all().iter().filter_map(|l| l.ip).collect());
+}
+
+fn ipv4(a: SocketAddr) -> Option<std::net::Ipv4Addr> {
+    match a.ip() {
+        std::net::IpAddr::V4(ip) => Some(ip),
+        _ => None,
     }
 }
 
@@ -441,6 +463,7 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
     let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
         std::thread::Builder::new().name(name.into()).spawn(f).unwrap()
     };
+    sh.close_game.store(false, Relaxed);
     let (l, tx2) = (live.clone(), tx.clone());
     let hear = spawn("stream-in", Box::new(move || listen(l, tx2)));
     let l = live.clone();
@@ -470,7 +493,13 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
                     live.paused.store(false, Relaxed);
                     live.idr.store(true, Relaxed);
                 }
-                Some("bye") => break,
+                Some("bye") => {
+                    if v["close"] == true {
+                        sh.close_game.store(true, Relaxed);
+                        (sh.wake)();
+                    }
+                    break;
+                }
                 _ => {}
             },
             Err(_) if live.over() => break,
@@ -481,7 +510,10 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
                     if live.over() || gone.elapsed() > Duration::from_secs(60) {
                         break None;
                     }
-                    if let Ok(s) = net::resume(phone.addr, live.keys.session) {
+                    // O celular pode ter voltado ao Wi-Fi com outro IP.
+                    let addr = (sh.seen)(&phone.id).unwrap_or(phone.addr);
+                    if let Ok(s) = net::resume(addr, live.keys.session) {
+                        let _ = live.sock.connect(SocketAddr::new(addr.ip(), udp));
                         break Some(s);
                     }
                     std::thread::sleep(Duration::from_millis(500));
@@ -599,10 +631,10 @@ impl Drop for GpuFirst {
 fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<(), String> {
     boost(true);
     let _first = GpuFirst::new();
-    let mut told = "";
-    let mut say = |s: &'static str| {
-        if told != s {
-            told = s;
+    let told = std::cell::Cell::new("");
+    let say = |s: &'static str| {
+        if told.get() != s {
+            told.set(s);
             l.out.send(json!({"t": "state", "s": s}));
         }
     };
@@ -647,6 +679,7 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
         l.out.send(json!({"t": "stream", "codec": codec.name(), "w": cap.out[0], "h": cap.out[1], "fps": fps,
             "kbps": wish.kbps, "title": *sh.title.lock().unwrap(), "pad": input::has_pad_driver(), "limits": limits,
             "monitor": cap.monitor.json()}));
+        told.set("");
 
         let gap = Duration::from_secs_f64(1.0 / fps as f64);
         let tick = Duration::from_secs_f64(1.0 / cap.monitor.hz as f64);
@@ -825,7 +858,17 @@ fn listen(l: Arc<Live>, tx: mpsc::Sender<Job>) {
     let mut echo = 0u32;
     let mut held = false;
     let mut last_fb = 0u32;
+    let mut cut = false;
     while !l.over() {
+        // O Wi-Fi que caiu deixa o TCP aberto e mudo: sem notícia do celular, derruba para discar de novo.
+        let heard = l.heard.load(Relaxed);
+        let quiet = (l.born.elapsed().as_millis() as u64).saturating_sub(heard);
+        if heard > 0 && quiet > 6_000 && !cut && !l.paused.load(Relaxed) {
+            cut = true;
+            l.out.close();
+        } else if quiet < 1_000 {
+            cut = false;
+        }
         let n = match l.sock.recv(&mut buf) {
             Ok(n) => n,
             Err(_) => {

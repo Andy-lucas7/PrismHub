@@ -17,6 +17,8 @@ pub struct Link {
     pub key: [u8; 32],
     /// Última conexão, em segundos desde 1970.
     pub last: u64,
+    /// Onde ele estava da última vez: o anúncio vai também direto para lá.
+    pub ip: Option<std::net::Ipv4Addr>,
 }
 
 pub struct Links {
@@ -42,6 +44,7 @@ impl Links {
                     name: v["name"].as_str()?.to_owned(),
                     key: crypto::unhex(v["key"].as_str()?)?.try_into().ok()?,
                     last: v["last"].as_u64().unwrap_or(0),
+                    ip: v["ip"].as_str().and_then(|s| s.parse().ok()),
                 })
             })
             .collect();
@@ -71,7 +74,7 @@ impl Links {
 
     /// Por arquivo temporário: uma queda no meio não apaga a lista.
     fn save(&self) {
-        let v: Vec<Value> = self.all.iter().map(|l| json!({"id": l.id, "name": l.name, "key": crypto::hex(&l.key), "last": l.last})).collect();
+        let v: Vec<Value> = self.all.iter().map(|l| json!({"id": l.id, "name": l.name, "key": crypto::hex(&l.key), "last": l.last, "ip": l.ip.map(|i| i.to_string())})).collect();
         if let Some(d) = self.path.parent() {
             let _ = std::fs::create_dir_all(d);
         }
@@ -90,8 +93,8 @@ mod tests {
     fn guarda_e_esquece() {
         let path = std::env::temp_dir().join(format!("prism-links-{}.json", std::process::id()));
         let mut l = Links::load(path.clone());
-        l.keep(Link { id: "a".into(), name: "A".into(), key: [3; 32], last: 1 });
-        l.keep(Link { id: "b".into(), name: "B".into(), key: [4; 32], last: 2 });
+        l.keep(Link { id: "a".into(), name: "A".into(), key: [3; 32], last: 1, ip: None });
+        l.keep(Link { id: "b".into(), name: "B".into(), key: [4; 32], last: 2, ip: None });
         let mut again = Links::load(path.clone());
         assert_eq!(again.all().len(), 2);
         assert_eq!(again.all()[0].id, "b");

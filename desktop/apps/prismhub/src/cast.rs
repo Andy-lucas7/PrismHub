@@ -73,6 +73,10 @@ pub struct Cast {
     opening: Option<(Game, Instant)>,
     /// Desde quando a transmissão está sem janela.
     lost: Option<Instant>,
+    /// Jogo que o celular abriu pela biblioteca: id, janela (0 até aparecer) e quando foi pedido.
+    mine: Option<(String, isize, Instant)>,
+    /// O celular encerrou antes de a janela desse jogo aparecer.
+    closing: bool,
     checked: Instant,
     art: HashMap<PathBuf, Jpeg>,
     art_tx: mpsc::Sender<(PathBuf, Jpeg)>,
@@ -98,6 +102,8 @@ impl Cast {
             target: None,
             opening: None,
             lost: None,
+            mine: None,
+            closing: false,
             checked: Instant::now(),
             art: HashMap::new(),
             art_tx,
@@ -164,11 +170,22 @@ impl Cast {
             let playing = self.playing.as_ref().map(|p| p.title.clone()).unwrap_or_default();
             self.host.answer(phone, playing, Box::new(move || games.into_iter().map(item).collect()));
         }
+        if self.host.take_close() {
+            // Só o jogo que esta transmissão está mostrando e que o celular abriu.
+            let shown = self.target.as_ref().and_then(|t| t.game.as_ref()).map(|g| g.id.as_str());
+            self.closing = self.mine.as_ref().is_some_and(|m| Some(m.0.as_str()) == shown);
+            self.close_mine();
+        }
         let status = self.host.status();
         let called = matches!(status, Status::On { .. }).then(|| self.host.take_called()).flatten();
         if let (Some(asked), Status::On { phone, .. }) = (called, &status) {
+            self.closing = false;
             let wanted = asked.and_then(|id| {
                 let open = self.playing().filter(|t| t.game.as_ref().is_some_and(|g| g.id == id));
+                // Já aberto no PC não é do celular, a menos que ele mesmo o tenha aberto antes.
+                if open.is_none() {
+                    self.mine = Some((id.clone(), 0, Instant::now()));
+                }
                 open.or_else(|| games.iter().find(|g| g.id == id).map(|g| Target { title: g.title.clone(), game: Some(g.clone()), hwnd: 0 }))
             });
             match wanted.or_else(|| self.playing()) {
@@ -214,6 +231,7 @@ impl Cast {
         if self.checked.elapsed() >= LOOK {
             self.checked = Instant::now();
             self.look(ov, own);
+            self.track_mine();
             if on && self.follow(own) {
                 self.host.stop();
                 self.status = Status::Idle;
@@ -277,6 +295,37 @@ impl Cast {
                     self.playing = Some(Playing { hwnd: f.hwnd, title: g.title.clone(), game: Some(g.clone()) });
                 }
             }
+        }
+    }
+
+    /// Segue a janela do jogo que o celular abriu; fechado (ou nunca aberto), esquece.
+    fn track_mine(&mut self) {
+        let Some((id, hwnd, at)) = &mut self.mine else { return };
+        let same = self.playing.as_ref().filter(|p| p.game.as_ref().is_some_and(|g| g.id == *id));
+        match same {
+            Some(p) => *hwnd = p.hwnd,
+            None if *hwnd != 0 && !sys::window_alive(*hwnd) => self.mine = None,
+            None if *hwnd == 0 && at.elapsed() > GIVE_UP => self.mine = None,
+            None => {}
+        }
+        if self.closing {
+            self.close_mine();
+        }
+    }
+
+    /// Fecha como o X da janela (o jogo pode salvar), assim que ela existir.
+    fn close_mine(&mut self) {
+        if !self.closing {
+            return;
+        }
+        match &self.mine {
+            Some((_, hwnd, _)) if *hwnd != 0 => {
+                sys::close_window(*hwnd);
+                self.mine = None;
+                self.closing = false;
+            }
+            Some(_) => {}
+            None => self.closing = false,
         }
     }
 

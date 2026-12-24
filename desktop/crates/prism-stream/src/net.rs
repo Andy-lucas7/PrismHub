@@ -61,6 +61,8 @@ struct Air {
     fast: bool,
     /// Celulares emparelhados: com algum, o PC se anuncia mesmo sem jogo.
     knows: Vec<String>,
+    /// Último IP de cada um: Wi-Fi perde broadcast, e o envio direto chega (com confirmação do rádio).
+    homes: Vec<Ipv4Addr>,
     phones: HashMap<String, Phone>,
     sent_art: HashMap<(String, String), Instant>,
     stop: bool,
@@ -138,8 +140,15 @@ impl Radar {
         }
     }
 
-    pub fn knows(&self, ids: Vec<String>) {
+    /// Onde está agora o celular `id`, se ele respondeu há pouco (o IP muda quando o Wi-Fi volta).
+    pub fn finder(&self) -> Box<dyn Fn(&str) -> Option<SocketAddr> + Send + Sync> {
+        let air = self.air.clone();
+        Box::new(move |id| air.lock().unwrap().phones.get(id).map(|p| p.addr))
+    }
+
+    pub fn knows(&self, ids: Vec<String>, homes: Vec<Ipv4Addr>) {
         let mut a = self.air.lock().unwrap();
+        a.homes = homes;
         if a.knows != ids {
             a.knows = ids;
             drop(a);
@@ -170,9 +179,9 @@ fn scan(air: Arc<Mutex<Air>>, me: Arc<Ident>, wake: Arc<dyn Fn() + Send + Sync>)
     let mut screen = Value::Null;
     let mut buf = [0u8; 1024];
     loop {
-        let (offer, fast, knows, stop) = {
+        let (offer, fast, knows, homes, stop) = {
             let a = air.lock().unwrap();
-            (a.offer.clone(), a.fast, a.knows.clone(), a.stop)
+            (a.offer.clone(), a.fast, a.knows.clone(), a.homes.clone(), a.stop)
         };
         let send = |socks: &[(UdpSocket, SocketAddrV4, u32)], v: &Value| {
             let m = [MAGIC, v.to_string().as_bytes()].concat();
@@ -241,6 +250,12 @@ fn scan(air: Arc<Mutex<Air>>, me: Arc<Ident>, wake: Arc<dyn Fn() + Send + Sync>)
             "state": if idle { "idle" } else if o.playing { "playing" } else { "offer" }, "monitor": screen, "knows": knows});
         if now >= next {
             send(&socks, &msg);
+            let m = [MAGIC, msg.to_string().as_bytes()].concat();
+            for ip in &homes {
+                for (s, ..) in &socks {
+                    let _ = s.send_to(&m, (*ip, PORT));
+                }
+            }
             next = now + Duration::from_millis(if fast { 250 } else if idle { 1500 } else { 1000 });
         }
         // Roteador que descarta broadcast: pergunta a cada endereço da sub-rede, uma vez.

@@ -122,9 +122,13 @@ class StreamSession internal constructor(
         askKey = true
     }
 
-    /** Ends for both sides. */
-    fun end() {
-        say("bye")
+    /**
+     * Ends for both sides. [quit]: the person ended it, so a game this phone opened from the PC's
+     * library closes there too.
+     */
+    fun end(quit: Boolean = false) {
+        if (quit && game != null) outbox.add(buildJsonObject { put("t", "bye"); put("close", true) })
+        else say("bye")
         finish("")
     }
 
@@ -184,7 +188,15 @@ class StreamSession internal constructor(
     // ---- Control connection
 
     /** A connection that says it is this session coming back. False when nobody waits for it. */
-    internal fun rejoin(s: Socket): Boolean = !over && back.offer(s, 2, TimeUnit.SECONDS)
+    internal fun rejoin(s: Socket): Boolean {
+        if (over) return false
+        // The PC gave up on the old connection; here it may still look open (the Wi-Fi dropped) and
+        // the reader would sit on it forever.
+        runCatching { link?.close() }
+        return back.offer(s, 2, TimeUnit.SECONDS)
+    }
+
+    @Volatile private var link: Socket? = null
 
     private fun control(first: Socket) {
         val up = keys.controlUp.copy()
@@ -194,6 +206,7 @@ class StreamSession internal constructor(
         var sock = first
         while (!over) {
             val s = sock
+            link = s
             val alive = java.util.concurrent.atomic.AtomicBoolean(true)
             s.tcpNoDelay = true
             s.soTimeout = 0

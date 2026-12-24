@@ -81,6 +81,8 @@ data class PairCode(val text: String, val bornMs: Long, internal val salt: ByteA
 object StreamHub {
     private const val TAG = "PrismStream"
     private const val GONE_MS = 4000L
+    /** The "Jogar no PC" card: Wi-Fi drops broadcasts in bursts, and closing PrismHub says "bye" anyway. */
+    private const val HOST_GONE_MS = 15_000L
     private const val CALL_MS = 6000L
     private const val MAX_TRIES = 8
 
@@ -125,7 +127,7 @@ object StreamHub {
         radar = null
         current.value = null
         games.value = emptyList()
-        online.value = emptyList()
+        // `online` stays: coming back shows the card at once, and it expires on its own.
         shelf.value = null
         want = null
     }
@@ -180,6 +182,7 @@ object StreamHub {
             .createMulticastLock("PrismHub:radar").apply { setReferenceCounted(false) }
 
         fun start() {
+            expireHosts()
             Thread({ listen() }, "stream-radar").start()
             Thread({ serve() }, "stream-server").start()
         }
@@ -263,12 +266,13 @@ object StreamHub {
         }
 
         private fun tidy() {
-            // The lock makes the Wi-Fi chip hand over everyone's broadcasts: not worth it during a game.
-            val wanted = live.value == null
+            // The lock makes the Wi-Fi chip hand over everyone's broadcasts: not worth it during a game,
+            // except while looking for the PC again.
+            val wanted = live.value?.let { it.phase.value == StreamPhase.RECONNECTING } ?: true
             if (wanted != lock.isHeld) runCatching { if (wanted) lock.acquire() else lock.release() }
             val now = System.currentTimeMillis()
             if (games.value.any { now - it.seen > GONE_MS }) games.value = games.value.filter { now - it.seen <= GONE_MS }
-            if (online.value.any { now - it.seen > GONE_MS }) online.value = online.value.filter { now - it.seen <= GONE_MS }
+            expireHosts()
             val w = want
             if (w != null && now - w.at > CALL_MS) {
                 want = null
@@ -280,6 +284,11 @@ object StreamHub {
             }
             val c = current.value
             if (c != null && now - c.bornMs > PairCode.LIFE_MS) showCode()
+        }
+
+        private fun expireHosts() {
+            val now = System.currentTimeMillis()
+            if (online.value.any { now - it.seen > HOST_GONE_MS }) online.value = online.value.filter { now - it.seen <= HOST_GONE_MS }
         }
 
         /** Tells the PCs right away that a code appeared or left. */
