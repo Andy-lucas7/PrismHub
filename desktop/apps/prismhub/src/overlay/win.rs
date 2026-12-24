@@ -7,12 +7,13 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
 use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, KillTimer,
-    RegisterClassExW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, BringWindowToTop,
-    GWL_EXSTYLE, HMENU, HWND_TOPMOST, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WINDOW_EX_STYLE,
+    RegisterClassExW, SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, BringWindowToTop, SWP_NOZORDER, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    GWL_EXSTYLE, HMENU, HWND_TOPMOST, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, WINDOW_EX_STYLE,
     WM_CHAR, WM_CLOSE, WM_MOUSEWHEEL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_MOUSEACTIVATE, WM_PAINT, WM_SIZE, WM_SYSKEYDOWN,
     WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -51,6 +52,9 @@ pub fn create(hinstance: HINSTANCE) -> Option<HWND> {
             None,
         )
         .ok()?;
+        // Sem a animação de janela do Windows: quem anima é o desenho.
+        let off = windows::Win32::Foundation::BOOL(1);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, std::ptr::from_ref(&off).cast(), 4);
         HWND_OVERLAY.store(hwnd.0 as isize, Ordering::Relaxed);
         Some(hwnd)
     }
@@ -101,16 +105,27 @@ pub fn show_hud(hwnd: HWND, r: RECT, size: (i32, i32)) {
     }
 }
 
-/// Teclado de tela sobre outro programa: não toma o foco, mas aceita clique. `top` = no alto do
-/// monitor `r`, quando o campo está embaixo.
-pub fn show_keys(hwnd: HWND, r: RECT, size: (i32, i32), top: bool) {
+/// Tira a janela da captura de tela (para o fundo ao vivo não capturar a si mesmo). `false` se o
+/// Windows não deixou.
+pub fn exclude_from_capture(hwnd: HWND, on: bool) -> bool {
+    unsafe { SetWindowDisplayAffinity(hwnd, if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }).is_ok() }
+}
+
+/// Põe a janela em `r` sem mostrar: o primeiro quadro é desenhado antes, para não piscar.
+pub fn place(hwnd: HWND, r: RECT) {
+    unsafe {
+        let _ = SetWindowPos(hwnd, HWND::default(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOZORDER);
+    }
+}
+
+/// Teclado de tela sobre outro programa: não toma o foco, mas aceita clique.
+pub fn show_keys(hwnd: HWND) {
     unsafe {
         set_ex(hwnd, true);
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & !(WS_EX_TRANSPARENT.0 as isize);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
-        let (w, h) = size;
-        let y = if top { r.top + 32 } else { r.bottom - h - 32 };
-        let _ = SetWindowPos(hwnd, HWND_TOPMOST, (r.left + r.right - w) / 2, y, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
         let _ = KillTimer(hwnd, HUD_TIMER);
         let _ = InvalidateRect(hwnd, None, false);
     }
@@ -141,7 +156,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_PAINT => {
             let mut again = false;
             let _ = ValidateRect(hwnd, None);
+            let t = std::time::Instant::now();
             with_app(|a| again = a.render_overlay());
+            crate::prof::overlay_frame(t.elapsed());
             if again {
                 let _ = InvalidateRect(hwnd, None, false);
             }

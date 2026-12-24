@@ -97,6 +97,16 @@ pub enum Out {
     ShowHub,
     /// Mostrar o hub deixando o jogo aberto.
     Suspend,
+    /// Abrir o teclado virtual sobre este programa (a sobreposição já fechou).
+    Keyboard(isize),
+}
+
+/// Texturas do fundo: a tela nítida (só importa no fade), o desfoque fraco de trás e o forte dos painéis.
+#[derive(Clone, Copy, Default)]
+pub struct Backdrop {
+    pub sharp: Option<TextureId>,
+    pub weak: Option<TextureId>,
+    pub strong: Option<TextureId>,
 }
 
 pub struct Overlay {
@@ -107,8 +117,12 @@ pub struct Overlay {
     game: Option<Game>,
     emu: Option<EmuKeys>,
     shot: Option<Frame>,
-    backdrop: Option<TextureId>,
-    pub backdrop_dirty: bool,
+    pub back: Backdrop,
+    /// Janela que recebe o foco de volta quando o painel terminar de sumir.
+    refocus: Option<isize>,
+    /// Troca de página ao lado do painel (seção, pesquisa ou código), de 0 a 1.
+    turn: Spring,
+    turn_key: (usize, bool, bool),
     section: usize,
     zone: usize,
     focus: [usize; 2],
@@ -181,8 +195,10 @@ impl Overlay {
             game: None,
             emu: None,
             shot: None,
-            backdrop: None,
-            backdrop_dirty: false,
+            back: Backdrop::default(),
+            refocus: None,
+            turn: Spring::expand(1.0),
+            turn_key: (0, false, false),
             section: 0,
             zone: 0,
             focus: [0, 0],
@@ -239,6 +255,23 @@ impl Overlay {
         self.settings.push_recent(&g.id);
     }
 
+    /// Devolve o foco ao programa de antes (uma vez).
+    pub fn give_back(&mut self) {
+        if let Some(h) = self.refocus.take() {
+            sys::focus_window(h);
+        }
+    }
+
+    /// Quem assume a tela é outra janela: não devolve o foco.
+    pub fn keep_focus(&mut self) {
+        self.refocus = None;
+    }
+
+    /// Encerra o sumiço na hora (a janela vai servir a outra coisa).
+    pub fn finish(&mut self) {
+        self.closing = false;
+    }
+
     /// Ainda sumindo depois de fechar (a janela fica até o fade acabar).
     pub fn fading(&self) -> bool {
         self.closing
@@ -276,24 +309,11 @@ impl Overlay {
     pub fn backdrop_frame(&self) -> Option<&Frame> {
         self.shot.as_ref()
     }
-    pub fn set_backdrop_texture(&mut self, id: TextureId) {
-        self.backdrop = Some(id);
-        self.backdrop_dirty = false;
-    }
-    pub fn backdrop_texture(&self) -> Option<TextureId> {
-        self.backdrop
-    }
-    /// Textura antiga a liberar (antes de trocar o fundo).
-    pub fn take_backdrop_texture(&mut self) -> Option<TextureId> {
-        self.backdrop.take()
-    }
-
     /// Abre sobre o que está em primeiro plano. `own` = janelas do próprio hub (sem jogo).
     pub fn open(&mut self, own: &[isize]) -> Option<sys::Foreground> {
         let fg = sys::foreground().filter(|f| !own.contains(&f.hwnd));
         let rect = sys::monitor_rect(fg.as_ref().map_or(own.first().copied().unwrap_or(0), |f| f.hwnd));
         self.shot = sys::capture(rect);
-        self.backdrop_dirty = self.shot.is_some();
         if fg.as_ref().map(|f| f.pid) != self.fg.as_ref().map(|f| f.pid) {
             // Outro jogo na frente: o lembrete de pausa vale de novo.
             self.break_warned = false;
@@ -317,6 +337,7 @@ impl Overlay {
         self.sys_vol = sys::system_volume().unwrap_or(0.5);
         self.open = true;
         self.closing = false;
+        self.refocus = None;
         self.section = 0;
         self.zone = 0;
         self.focus = [0, 0];
@@ -329,6 +350,7 @@ impl Overlay {
         self.radios_read = Some(radios::read());
         self.appear.snap(0.0);
         self.appear.set_target(1.0);
+        (self.turn_key, self.turn) = ((0, false, false), Spring::expand(1.0));
         self.opened_at = Instant::now();
         self.sampled = Instant::now() - Duration::from_secs(5);
         self.fg.clone()
@@ -344,12 +366,10 @@ impl Overlay {
         self.appear.set_target(0.0);
         self.editing_notes = false;
         self.capture = None;
-        self.apps_open = false;
-        self.cast_open = false;
+        // A página aberta fica como está até o painel sumir.
         self.save_notes();
-        if let Some(f) = &self.fg {
-            sys::focus_window(f.hwnd);
-        }
+        // Só depois do sumiço: sem o primeiro plano o driver de vídeo limita os quadros.
+        self.refocus = self.fg.as_ref().map(|f| f.hwnd);
         self.shot = None;
     }
 
@@ -478,7 +498,7 @@ impl Overlay {
             again = true;
         }
         if self.open {
-            again |= self.appear.step(dt) | self.toast.active() | (self.cast_open && self.code.busy());
+            again |= self.appear.step(dt) | self.turn.step(dt) | self.toast.active() | (self.cast_open && self.code.busy());
             if let (Some(s), false) = (self.session(), self.break_warned) {
                 let m = self.settings.break_minutes;
                 if m > 0 && s.as_secs() >= m as u64 * 60 {
@@ -897,6 +917,7 @@ impl Overlay {
             Ctl::Clip | Ctl::Record => {
                 // A Game Bar grava o jogo, não a sobreposição: volta ao jogo e manda o atalho.
                 self.close();
+                self.give_back();
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(250));
                     if c == Ctl::Clip {
@@ -929,6 +950,7 @@ impl Overlay {
                 let next = if matches!(c, Ctl::SaveState | Ctl::LoadState) && k.slot_save.is_none() { k.next_slot } else { None };
                 let slot = self.slot;
                 self.close();
+                self.give_back();
                 self.toast.show(msg.clone());
                 self.history.insert(0, msg);
                 std::thread::spawn(move || {
@@ -1027,8 +1049,10 @@ impl Overlay {
             Ctl::Key(k) => self.type_key(k),
             Ctl::App(i) => self.open_app(i),
             Ctl::Keyboard => {
+                let target = self.fg.as_ref().map_or(0, |f| f.hwnd);
                 self.close();
-                sys::show_keyboard();
+                self.give_back();
+                return Out::Keyboard(target);
             }
             Ctl::Output => {
                 if self.outputs.len() > 1 {
@@ -1085,12 +1109,27 @@ impl Overlay {
         let s = p.s * (p.h() / (1080.0 * p.s)).clamp(0.6, 1.6) * self.zoom.clamp(0.5, 2.0);
         let (w, h) = (p.w(), p.h());
         let k = self.appear.value.clamp(0.0, 1.0);
-        // Fundo: o jogo desfocado e escurecido, com o degradê da esquerda.
-        match self.backdrop_texture() {
-            Some(id) => p.texture(0, id, Rect::new(0.0, 0.0, w, h), [0.0, 0.0, 1.0, 1.0], 0.0, [1.0; 4]),
-            None => p.gradient(0, Rect::new(0.0, 0.0, w, h), 0.0, rgba(0.06, 0.07, 0.1, 1.0), rgba(0.01, 0.01, 0.02, 1.0), [0.6, 0.8]),
+        // Fundo: o que está atrás, ao vivo e só levemente desfocado. A nítida por baixo faz o fundo
+        // voltar ao foco no fechamento, sem escurecer a tela.
+        let full = Rect::new(0.0, 0.0, w, h);
+        let alpha = self.alpha();
+        p.set_opacity(1.0);
+        match self.back.sharp {
+            Some(id) => p.texture(0, id, full, [0.0, 0.0, 1.0, 1.0], 0.0, [1.0; 4]),
+            None => p.gradient(0, full, 0.0, rgba(0.06, 0.07, 0.1, 1.0), rgba(0.01, 0.01, 0.02, 1.0), [0.6, 0.8]),
         }
-        p.gradient(1, Rect::new(0.0, 0.0, w * 0.6, h), 0.0, gray(0.0, 0.55), [0.0; 4], [1.0, 0.0]);
+        p.set_opacity(alpha);
+        if let Some(id) = self.back.weak {
+            p.texture(0, id, full, [0.0, 0.0, 1.0, 1.0], 0.0, [1.0; 4]);
+        }
+        p.frost = self.back.strong;
+        let page = (self.section, self.apps_open, self.cast_open);
+        if page != self.turn_key && self.open {
+            self.turn_key = page;
+            self.turn.snap(0.0);
+            self.turn.set_target(1.0);
+        }
+        let turn = self.turn.value.clamp(0.0, 1.0);
         let mut ctl0 = Vec::new();
         let mut ctl1 = Vec::new();
         let off = (1.0 - k) * -40.0 * s;
@@ -1098,7 +1137,9 @@ impl Overlay {
         self.draw_zone.set(0);
         self.draw_aside(p, s, aside, &mut ctl0);
         self.draw_zone.set(1);
-        let main = Rect::new(aside.right() + 32.0 * s, 48.0 * s, (860.0 * s).min(w - aside.right() - 96.0 * s), h - 96.0 * s);
+        // A página nova entra deslizando e acendendo.
+        p.set_opacity(alpha * turn);
+        let main = Rect::new(aside.right() + 32.0 * s + (1.0 - turn) * 36.0 * s + off, 48.0 * s, (860.0 * s).min(w - aside.right() - 96.0 * s), h - 96.0 * s);
         match self.section {
             _ if self.apps_open => self.draw_apps(p, s, main, &mut ctl1),
             _ if self.cast_open => self.draw_cast(p, s, main, &mut ctl1),
@@ -1107,6 +1148,7 @@ impl Overlay {
             2 => self.draw_pad(p, s, main, &mut ctl1),
             _ => self.draw_system(p, s, main, &mut ctl1),
         }
+        p.set_opacity(alpha);
         self.draw_hud_box(p, s, w - 60.0 * s, 60.0 * s, true);
         self.ctls = [ctl0, ctl1];
         if self.apps_open {

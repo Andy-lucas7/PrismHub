@@ -102,6 +102,8 @@ pub struct Prefs {
     pub fullscreen: bool,
     /// Celulares na rede veem o jogo aberto (nome e capa).
     pub share_playing: bool,
+    /// Atalho do controle que abre o teclado virtual (índice em `ui::keys::COMBOS`).
+    pub kbd_combo: usize,
     pub favorites: BTreeSet<String>,
     /// Teclas e botões de controle remapeados (uma tecla e um botão por ação).
     pub binds: prism_ui::input::Bindings,
@@ -122,6 +124,7 @@ impl Default for Prefs {
             swap_confirm: false,
             fullscreen: true,
             share_playing: true,
+            kbd_combo: 0,
             favorites: BTreeSet::new(),
             binds: prism_ui::input::Bindings::default(),
         }
@@ -182,6 +185,7 @@ impl Prefs {
                 "trocar_a_b" => p.swap_confirm = on,
                 "tela_cheia" => p.fullscreen = on,
                 "mostrar_na_rede" => p.share_playing = on,
+                "atalho_teclado" => p.kbd_combo = v.parse::<usize>().unwrap_or(0).min(crate::ui::keys::COMBOS.len() - 1),
                 "tecla" => {
                     if let Some((a, vk)) = v.split_once(':') {
                         if let (Some(a), Ok(vk)) = (bind_action(a), vk.parse::<u32>()) {
@@ -239,6 +243,7 @@ impl Prefs {
             b(self.fullscreen),
             b(self.share_playing),
         );
+        out.push_str(&format!("atalho_teclado={}\n", self.kbd_combo));
         for (a, vk) in &self.binds.keys {
             out.push_str(&format!("tecla={}:{vk}\n", bind_key(*a)));
         }

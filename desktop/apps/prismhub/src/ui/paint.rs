@@ -122,6 +122,8 @@ pub struct Painter<'a> {
     pub last: Option<Rect>,
     /// Sem vidro (fundo preto): opacidade fixa dos cartões, para aparecerem.
     pub flat_tint: Option<f32>,
+    /// Fundo desfocado do tamanho do alvo: os painéis recortam dele (sobreposição e teclado).
+    pub frost: Option<nivra::compositor::TextureId>,
 }
 
 impl<'a> Deref for Painter<'a> {
@@ -279,7 +281,7 @@ pub const PANEL_BLUR: f32 = 28.0;
 impl<'a> Painter<'a> {
     /// `s` = escala da interface (1 = 96 DPI). Sem `backdrop` no pincel, os painéis saem sem vidro.
     pub fn new(pen: nivra::Painter<'a>, s: f32) -> Self {
-        Self { pen, s, hot: Vec::new(), last: None, flat_tint: None }
+        Self { pen, s, hot: Vec::new(), last: None, flat_tint: None, frost: None }
     }
 }
 
@@ -353,6 +355,16 @@ impl Painter<'_> {
         // (nada de "luz de canto" imitando vidro).
         let look = GlassLook { blur: PANEL_BLUR * self.s * self.opacity, saturation: 1.5, ..GlassLook::default() };
         self.glass_plate(z, r, radius, look);
+        // Sobreposição: o recorte do fundo ao vivo, desfocado forte, faz o vidro; o véu escurece de leve.
+        let alpha = match self.frost {
+            Some(id) => {
+                let (w, h) = (self.w().max(1.0), self.h().max(1.0));
+                let uv = [r.x / w, r.y / h, (r.x + r.w) / w, (r.y + r.h) / h];
+                self.texture(z, id, r, uv, radius, [1.0; 4]);
+                alpha * 0.55
+            }
+            None => alpha,
+        };
         let fill = rgba(14.0 / 255.0, 14.0 / 255.0, 18.0 / 255.0, alpha);
         let line = self.s;
         self.panel(z, r, radius, fill, line, white(0.14));

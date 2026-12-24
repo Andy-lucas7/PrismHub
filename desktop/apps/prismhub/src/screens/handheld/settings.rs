@@ -96,6 +96,7 @@ pub struct Settings {
     brightness_rx: Option<std::sync::mpsc::Receiver<Option<u8>>>,
     brightness_ctl: Option<controls::Brightness>,
     autostart: bool,
+    autostart_min: bool,
     nav_y: super::PillFade,
     scroll: Spring,
     /// Rolagem livre pela roda do mouse (solta quando o teclado ou o controle mexem).
@@ -151,6 +152,7 @@ impl Settings {
             brightness_rx: Some(rx),
             brightness_ctl: None,
             autostart: controls::autostart_enabled(),
+            autostart_min: controls::autostart_minimized(),
             nav_y: super::PillFade::new(0),
             scroll: Spring::carousel(0.0).with_rest(0.5, 1.0),
             free_y: None,
@@ -238,6 +240,13 @@ impl Settings {
             }
             2 => vec![
                 Row::Toggle { id: "swap_ab", title: "Confirmar com o botão da direita", desc: "Troca A e B (B no Xbox, ○ no PlayStation, A no Switch confirma)".into(), on: prefs.swap_confirm },
+                Row::Choice {
+                    id: "kbd_combo",
+                    title: "Atalho do teclado virtual",
+                    options: crate::ui::keys::COMBOS.iter().map(|c| c.0.to_string()).collect(),
+                    sel: prefs.kbd_combo,
+                    note: "Abre e fecha o teclado sobre qualquer programa ou jogo (nomes de Xbox: LB é L1, X é □)".into(),
+                },
                 Row::Bind { action: bind_of(0), title: "Mover para cima", pad: pad_name(prefs, bind_of(0)), key: key_name(prefs, bind_of(0)) },
                 Row::Bind { action: bind_of(1), title: "Mover para baixo", pad: pad_name(prefs, bind_of(1)), key: key_name(prefs, bind_of(1)) },
                 Row::Bind { action: bind_of(2), title: "Mover para a esquerda", pad: pad_name(prefs, bind_of(2)), key: key_name(prefs, bind_of(2)) },
@@ -276,6 +285,9 @@ impl Settings {
                     v.push(Row::Toggle { id: "bluetooth", title: "Bluetooth", desc: "Controles, fones e outros aparelhos".into(), on });
                 }
                 v.push(Row::Toggle { id: "autostart", title: "Abrir com o Windows", desc: "O PrismHub abre sozinho ao entrar".into(), on: self.autostart });
+                if self.autostart {
+                    v.push(Row::Toggle { id: "autostart_min", title: "Iniciar minimizado", desc: "Ao ligar o PC, fica só no ícone perto do relógio".into(), on: self.autostart_min });
+                }
                 v
             }
             _ => {
@@ -557,6 +569,10 @@ impl Settings {
                 crate::sfx::preview(prefs.sound);
                 Outcome::PrefsChanged
             }
+            "kbd_combo" => {
+                prefs.kbd_combo = sel.min(crate::ui::keys::COMBOS.len() - 1);
+                Outcome::PrefsChanged
+            }
             "power" => {
                 self.power_x.set_target(sel.min(2) as f32);
                 if status.set_power_mode(PowerMode::ALL[sel.min(2)]) {
@@ -594,8 +610,15 @@ impl Settings {
                 return Outcome::Stay;
             }
             "autostart" => {
-                if controls::set_autostart(on) {
+                if controls::set_autostart(on, false) {
                     self.autostart = on;
+                    self.autostart_min = false;
+                }
+                return Outcome::Stay;
+            }
+            "autostart_min" => {
+                if controls::set_autostart(true, on) {
+                    self.autostart_min = on;
                 }
                 return Outcome::Stay;
             }

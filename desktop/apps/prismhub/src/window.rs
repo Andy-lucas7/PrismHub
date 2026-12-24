@@ -142,7 +142,7 @@ pub fn restart_after_gpu_loss(hwnd: isize) {
 static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 /// O hub fica na bandeja ao fechar: se já há um rodando, mostra a janela dele. `true` = havia.
-fn show_running() -> bool {
+fn show_running(minimized: bool) -> bool {
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, PostMessageW};
@@ -157,6 +157,10 @@ fn show_running() -> bool {
         let first = CreateMutexW(None, false, &name);
         if first.is_err() || GetLastError() != ERROR_ALREADY_EXISTS || std::env::var_os(RESTART_VAR).is_some() {
             return false;
+        }
+        // Aberto pelo Windows em modo minimizado: a outra fica como está.
+        if minimized {
+            return true;
         }
         // A outra pode estar abrindo ainda: espera a janela dela por até 2 s.
         for _ in 0..20 {
@@ -182,7 +186,8 @@ pub fn run() -> Result<(), WindowError> {
 
         let _ = START.set(std::time::Instant::now());
         wait_previous();
-        if show_running() {
+        let minimized = std::env::args().any(|a| a == crate::system::controls::MINIMIZED_ARG);
+        if show_running(minimized) {
             return Ok(());
         }
         // Antes de tudo que lê a pasta de dados.
@@ -265,7 +270,10 @@ pub fn run() -> Result<(), WindowError> {
         APP.with(|cell| *cell.borrow_mut() = Some(app));
         crate::tray::add(hwnd, hinstance);
 
-        let _ = ShowWindow(hwnd, SW_SHOW);
+        // Minimizado: a janela fica escondida, como ao fechar; o ícone da bandeja a abre.
+        if !minimized {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
 
         let mut msg = MSG::default();
         // 0 = WM_QUIT, -1 = erro: os dois encerram.

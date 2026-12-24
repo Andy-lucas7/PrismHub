@@ -90,3 +90,47 @@ pub fn frame_end() {
         }
     });
 }
+
+/// Quadro novo do fundo ao vivo (`upload` = tempo de mandar as texturas).
+pub fn live_frame(upload: std::time::Duration) {
+    thread_local!(static N: RefCell<(u32, f32, Option<Instant>)> = const { RefCell::new((0, 0.0, None)) });
+    if !P.with(|p| p.borrow().on) {
+        return;
+    }
+    N.with(|n| {
+        let mut n = n.borrow_mut();
+        let t0 = *n.2.get_or_insert_with(Instant::now);
+        n.0 += 1;
+        n.1 += upload.as_secs_f32() * 1000.0;
+        if t0.elapsed().as_secs_f32() >= 1.0 {
+            eprintln!("[prof] fundo ao vivo {} quadros/s | envio {:.2} ms", n.0, n.1 / n.0 as f32);
+            *n = (0, 0.0, None);
+        }
+    });
+}
+
+/// Quadro da janela da sobreposição ou do teclado (`cpu` = montar e apresentar).
+pub fn overlay_frame(cpu: std::time::Duration) {
+    thread_local!(static N: RefCell<(u32, f32, f32, f32, Option<Instant>, Option<Instant>)> = const { RefCell::new((0, 0.0, 0.0, 0.0, None, None)) });
+    if !P.with(|p| p.borrow().on) {
+        return;
+    }
+    N.with(|n| {
+        let mut n = n.borrow_mut();
+        let now = Instant::now();
+        let t0 = *n.4.get_or_insert(now);
+        if let Some(gap) = n.5.map(|l| now.duration_since(l).as_secs_f32() * 1000.0).filter(|g| *g < 250.0) {
+            n.3 = n.3.max(gap);
+        }
+        n.5 = Some(now);
+        let ms = cpu.as_secs_f32() * 1000.0;
+        n.0 += 1;
+        n.1 += ms;
+        n.2 = n.2.max(ms);
+        if now.duration_since(t0).as_secs_f32() >= 0.25 {
+            let secs = now.duration_since(t0).as_secs_f32();
+            eprintln!("[prof] sobreposição {:.0} quadros/s | quadro {:.1}/{:.1} ms | maior intervalo {:.1} ms", n.0 as f32 / secs, n.1 / n.0 as f32, n.2, n.3);
+            *n = (0, 0.0, 0.0, 0.0, None, n.5);
+        }
+    });
+}

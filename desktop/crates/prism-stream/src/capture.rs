@@ -70,7 +70,7 @@ pub struct Capture {
 
 unsafe impl Send for Capture {}
 
-fn find_output(mon: HMONITOR) -> Result<(IDXGIAdapter1, IDXGIOutput1, DXGI_OUTPUT_DESC), Lost> {
+pub(crate) fn find_output(mon: HMONITOR) -> Result<(IDXGIAdapter1, IDXGIOutput1, DXGI_OUTPUT_DESC), Lost> {
     unsafe {
         let f: IDXGIFactory1 = CreateDXGIFactory1()?;
         for a in 0.. {

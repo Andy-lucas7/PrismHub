@@ -19,7 +19,7 @@ use windows::Win32::Media::Audio::{
     MMDeviceEnumerator,
 };
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ};
+use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ};
 use windows::Win32::System::Performance::{
     PdhAddEnglishCounterW, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW, PDH_FMT_COUNTERVALUE_ITEM_W,
     PDH_FMT_DOUBLE,
@@ -35,7 +35,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetDesktopWindow, GetForegroundWindow, IsIconic, ShowWindow, SW_RESTORE, GetWindowTextW, GetWindowThreadProcessId, IsWindow, PostMessageW, SetForegroundWindow, WM_CLOSE,
+    GetForegroundWindow, IsIconic, ShowWindow, SW_RESTORE, GetWindowTextW, GetWindowThreadProcessId, IsWindow, PostMessageW, SetForegroundWindow, WM_CLOSE,
 };
 
 // ───────────────────────── Jogo em primeiro plano ─────────────────────────
@@ -245,7 +245,7 @@ fn key_event(vk: u16, up: bool) {
     }
 }
 
-// ───────────────────────── Teclado virtual ─────────────────────────
+// ───────────────────────── COM sem binding ─────────────────────────
 
 /// Ponteiro de uma interface COM sem binding no crate `windows`, chamada pela vtable.
 unsafe fn raw_interface(clsid: GUID, iid: GUID) -> Option<windows::core::IUnknown> {
@@ -253,47 +253,6 @@ unsafe fn raw_interface(clsid: GUID, iid: GUID) -> Option<windows::core::IUnknow
     let mut out = std::ptr::null_mut();
     unk.query(&iid, &mut out).ok().ok()?;
     (!out.is_null()).then(|| windows::core::IUnknown::from_raw(out))
-}
-
-/// Abre ou fecha o teclado de toque do Windows (`ITipInvocation::Toggle`).
-fn toggle_touch_keyboard() -> bool {
-    unsafe {
-        let Some(tip) = raw_interface(
-            GUID::from_u128(0x4ce576fa_83dc_4f88_951c_9d0782b4e376),
-            GUID::from_u128(0x37c994e7_432b_4834_a2f7_dce1f13b834b),
-        ) else {
-            return false;
-        };
-        let this = tip.as_raw();
-        let vtbl = *(this as *const *const usize);
-        let toggle: unsafe extern "system" fn(*mut std::ffi::c_void, HWND) -> windows::core::HRESULT = std::mem::transmute(*vtbl.add(3));
-        toggle(this, GetDesktopWindow()).is_ok()
-    }
-}
-
-/// Teclado virtual por cima do jogo. O serviço do teclado de toque só responde com o TabTip no ar;
-/// sem ele, cai no Teclado Virtual clássico (`osk.exe`).
-pub fn show_keyboard() {
-    std::thread::spawn(|| {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        }
-        // Espera o foco voltar ao jogo (a sobreposição ainda está sumindo).
-        std::thread::sleep(Duration::from_millis(350));
-        if toggle_touch_keyboard() {
-            return;
-        }
-        let common = std::env::var("CommonProgramFiles").unwrap_or_else(|_| r"C:\Program Files\Common Files".into());
-        if crate::launch::shell_open(&format!(r"{common}\microsoft shared\ink\TabTip.exe")).is_ok() {
-            std::thread::sleep(std::time::Duration::from_millis(700));
-            if toggle_touch_keyboard() {
-                return;
-            }
-        }
-        if let Err(e) = crate::launch::shell_open("osk.exe") {
-            eprintln!("[prismhub] teclado virtual: {e}");
-        }
-    });
 }
 
 // ───────────────────────── Saída de áudio ─────────────────────────
