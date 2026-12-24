@@ -38,13 +38,11 @@ fn header(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     let left = f.s(28.0);
     let top = f.s(18.0);
     let cy = top + f.s(26.0);
-    cat_mark(p, z, [left + f.s(24.0), cy], f.s(33.0), WHITE);
+    let grow = if hh.cat_focus { 1.0 } else { hh.lit(Hit::Menu) };
+    cat_mark(p, z, [left + f.s(24.0), cy], f.s(33.0) * (1.0 + 0.18 * grow), WHITE);
     let menu = Rect::new(left - f.s(4.0), top, f.s(56.0), f.s(56.0));
     p.glass(z - 10, menu, menu.h * 0.5, GlassLook::chrome(f.u).with_opacity(0.0));
     p.hit(z + 1, menu, Hit::Menu);
-    if hh.cat_focus {
-        p.stroke(z + 2, menu, menu.h * 0.5, f.s(2.5), WHITE);
-    }
 
     // Abas de plataforma num trilho de vidro; a pílula branca desliza com mola.
     let font = Font::new(DISPLAY, f.s(17.0), 600);
@@ -85,7 +83,11 @@ fn header(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     p.glass(z - 10, sb, sb.h * 0.5, GlassLook::chrome(f.u));
     let c = sb.center();
     let ib = Rect::new(c[0] - f.s(12.0), c[1] - f.s(12.0), f.s(24.0), f.s(24.0));
-    crate::screens::style_icon::draw(p, z + 1, ib, hh.style(), WHITE);
+    let lit = hh.lit(Hit::StyleCycle);
+    if lit > 0.0 {
+        p.rect(z, sb, sb.h * 0.5, alpha(WHITE, lit));
+    }
+    crate::screens::style_icon::draw(p, z + 1, ib, hh.style(), ink(lit, 1.0));
     p.hit(z + 1, sb, Hit::StyleCycle);
     // Nome do estilo ao lado do botão por 1,5 s, com fade e borrão ao entrar e sair.
     if let Some((a, b)) = crate::screens::style_icon::name_phase(hh.style()) {
@@ -121,17 +123,19 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
     // Direita: favorito, detalhes (sem pílula por trás e sem botão Jogar: Enter ou clique no card jogam).
     let play = Rect::new(bar.right() - f.s(12.0), cy - f.s(26.0), 0.0, f.s(52.0));
     let more = Rect::new(play.x - f.s(10.0 + 52.0), cy - f.s(26.0), f.s(52.0), f.s(52.0));
-    p.panel(z, more, more.h * 0.5, [1.0, 1.0, 1.0, 0.08], 0.0, [0.0; 4]);
+    let lm = hh.lit(Hit::More);
+    p.panel(z, more, more.h * 0.5, [1.0, 1.0, 1.0, lerp(0.08, 1.0, lm)], 0.0, [0.0; 4]);
     for i in -1..=1 {
         let c = more.center();
-        p.rect(z + 1, Rect::new(c[0] + i as f32 * f.s(7.0) - f.s(2.2), c[1] - f.s(2.2), f.s(4.4), f.s(4.4)), f.s(2.2), WHITE);
+        p.rect(z + 1, Rect::new(c[0] + i as f32 * f.s(7.0) - f.s(2.2), c[1] - f.s(2.2), f.s(4.4), f.s(4.4)), f.s(2.2), ink(lm, 1.0));
     }
     p.hit(z + 1, more, Hit::More);
     let fav_on = hh.prefs.favorites.contains(&g.id);
     let fav = Rect::new(more.x - f.s(10.0 + 52.0), cy - f.s(26.0), f.s(52.0), f.s(52.0));
-    p.panel(z, fav, fav.h * 0.5, [1.0, 1.0, 1.0, 0.08], 0.0, [0.0; 4]);
+    let lf = hh.lit(Hit::Fav);
+    p.panel(z, fav, fav.h * 0.5, [1.0, 1.0, 1.0, lerp(0.08, 1.0, lf)], 0.0, [0.0; 4]);
     p.hit(z + 1, fav, Hit::Fav);
-    let star = if fav_on { [1.0, 0.843, 0.416, 1.0] } else { WHITE };
+    let star = if fav_on { lerp4([1.0, 0.843, 0.416, 1.0], ink(1.0, 1.0), lf) } else { ink(lf, 1.0) };
     if let Some(&(full, line)) = crate::ui::star::STARS.get() {
         let h = f.s(11.0) * hh.fav_pop.value;
         let tex = if fav_on { full } else { line };
@@ -217,12 +221,13 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
 
     // Recolher (B).
     let back = Rect::new(r.x + f.s(24.0), r.y + f.s(22.0), f.s(140.0), f.s(44.0));
-    p.panel(zi, back, back.h * 0.5, [0.11, 0.11, 0.133, 0.6 * inner], 0.0, [0.0; 4]);
+    let lb = hh.lit(Hit::SheetBack);
+    p.panel(zi, back, back.h * 0.5, lerp4([0.11, 0.11, 0.133, 0.6 * inner], alpha(WHITE, inner), lb), 0.0, [0.0; 4]);
     let b = Rect::new(back.x + f.s(8.0), back.y + f.s(8.0), f.s(28.0), f.s(28.0));
-    p.stroke(zi + 1, b, f.s(14.0), f.s(1.5), alpha(WHITE, inner));
-    p.text_centered(zi + 1, "hh.sh.b", prism_ui::input::hint(prism_ui::input::NavAction::Back), Font::new(BODY, f.s(13.0), 700), b.center(), alpha(WHITE, inner));
+    p.stroke(zi + 1, b, f.s(14.0), f.s(1.5), ink(lb, inner));
+    p.text_centered(zi + 1, "hh.sh.b", prism_ui::input::hint(prism_ui::input::NavAction::Back), Font::new(BODY, f.s(13.0), 700), b.center(), ink(lb, inner));
     p.hit(zi, back, Hit::SheetBack);
-    p.text(zi + 1, "hh.sh.back", "Recolher", Font::new(BODY, f.s(15.0), 500), [b.right() + f.s(8.0), back.center()[1] - f.s(10.0)], alpha(WHITE, inner));
+    p.text(zi + 1, "hh.sh.back", "Recolher", Font::new(BODY, f.s(15.0), 500), [b.right() + f.s(8.0), back.center()[1] - f.s(10.0)], ink(lb, inner));
 
     // Logo do jogo (ou o nome).
     let logo_box = Rect::new(r.x + f.s(40.0), r.y + f.s(250.0), f.s(420.0), f.s(110.0));
@@ -235,33 +240,33 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
 
     // Jogar.
     let play = Rect::new(o(40.0, 390.0)[0], o(40.0, 390.0)[1], f.s(160.0), f.s(52.0));
-    let play_s = play.scaled(if hh.sheet_focus == 0 { hh.press.value } else { 1.0 });
+    let lp = crate::ui::fx::on("hh.sh.play.f", hh.sheet_panel.is_none() && hh.sheet_focus == 0);
+    let play_s = play.scaled(if hh.sheet_focus == 0 { hh.press.value } else { 1.0 }).scaled(1.0 + 0.06 * lp);
     p.rect(zi, play_s, play.h * 0.5, alpha(WHITE, inner));
     p.text_centered(zi + 1, "hh.sh.play", "▶  Jogar", Font::new(DISPLAY, f.s(19.0), 700), play_s.center(), [0.0, 0.0, 0.0, inner]);
     // Favorito e editar ao lado do Jogar.
     let favr = Rect::new(play.right() + f.s(10.0), play.y, f.s(52.0), f.s(52.0));
     let edit = Rect::new(favr.right() + f.s(10.0), play.y, f.s(52.0), f.s(52.0));
-    for r in [favr, edit] {
-        p.panel(zi, r, r.h * 0.5, [0.11, 0.11, 0.133, 0.55 * inner], 0.0, [0.0; 4]);
+    let side = |i: usize, h: Hit| crate::ui::fx::on(("hh.sh.f", i), hh.sheet_panel.is_none() && hh.sheet_focus.min(2) == i).max(hh.lit(h));
+    let (lf, le) = (side(1, Hit::Fav), side(2, Hit::Edit));
+    for (r, l) in [(favr, lf), (edit, le)] {
+        p.panel(zi, r, r.h * 0.5, lerp4([0.11, 0.11, 0.133, 0.55 * inner], alpha(WHITE, inner), l), 0.0, [0.0; 4]);
     }
     let fav_on = hh.prefs.favorites.contains(&g.id);
     if let Some(&(full, line)) = crate::ui::star::STARS.get() {
-        let c = if fav_on { [1.0, 0.843, 0.416, 1.0] } else { WHITE };
+        let c = if fav_on { lerp4([1.0, 0.843, 0.416, 1.0], ink(1.0, 1.0), lf) } else { ink(lf, 1.0) };
         let h = f.s(11.0);
         let q = QuadInstance::new(favr.center(), [h, h], [1.0, 0.0, 0.0, 1.0], 1.0).kind(QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([c[0], c[1], c[2], inner]);
         p.push(zi + 1, if fav_on { full } else { line }, q);
     }
     if let Some(&t) = crate::ui::star::PENCIL.get() {
         let h = f.s(11.0);
-        let q = QuadInstance::new(edit.center(), [h, h], [1.0, 0.0, 0.0, 1.0], 1.0).kind(QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([1.0, 1.0, 1.0, inner]);
+        let q = QuadInstance::new(edit.center(), [h, h], [1.0, 0.0, 0.0, 1.0], 1.0).kind(QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color(ink(le, inner));
         p.push(zi + 1, t, q);
     }
     p.hit(zi, play, Hit::SheetPlay);
     p.hit(zi, favr, Hit::Fav);
     p.hit(zi, edit, Hit::Edit);
-    for (i, r) in [play, favr, edit].into_iter().enumerate() {
-        fade_focus(p, ("hh.sh.f", i), zi + 2, r, r.h * 0.5, f.u, inner, hh.sheet_panel.is_none() && hh.sheet_focus.min(2) == i);
-    }
 
     // Sobre o jogo, à direita do logo e dos botões.
     let x = r.x + f.s(490.0);
@@ -298,15 +303,15 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     for (i, panel) in panels.iter().enumerate() {
         let (k, v, note) = (&panel.cap, &panel.value, &panel.note);
         let pr = Rect::new(grid.x + i as f32 * (pw + gap), grid.y, pw, grid.h);
-        p.panel(zi, pr, f.s(18.0), [1.0, 1.0, 1.0, 0.06 * inner], 0.0, [0.0; 4]);
+        let lit = crate::ui::fx::on(("hh.sh.pf", i), hh.sheet_panel == Some(i)).max(hh.lit(Hit::Panel(i)));
+        p.panel(zi, pr, f.s(18.0), [1.0, 1.0, 1.0, lerp(0.06, 1.0, lit) * inner], 0.0, [0.0; 4]);
         if panel.open.is_some() {
             p.hit(zi, pr, Hit::Panel(i));
         }
-        fade_focus(p, ("hh.sh.pf", i), zi + 2, pr, f.s(18.0), f.u, inner, hh.sheet_panel == Some(i));
-        p.text(zi + 1, &format!("hh.sh.pk.{i}"), &k.to_uppercase(), Font::new(BODY, f.s(11.0), 600).caps(0.14), [pr.x + f.s(20.0), pr.y + f.s(20.0)], [0.706, 0.706, 0.737, inner]);
+        p.text(zi + 1, &format!("hh.sh.pk.{i}"), &k.to_uppercase(), Font::new(BODY, f.s(11.0), 600).caps(0.14), [pr.x + f.s(20.0), pr.y + f.s(20.0)], lerp4([0.706, 0.706, 0.737, inner], [0.25, 0.25, 0.28, inner], lit));
         let vf = Font::new(DISPLAY, f.s(if v.chars().count() > 10 { 24.0 } else { 34.0 }), 700);
         let vl = p.measure(&format!("hh.sh.pv.{i}"), v, vf, pr.w - f.s(40.0));
-        p.text_wrapped(zi + 1, &format!("hh.sh.pv.{i}"), v, vf, pr.w - f.s(40.0), [pr.x + f.s(20.0), pr.center()[1] - vl.height * 0.5], alpha(WHITE, inner));
+        p.text_wrapped(zi + 1, &format!("hh.sh.pv.{i}"), v, vf, pr.w - f.s(40.0), [pr.x + f.s(20.0), pr.center()[1] - vl.height * 0.5], ink(lit, inner));
         if !note.is_empty() {
             p.text_ellipsis(zi + 1, &format!("hh.sh.pn.{i}"), note, Font::new(BODY, f.s(13.0), 400), pr.w - f.s(40.0), [pr.x + f.s(20.0), pr.bottom() - f.s(36.0)], [0.77, 0.77, 0.8, inner]);
         }
@@ -401,10 +406,19 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
         p.hit(zi, r, Hit::Quick(*item));
         let r = if focus == Some(*item) { r.scaled(hh.press.value) } else { r };
         let (bg, fg) = if on { (WHITE, [0.0, 0.0, 0.0, 1.0]) } else { ([1.0, 1.0, 1.0, 0.06], WHITE) };
+        // Wi-Fi e Bluetooth são chaves (anel); os outros são botões (brancos no foco).
+        let toggle = matches!(item, QuickItem::Wifi | QuickItem::Bluetooth);
+        let lit = if toggle { 0.0 } else { crate::ui::fx::on(("hh.q", i), focus == Some(*item)).max(hh.lit(Hit::Quick(*item))) };
+        let r = if on { r.scaled(1.0 + 0.04 * lit) } else { r };
+        let (bg, fg) = if on { (bg, fg) } else { (lerp4(bg, WHITE, lit), lerp4(fg, ink(1.0, 1.0), lit)) };
         p.panel(zi, r, f.s(20.0), alpha(bg, op), f.s(1.0), [1.0, 1.0, 1.0, 0.16 * op]);
         p.text(zi + 1, &format!("hh.q.t{i}"), &label, Font::new(DISPLAY, f.s(17.0), 700), [r.x + f.s(16.0), r.y + f.s(14.0)], alpha(fg, op));
         p.text_ellipsis(zi + 1, &format!("hh.q.s{i}"), &state, Font::new(BODY, f.s(13.0), 400), r.w - f.s(32.0), [r.x + f.s(16.0), r.y + f.s(40.0)], alpha(fg, 0.75 * op));
-        fade_focus(p, ("hh.q", i), zi + 2, r, f.s(20.0), f.u, op, focus == Some(*item));
+        if toggle {
+            fade_focus(p, ("hh.q", i), zi + 2, r, f.s(20.0), f.u, op, focus == Some(*item));
+        } else if focus == Some(*item) {
+            crate::ui::fx::mark_focus(r);
+        }
     }
     y += f.s(82.0 * 2.0 + 2.0);
 
@@ -412,9 +426,9 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     p.hit(zi, add, Hit::Quick(QuickItem::Add));
     let on = focus == Some(QuickItem::Add);
     let add_r = if on { add.scaled(hh.press.value) } else { add };
-    p.panel(zi, add_r, f.s(20.0), [1.0, 1.0, 1.0, 0.1 * op], f.s(1.0), [1.0, 1.0, 1.0, 0.16 * op]);
-    p.text_centered(zi + 1, "hh.q.add", "+  Adicionar jogos", Font::new(DISPLAY, f.s(16.0), 700), add_r.center(), alpha(WHITE, op));
-    fade_focus(p, ("hh.q", 9usize), zi + 2, add_r, f.s(20.0), f.u, op, on);
+    let lit = crate::ui::fx::on(("hh.q", 9usize), on).max(hh.lit(Hit::Quick(QuickItem::Add)));
+    p.panel(zi, add_r, f.s(20.0), [1.0, 1.0, 1.0, lerp(0.1, 1.0, lit) * op], f.s(1.0), [1.0, 1.0, 1.0, 0.16 * op]);
+    p.text_centered(zi + 1, "hh.q.add", "+  Adicionar jogos", Font::new(DISPLAY, f.s(16.0), 700), add_r.center(), ink(lit, op));
     y += f.s(52.0 + 14.0);
 
     // Volume e brilho.
@@ -489,6 +503,12 @@ fn lerp4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
     [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t), lerp(a[3], b[3], t)]
 }
 
+/// Cor do conteúdo de um botão: branco parado, preto quando o botão acende.
+fn ink(lit: f32, a: f32) -> [f32; 4] {
+    let v = 1.0 - lit;
+    [v, v, v, a]
+}
+
 fn icon(p: &mut Painter<'_>, z: u32, slot: &str, glyph: &str, size: f32, center: [f32; 2], color: [f32; 4]) {
     p.text_centered(z, slot, glyph, Font::new(crate::ui::paint::icon_font(), size, 400), center, color);
 }
@@ -502,7 +522,7 @@ fn footer(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame, panel: Rect, zi: u3
     let label = Font::new(BODY, f.s(15.0), 600);
     let lw_close = p.measure("hh.q.fl.close", "Fechar o hub", label, 0.0).width;
     let lw_pwr = p.measure("hh.q.fl.pwr", "Desligar", label, 0.0).width;
-    let ct = hh.close_t.value.clamp(0.0, 1.0);
+    let ct = hh.close_t.value.clamp(0.0, 1.0).max(crate::ui::fx::on("hh.q.close", focus == Some(QuickItem::Close)));
     let pt = hh.pwr_t.value.clamp(0.0, 1.0);
     let gap = f.s(10.0);
     let close_r = Rect::new(x0, by, bh + (lw_close + f.s(24.0)) * ct, bh);
@@ -517,7 +537,6 @@ fn footer(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame, panel: Rect, zi: u3
     p.panel(zi, close_r, half, alpha(lerp4([1.0, 1.0, 1.0, 0.07], red, ct), op), 0.0, [0.0; 4]);
     icon(p, zi + 1, "hh.q.ic.close", ICON_CLOSE, f.s(18.0), [close_r.x + half, close_r.center()[1]], alpha(WHITE, op));
     p.text_centered(zi + 1, "hh.q.fl.close", "Fechar o hub", label, [close_r.x + bh - f.s(2.0) + lw_close * 0.5, close_r.center()[1]], alpha(WHITE, op * text_a(ct)));
-    fade_focus(p, "hh.q.close", zi + 2, close_r, half, f.u, op, focus == Some(QuickItem::Close));
 
     // Desligar: o menu de energia é o próprio botão esticado para cima.
     let open = hh.power_t.value.clamp(0.0, 1.0);
@@ -536,18 +555,21 @@ fn footer(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame, panel: Rect, zi: u3
         p.hit(zi + 6, Rect::new(big.x, big.y, big.w, big.h - bh), Hit::Block);
     }
     let radius = lerp(half, f.s(26.0), open);
-    p.panel(zi, big, radius, alpha(lerp4([1.0, 1.0, 1.0, 0.07], [1.0, 1.0, 1.0, 0.17], pt.max(open)), op), 0.0, [0.0; 4]);
-    icon(p, zi + 1, "hh.q.ic.pwr", ICON_POWER, f.s(20.0), [pwr_r.x + half, pwr_r.center()[1]], alpha(WHITE, op));
-    p.text_centered(zi + 1, "hh.q.fl.pwr", "Desligar", label, [pwr_r.x + bh - f.s(2.0) + lw_pwr * 0.5, pwr_r.center()[1]], alpha(WHITE, op * text_a(pt.max(open))));
-    fade_focus(p, "hh.q.power", zi + 2, big, radius, f.u, op, focus == Some(QuickItem::Shutdown));
+    let lw = crate::ui::fx::on("hh.q.power", focus == Some(QuickItem::Shutdown)).max(hh.lit(Hit::Quick(QuickItem::Shutdown))) * (1.0 - open);
+    p.panel(zi, big, radius, alpha(lerp4(lerp4([1.0, 1.0, 1.0, 0.07], [1.0, 1.0, 1.0, 0.17], pt.max(open)), WHITE, lw), op), 0.0, [0.0; 4]);
+    icon(p, zi + 1, "hh.q.ic.pwr", ICON_POWER, f.s(20.0), [pwr_r.x + half, pwr_r.center()[1]], ink(lw, op));
+    p.text_centered(zi + 1, "hh.q.fl.pwr", "Desligar", label, [pwr_r.x + bh - f.s(2.0) + lw_pwr * 0.5, pwr_r.center()[1]], ink(lw, op * text_a(pt.max(open))));
     if open > 0.01 {
         let a = op * open * open;
         for (k, (item, name, glyph)) in rows.iter().enumerate() {
             let r = Rect::new(big.x + m, big.y + m + k as f32 * (rh + rg), rw, rh);
             p.hit(zi + 7, r, Hit::Quick(*item));
-            icon(p, zi + 8, &format!("hh.q.pi{k}"), glyph, f.s(18.0), [r.x + f.s(24.0), r.center()[1]], alpha(WHITE, a));
-            p.text(zi + 8, &format!("hh.q.pn{k}"), name, Font::new(BODY, f.s(15.0), 600), [r.x + f.s(50.0), r.center()[1] - f.s(10.0)], alpha(WHITE, a));
-            fade_focus(p, ("hh.q.pw", k), zi + 9, r, f.s(16.0), f.u, a, focus == Some(*item));
+            let lit = crate::ui::fx::on(("hh.q.pw", k), focus == Some(*item)).max(hh.lit(Hit::Quick(*item)));
+            if lit > 0.0 {
+                p.rect(zi + 7, r, f.s(16.0), alpha(WHITE, lit * a));
+            }
+            icon(p, zi + 8, &format!("hh.q.pi{k}"), glyph, f.s(18.0), [r.x + f.s(24.0), r.center()[1]], ink(lit, a));
+            p.text(zi + 8, &format!("hh.q.pn{k}"), name, Font::new(BODY, f.s(15.0), 600), [r.x + f.s(50.0), r.center()[1] - f.s(10.0)], ink(lit, a));
         }
     }
     // Seta '^' piscando em fade (some quando o botão abre).
@@ -615,13 +637,15 @@ fn confirm_popup(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
         p.hit(zi + 3, cancel, Hit::ConfirmNo);
         p.hit(zi + 3, go, Hit::ConfirmYes);
     }
-    p.panel(zi + 1, cancel, bh * 0.5, [1.0, 1.0, 1.0, 0.1 * t], 0.0, [0.0; 4]);
-    p.text_centered(zi + 2, "hh.cf.no", "Cancelar", Font::new(DISPLAY, f.s(17.0), 700), cancel.center(), alpha(WHITE, t));
-    p.panel(zi + 1, go, bh * 0.5, [1.0, 1.0, 1.0, 0.96 * t], 0.0, [0.0; 4]);
-    p.text_centered(zi + 2, &format!("hh.cf.go.{act:?}"), act.button(), Font::new(DISPLAY, f.s(17.0), 700), go.center(), [0.0, 0.0, 0.0, t]);
-    for (i, r) in [cancel, go].into_iter().enumerate() {
-        fade_focus(p, ("hh.cf", i), zi + 4, r, bh * 0.5, f.u, t, hh.confirm && hh.confirm_sel == i);
-    }
+    // Os dois são botões: o escolhido fica branco; a ação também cresce um pouco.
+    let pick = |i: usize| crate::ui::fx::on(("hh.cf", i), hh.confirm && hh.confirm_sel == i);
+    let ln = pick(0).max(hh.lit(Hit::ConfirmNo));
+    let ly = pick(1).max(hh.lit(Hit::ConfirmYes));
+    p.panel(zi + 1, cancel, bh * 0.5, [1.0, 1.0, 1.0, lerp(0.1, 0.96, ln) * t], 0.0, [0.0; 4]);
+    p.text_centered(zi + 2, "hh.cf.no", "Cancelar", Font::new(DISPLAY, f.s(17.0), 700), cancel.center(), ink(ln, t));
+    let go = go.scaled(1.0 + 0.06 * ly);
+    p.panel(zi + 1, go, bh * 0.5, [1.0, 1.0, 1.0, lerp(0.1, 0.96, ly) * t], 0.0, [0.0; 4]);
+    p.text_centered(zi + 2, &format!("hh.cf.go.{act:?}"), act.button(), Font::new(DISPLAY, f.s(17.0), 700), go.center(), ink(ly, t));
 }
 
 /// Sem o portátil na tela (Destaque, Grade...): só o painel PrismHub e os avisos por cima.

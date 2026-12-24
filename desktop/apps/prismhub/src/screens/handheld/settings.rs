@@ -642,14 +642,14 @@ impl Settings {
         // Fechar (mouse e toque).
         let cb = Rect::new(w - s(48.0 + 52.0), s(48.0), s(52.0), s(52.0));
         p.glass(z + 12, cb, s(26.0), panel_look(u).with_opacity(t));
+        let cf = fx::on("set.close", self.close_f);
+        if cf > 0.0 {
+            p.rect(z + 12, cb, s(26.0), [1.0, 1.0, 1.0, t * cf]);
+        }
         for sign in [1.0_f32, -1.0] {
             let c = cb.center();
             let bar = Rect::new(c[0] - s(10.0), c[1] - s(1.5), s(20.0), s(3.0));
-            p.rect_rot(z + 13, bar, s(1.5), alpha(WHITE, t), sign * std::f32::consts::FRAC_PI_4);
-        }
-        let cf = fx::on("set.close", self.close_f);
-        if cf > 0.0 {
-            p.stroke(z + 15, cb.outset(s(3.0)), s(29.0), s(2.5), [1.0, 1.0, 1.0, t * cf]);
+            p.rect_rot(z + 13, bar, s(1.5), fx::mix(alpha(WHITE, t), [0.0, 0.0, 0.0, t], cf), sign * std::f32::consts::FRAC_PI_4);
         }
         if self.close_f {
             fx::mark_focus(cb);

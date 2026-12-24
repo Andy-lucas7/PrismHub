@@ -1531,6 +1531,11 @@ impl Handheld {
         hl || rows
     }
 
+    /// Quanto o botão `h` está aceso (foco ou mouse), 0..1.
+    fn lit(&self, h: Hit) -> f32 {
+        if self.hl_hit.get() == Some(h) { self.hl_a.get() } else { 0.0 }
+    }
+
     /// Destaque único e animado: segue o foco do teclado/controle ou o botão sob o mouse,
     /// apagando no botão atual e acendendo no próximo (fade, sem deslizar). `true` = ainda mudando.
     fn draw_highlight(&self, p: &mut Painter<'_>) -> bool {
@@ -1609,6 +1614,10 @@ impl Handheld {
         self.hl_a.set(alpha);
         self.hl_z.set(z);
         if alpha < 0.02 {
+            return busy;
+        }
+        // Botões de apertar ficam brancos no próprio desenho; o realce fica para os seletores.
+        if hit.is_some_and(push_button) {
             return busy;
         }
         let r = paint::Rect::new(cur[0], cur[1], cur[2], cur[3]);
@@ -1722,4 +1731,12 @@ pub(crate) fn wide_art(g: &Game) -> Option<PathBuf> {
 /// Rótulo curto da aba de plataforma, o mesmo em todos os estilos (a pill não muda de largura).
 pub fn short_platform(label: &str) -> String {
     label.replace("Nintendo ", "").replace("PlayStation ", "PS").replace("PlayStation", "PS1")
+}
+
+fn push_button(h: Hit) -> bool {
+    match h {
+        Hit::Menu | Hit::Fav | Hit::More | Hit::Panel(_) | Hit::Edit | Hit::StyleCycle | Hit::SheetBack | Hit::ConfirmYes | Hit::ConfirmNo | Hit::SetClose => true,
+        Hit::Quick(i) => !matches!(i, QuickItem::Wifi | QuickItem::Bluetooth),
+        _ => false,
+    }
 }
