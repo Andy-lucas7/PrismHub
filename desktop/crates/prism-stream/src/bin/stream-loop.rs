@@ -191,6 +191,18 @@ fn main() {
     host.stop();
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(host.status(), Status::Idle);
+    // Recém-emparelhado, sem reiniciar o PC: sem jogo, ele já se anuncia a este celular.
+    host.announce(None, false);
+    air.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    loop {
+        let (n, _) = air.recv_from(&mut buf).expect("anúncio do celular emparelhado");
+        let Some(b) = phone::beacon(&buf[..n]) else { continue };
+        if b["state"] == "idle" {
+            assert!(b["knows"].as_array().is_some_and(|k| k.iter().any(|i| i == id)), "{b}");
+            println!("presença: {b}");
+            break;
+        }
+    }
     if let Some(f) = a.get(5) {
         std::fs::write(f, file).unwrap();
     }

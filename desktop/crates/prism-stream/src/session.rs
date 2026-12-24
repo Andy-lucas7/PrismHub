@@ -280,6 +280,8 @@ impl Host {
 
     /// O que os celulares veem. `asking`: o popup do código está aberto.
     pub fn announce(&self, offer: Option<Offer>, asking: bool) {
+        // Um código digitado agora emparelha em outra thread: a lista vai junto a cada anúncio.
+        self.share_links();
         self.radar.announce(offer, asking);
     }
 
