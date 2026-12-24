@@ -10,7 +10,8 @@ use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, Ope
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FileOpenDialog, IFileOpenDialog, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    FileOpenDialog, FileSaveDialog, IFileOpenDialog, IFileSaveDialog, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS,
+    SIGDN_FILESYSPATH,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +20,7 @@ pub enum Pick {
     Rom,
     Image,
     Folder,
+    Backup,
 }
 
 /// COM no modo de apartamento (uma vez por thread; repetir é inofensivo).
@@ -55,6 +57,7 @@ pub fn pick(owner: isize, kind: Pick, title: &str) -> Option<PathBuf> {
             ],
             Pick::Image => vec![COMDLG_FILTERSPEC { pszName: w!("Imagens"), pszSpec: w!("*.png;*.jpg;*.jpeg;*.webp") }],
             Pick::Folder => Vec::new(),
+            Pick::Backup => vec![COMDLG_FILTERSPEC { pszName: w!("Backup do PrismHub"), pszSpec: w!("*.zip") }],
         };
         if !filters.is_empty() {
             let _ = dlg.SetFileTypes(&filters);
@@ -62,6 +65,26 @@ pub fn pick(owner: isize, kind: Pick, title: &str) -> Option<PathBuf> {
         dlg.Show(HWND(owner as _)).ok()?;
         let item = dlg.GetResult().ok()?;
         let p = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = p.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(p.0 as *const _));
+        path
+    }
+}
+
+/// Onde salvar um arquivo `.zip` (`None` = cancelado).
+pub fn save(owner: isize, title: &str, name: &str) -> Option<PathBuf> {
+    com_init();
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() };
+    unsafe {
+        let dlg: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        dlg.SetOptions(dlg.GetOptions().ok()? | FOS_FORCEFILESYSTEM).ok()?;
+        let (title, name) = (wide(title), wide(name));
+        let _ = dlg.SetTitle(PCWSTR(title.as_ptr()));
+        let _ = dlg.SetFileName(PCWSTR(name.as_ptr()));
+        let _ = dlg.SetDefaultExtension(w!("zip"));
+        let _ = dlg.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Backup do PrismHub"), pszSpec: w!("*.zip") }]);
+        dlg.Show(HWND(owner as _)).ok()?;
+        let p = dlg.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let path = p.to_string().ok().map(PathBuf::from);
         CoTaskMemFree(Some(p.0 as *const _));
         path

@@ -71,6 +71,43 @@ pub(crate) fn with_app(f: impl FnOnce(&mut App)) {
 
 /// Pedido de outra abertura do PrismHub para esta janela aparecer (WM_APP + 40).
 const WM_SHOW_HUB: u32 = 0x8000 + 40;
+/// Sair de verdade, pedido de outra thread (atualização e restauração).
+const WM_EXIT_HUB: u32 = 0x8000 + 41;
+static HUB: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+pub fn exit_hub() {
+    use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+    let h = HUB.load(std::sync::atomic::Ordering::Relaxed);
+    if h != 0 {
+        unsafe {
+            let _ = PostMessageW(HWND(h as _), WM_EXIT_HUB, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Abre o PrismHub de novo assim que este sair (a restauração do backup é aplicada ao abrir).
+pub fn restart() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let ok = std::process::Command::new(exe).arg("--after").arg(std::process::id().to_string()).spawn().is_ok();
+    if ok {
+        exit_hub();
+    }
+    ok
+}
+
+/// `--after <pid>`: espera a cópia anterior terminar, para não ceder a vez a ela.
+fn wait_previous() {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+    let mut args = std::env::args().skip_while(|a| a != "--after").skip(1);
+    let Some(pid) = args.next().and_then(|a| a.parse::<u32>().ok()) else { return };
+    unsafe {
+        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            WaitForSingleObject(h, 10_000);
+            let _ = CloseHandle(h);
+        }
+    }
+}
 const INPUT_TIMER: usize = 1;
 /// Ctrl+Shift+H abre e fecha a sobreposição de qualquer lugar.
 const OVERLAY_HOTKEY: i32 = 1;
@@ -144,8 +181,15 @@ pub fn run() -> Result<(), WindowError> {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
         let _ = START.set(std::time::Instant::now());
+        wait_previous();
         if show_running() {
             return Ok(());
+        }
+        // Antes de tudo que lê a pasta de dados.
+        match prism_library::backup::apply_pending(&prism_library::Library::default_dir()) {
+            Some(Ok(m)) => crate::update::notify(format!("Backup restaurado: {} jogos", m.games)),
+            Some(Err(e)) => crate::update::notify(format!("Não deu para restaurar: {e}")),
+            None => {}
         }
         let module = GetModuleHandleW(None).map_err(|e| WindowError::Os(e.to_string()))?;
         let hinstance = HINSTANCE(module.0);
@@ -181,6 +225,7 @@ pub fn run() -> Result<(), WindowError> {
             None,
         )
         .map_err(|e| WindowError::Os(e.to_string()))?;
+        HUB.store(hwnd.0 as isize, std::sync::atomic::Ordering::Relaxed);
 
         // Barra de título escura, como o resto do hub. Falha em Windows antigos: ignorar.
         let dark: i32 = 1;
@@ -469,6 +514,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if again {
                 invalidate_all(hwnd);
             }
+            LRESULT(0)
+        }
+        WM_EXIT_HUB => {
+            let _ = DestroyWindow(hwnd);
             LRESULT(0)
         }
         windows::Win32::UI::WindowsAndMessaging::WM_CLOSE => {

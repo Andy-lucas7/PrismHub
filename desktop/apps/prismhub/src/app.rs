@@ -202,6 +202,7 @@ impl App {
         let svc = LibraryService::start(Arc::clone(&waker));
         svc.send(Cmd::Menu); // pré-carrega o menu de Adicionar: abre na hora
         svc.send(Cmd::Refresh);
+        crate::update::watch(Arc::clone(&waker));
 
         let status_waker = Arc::clone(&waker);
         let monitor = StatusMonitor::start(Duration::from_secs(3), Arc::new(move || status_waker()));
@@ -1395,6 +1396,9 @@ impl App {
             moving |= self.handle_input(dt);
         }
         self.sound_tick();
+        if let Some(news) = crate::update::take_news() {
+            self.toast.show(news);
+        }
         let views = self.add.step(dt) | self.search.animating(dt) | self.step_portal(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.stream.animating(dt) | self.keys.step(dt) | self.toast.active();
         moving |= views | self.handheld.step(dt) | self.handheld.tick_style(dt);
         let (cat_moving, cat_out) = self.cat.update(dt, if self.handheld.is_active() { 0.0 } else { self.tv.splash_alpha() });
@@ -1740,6 +1744,24 @@ impl App {
         false
     }
 
+    fn export_backup(&mut self) {
+        let Some(out) = crate::ui::dialogs::save(self.hwnd, "Salvar o backup do PrismHub", "PrismHub-backup.zip") else { return };
+        self.toast.show("Salvando o backup…");
+        // As capas passam de dezenas de MB: fora da thread da tela.
+        std::thread::spawn(move || match prism_library::backup::export(&Library::default_dir(), &out) {
+            Ok(m) => crate::update::notify(format!("Backup salvo: {} jogos", m.games)),
+            Err(e) => crate::update::notify(format!("Não deu para salvar o backup: {e}")),
+        });
+    }
+
+    fn pick_backup(&mut self) {
+        let Some(path) = crate::ui::dialogs::pick(self.hwnd, crate::ui::dialogs::Pick::Backup, "Escolher o backup do PrismHub") else { return };
+        match prism_library::backup::inspect(&path) {
+            Ok(m) => self.handheld.offer_restore(path, m.games),
+            Err(e) => self.toast.show(e),
+        }
+    }
+
     fn run_command(&mut self, cmd: Command) {
         match self.handheld.resolve(cmd, &self.games) {
             Some(Command::Launch(i)) => {
@@ -1751,6 +1773,16 @@ impl App {
             Some(Command::Rescan) => self.svc.send(Cmd::Refresh),
             Some(Command::Setup) => self.setup.open_settings(&self.svc),
             Some(Command::Add) => self.add.open(&self.svc),
+            Some(Command::ExportBackup) => self.export_backup(),
+            Some(Command::PickBackup) => self.pick_backup(),
+            Some(Command::RestoreBackup(p)) => match prism_library::backup::request(&Library::default_dir(), &p) {
+                Ok(()) => {
+                    if !crate::window::restart() {
+                        self.toast.show("O backup será restaurado na próxima abertura");
+                    }
+                }
+                Err(e) => self.toast.show(format!("Não deu para restaurar: {e}")),
+            },
             Some(Command::Search) => self.search.open(),
             Some(Command::Quit) => self.quit = true,
             Some(Command::Stream) if self.cast.streaming() => self.cast.stop(),

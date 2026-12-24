@@ -15,6 +15,7 @@ use crate::system::controls;
 use crate::system::device::{DeviceInfo, Disk};
 use crate::system::radios::{self, RadioWhich, Radios};
 use crate::system::{DeviceStatus, PowerMode, StatusMonitor};
+use crate::update;
 
 const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 const SUB: [f32; 4] = [0.706, 0.706, 0.737, 1.0];
@@ -30,6 +31,11 @@ pub enum Outcome {
     Setup,
     Add,
     PrefsChanged,
+    ExportBackup,
+    /// Abrir o seletor do arquivo a restaurar.
+    PickBackup,
+    /// Restaurar o arquivo já escolhido e confirmado.
+    RestoreBackup(std::path::PathBuf),
 }
 
 #[derive(Clone, Debug)]
@@ -59,6 +65,17 @@ impl Row {
     fn is_block(&self) -> bool {
         matches!(self, Row::Choice { .. } | Row::Styles { .. } | Row::Power { .. })
     }
+}
+
+fn update_row() -> Row {
+    let (desc, button) = match update::state() {
+        update::State::Idle | update::State::Checking => ("Procurando uma versão nova…".into(), "Procurar"),
+        update::State::Latest => ("Esta é a versão mais recente".into(), "Procurar"),
+        update::State::Available(r) => (format!("A versão {} está disponível. O PrismHub fecha e abre de novo", r.version), "Atualizar"),
+        update::State::Installing(r) => (format!("Baixando e instalando a versão {}…", r.version), "Aguarde"),
+        update::State::Failed(why, again) => (why.to_string(), if again.is_some() { "Atualizar" } else { "Procurar" }),
+    };
+    Row::Action { id: "update", title: "Atualização", desc, button }
 }
 
 const SCALES: [(&str, f32); 5] = [("80%", 0.8), ("90%", 0.9), ("100%", 1.0), ("110%", 1.1), ("120%", 1.2)];
@@ -94,6 +111,8 @@ pub struct Settings {
     /// Coluna do remapeamento com foco: 0 = controle, 1 = teclado.
     bind_col: usize,
     capture: Option<Capture>,
+    /// Backup escolhido, esperando a confirmação (e quantos jogos tem).
+    restore: Option<(std::path::PathBuf, usize)>,
 }
 
 /// Remapeamento esperando a próxima tecla ou botão (volta sozinho depois de 5 s).
@@ -144,6 +163,7 @@ impl Settings {
             power_init: false,
             bind_col: 0,
             capture: None,
+            restore: None,
         }
     }
 
@@ -197,6 +217,16 @@ impl Settings {
                     Row::Action { id: "add", title: "Adicionar jogos", desc: "Executável, ROM, pasta, loja, emulador ou endereço".into(), button: "Adicionar" },
                     Row::Action { id: "setup", title: "Capas online e pastas", desc: "Busca automática de capas, chave do SteamGridDB e pastas de jogos".into(), button: "Abrir" },
                     Row::Action { id: "rescan", title: "Procurar jogos de novo", desc: "Lê lojas, emuladores e pastas agora".into(), button: "Procurar" },
+                    Row::Action { id: "backup_export", title: "Salvar backup", desc: "Jogos, capas, favoritos e ajustes em um arquivo".into(), button: "Salvar" },
+                    match &self.restore {
+                        Some((_, n)) => Row::Action {
+                            id: "backup_import",
+                            title: "Restaurar backup",
+                            desc: format!("Trocar a biblioteca atual pela do arquivo ({n} jogos)? O PrismHub reinicia"),
+                            button: "Confirmar",
+                        },
+                        None => Row::Action { id: "backup_import", title: "Restaurar backup", desc: "Traz de volta um arquivo salvo, neste ou em outro PC".into(), button: "Escolher" },
+                    },
                 ];
                 let n = match self.phones.len() {
                     0 => "Nenhum ainda: o primeiro código digitado emparelha".into(),
@@ -272,6 +302,7 @@ impl Settings {
                     let at = v.len() - 2;
                     v.insert(at, Row::Info { title: "Bateria", value });
                 }
+                v.push(update_row());
                 v
             }
         }
@@ -283,7 +314,10 @@ impl Settings {
             1 => format!("{} {}", games.len(), if games.len() == 1 { "jogo" } else { "jogos" }),
             2 => "Teclado e controle".into(),
             3 => "Rede, som, energia".into(),
-            _ => format!("v{}", self.info.app_version),
+            _ => match update::state() {
+                update::State::Available(r) => format!("Nova versão {}", r.version),
+                _ => format!("v{}", self.info.app_version),
+            },
         }
     }
 
@@ -394,6 +428,12 @@ impl Settings {
                             "rescan" => return Outcome::Rescan,
                             "setup" => return Outcome::Setup,
                             "add" => return Outcome::Add,
+                            "backup_export" => return Outcome::ExportBackup,
+                            "backup_import" => return self.restore.take().map_or(Outcome::PickBackup, |(p, _)| Outcome::RestoreBackup(p)),
+                            "update" => match update::state() {
+                                update::State::Available(_) | update::State::Failed(_, Some(_)) => update::install(),
+                                _ => update::check_now(),
+                            },
                             _ => {}
                         }
                         if let Some(page) = id.strip_prefix("open:") {
@@ -493,7 +533,12 @@ impl Settings {
         (self.cat, self.row, self.in_nav, self.close_f)
     }
 
+    pub fn offer_restore(&mut self, path: std::path::PathBuf, games: usize) {
+        self.restore = Some((path, games));
+    }
+
     fn set_cat(&mut self, cat: usize) {
+        self.restore = None;
         self.cat = cat;
         self.free_y = None;
         self.row = 0;

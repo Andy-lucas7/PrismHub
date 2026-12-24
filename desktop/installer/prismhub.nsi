@@ -67,6 +67,15 @@ Section
   WriteRegStr HKCU "${RUN}" "${NAME}" '"$INSTDIR\${NAME}.exe"'
 SectionEnd
 
+; A atualização de dentro do app roda com /S /RELAUNCH: abre a versão nova ao terminar.
+Function .onInstSuccess
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/RELAUNCH" $1
+  IfErrors +2
+  Exec '"$INSTDIR\${NAME}.exe"'
+FunctionEnd
+
 ; A biblioteca e as configurações (%LOCALAPPDATA%\PrismHub) ficam.
 Section "Uninstall"
   !insertmacro CloseApp

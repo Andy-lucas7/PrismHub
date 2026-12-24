@@ -71,6 +71,12 @@ pub enum Command {
     Add,
     /// Abrir o popup "Editar jogo" do jogo em foco.
     Edit,
+    /// Salvar o backup da biblioteca num arquivo.
+    ExportBackup,
+    /// Escolher o backup a restaurar.
+    PickBackup,
+    /// Restaurar o backup já confirmado.
+    RestoreBackup(std::path::PathBuf),
     /// Transmitir para o celular, ou parar a transmissão.
     Stream,
     /// Abre a busca (View no controle, como no modo Destaque).
@@ -546,6 +552,13 @@ impl Handheld {
                     });
                 self.pending_brightness = Some(rx);
             }
+        }
+    }
+
+    /// O arquivo escolhido é um backup: a linha das configurações passa a pedir confirmação.
+    pub fn offer_restore(&mut self, path: std::path::PathBuf, games: usize) {
+        if let Some(s) = &mut self.settings {
+            s.offer_restore(path, games);
         }
     }
 
@@ -1357,6 +1370,12 @@ impl Handheld {
             settings::Outcome::Rescan => Some(Command::Rescan),
             settings::Outcome::Setup => Some(Command::Setup),
             settings::Outcome::Add => Some(Command::Add),
+            settings::Outcome::ExportBackup => {
+                self.prefs.save();
+                Some(Command::ExportBackup)
+            }
+            settings::Outcome::PickBackup => Some(Command::PickBackup),
+            settings::Outcome::RestoreBackup(p) => Some(Command::RestoreBackup(p)),
             settings::Outcome::PrefsChanged => {
                 self.prefs.save();
                 self.sync_games(games);

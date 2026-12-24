@@ -27,6 +27,8 @@ mod tray;
 #[cfg(windows)]
 mod ui;
 #[cfg(windows)]
+mod update;
+#[cfg(windows)]
 mod window;
 
 /// Grava ao lado e troca pelo arquivo final: uma queda no meio não deixa preferências pela metade.

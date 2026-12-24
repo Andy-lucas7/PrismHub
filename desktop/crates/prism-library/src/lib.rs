@@ -19,6 +19,7 @@
 //! ```
 
 pub mod art;
+pub mod backup;
 pub mod config;
 pub mod emu;
 pub mod hubs;
