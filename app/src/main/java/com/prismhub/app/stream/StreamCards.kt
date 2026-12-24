@@ -1,5 +1,6 @@
 package com.prismhub.app.stream
 
+import androidx.compose.foundation.layout.offset
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
@@ -50,7 +51,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
@@ -199,16 +199,13 @@ private fun GameCard(title: String, subtitle: String, art: android.graphics.Bitm
                 )
             }
             // Each button with its controller key centred under it
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            // Buttons sit on the card's centre line, level with the art; the key hint is a corner badge
+            Box {
                 CardButton(MIcons.Rounded.PlayArrow, "Jogar aqui", solid = true, onClick = onPlay)
-                KeyHint(ControllerAction.OPEN_STREAM)
+                KeyHint(ControllerAction.OPEN_STREAM, Modifier.align(Alignment.BottomEnd).offset(7.dp, 7.dp))
             }
-            Box(Modifier.width(8.dp))
-            // Same column shape as play, so the two circles stay level
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                CardButton(MIcons.Rounded.Close, "Fechar", solid = false, onClick = onClose)
-                KeyHint(ControllerAction.OPEN_STREAM, Modifier.alpha(0f))
-            }
+            Box(Modifier.width(10.dp))
+            CardButton(MIcons.Rounded.Close, "Fechar", solid = false, onClick = onClose)
         }
     }
 }
