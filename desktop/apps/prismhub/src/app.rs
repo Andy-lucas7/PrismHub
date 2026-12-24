@@ -1370,7 +1370,8 @@ impl App {
             self.tv_fling = (0.0, 0.0);
             self.tv.drag_end();
         }
-        if !self.overlay.open {
+        // Com outro programa na frente, o controle é dele (ou do teclado de tela), mesmo com o hub à vista.
+        if !self.overlay.open && (self.we_are_foreground() || !self.on_pad()) {
             moving |= self.handle_input(dt);
         }
         self.sound_tick();

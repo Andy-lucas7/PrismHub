@@ -227,6 +227,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         }
         touch.padIndex = minOf(physical.padCount, 3)
         touch.padVisible = show
+        if (show) session.commands.padReady(touch.padIndex)
         ui.value = ui.value.copy(padShown = show)
     }
 

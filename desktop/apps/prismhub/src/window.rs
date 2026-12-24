@@ -18,7 +18,7 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, LoadCursorW, PeekMessageW, PM_REMOVE, WM_QUIT, WaitMessage,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, LoadCursorW, PeekMessageW, PM_QS_INPUT, PM_QS_POSTMESSAGE, PM_QS_SENDMESSAGE, PM_REMOVE, WM_QUIT, WaitMessage,
     PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW,
     CS_VREDRAW, CW_USEDEFAULT, HMENU, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW,
     WINDOW_EX_STYLE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_PAINT, WM_SIZE, WM_TIMER, SetTimer,
@@ -230,7 +230,10 @@ pub fn run() -> Result<(), WindowError> {
         // com `UpdateWindow`, seguindo o ritmo do vsync; sem nada pedindo quadro, dorme.
         'pump: loop {
             let mut n = 0;
-            while n < 256 && PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+            // Sem o WM_PAINT aqui: durante uma animação ele nunca acaba, e o relógio que lê o controle, de
+            // prioridade ainda menor, não chegava (o botão solto continuava valendo).
+            let kinds = PM_REMOVE | PM_QS_INPUT | PM_QS_POSTMESSAGE | PM_QS_SENDMESSAGE;
+            while n < 256 && PeekMessageW(&mut msg, HWND::default(), 0, 0, kinds).as_bool() {
                 if msg.message == WM_QUIT {
                     break 'pump;
                 }
@@ -242,6 +245,11 @@ pub fn run() -> Result<(), WindowError> {
             let _ = UpdateWindow(hwnd);
             if !ov.0.is_null() {
                 let _ = UpdateWindow(ov);
+            }
+            // Janelas de terceiros nesta thread.
+            if PeekMessageW(&mut msg, HWND::default(), WM_PAINT, WM_PAINT, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
+                n += 1;
             }
             if n == 0 && !GetUpdateRect(hwnd, None, false).as_bool() && (ov.0.is_null() || !GetUpdateRect(ov, None, false).as_bool()) {
                 let _ = WaitMessage();

@@ -76,7 +76,7 @@ fun StreamSettingsEntry(controllerActive: Boolean) {
 
 /** Every streaming option; opened from the hub's settings and from the player's menu. */
 @Composable
-fun StreamSettingsDialog(controllerActive: Boolean, onDismiss: () -> Unit) {
+fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val store = remember(ctx) { StreamStore.get(ctx) }
     val p by store.prefs.collectAsState()
@@ -86,11 +86,13 @@ fun StreamSettingsDialog(controllerActive: Boolean, onDismiss: () -> Unit) {
     fun custom(change: (StreamPrefs) -> StreamPrefs) = store.update { change(it).copy(quality = StreamQuality.CUSTOM) }
 
     PrismDialog(onDismiss = onDismiss, controllerActive = controllerActive, initialFocus = close) {
+        if (inPlayer) KeepFullScreen()
         Column(
             Modifier
                 .padding(16.dp)
                 .widthIn(max = 720.dp)
                 .fillMaxWidth()
+                .then(if (inPlayer) Modifier.background(PlayerPanel, RoundedCornerShape(30.dp)) else Modifier)
                 .prismPopupPanel(RoundedCornerShape(30.dp))
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 22.dp, vertical = 20.dp),

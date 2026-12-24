@@ -82,6 +82,11 @@ internal class CommandQueue {
         wake()
     }
 
+    /** Plugs the pad in on the PC before the first press: Windows takes a while and would miss it. */
+    fun padReady(i: Int) {
+        if (synchronized(lock) { pads.getOrNull(i) == null }) pad(i, PadState())
+    }
+
     fun padGone(i: Int) = change {
         if (pads.getOrNull(i) != null) {
             pads[i] = null

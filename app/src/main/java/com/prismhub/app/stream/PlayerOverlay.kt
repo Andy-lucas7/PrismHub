@@ -107,15 +107,18 @@ internal fun PlayerOverlay(
     }
 
     if (state.menu) {
-        PlayerMenu(prefs, store, session, close = { openMenu(false) }, settings = { settings = true }, keyboard = { openMenu(false); keyboard(true) },
+        if (settings) StreamSettingsDialog(controllerActive = true, inPlayer = true) { settings = false }
+        else PlayerMenu(prefs, store, session, close = { openMenu(false) }, settings = { settings = true }, keyboard = { openMenu(false); keyboard(true) },
             guide = { openMenu(false); guide() }, quit = quit)
-        if (settings) StreamSettingsDialog(controllerActive = true) { settings = false }
     }
 }
 
+/** Over the video there is no hub to blur, and the picture would show through the options. */
+internal val PlayerPanel = Color(0xF2101014)
+
 /** The dialog has a window of its own: without this the system bars come back over the game. */
 @Composable
-private fun KeepFullScreen() {
+internal fun KeepFullScreen() {
     val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
     LaunchedEffect(window) {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -136,6 +139,7 @@ private fun PlayerMenu(
             Modifier
                 .padding(12.dp)
                 .width(340.dp)
+                .background(PlayerPanel, RoundedCornerShape(30.dp))
                 .prismPopupPanel(RoundedCornerShape(30.dp))
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
