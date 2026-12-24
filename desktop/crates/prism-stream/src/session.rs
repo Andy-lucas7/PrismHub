@@ -555,9 +555,48 @@ fn boost(critical: bool) {
     }
 }
 
+/// Põe o processo na frente do jogo na fila da placa de vídeo enquanto transmite: com a placa ocupada, a
+/// captura e a codificação deixam de esperar a vez atrás dele. É a classe de tempo real; a alta, medida,
+/// não muda nada. O trabalho por quadro é pequeno, então o jogo quase não sente.
+struct GpuFirst;
+
+#[link(name = "gdi32")]
+extern "system" {
+    fn D3DKMTSetProcessSchedulingPriorityClass(process: windows::Win32::Foundation::HANDLE, class: i32) -> i32;
+}
+
+impl GpuFirst {
+    const NORMAL: i32 = 2;
+    const HIGH: i32 = 4;
+    const REALTIME: i32 = 5;
+
+    fn set(class: i32) -> i32 {
+        unsafe { D3DKMTSetProcessSchedulingPriorityClass(windows::Win32::System::Threading::GetCurrentProcess(), class) }
+    }
+
+    fn new() -> Self {
+        // Onde o Windows recusar a de tempo real, fica a alta.
+        let mut status = Self::set(Self::REALTIME);
+        if status != 0 {
+            status = Self::set(Self::HIGH);
+        }
+        if std::env::var_os("PRISM_TRACE").is_some() {
+            eprintln!("[stream] prioridade na GPU: {status:#x}");
+        }
+        Self
+    }
+}
+
+impl Drop for GpuFirst {
+    fn drop(&mut self) {
+        Self::set(Self::NORMAL);
+    }
+}
+
 /// Captura e codifica até a sessão acabar.
 fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<(), String> {
     boost(true);
+    let _first = GpuFirst::new();
     let mut told = "";
     let mut say = |s: &'static str| {
         if told != s {

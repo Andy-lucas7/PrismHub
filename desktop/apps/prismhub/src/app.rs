@@ -384,10 +384,15 @@ impl App {
     /// Dorme quando a janela está fechada e nada nosso aparece: solta a GPU e o áudio. Controles,
     /// atalhos, biblioteca e celular continuam.
     fn sleep_when_idle(&mut self) {
+        let seen = self.on_screen();
         if self.gfx.0.is_none() {
+            // Voltou a aparecer sem o Windows pedir pintura (o jogo saiu da frente).
+            if seen {
+                let _ = unsafe { windows::Win32::Graphics::Gdi::InvalidateRect(HWND(self.hwnd as _), None, false) };
+            }
             return;
         }
-        let busy = unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(HWND(self.hwnd as _)) }.as_bool()
+        let busy = seen
             || self.overlay.open
             || self.ov_closing
             || self.keys.open
@@ -413,6 +418,31 @@ impl App {
             let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
         }
         eprintln!("[prismhub] dormindo");
+    }
+
+    /// A janela do hub está à vista: nem escondida, nem minimizada, nem, durante uma transmissão, atrás de
+    /// um jogo em tela cheia. A VRAM que ela seguraria faz falta ao jogo.
+    fn on_screen(&self) -> bool {
+        use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, IsIconic, IsWindowVisible};
+        let hwnd = HWND(self.hwnd as _);
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                return false;
+            }
+            if !self.cast.streaming() || self.we_are_foreground() {
+                return true;
+            }
+            let mut m = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let mut r = Default::default();
+            if !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut m).as_bool()
+                || GetWindowRect(GetForegroundWindow(), &mut r).is_err()
+            {
+                return true;
+            }
+            let m = m.rcMonitor;
+            !(r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom)
+        }
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -1671,8 +1701,7 @@ impl App {
             return false; // minimizada
         }
         if self.gfx.0.is_none() {
-            let visible = unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(HWND(self.hwnd as _)) }.as_bool();
-            if !visible || !self.wake_or_log() {
+            if !self.on_screen() || !self.wake_or_log() {
                 return false;
             }
         }
