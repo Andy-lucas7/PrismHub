@@ -97,7 +97,14 @@ fn refresh(d: &DXGI_OUTPUT_DESC) -> u32 {
     if m.dmDisplayFrequency < 24 { 60 } else { m.dmDisplayFrequency }
 }
 
-/// Tamanho e hertz do monitor, para limitar o pedido do celular antes de abrir a captura.
+impl Monitor {
+    pub fn json(&self) -> serde_json::Value {
+        let r = &self.rect;
+        serde_json::json!({"w": r.right - r.left, "h": r.bottom - r.top, "hz": self.hz})
+    }
+}
+
+/// Tamanho e hertz atuais do monitor, para o celular só oferecer o que cabe nele.
 pub fn describe(mon: HMONITOR) -> Option<Monitor> {
     let (_, _, d) = find_output(mon).ok()?;
     Some(Monitor { handle: mon, rect: d.DesktopCoordinates, hz: refresh(&d) })

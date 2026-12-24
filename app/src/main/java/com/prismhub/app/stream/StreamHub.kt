@@ -34,6 +34,11 @@ data class PcGame(
     internal val seen: Long
 )
 
+/** The `monitor` of an announcement or of the stream, when it makes sense. */
+internal fun JsonObject.pcScreen(): PcScreen? = (this["monitor"] as? JsonObject)
+    ?.let { PcScreen(it.int("w"), it.int("h"), it.int("hz").coerceAtMost(240)) }
+    ?.takeIf { it.w in 200..16384 && it.h in 200..16384 && it.hz >= 10 }
+
 /** The code on the screen. */
 data class PairCode(val text: String, val bornMs: Long, internal val salt: ByteArray, internal val tries: Int = 0) {
     override fun equals(other: Any?) = other is PairCode && other.text == text && other.tries == tries
@@ -181,6 +186,8 @@ object StreamHub {
                 since = old?.takeIf { it.title == clean("title") }?.since ?: now, seen = now
             )
             games.value = (games.value.filter { it.pc != pc } + g).sortedByDescending { it.since }
+            // While playing, the PC on the screen tells its own.
+            if (live.value == null && games.value.first().pc == pc) store.sawPc(m.pcScreen())
             hello(addr, hash)
         }
 

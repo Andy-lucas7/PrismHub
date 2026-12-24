@@ -33,7 +33,7 @@ fn main() {
     let (id, code, salt) = ("teste", "K7M2QX", crypto::random::<16>());
     let host = Host::new("pc-teste".into(), "PC".into(), Arc::new(|| {}));
     let art = Arc::new(vec![7u8; 20_000]);
-    host.announce(Some(Offer { title: "Teste".into(), art: Some(art.clone()), playing: true }), true);
+    host.announce(Some(Offer { title: "Teste".into(), art: Some(art.clone()), playing: true, window: 0 }), true);
 
     let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = tcp.local_addr().unwrap().port();

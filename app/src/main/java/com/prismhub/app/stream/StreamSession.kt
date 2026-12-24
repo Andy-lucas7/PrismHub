@@ -135,7 +135,7 @@ class StreamSession internal constructor(
     }
 
     private fun sayConfig(kind: String) {
-        val p = store.prefs.value
+        val p = store.effective()
         val screen = Devices.screen(app)
         outbox.add(buildJsonObject {
             put("t", kind)
@@ -251,6 +251,7 @@ class StreamSession internal constructor(
                     m.int("kbps"), m.bool("pad"),
                     (m["limits"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
                 )
+                store.sawPc(m.pcScreen())
                 video?.let { it.fps = i.fps; it.width = i.w; it.height = i.h }
                 pictureSize.value = i.w to i.h
                 info.value = i

@@ -16,6 +16,10 @@ enum class PadShow(val label: String) { AUTO("Automático"), ALWAYS("Sempre"), N
 
 enum class TouchMode(val label: String) { TRACKPAD("Trackpad"), DIRECT("Toque direto") }
 
+/** The PC's monitor as it is now: the most the stream can carry. */
+@Serializable
+data class PcScreen(val w: Int, val h: Int, val hz: Int)
+
 @Serializable
 data class StreamPrefs(
     val quality: StreamQuality = StreamQuality.BALANCED,
@@ -43,10 +47,10 @@ data class StreamPrefs(
     val kbps: Int get() = if (mbps > 0) mbps * 1000 else autoMbps(height, fps, codec == "h264") * 1000
 
     /** The presets write the same three values the custom screen edits. */
-    fun with(q: StreamQuality, screenHeight: Int, screenHz: Int): StreamPrefs = when (q) {
+    fun with(q: StreamQuality, screenHeight: Int, screenHz: Int, pc: PcScreen? = null): StreamPrefs = when (q) {
         StreamQuality.MAX -> {
-            val h = HEIGHTS.lastOrNull { it <= screenHeight.coerceAtLeast(1080) } ?: 1080
-            val f = RATES.last { it <= screenHz.coerceAtLeast(60) }
+            val h = heights(pc).let { l -> l.lastOrNull { it <= screenHeight.coerceAtLeast(1080) } ?: l.first() }
+            val f = rates(pc).let { l -> l.lastOrNull { it <= screenHz.coerceAtLeast(60) } ?: l.first() }
             copy(quality = q, height = h, fps = f, mbps = (autoMbps(h, f, codec == "h264") * 3 / 2).coerceAtMost(MAX_MBPS))
         }
         StreamQuality.BALANCED -> copy(quality = q, height = 1080, fps = 60, mbps = 0)
@@ -54,10 +58,25 @@ data class StreamPrefs(
         StreamQuality.CUSTOM -> copy(quality = q)
     }
 
+    /**
+     * What is really asked of this PC: never more than its monitor shows now. The saved choice stays,
+     * so a better monitor gives it back.
+     */
+    fun forPc(pc: PcScreen?, screenHeight: Int, screenHz: Int): StreamPrefs {
+        val p = if (quality == StreamQuality.MAX) with(quality, screenHeight, screenHz, pc) else this
+        return if (pc == null) p else p.copy(height = minOf(p.height, pc.h), fps = minOf(p.fps, pc.hz))
+    }
+
     companion object {
         val HEIGHTS = listOf(360, 480, 720, 900, 1080, 1440, 2160)
         val RATES = listOf(15, 30, 60, 90, 120)
         const val MAX_MBPS = 300
+
+        /** Up to the monitor's own resolution, which is always the last one. */
+        fun heights(pc: PcScreen?) = if (pc == null) HEIGHTS else HEIGHTS.filter { it < pc.h } + pc.h
+
+        /** Up to the monitor's own rate, such as 144. */
+        fun rates(pc: PcScreen?) = if (pc == null) RATES else RATES.filter { it < pc.hz } + pc.hz
 
         fun heightLabel(h: Int) = when (h) {
             720 -> "HD 720p"
@@ -97,6 +116,24 @@ class StreamStore private constructor(context: Context) {
         file.getString("prefs", null)?.let { runCatching { json.decodeFromString<StreamPrefs>(it) }.getOrNull() } ?: StreamPrefs()
     )
     val prefs: StateFlow<StreamPrefs> = state.asStateFlow()
+
+    private val pc = MutableStateFlow(
+        file.getString("monitor", null)?.let { runCatching { json.decodeFromString<PcScreen>(it) }.getOrNull() }
+    )
+
+    /** The last PC seen; null until the first one shows up. */
+    val pcScreen: StateFlow<PcScreen?> = pc.asStateFlow()
+
+    fun sawPc(s: PcScreen?) {
+        if (s == null || s == pc.value) return
+        pc.value = s
+        file.edit().putString("monitor", json.encodeToString(PcScreen.serializer(), s)).apply()
+    }
+
+    private val app = context.applicationContext
+
+    /** The choices, within what the PC's monitor and this screen allow. */
+    fun effective(): StreamPrefs = Devices.screen(app).let { state.value.forPc(pc.value, it.h, it.hz) }
 
     /** Random and made once: tells phones apart on the network without saying whose they are. */
     val phoneId: String = file.getString("phone", null)

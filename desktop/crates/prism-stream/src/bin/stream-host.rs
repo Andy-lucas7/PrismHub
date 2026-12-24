@@ -18,7 +18,7 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     let host = Host::new("pc-teste".into(), "PC de teste".into(), Arc::new(|| {}));
-    host.announce(Some(Offer { title: "Jogo de teste".into(), art, playing: true }), true);
+    host.announce(Some(Offer { title: "Jogo de teste".into(), art, playing: true, window: 0 }), true);
     let (start, mut last, mut used) = (Instant::now(), Status::Idle, String::new());
     let mut seen = 0;
     while start.elapsed() < Duration::from_secs(secs) {

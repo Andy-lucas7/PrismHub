@@ -189,11 +189,11 @@ impl Cast {
             _ if on => None,
             (Some(t), _) => {
                 let (title, game) = (t.title.clone(), t.game.clone());
-                Some(Offer { title, art: self.jpeg(game.as_ref()), playing: t.hwnd != 0 })
+                Some(Offer { title, art: self.jpeg(game.as_ref()), playing: t.hwnd != 0, window: t.hwnd })
             }
             (None, Some(p)) if share => {
-                let (title, game) = (p.title.clone(), p.game.clone());
-                Some(Offer { title, art: self.jpeg(game.as_ref()), playing: true })
+                let (title, game, window) = (p.title.clone(), p.game.clone(), p.hwnd);
+                Some(Offer { title, art: self.jpeg(game.as_ref()), playing: true, window })
             }
             _ => None,
         };

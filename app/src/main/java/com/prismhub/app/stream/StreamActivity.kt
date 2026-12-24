@@ -33,6 +33,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
@@ -131,19 +132,23 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         }
         lifecycleScope.launch {
             var old = store.prefs.value
-            store.prefs.collect { p ->
+            var sent = store.effective()
+            combine(store.prefs, store.pcScreen) { p, _ -> p }.collect { p ->
                 touch.prefs = p
                 refreshPad()
                 fit()
                 if (p.smooth != old.smooth) remakeVideo()
-                fun net(x: StreamPrefs) = listOf(x.height, x.fps, x.kbps, x.fec, x.audio, x.mutePc, x.codec)
-                if (net(p) != net(old)) {
-                    // Several taps in a row become one change.
-                    old = p
-                    delay(250)
-                    if (net(store.prefs.value) == net(p)) session.reconfigure()
-                }
                 old = p
+                fun net(x: StreamPrefs) = listOf(x.height, x.fps, x.kbps, x.fec, x.audio, x.mutePc, x.codec)
+                if (net(store.effective()) != net(sent)) {
+                    // Several taps in a row become one change.
+                    delay(250)
+                    val now = store.effective()
+                    if (net(now) != net(sent)) {
+                        sent = now
+                        session.reconfigure()
+                    }
+                }
             }
         }
         lifecycleScope.launch {

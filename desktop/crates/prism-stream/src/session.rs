@@ -461,7 +461,7 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
         }
         l.out.send(json!({"t": "stream", "codec": codec.name(), "w": cap.out[0], "h": cap.out[1], "fps": fps,
             "kbps": wish.kbps, "title": *sh.title.lock().unwrap(), "pad": input::has_pad_driver(), "limits": limits,
-            "monitor": {"w": r.right - r.left, "h": mh, "hz": cap.monitor.hz}}));
+            "monitor": cap.monitor.json()}));
 
         let gap = Duration::from_secs_f64(1.0 / fps as f64);
         let tick = Duration::from_secs_f64(1.0 / cap.monitor.hz as f64);

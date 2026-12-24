@@ -89,11 +89,12 @@ rede ativa (placas virtuais e VPN ficam de fora), e só quando há o que anuncia
 Anúncio (texto UTF-8, `PRSM1` seguido de JSON):
 
 ```json
-{"v":1,"pc":"9f2c4b…","name":"NOME-DO-PC","state":"playing","title":"Nome do jogo","art":"16 hex"}
+{"v":1,"pc":"9f2c4b…","name":"NOME-DO-PC","state":"playing","title":"Nome do jogo","art":"16 hex","monitor":{"w":1920,"h":1080,"hz":120}}
 ```
 
 - `pc`: identificador aleatório de 16 bytes, criado uma vez por instalação.
 - `art`: os 8 primeiros bytes do SHA-256 da capa em JPEG (320×480 no máximo, qualidade 85).
+- `monitor`: resolução e hertz atuais do monitor do jogo, lidos a cada anúncio.
 
 O celular responde em unicast, para o endereço e a porta de onde veio o anúncio:
 
@@ -293,7 +294,10 @@ sem filas entre etapas.
 assentar, e depois cai para 10 por segundo.
 
 **Limites reais.** A captura entrega no máximo a resolução e os hertz do monitor. Pedir 2K com
-monitor 1080p manda 1080p, e o celular avisa. Aumentar a imagem no PC só gastaria rede.
+monitor 1080p manda 1080p. Aumentar a imagem no PC só gastaria rede. Por isso as listas do celular
+terminam no que o PC tem agora, inclusive valores próprios como 144 Hz. A escolha salva não se perde:
+num PC com monitor melhor ela volta a valer. Se o monitor mudar no meio do jogo, a lista e a
+transmissão acompanham.
 
 **HDR** fica fora desta fase: a imagem é convertida para SDR de 8 bits.
 
@@ -442,8 +446,8 @@ teclado em uso, nada aparece.
 | Opção | Valores | Padrão |
 |---|---|---|
 | Qualidade | Máxima, Equilibrada, Econômica, Personalizada | Equilibrada |
-| Resolução | 360p, 480p, HD 720p, 900p, Full HD 1080p, 2K 1440p, 4K 2160p | 1080p |
-| Quadros por segundo | 15, 30, 60, 90, 120 | 60 |
+| Resolução | 360p, 480p, HD 720p, 900p, Full HD 1080p, 2K 1440p, 4K 2160p, até a atual do PC | 1080p |
+| Quadros por segundo | 15, 30, 60, 90, 120, até os hertz atuais do PC | 60 |
 | Bitrate | Automático, ou 2 a 300 Mbps | Automático |
 | Codec | Automático, HEVC, H.264 | Automático |
 | Apresentação | Menor latência, Mais suave | Menor latência |

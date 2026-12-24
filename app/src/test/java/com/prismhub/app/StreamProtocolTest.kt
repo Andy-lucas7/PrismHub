@@ -210,4 +210,23 @@ class StreamProtocolTest {
             assertTrue(c.any(Char::isDigit) && c.any(Char::isLetter) && c.none { it in "01OIL" })
         }
     }
+
+    @Test
+    fun choicesStopAtThePcMonitor() {
+        val full = PcScreen(1920, 1080, 120)
+        assertEquals(listOf(360, 480, 720, 900, 1080), StreamPrefs.heights(full))
+        assertEquals(listOf(15, 30, 60, 90, 120), StreamPrefs.rates(full))
+        assertEquals(listOf(15, 30, 60, 90, 120, 144), StreamPrefs.rates(PcScreen(2560, 1440, 144)))
+        assertEquals(listOf(360, 480, 720, 768), StreamPrefs.heights(PcScreen(1366, 768, 60)))
+
+        val wish = StreamPrefs(quality = StreamQuality.CUSTOM, height = 1440, fps = 144)
+        assertEquals(1080 to 120, wish.forPc(full, 1080, 120).let { it.height to it.fps })
+        assertEquals(1440 to 144, wish.forPc(PcScreen(3840, 2160, 165), 1080, 120).let { it.height to it.fps })
+        assertEquals(wish, wish.forPc(null, 1080, 120))
+
+        // The best preset follows the PC it is playing from.
+        val max = StreamPrefs().with(StreamQuality.MAX, 1440, 144, full)
+        assertEquals(1080 to 120, max.forPc(full, 1440, 144).let { it.height to it.fps })
+        assertEquals(1440 to 144, max.forPc(PcScreen(2560, 1440, 144), 1440, 144).let { it.height to it.fps })
+    }
 }

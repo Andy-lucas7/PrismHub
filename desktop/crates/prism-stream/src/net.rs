@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use windows::Win32::Foundation::HWND;
+
+use crate::capture;
 use crate::crypto::{self, Cipher, Keys, Side, Spake};
 
 pub const PORT: u16 = 47650;
@@ -26,6 +29,8 @@ pub struct Offer {
     pub art: Option<Arc<Vec<u8>>>,
     /// Jogo já aberto; falso com o popup do código esperando.
     pub playing: bool,
+    /// Janela do jogo (0: ainda não há); o monitor dela é o limite de resolução e hertz.
+    pub window: isize,
 }
 
 impl Offer {
@@ -148,6 +153,7 @@ fn scan(air: Arc<Mutex<Air>>, me: Arc<Ident>, wake: Arc<dyn Fn() + Send + Sync>)
     let mut quiet_since = Instant::now();
     let mut swept = false;
     let mut last: Option<Offer> = None;
+    let mut screen = Value::Null;
     let mut buf = [0u8; 1024];
     loop {
         let (offer, fast, stop) = {
@@ -209,10 +215,14 @@ fn scan(air: Arc<Mutex<Air>>, me: Arc<Ident>, wake: Arc<dyn Fn() + Send + Sync>)
                 }
             }
         }
+        let now = Instant::now();
+        if now >= next {
+            // Lido a cada anúncio: a pessoa pode mudar a resolução com o jogo aberto.
+            screen = capture::describe(capture::monitor_of(HWND(o.window as *mut _))).map_or(Value::Null, |m| m.json());
+        }
         let hash = o.hash().map(|h| crypto::hex(&h)).unwrap_or_default();
         let msg = json!({"v": 1, "pc": me.id, "name": me.name, "title": o.title, "art": hash,
-            "state": if o.playing { "playing" } else { "offer" }});
-        let now = Instant::now();
+            "state": if o.playing { "playing" } else { "offer" }, "monitor": screen});
         if now >= next {
             send(&socks, &msg);
             next = now + if fast { Duration::from_millis(250) } else { Duration::from_secs(1) };

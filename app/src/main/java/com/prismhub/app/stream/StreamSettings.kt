@@ -48,7 +48,11 @@ import androidx.compose.material.icons.Icons as MIcons
 @Composable
 fun StreamSettingsEntry(controllerActive: Boolean) {
     val ctx = LocalContext.current
-    val p by remember(ctx) { StreamStore.get(ctx) }.prefs.collectAsState()
+    val store = remember(ctx) { StreamStore.get(ctx) }
+    val saved by store.prefs.collectAsState()
+    val pc by store.pcScreen.collectAsState()
+    val screen = remember(ctx) { Devices.screen(ctx) }
+    val p = saved.forPc(pc, screen.h, screen.hz)
     var open by remember { mutableStateOf(false) }
     Group("TRANSMISSÃO") {
         Row(
@@ -79,11 +83,13 @@ fun StreamSettingsEntry(controllerActive: Boolean) {
 fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val store = remember(ctx) { StreamStore.get(ctx) }
-    val p by store.prefs.collectAsState()
+    val saved by store.prefs.collectAsState()
+    val pc by store.pcScreen.collectAsState()
     val screen = remember(ctx) { Devices.screen(ctx) }
+    val p = saved.forPc(pc, screen.h, screen.hz)
     val close = remember { FocusRequester() }
     fun set(change: (StreamPrefs) -> StreamPrefs) = store.update(change)
-    fun custom(change: (StreamPrefs) -> StreamPrefs) = store.update { change(it).copy(quality = StreamQuality.CUSTOM) }
+    fun custom(change: (StreamPrefs) -> StreamPrefs) = store.update { change(it.forPc(pc, screen.h, screen.hz)).copy(quality = StreamQuality.CUSTOM) }
 
     PrismDialog(onDismiss = onDismiss, controllerActive = controllerActive, initialFocus = close) {
         if (inPlayer) KeepFullScreen()
@@ -92,7 +98,7 @@ fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, o
                 .padding(16.dp)
                 .widthIn(max = 720.dp)
                 .fillMaxWidth()
-                .then(if (inPlayer) Modifier.background(PlayerPanel, RoundedCornerShape(30.dp)) else Modifier)
+                .background(PlayerPanel, RoundedCornerShape(30.dp))
                 .prismPopupPanel(RoundedCornerShape(30.dp))
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 22.dp, vertical = 20.dp),
@@ -114,21 +120,24 @@ fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, o
 
             Group("IMAGEM") {
                 Pills("Qualidade", when (p.quality) {
-                    StreamQuality.MAX -> "O melhor que a tela deste celular mostra"
+                    StreamQuality.MAX -> "O melhor que o monitor do PC e a tela deste celular mostram"
                     StreamQuality.BALANCED -> "Full HD a 60 fps, para qualquer Wi-Fi de 5 GHz"
                     StreamQuality.ECONOMY -> "HD a 60 fps com pouca rede e pouca bateria"
                     StreamQuality.CUSTOM -> "Os valores escolhidos abaixo"
-                }, StreamQuality.entries, p.quality, { it.label }) { q -> set { it.with(q, screen.h, screen.hz) } }
+                }, StreamQuality.entries, p.quality, { it.label }) { q -> set { it.with(q, screen.h, screen.hz, pc) } }
                 Pills("Resolução", when {
                     p.height > screen.h -> "A tela deste celular tem ${screen.h} linhas: acima disso a diferença é pequena"
                     !Decoders.canPlay(if (p.codec == "h264") H264 else HEVC, p.height * 16 / 9, p.height, p.fps) ->
                         "O decodificador deste celular pode não acompanhar ${p.height}p a ${p.fps} fps"
-                    else -> "Limitada à do monitor do PC"
-                }, StreamPrefs.HEIGHTS, p.height, StreamPrefs::heightLabel) { h -> custom { it.copy(height = h) } }
+                    else -> pc?.let { "Vai até ${it.w}×${it.h}, a resolução atual do PC" } ?: "Vai até a resolução atual do PC"
+                }, StreamPrefs.heights(pc), p.height, StreamPrefs::heightLabel) { h -> custom { it.copy(height = h) } }
                 Pills(
                     "Quadros por segundo",
-                    if (p.fps > screen.hz) "A tela deste celular é de ${screen.hz} Hz" else "Mais quadros também diminuem o atraso",
-                    StreamPrefs.RATES, p.fps, { "$it" }
+                    when {
+                        p.fps > screen.hz -> "A tela deste celular é de ${screen.hz} Hz"
+                        else -> pc?.let { "Vai até ${it.hz}, os hertz atuais do monitor do PC" } ?: "Mais quadros também diminuem o atraso"
+                    },
+                    StreamPrefs.rates(pc), p.fps, { "$it" }
                 ) { f -> custom { it.copy(fps = f) } }
                 Pills(
                     "Bitrate",
