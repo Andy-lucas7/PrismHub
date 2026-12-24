@@ -139,6 +139,8 @@ pub struct App {
     edit: EditView,
     setup: SetupView,
     toast: Toast,
+    /// Card "Voltar ao jogo" do hub.
+    resume: crate::screens::resume::ResumeCard,
     overlay: Overlay,
     quit: bool,
     /// A sobreposição fechou e a janela some aos poucos (fade) antes de ser escondida.
@@ -266,6 +268,7 @@ impl App {
             edit: EditView::new(),
             setup,
             toast: Toast::default(),
+            resume: Default::default(),
             overlay,
             quit: false,
             ov_closing: false,
@@ -371,7 +374,7 @@ impl App {
                 _ => {}
             }
             // Esc abre o painel PrismHub quando não há nada por cima (em qualquer estilo).
-            if vk == 0x1B && !self.handheld.settings_open() && !self.handheld.quick_open() {
+            if vk == 0x1B && !self.handheld.settings_open() && !self.handheld.quick_open() && !self.resume.focused() {
                 let root = if self.handheld.is_active() { self.handheld.at_root() } else { self.tv.at_root() };
                 if root {
                     self.handheld.open_quick();
@@ -519,6 +522,9 @@ impl App {
 
     pub fn pointer_down(&mut self, x: f32, y: f32) -> bool {
         self.input.pointer_moved();
+        if self.resume.pointer_down(x, y) {
+            return true;
+        }
         if self.cat.intro_active() || self.cat.tutorial_active() {
             if self.cat.tutorial_active() {
                 sfx::intent(prism_cat::sound::Sfx::Select);
@@ -593,6 +599,9 @@ impl App {
     pub fn pointer_move(&mut self, x: f32, y: f32, held: bool) -> bool {
         crate::ui::mark::pointer(x, y);
         self.snd.ptr_at = Some(Instant::now());
+        if self.resume.pointer_move(x, y) {
+            return true;
+        }
         if !held {
             self.handheld.cancel_drag();
         } else if (x - self.down_at.0).abs() + (y - self.down_at.1).abs() > 14.0 {
@@ -658,6 +667,9 @@ impl App {
 
     pub fn pointer_up(&mut self, x: f32, y: f32) -> bool {
         fx::release(0);
+        if self.resume.pointer_up(x, y) {
+            return true;
+        }
         if let Some(k) = self.pending.take() {
             if self.key_at(x, y) == Some(k) {
                 if self.any_view_open() {
@@ -759,6 +771,10 @@ impl App {
             overlay::win::hide(HWND(ov.hwnd as _));
         }
         let fg = self.overlay.open(&own);
+        // Jogo reconhecido na frente: o hub passa a oferecer a volta para ele.
+        if let Some(r) = self.overlay.running(true) {
+            self.resume.set(r, false);
+        }
         if let Some(old) = self.overlay.take_backdrop_texture() {
             self.gfx.compositor.release_texture(old);
         }
@@ -844,6 +860,14 @@ impl App {
                 }
             }
             overlay::Out::ShowHub => {
+                self.after_overlay_closed();
+                self.show_hub();
+            }
+            overlay::Out::Suspend => {
+                // O jogo fica aberto; o hub vem para a frente com o card já em foco.
+                if let Some(r) = self.overlay.running(false) {
+                    self.resume.set(r, true);
+                }
                 self.after_overlay_closed();
                 self.show_hub();
             }
@@ -1074,6 +1098,8 @@ impl App {
         }
 
         moving |= self.build_frame();
+        // A borda pulsa só com o hub na frente: com o jogo na tela, nada é desenhado à toa.
+        moving |= self.resume.visible() && self.we_are_foreground();
         prof::mark_built();
         let status = self.gfx.present(&mut self.surface, CLEAR);
         prof::frame_end();
@@ -1269,7 +1295,7 @@ impl App {
             }
         }
         let mut tv_actions = Vec::new();
-        if actions.contains(&NavAction::Confirm) {
+        if actions.contains(&NavAction::Confirm) && (self.overlay.open || !self.resume.focused()) {
             self.tap_focus();
         }
         for a in actions.iter().copied() {
@@ -1284,6 +1310,9 @@ impl App {
                 continue;
             }
             if self.nav_views(a) {
+                continue;
+            }
+            if self.resume.nav(a) {
                 continue;
             }
             if self.handheld.is_active() || self.handheld.settings_open() || self.handheld.quick_open() {
@@ -1438,6 +1467,10 @@ impl App {
             }
             self.edit.draw(&mut p, VIEWS_Z + 300);
             self.setup.draw(&mut p, VIEWS_Z + 400);
+            let free = !self.overlay.open && !self.cat.intro_active() && !self.cat.tutorial_active() && self.portal.is_none()
+                && !(self.setup.is_open() || self.edit.is_open() || self.search.is_open() || self.add.is_open())
+                && !self.handheld.settings_open() && !self.handheld.quick_open();
+            self.resume.draw(&mut p, VIEWS_Z + 450, s, free);
             let badge = self.setup.badge();
             self.toast.draw(&mut p, VIEWS_Z + 500, w * 0.5, h - 96.0 * s);
             rings_busy |= p.ring_end();

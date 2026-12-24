@@ -89,6 +89,8 @@ pub enum Out {
     None,
     /// Mostrar o hub.
     ShowHub,
+    /// Mostrar o hub deixando o jogo aberto.
+    Suspend,
 }
 
 pub struct Overlay {
@@ -364,6 +366,17 @@ impl Overlay {
             .filter(|g| g.install_dir.as_ref().is_some_and(|d| inside_dir(&e, &norm(d))))
             .max_by_key(|g| g.install_dir.as_ref().map_or(0, |d| d.as_os_str().len()))
             .cloned()
+    }
+
+    /// O que está na frente, para o card "Voltar ao jogo". `game_only` = só jogo reconhecido;
+    /// senão vale qualquer programa que "Sair do jogo" fecharia.
+    pub fn running(&self, game_only: bool) -> Option<crate::screens::resume::Running> {
+        let f = self.fg.as_ref()?;
+        if if game_only { !self.playing() } else { !self.can_exit() } {
+            return None;
+        }
+        let title = self.game.as_ref().map_or_else(|| f.title.clone(), |g| g.title.clone());
+        Some(crate::screens::resume::Running { hwnd: f.hwnd, title, game: self.game.clone() })
     }
 
     /// Há um jogo da biblioteca (ou um emulador) na frente.
@@ -870,7 +883,7 @@ impl Overlay {
             Ctl::OpenHub => {
                 self.open = false;
                 self.save_notes();
-                return Out::ShowHub;
+                return Out::Suspend;
             }
             Ctl::HudMode(h) => {
                 if self.per_game_on() {
@@ -1182,7 +1195,7 @@ impl Overlay {
 
         // Seções com resumo.
         let summaries = self.summaries();
-        let legend_h = 74.0 * s;
+        let legend_h = 136.0 * s;
         let sec_h = ((a.bottom() - legend_h - y) / 4.0 - 8.0 * s).clamp(56.0 * s, 80.0 * s);
         for (i, (label, glyph)) in SECTIONS.iter().enumerate() {
             let r = Rect::new(x, y, iw, sec_h);
@@ -1201,6 +1214,11 @@ impl Overlay {
             self.reg(p, ctls, Ctl::Section(i));
             y += sec_h + 8.0 * s;
         }
+
+        // Volta ao hub sem fechar o jogo.
+        let r = Rect::new(x, a.bottom() - 128.0 * s, iw, 52.0 * s);
+        p.pill(12, "ov.hub", "Voltar ao hub", Some(ic::HOME), r, false, self.focused(0, ctls), 16.0 * s);
+        self.reg(p, ctls, Ctl::OpenHub);
 
         // Estado e legenda.
         let ly = a.bottom() - 60.0 * s;
@@ -1347,11 +1365,9 @@ impl Overlay {
     fn draw_game(&mut self, p: &mut Painter, s: f32, m: Rect, ctls: &mut Vec<Ctl>) {
         let mut y = Self::heading(p, s, "ov.h", "Jogo", m);
         if self.game.is_none() {
-            let card = Rect::new(m.x, y, m.w, 164.0 * s);
+            let card = Rect::new(m.x, y, m.w, 96.0 * s);
             let iy = Self::card(p, s, "ov.no.cap", "Nenhum jogo reconhecido", card);
             p.text(21, "ov.no.t", "Notas e guia aparecem com um jogo da sua biblioteca na frente.", Txt::new(15.0 * s, 500, TEXT2), card.x + 20.0 * s, iy + 8.0 * s);
-            p.pill(21, "ov.hub", "Abrir o hub", Some(ic::HOME), Rect::new(card.x + 20.0 * s, iy + 44.0 * s, 200.0 * s, 48.0 * s), false, self.focused(1, ctls), 15.0 * s);
-            self.reg(p, ctls, Ctl::OpenHub);
             y = card.bottom() + 16.0 * s;
         }
 
@@ -1400,8 +1416,6 @@ impl Overlay {
             self.reg(p, ctls, Ctl::Notes);
             p.pill(21, "ov.guide", "Abrir guia na web", Some(ic::GLOBE), Rect::new(card.x + 20.0 * s, card.bottom() - 66.0 * s, 240.0 * s, 48.0 * s), false, self.focused(1, ctls), 15.0 * s);
             self.reg(p, ctls, Ctl::Guide);
-            p.pill(21, "ov.hub2", "Abrir o hub", Some(ic::HOME), Rect::new(card.x + 272.0 * s, card.bottom() - 66.0 * s, 200.0 * s, 48.0 * s), false, self.focused(1, ctls), 15.0 * s);
-            self.reg(p, ctls, Ctl::OpenHub);
         }
     }
 

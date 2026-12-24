@@ -35,7 +35,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetDesktopWindow, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsWindow, PostMessageW, SetForegroundWindow, WM_CLOSE,
+    GetDesktopWindow, GetForegroundWindow, IsIconic, ShowWindow, SW_RESTORE, GetWindowTextW, GetWindowThreadProcessId, IsWindow, PostMessageW, SetForegroundWindow, WM_CLOSE,
 };
 
 // ───────────────────────── Jogo em primeiro plano ─────────────────────────
@@ -96,6 +96,10 @@ pub fn window_alive(hwnd: isize) -> bool {
 /// Devolve o foco ao jogo ("Retomar").
 pub fn focus_window(hwnd: isize) {
     unsafe {
+        // Jogo em tela cheia se minimiza ao perder o foco: restaura antes.
+        if IsIconic(HWND(hwnd as _)).as_bool() {
+            let _ = ShowWindow(HWND(hwnd as _), SW_RESTORE);
+        }
         let _ = SetForegroundWindow(HWND(hwnd as _));
     }
 }
