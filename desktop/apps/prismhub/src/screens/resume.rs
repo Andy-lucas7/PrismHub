@@ -182,18 +182,19 @@ impl ResumeCard {
         let sub = if self.confirm { format!("{} de novo", hint(NavAction::Dismiss)) } else { ellipsize(&run.title, 20) };
         p.text(z + 4, "resume.s", &sub, Txt::new(12.0 * u, 500, white(0.75)), x, r.y + 36.0 * u);
 
-        // Dois botões redondos cheios, cada um com o seu botão do controle centrado embaixo.
+        // Dois botões redondos no centro do card (alinhados à capa), a tecla num selo no canto.
         let d = 34.0 * u;
-        let close = Rect::new(r.right() - 14.0 * u - d, r.y + 8.0 * u, d, d);
-        let play = Rect::new(close.x - 16.0 * u - d, close.y, d, d);
+        let close = Rect::new(r.right() - 16.0 * u - d, r.y + (h - d) * 0.5, d, d);
+        let play = Rect::new(close.x - 20.0 * u - d, close.y, d, d);
         for (i, (b, action)) in [(play, NavAction::Resume), (close, NavAction::Dismiss)].into_iter().enumerate() {
             let on = self.focus == Some(i) || self.hover == Some(i) || (i == CLOSE && self.confirm);
-            let solid = i == PLAY || on;
-            p.rect(z + 3, b, d * 0.5, white(if solid { e } else { 0.20 * e }));
-            if on {
-                p.focus_ring(z + 4, b, d * 0.5);
+            // Apertável: translúcido parado, branco no foco ou no mouse.
+            let lit = crate::ui::fx::on(("resume.b", i), on);
+            if self.focus == Some(i) {
+                crate::ui::fx::mark_focus(b);
             }
-            let fg = if solid { BLACK } else { TEXT };
+            p.rect(z + 3, b, d * 0.5, white((0.20 + 0.80 * lit) * e));
+            let fg = crate::ui::fx::mix(TEXT, BLACK, lit);
             let (bx, by) = (b.x + d * 0.5, b.y + d * 0.5);
             if i == PLAY {
                 static PLAY_PNG: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
@@ -208,9 +209,12 @@ impl ResumeCard {
                 p.rect_rot(z + 4, bar, 1.5 * u, fg, -std::f32::consts::FRAC_PI_4);
             }
             let slot = format!("resume.k{i}");
-            let st = Txt::new(11.0 * u, 700, white(0.85 * e));
-            let (tw, _) = p.measure(&slot, hint(action), st);
-            p.text(z + 4, &slot, hint(action), st, bx - tw * 0.5, b.bottom() + 4.0 * u);
+            let st = Txt::new(10.0 * u, 700, white(0.95 * e));
+            let (tw, th) = p.measure(&slot, hint(action), st);
+            let bw = (tw + 8.0 * u).max(16.0 * u);
+            let badge = Rect::new(b.right() - bw * 0.5, b.bottom() - 10.0 * u, bw, 16.0 * u);
+            p.rect(z + 5, badge, 5.0 * u, rgba(0.10, 0.11, 0.13, 0.92 * e));
+            p.text(z + 6, &slot, hint(action), st, badge.x + (bw - tw) * 0.5, badge.y + (badge.h - th) * 0.5);
         }
         self.card = Some((r, [play, close]));
     }
