@@ -253,6 +253,8 @@ fn map_button(b: Button) -> Option<PadButton> {
         Button::Guide => PadButton::Guide,
         Button::Start => PadButton::Start,
         Button::Back => PadButton::Back,
+        Button::LeftStick => PadButton::LeftStick,
+        Button::RightStick => PadButton::RightStick,
         // Touchpad click (DualSense/DS4): the quick Home panel, like the PS button's menu.
         Button::Touchpad => PadButton::Guide,
         _ => return None,

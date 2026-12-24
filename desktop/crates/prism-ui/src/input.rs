@@ -27,6 +27,10 @@ pub enum NavAction {
     Start,
     /// Back/View button, F1: help/tutorial.
     Help,
+    /// Clique do analógico direito, R: voltar ao jogo que ficou aberto.
+    Resume,
+    /// Clique do analógico esquerdo, Delete: fechar o jogo que ficou aberto.
+    Dismiss,
 }
 
 /// Keys the hub understands, independent of the windowing layer.
@@ -50,6 +54,8 @@ pub enum Key {
     F1,
     Menu,
     H,
+    R,
+    Delete,
     W,
     A,
     S,
@@ -82,6 +88,8 @@ impl Key {
             0x70 => Key::F1,
             0x5D => Key::Menu,
             0x48 => Key::H,
+            0x52 => Key::R,
+            0x2E => Key::Delete,
             _ => return None,
         })
     }
@@ -103,6 +111,8 @@ impl Key {
             Key::PageDown => PageNext,
             Key::Home | Key::H => Home,
             Key::F1 => Help,
+            Key::R => Resume,
+            Key::Delete => Dismiss,
         }
     }
 }
@@ -125,10 +135,12 @@ pub enum PadButton {
     Guide,
     Start,
     Back,
+    LeftStick,
+    RightStick,
 }
 
 impl PadButton {
-    pub const ALL: [PadButton; 15] = [
+    pub const ALL: [PadButton; 17] = [
         PadButton::South,
         PadButton::East,
         PadButton::West,
@@ -144,6 +156,8 @@ impl PadButton {
         PadButton::Guide,
         PadButton::Start,
         PadButton::Back,
+        PadButton::LeftStick,
+        PadButton::RightStick,
     ];
 
     /// Nome estável para salvar nas preferências.
@@ -164,6 +178,8 @@ impl PadButton {
             PadButton::Guide => "guia",
             PadButton::Start => "start",
             PadButton::Back => "voltar",
+            PadButton::LeftStick => "ls",
+            PadButton::RightStick => "rs",
         }
     }
 
@@ -189,6 +205,8 @@ impl PadButton {
             PadButton::Guide => "Guide",
             PadButton::Start => "Menu",
             PadButton::Back => "View",
+            PadButton::LeftStick => "LS",
+            PadButton::RightStick => "RS",
         }
     }
 
@@ -210,6 +228,8 @@ impl PadButton {
             PadButton::Guide => Home,
             PadButton::Start => Start,
             PadButton::Back => Help,
+            PadButton::LeftStick => Dismiss,
+            PadButton::RightStick => Resume,
         }
     }
 }
@@ -293,6 +313,10 @@ impl PadKind {
             (_, Start) => "≡",
             (_, Help) => "⧉",
             (_, Move(_)) => "✛",
+            (PadKind::PlayStation, Resume) => "R3",
+            (PadKind::PlayStation, Dismiss) => "L3",
+            (_, Resume) => "RS",
+            (_, Dismiss) => "LS",
         }
     }
 }
@@ -313,6 +337,8 @@ impl InputSource {
             Home => "H",
             Start => "",
             Help => "F1",
+            Resume => "R",
+            Dismiss => "Del",
             Move(_) => "Setas",
         }
     }

@@ -126,6 +126,8 @@ pub struct TvScreen {
     pub style: crate::screens::handheld::prefs::LibraryStyle,
     /// Estado do aparelho (rede) para o ícone do topo.
     pub dev: crate::system::DeviceStatus,
+    /// Começo da rede e da hora no cabeçalho (x, centro y, unidade), em px.
+    pub status_at: (f32, f32, f32),
     /// Pílula de seleção das abas (apaga numa, acende na outra).
     tab_pill: crate::screens::handheld::PillFade,
     /// A última aba é a de Favoritos (só existe com algum favorito).
@@ -204,6 +206,7 @@ impl TvScreen {
             fav: HashSet::new(),
             style: crate::screens::handheld::prefs::LibraryStyle::Spotlight,
             dev: Default::default(),
+            status_at: (0.0, 0.0, 0.0),
             tab_pill: crate::screens::handheld::PillFade::new(0),
             fav_tab: false,
             fav_show: 1.0,
@@ -347,6 +350,11 @@ impl TvScreen {
     }
 
     /// Foco na linha do topo; sair do gato faz ele piscar (como no portátil).
+    /// Foco no cabeçalho? O valor diz se está no último botão dele.
+    pub fn header_end(&self) -> Option<bool> {
+        (!self.expanded() && self.zone == Zone::Header).then(|| self.hf == self.tabs.len() + 1)
+    }
+
     fn set_header(&mut self, f: Option<usize>) {
         if self.zone == Zone::Header && self.hf == 0 && f != Some(0) {
             crate::ui::mark::focus_left();
@@ -1142,6 +1150,8 @@ impl TvScreen {
             1.18,
             rgb(0xe4e4ea, 1.0),
         );
+        // Onde começam a rede e a hora (px): o card "Voltar ao jogo" encosta ali.
+        self.status_at = (nx * p.k, mid * p.k, p.k);
     }
 
     /// Alguma rolagem ainda não chegou ao alvo? O alvo é definido durante o desenho (depois do passo

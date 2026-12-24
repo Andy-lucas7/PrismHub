@@ -5,7 +5,7 @@ use std::ffi::c_void;
 
 use windows::core::GUID;
 use windows::Win32::NetworkManagement::IpHelper::{
-    GetAdaptersAddresses, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+    GetIfEntry2, MIB_IF_ROW2, GetAdaptersAddresses, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
     GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
 };
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
@@ -116,7 +116,8 @@ fn active_interface_kinds() -> Kinds {
         let mut cur = head as *const IP_ADAPTER_ADDRESSES_LH;
         while !cur.is_null() {
             let a = unsafe { &*cur };
-            if a.OperStatus == IfOperStatusUp && !a.FirstGatewayAddress.is_null() {
+            // Só placas de verdade: VPN e rede de máquina virtual se anunciam como cabo.
+            if a.OperStatus == IfOperStatusUp && !a.FirstGatewayAddress.is_null() && is_hardware(a) {
                 match a.IfType {
                     IF_TYPE_ETHERNET => kinds.ethernet = true,
                     IF_TYPE_WIFI => kinds.wifi = true,
@@ -129,6 +130,12 @@ fn active_interface_kinds() -> Kinds {
         return kinds;
     }
     kinds
+}
+
+fn is_hardware(a: &IP_ADAPTER_ADDRESSES_LH) -> bool {
+    let mut row = MIB_IF_ROW2 { InterfaceLuid: a.Luid, ..Default::default() };
+    // Bit 0 = HardwareInterface.
+    unsafe { GetIfEntry2(&mut row) }.0 == 0 && row.InterfaceAndOperStatusFlags._bitfield & 1 != 0
 }
 
 /// Sinal (0..=100) e nome da rede do primeiro adaptador Wi-Fi conectado.

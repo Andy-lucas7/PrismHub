@@ -105,7 +105,8 @@ fn header(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
         }
     }
 
-    draw_status(p, z, &hh.dev, f.w - left, cy, f.u, SOFT);
+    let width = draw_status(p, z, &hh.dev, f.w - left, cy, f.u, SOFT);
+    hh.status_at = (f.w - left - width, cy, f.u);
 }
 
 // ───────────────────────── Barra de ações ─────────────────────────
