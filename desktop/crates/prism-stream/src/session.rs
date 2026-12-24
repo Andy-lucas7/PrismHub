@@ -1,0 +1,714 @@
+//! O lado do PC de uma transmissão: junta descoberta, pareamento, captura, envio, som e comandos.
+
+use std::collections::VecDeque;
+use std::net::{SocketAddr, UdpSocket};
+use std::os::windows::io::AsRawSocket;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicIsize, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use windows::Win32::Foundation::HWND;
+
+use crate::capture::{self, Capture, Lost};
+use crate::crypto::Keys;
+use crate::encoder::Encoder;
+use crate::input::Injector;
+use crate::net::{self, Ident, Offer, Outbox, PairError, Phone, Radar};
+use crate::wire::{self, Frame, FrameMeta};
+use crate::{audio, input, Codec};
+
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Status {
+    Idle,
+    Pairing,
+    Failed(Failure),
+    /// Conectado. `live` depois que a primeira imagem saiu.
+    On { phone: String, live: bool },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Failure {
+    /// Ninguém respondeu na rede.
+    NoPhone,
+    /// Há celular, mas nenhum com código na tela.
+    NoCode,
+    WrongCode,
+    Network,
+    Other(String),
+}
+
+/// O que o celular pediu.
+#[derive(Clone, Debug, PartialEq)]
+struct Wish {
+    codecs: Vec<Codec>,
+    height: u32,
+    fps: u32,
+    kbps: u32,
+    fec: u32,
+    audio: bool,
+    mute: bool,
+}
+
+impl Wish {
+    fn read(v: &Value) -> Self {
+        let n = |k: &str, d: u64, lo: u64, hi: u64| v[k].as_u64().unwrap_or(d).clamp(lo, hi) as u32;
+        let codecs: Vec<Codec> =
+            v["codecs"].as_array().into_iter().flatten().filter_map(|c| Codec::parse(c.as_str()?)).collect();
+        Self {
+            codecs: if codecs.is_empty() { vec![Codec::H264] } else { codecs },
+            height: n("height", 1080, 144, 4320),
+            fps: n("fps", 60, 10, 240),
+            kbps: n("kbps", 40_000, 500, 300_000),
+            fec: n("fec", 10, 0, 30),
+            audio: v["audio"].as_bool().unwrap_or(true),
+            mute: v["mute"].as_bool().unwrap_or(false),
+        }
+    }
+}
+
+struct Live {
+    stop: AtomicBool,
+    paused: AtomicBool,
+    keys: Keys,
+    out: Outbox,
+    sock: UdpSocket,
+    wish: Mutex<Wish>,
+    /// Muda quando o pedido exige refazer a captura (não só o bitrate).
+    rebuild: AtomicU32,
+    idr: AtomicBool,
+    /// Quadros codificados ainda não enviados.
+    queued: AtomicU32,
+    /// Milissegundos desde `born` do último pacote do celular.
+    heard: AtomicU64,
+    born: Instant,
+    screen: Mutex<windows::Win32::Foundation::RECT>,
+    clock: AtomicU32,
+}
+
+impl Live {
+    fn over(&self) -> bool {
+        self.stop.load(Relaxed)
+    }
+    fn us(&self) -> u32 {
+        self.born.elapsed().as_micros() as u32
+    }
+}
+
+struct Shared {
+    me: Arc<Ident>,
+    status: Mutex<Status>,
+    /// Janela do jogo; zero enquanto ele abre.
+    window: AtomicIsize,
+    title: Mutex<String>,
+    live: Mutex<Option<Arc<Live>>>,
+    /// Cada tentativa de conexão tem um número: a que a pessoa cancelou não muda mais nada.
+    attempt: AtomicI64,
+    wake: Waker,
+    text_focus: AtomicBool,
+}
+
+impl Shared {
+    fn set(&self, s: Status) {
+        let mut g = self.status.lock().unwrap();
+        if *g != s {
+            *g = s;
+            drop(g);
+            (self.wake)();
+        }
+    }
+}
+
+impl Shared {
+    /// Só a sessão atual pode dizer que está no ar: a que acabou de ser parada ainda solta um quadro.
+    fn on_air(&self, l: &Live, phone: &str) {
+        let g = self.live.lock().unwrap();
+        if g.as_ref().is_some_and(|x| std::ptr::eq(&**x, l)) {
+            self.set(Status::On { phone: phone.to_owned(), live: true });
+        }
+    }
+}
+
+/// Ponto de entrada do app. Barato parado: uma thread estacionada.
+pub struct Host {
+    radar: Radar,
+    sh: Arc<Shared>,
+}
+
+impl Host {
+    pub fn new(id: String, name: String, wake: Waker) -> Self {
+        let me = Arc::new(Ident { id, name });
+        Self {
+            radar: Radar::new(me.clone(), wake.clone()),
+            sh: Arc::new(Shared {
+                me,
+                status: Mutex::new(Status::Idle),
+                window: AtomicIsize::new(0),
+                title: Mutex::default(),
+                live: Mutex::new(None),
+                attempt: AtomicI64::new(0),
+                wake,
+                text_focus: AtomicBool::new(false),
+            }),
+        }
+    }
+
+    /// O que os celulares veem. `asking`: o popup do código está aberto.
+    pub fn announce(&self, offer: Option<Offer>, asking: bool) {
+        self.radar.announce(offer, asking);
+    }
+
+    pub fn phones(&self) -> Vec<Phone> {
+        self.radar.phones()
+    }
+
+    pub fn status(&self) -> Status {
+        self.sh.status.lock().unwrap().clone()
+    }
+
+    pub fn streaming(&self) -> bool {
+        matches!(self.status(), Status::On { .. })
+    }
+
+    /// Janela a transmitir. Nula mostra "abrindo" no celular.
+    pub fn set_window(&self, hwnd: isize) {
+        self.sh.window.store(hwnd, Relaxed);
+    }
+
+    /// Um campo de texto ganhou ou perdeu o foco no PC.
+    pub fn text_focus(&self, on: bool) {
+        if self.sh.text_focus.swap(on, Relaxed) != on {
+            if let Some(l) = &*self.sh.live.lock().unwrap() {
+                l.out.send(json!({"t": "text", "on": on}));
+            }
+        }
+    }
+
+    pub fn clear_failure(&self) {
+        if matches!(self.status(), Status::Failed(_)) {
+            self.sh.set(Status::Idle);
+        }
+    }
+
+    /// Tenta o código, ao mesmo tempo, com todos os celulares que mostram um.
+    pub fn connect(&self, code: &str, title: &str) {
+        if matches!(self.status(), Status::On { .. } | Status::Pairing) {
+            return;
+        }
+        *self.sh.title.lock().unwrap() = title.to_owned();
+        let all = self.radar.phones();
+        let waiting: Vec<Phone> = all.iter().filter(|p| p.waiting).cloned().collect();
+        if waiting.is_empty() {
+            self.sh.set(Status::Failed(if all.is_empty() { Failure::NoPhone } else { Failure::NoCode }));
+            return;
+        }
+        let me = self.sh.attempt.fetch_add(1, Relaxed) + 1;
+        self.sh.set(Status::Pairing);
+        let (sh, code) = (self.sh.clone(), code.to_owned());
+        std::thread::spawn(move || {
+            let (tx, rx) = mpsc::channel();
+            for p in waiting {
+                let (tx, sh, code) = (tx.clone(), sh.clone(), code.clone());
+                std::thread::spawn(move || {
+                    let r = net::pair(&sh.me, &p, &code);
+                    let _ = tx.send((p, r));
+                });
+            }
+            drop(tx);
+            let mut fail = Failure::WrongCode;
+            for (p, r) in rx {
+                if sh.attempt.load(Relaxed) != me {
+                    return;
+                }
+                match r {
+                    Ok((s, k)) => return run(sh, me, p, s, k),
+                    Err(PairError::Network) => fail = Failure::Network,
+                    Err(PairError::WrongCode) => {}
+                }
+            }
+            sh.set(Status::Failed(fail));
+        });
+    }
+
+    pub fn stop(&self) {
+        self.sh.attempt.fetch_add(1, Relaxed);
+        if let Some(l) = self.sh.live.lock().unwrap().take() {
+            l.out.send(json!({"t": "bye"}));
+            l.stop.store(true, Relaxed);
+            l.out.close();
+        }
+        self.sh.set(Status::Idle);
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream, keys: Keys) {
+    let mut last = 0u64;
+    let first = match net::read_control(&mut tcp, &keys.control_up, &mut last) {
+        Ok(v) if v["t"] == "client" => v,
+        _ => return sh.set(Status::Failed(Failure::Network)),
+    };
+    let udp = first["udp"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(0);
+    let peer = SocketAddr::new(phone.addr.ip(), udp);
+    let Ok(sock) = open_udp(peer) else { return sh.set(Status::Failed(Failure::Network)) };
+    let live = Arc::new(Live {
+        stop: AtomicBool::new(false),
+        paused: AtomicBool::new(false),
+        out: Outbox::new(&tcp, keys.control_down.clone()),
+        keys,
+        sock,
+        wish: Mutex::new(Wish::read(&first)),
+        rebuild: AtomicU32::new(0),
+        idr: AtomicBool::new(true),
+        queued: AtomicU32::new(0),
+        heard: AtomicU64::new(0),
+        born: Instant::now(),
+        screen: Mutex::default(),
+        clock: AtomicU32::new(1),
+    });
+    {
+        let mut g = sh.live.lock().unwrap();
+        if sh.attempt.load(Relaxed) != attempt {
+            return;
+        }
+        *g = Some(live.clone());
+    }
+    sh.set(Status::On { phone: phone.name.clone(), live: false });
+    if sh.text_focus.load(Relaxed) {
+        live.out.send(json!({"t": "text", "on": true}));
+    }
+
+    let (tx, rx) = mpsc::channel::<Job>();
+    let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
+        std::thread::Builder::new().name(name.into()).spawn(f).unwrap()
+    };
+    let (l, tx2) = (live.clone(), tx.clone());
+    let hear = spawn("stream-in", Box::new(move || listen(l, tx2)));
+    let l = live.clone();
+    let send = spawn("stream-out", Box::new(move || deliver(l, rx)));
+    let l = live.clone();
+    let sound = spawn("stream-som", Box::new(move || sound(l)));
+    let (l, s, name) = (live.clone(), sh.clone(), phone.name.clone());
+    let video = spawn("stream-video", Box::new(move || {
+        if let Err(e) = film(&s, &l, &tx, &name) {
+            l.out.send(json!({"t": "state", "s": "ended", "why": e}));
+            if s.attempt.load(Relaxed) == attempt {
+                s.set(Status::Failed(Failure::Other(e)));
+            }
+            l.stop.store(true, Relaxed);
+            l.out.close();
+        }
+    }));
+
+    // Esta thread segue como a leitora do controle, inclusive reconectando.
+    let _ = tcp.set_read_timeout(None);
+    while !live.over() {
+        match net::read_control(&mut tcp, &live.keys.control_up, &mut last) {
+            Ok(v) => match v["t"].as_str() {
+                Some("config") => reconfigure(&live, Wish::read(&v)),
+                Some("pause") => live.paused.store(true, Relaxed),
+                Some("resume") => {
+                    live.paused.store(false, Relaxed);
+                    live.idr.store(true, Relaxed);
+                }
+                Some("bye") => break,
+                _ => {}
+            },
+            Err(_) if live.over() => break,
+            Err(_) => {
+                live.out.replace(None);
+                let gone = Instant::now();
+                let back = loop {
+                    if live.over() || gone.elapsed() > Duration::from_secs(60) {
+                        break None;
+                    }
+                    if let Ok(s) = net::resume(phone.addr, live.keys.session) {
+                        break Some(s);
+                    }
+                    std::thread::sleep(Duration::from_millis(500));
+                };
+                let Some(s) = back else { break };
+                tcp = s;
+                let _ = tcp.set_read_timeout(None);
+                live.out.replace(Some(&tcp));
+                live.rebuild.fetch_add(1, Relaxed);
+            }
+        }
+    }
+    live.stop.store(true, Relaxed);
+    live.out.close();
+    for t in [video, send, hear, sound] {
+        let _ = t.join();
+    }
+    let mut g = sh.live.lock().unwrap();
+    if g.as_ref().is_some_and(|l| Arc::ptr_eq(l, &live)) {
+        *g = None;
+        drop(g);
+        if !matches!(*sh.status.lock().unwrap(), Status::Failed(_)) {
+            sh.status.lock().map(|mut s| *s = Status::Idle).ok();
+        }
+        (sh.wake)();
+    }
+}
+
+fn reconfigure(l: &Live, new: Wish) {
+    let mut w = l.wish.lock().unwrap();
+    // Bitrate, paridade e som mudam andando. O resto pede captura e codificador novos.
+    if (w.height, w.fps, &w.codecs) != (new.height, new.fps, &new.codecs) {
+        l.rebuild.fetch_add(1, Relaxed);
+    }
+    *w = new;
+}
+
+fn open_udp(peer: SocketAddr) -> std::io::Result<UdpSocket> {
+    let s = socket2::Socket::new(socket2::Domain::for_address(peer), socket2::Type::DGRAM, None)?;
+    let any: SocketAddr = if peer.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }.parse().unwrap();
+    s.bind(&any.into())?;
+    let _ = s.set_send_buffer_size(4 << 20);
+    let _ = s.set_recv_buffer_size(1 << 20);
+    s.connect(&peer.into())?;
+    let s: UdpSocket = s.into();
+    s.set_read_timeout(Some(Duration::from_millis(100)))?;
+    Ok(s)
+}
+
+/// Deixa o Windows cortar um envio grande em pacotes de `PACKET` bytes (USO). Falso em sistema antigo.
+fn enable_segmentation(s: &UdpSocket) -> bool {
+    use windows::Win32::Networking::WinSock::{setsockopt, IPPROTO_UDP, SOCKET};
+    const UDP_SEND_MSG_SIZE: i32 = 2;
+    let v = (wire::PACKET as u32).to_ne_bytes();
+    unsafe { setsockopt(SOCKET(s.as_raw_socket() as usize), IPPROTO_UDP.0, UDP_SEND_MSG_SIZE, Some(&v)) == 0 }
+}
+
+enum Job {
+    Video { data: Vec<u8>, key: bool, stamp: u32, at: Instant, fec: u32, gap: Duration },
+    Resend(Vec<(u32, u16)>),
+}
+
+/// Prioridade de jogo no agendador do Windows enquanto a thread viver.
+fn boost(critical: bool) {
+    use windows::core::w;
+    use windows::Win32::System::Threading::*;
+    unsafe {
+        let mut i = 0;
+        if let Ok(h) = AvSetMmThreadCharacteristicsW(w!("Games"), &mut i) {
+            let _ = AvSetMmThreadPriority(h, if critical { AVRT_PRIORITY_CRITICAL } else { AVRT_PRIORITY_HIGH });
+        }
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
+}
+
+/// Captura e codifica até a sessão acabar.
+fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<(), String> {
+    boost(true);
+    let mut told = "";
+    let mut say = |s: &'static str| {
+        if told != s {
+            told = s;
+            l.out.send(json!({"t": "state", "s": s}));
+        }
+    };
+    let mut trouble = None::<Instant>;
+    while !l.over() {
+        let hwnd = sh.window.load(Relaxed);
+        if hwnd == 0 {
+            say("launching");
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+        let gen = l.rebuild.load(Relaxed);
+        let wish = l.wish.lock().unwrap().clone();
+        let mon = capture::monitor_of(HWND(hwnd as *mut _));
+        let mut cap = match Capture::new(mon, wish.height) {
+            Ok(c) => c,
+            Err(Lost::Fatal(e)) => return Err(format!("Não deu para capturar a tela: {e}")),
+            Err(Lost::Again) => {
+                let since = *trouble.get_or_insert_with(Instant::now);
+                if since.elapsed() > Duration::from_secs(1) {
+                    say("paused");
+                }
+                std::thread::sleep(Duration::from_millis(150));
+                continue;
+            }
+        };
+        let fps = wish.fps.min(cap.monitor.hz);
+        let (mut enc, codec) = Encoder::open(&cap, &wish.codecs, fps, wish.kbps)?;
+        let r = cap.monitor.rect;
+        *l.screen.lock().unwrap() = r;
+        let mh = (r.bottom - r.top) as u32;
+        let mut limits = Vec::new();
+        if wish.height > mh {
+            limits.push("height");
+        }
+        if wish.fps > fps {
+            limits.push("fps");
+        }
+        l.out.send(json!({"t": "stream", "codec": codec.name(), "w": cap.out[0], "h": cap.out[1], "fps": fps,
+            "kbps": wish.kbps, "title": *sh.title.lock().unwrap(), "pad": input::has_pad_driver(), "limits": limits,
+            "monitor": {"w": r.right - r.left, "h": mh, "hz": cap.monitor.hz}}));
+
+        let gap = Duration::from_secs_f64(1.0 / fps as f64);
+        let tick = Duration::from_secs_f64(1.0 / cap.monitor.hz as f64);
+        // Fps que divide os hertz do monitor (60 em 120): trava na fase dele em vez de escorregar.
+        let ratio = gap.as_secs_f64() / tick.as_secs_f64();
+        let locked = (ratio - ratio.round()).abs() < 0.05;
+        let mut ideal = Instant::now();
+        let mut moved = Instant::now();
+        let mut sent = Instant::now();
+        let mut kbps = wish.kbps;
+        let mut checked = Instant::now();
+        l.idr.store(true, Relaxed);
+        loop {
+            if l.over() || l.rebuild.load(Relaxed) != gen {
+                break;
+            }
+            if l.paused.load(Relaxed) {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            // Rede ou envio atrasado: perde-se o quadro, não se acumula atraso.
+            if l.queued.load(Relaxed) > 1 {
+                std::thread::sleep(Duration::from_micros(300));
+                continue;
+            }
+            let still = moved.elapsed() > Duration::from_millis(500);
+            let changed = match cap.wait(ideal - tick / 2, if still { gap.max(Duration::from_millis(16)) } else { gap }) {
+                Ok(c) => c,
+                Err(Lost::Again) => {
+                    trouble = Some(Instant::now());
+                    break;
+                }
+                Err(Lost::Fatal(e)) => return Err(format!("A captura parou: {e}")),
+            };
+            let now = Instant::now();
+            if changed {
+                moved = now;
+            } else if still && sent.elapsed() < Duration::from_millis(100) && !l.idr.load(Relaxed) {
+                continue;
+            }
+            ideal = if locked || now > ideal + gap { now + gap } else { ideal + gap };
+            if checked.elapsed() > Duration::from_secs(1) {
+                checked = now;
+                let h = sh.window.load(Relaxed);
+                if h != 0 && capture::monitor_of(HWND(h as *mut _)) != mon {
+                    break;
+                }
+            }
+            let (want, fec) = {
+                let w = l.wish.lock().unwrap();
+                (w.kbps, w.fec)
+            };
+            if want != kbps {
+                kbps = want;
+                enc.set_bitrate(kbps)?;
+            }
+            let idr = l.idr.swap(false, Relaxed);
+            let stamp = l.us();
+            match cap.convert() {
+                Ok(()) => {}
+                Err(Lost::Again) => {
+                    trouble = Some(Instant::now());
+                    break;
+                }
+                Err(Lost::Fatal(e)) => return Err(format!("A conversão da imagem falhou: {e}")),
+            }
+            let mut data = Vec::with_capacity(kbps as usize * 1000 / 8 / fps as usize * 2 + 64);
+            let key = enc.encode(idr, &mut data)?;
+            if data.is_empty() {
+                continue;
+            }
+            sent = now;
+            l.queued.fetch_add(1, Relaxed);
+            if tx.send(Job::Video { data, key, stamp, at: now, fec, gap }).is_err() {
+                return Ok(());
+            }
+            trouble = None;
+            say("live");
+            sh.on_air(l, phone);
+        }
+    }
+    Ok(())
+}
+
+/// Cifra, protege, envia no ritmo certo e atende pedidos de reenvio.
+fn deliver(l: Arc<Live>, rx: mpsc::Receiver<Job>) {
+    boost(true);
+    let seg = enable_segmentation(&l.sock);
+    let batch = if seg { 32 } else { 1 };
+    let mut past: VecDeque<Frame> = VecDeque::new();
+    let mut spare: Vec<Vec<u8>> = Vec::new();
+    let (mut id, mut seq) = (0u32, 0u16);
+    let mut keep = Instant::now() - Duration::from_secs(1);
+    let mut plain = Vec::new();
+    while !l.over() {
+        if keep.elapsed() > Duration::from_millis(500) {
+            keep = Instant::now();
+            plain.clear();
+            plain.extend([wire::T_KEEP, 0]);
+            plain.extend(l.keys.session.to_be_bytes());
+            let _ = l.sock.send(&plain);
+        }
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(Job::Video { mut data, key, stamp, at, fec, gap }) => {
+                id += 1;
+                let m = FrameMeta { session: l.keys.session, id, key, stamp_us: stamp, fec_percent: fec };
+                let mut f = Frame::build(&mut data, &m, &l.keys.media, spare.pop().unwrap_or_default());
+                f.stamp(&mut seq, (at.elapsed().as_micros() / 100).min(65535) as u16);
+                let start = Instant::now();
+                let size = wire::PACKET * batch;
+                // Primeiros 64 pacotes de uma vez; o resto a 800 Mbps, sem passar de um quarto do quadro.
+                let total = f.buf.len() as f64;
+                let rate = (total * 8.0 / 800e6).min(gap.as_secs_f64() / 4.0) / total;
+                for (i, c) in f.buf.chunks(size).enumerate() {
+                    let off = i * size;
+                    if off >= wire::PACKET * 64 {
+                        let due = start + Duration::from_secs_f64(rate * (off - wire::PACKET * 64) as f64);
+                        while Instant::now() < due {
+                            std::hint::spin_loop();
+                        }
+                    }
+                    let _ = l.sock.send(c);
+                }
+                l.queued.fetch_sub(1, Relaxed);
+                past.push_back(f);
+                while past.len() > 1 && past[0].born.elapsed() > Duration::from_millis(200) {
+                    if let Some(f) = past.pop_front() {
+                        if spare.len() < 4 {
+                            spare.push(f.buf);
+                        }
+                    }
+                }
+            }
+            Ok(Job::Resend(v)) => {
+                for (frame, shard) in v {
+                    let Some(f) = past.iter_mut().rev().find(|f| f.id == frame) else { continue };
+                    let all = 0..f.count() as u16;
+                    for i in if shard == wire::WHOLE { all } else { shard..shard + 1 } {
+                        if let Some(p) = f.packet(i, &mut seq) {
+                            let _ = l.sock.send(p);
+                        }
+                    }
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+/// Recebe comandos e retorno do celular.
+fn listen(l: Arc<Live>, tx: mpsc::Sender<Job>) {
+    boost(false);
+    let me = l.clone();
+    // O driver avisa mesmo sem mudança.
+    let felt = Mutex::new([(0u8, 0u8); 4]);
+    let mut inj = Injector::new(Arc::new(move |pad, low, high| {
+        let old = std::mem::replace(&mut felt.lock().unwrap()[pad as usize], (low, high));
+        if old == (low, high) {
+            return;
+        }
+        me.out.send(json!({"t": "rumble", "pad": pad, "low": low, "high": high}));
+    }));
+    let mut gate = wire::EventGate::default();
+    let mut buf = [0u8; 2048];
+    let mut pkt = Vec::new();
+    let mut echo = 0u32;
+    let mut held = false;
+    let mut last_fb = 0u32;
+    while !l.over() {
+        let n = match l.sock.recv(&mut buf) {
+            Ok(n) => n,
+            Err(_) => {
+                let quiet = l.born.elapsed().as_millis() as u64 - l.heard.load(Relaxed);
+                if quiet > 5_000 && held {
+                    held = false;
+                    inj.release();
+                }
+                if quiet > 60_000 {
+                    l.stop.store(true, Relaxed);
+                    l.out.close();
+                }
+                continue;
+            }
+        };
+        let kind = buf[0];
+        // Contadores de comandos e de retorno dividem a chave: cada tipo tem o seu espaço.
+        let space = (kind as u64) << 40;
+        let Some((n, body)) = (n > 10).then(|| wire::open(&mut buf[..n], l.keys.session, space, &l.keys.input)).flatten()
+        else {
+            continue;
+        };
+        l.heard.store(l.born.elapsed().as_millis() as u64, Relaxed);
+        match kind {
+            wire::T_INPUT => {
+                if let Some((first, ev)) = wire::read_events(body) {
+                    let ev = gate.accept(first, ev);
+                    if !ev.is_empty() {
+                        held = true;
+                        inj.screen = *l.screen.lock().unwrap();
+                        inj.apply(ev);
+                    }
+                }
+            }
+            wire::T_FEEDBACK if n > last_fb => {
+                last_fb = n;
+                if let Some(f) = wire::read_feedback(body) {
+                    echo = f.clock_us;
+                    if f.key {
+                        l.idr.store(true, Relaxed);
+                    }
+                    if !f.missing.is_empty() {
+                        let _ = tx.send(Job::Resend(f.missing));
+                    }
+                }
+            }
+            _ => continue,
+        }
+        let mut b = gate.last.to_be_bytes().to_vec();
+        b.extend(echo.to_be_bytes());
+        b.extend(l.us().to_be_bytes());
+        let c = l.clock.fetch_add(1, Relaxed);
+        wire::seal(wire::T_CLOCK, l.keys.session, c, wire::NONCE_CLOCK, &l.keys.media, &b, &mut pkt);
+        let _ = l.sock.send(&pkt);
+    }
+}
+
+fn sound(l: Arc<Live>) {
+    boost(false);
+    let mut seq = 0u32;
+    let (mut pkt, mut prev) = (Vec::new(), Vec::new());
+    while !l.over() {
+        if !l.wish.lock().unwrap().audio {
+            std::thread::sleep(Duration::from_millis(200));
+            continue;
+        }
+        let on = || {
+            let w = l.wish.lock().unwrap();
+            l.over() || !w.audio
+        };
+        let mute = || l.wish.lock().unwrap().mute && !l.paused.load(Relaxed);
+        audio::run(on, mute, |pcm| {
+            if l.paused.load(Relaxed) {
+                return;
+            }
+            seq += 1;
+            let mut b = l.us().to_be_bytes().to_vec();
+            b.extend_from_slice(pcm);
+            wire::seal(wire::T_AUDIO, l.keys.session, seq, 0, &l.keys.media, &b, &mut pkt);
+            let _ = l.sock.send(&pkt);
+            // Segunda via do anterior: cobre um pacote perdido sem esperar reenvio.
+            if !prev.is_empty() {
+                let _ = l.sock.send(&prev);
+            }
+            std::mem::swap(&mut pkt, &mut prev);
+        });
+    }
+}

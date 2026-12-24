@@ -1,0 +1,224 @@
+//! Codificador de hardware pelo Media Foundation: o caminho de quem não tem NVIDIA (AMD e Intel).
+
+use std::mem::ManuallyDrop;
+use std::time::{Duration, Instant};
+
+use windows::core::{Interface, GUID, VARIANT};
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Multithread, ID3D11Texture2D};
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Media::MediaFoundation::*;
+use windows::Win32::System::Com::CoTaskMemFree;
+
+use crate::nvenc::Settings;
+use crate::Codec;
+
+pub struct Mft {
+    t: IMFTransform,
+    ev: IMFMediaEventGenerator,
+    api: ICodecAPI,
+    input: ID3D11Texture2D,
+    _mgr: IMFDXGIDeviceManager,
+    /// Pedidos de entrada ainda não atendidos.
+    needs: u32,
+    fps: u32,
+    n: i64,
+    /// Cabeçalhos do vídeo, para o quadro completo que vier sem eles.
+    head: Vec<u8>,
+}
+
+unsafe impl Send for Mft {}
+
+fn pair(a: u32, b: u32) -> u64 {
+    (a as u64) << 32 | b as u64
+}
+
+fn e(what: &str) -> impl Fn(windows::core::Error) -> String + '_ {
+    move |e| format!("{what}: {}", e.message())
+}
+
+impl Mft {
+    pub fn new(dev: &ID3D11Device, input: &ID3D11Texture2D, s: Settings) -> Result<Self, String> {
+        let sub = if s.codec == Codec::Hevc { MFVideoFormat_HEVC } else { MFVideoFormat_H264 };
+        unsafe {
+            MFStartup(MF_VERSION, MFSTARTUP_LITE).map_err(e("Media Foundation"))?;
+            // O codificador usa o dispositivo em threads próprias.
+            if let Ok(m) = dev.cast::<ID3D11Multithread>() {
+                let _ = m.SetMultithreadProtected(true);
+            }
+            let act = Self::find(dev, sub)?;
+            let t: IMFTransform = act.ActivateObject().map_err(e("codificador"))?;
+            let at = t.GetAttributes().map_err(e("codificador"))?;
+            at.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1).map_err(e("codificador"))?;
+            let _ = at.SetUINT32(&MF_LOW_LATENCY, 1);
+            let (mut token, mut mgr) = (0, None);
+            MFCreateDXGIDeviceManager(&mut token, &mut mgr).map_err(e("dispositivo"))?;
+            let mgr = mgr.unwrap();
+            mgr.ResetDevice(dev, token).map_err(e("dispositivo"))?;
+            t.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, mgr.as_raw() as usize).map_err(e("dispositivo"))?;
+
+            let api: ICodecAPI = t.cast().map_err(e("ajustes"))?;
+            let set = |k: &GUID, v: VARIANT| {
+                let _ = api.SetValue(k, &v);
+            };
+            set(&CODECAPI_AVEncCommonRateControlMode, (eAVEncCommonRateControlMode_CBR.0 as u32).into());
+            set(&CODECAPI_AVEncCommonMeanBitRate, (s.kbps * 1000).into());
+            set(&CODECAPI_AVEncCommonBufferSize, (s.kbps * 1000 / s.fps).into());
+            set(&CODECAPI_AVLowLatencyMode, true.into());
+            set(&CODECAPI_AVEncMPVDefaultBPictureCount, 0u32.into());
+            set(&CODECAPI_AVEncMPVGOPSize, 0x7fff_ffffu32.into());
+
+            let kind = |sub: &GUID| -> windows::core::Result<IMFMediaType> {
+                let m = MFCreateMediaType()?;
+                m.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+                m.SetGUID(&MF_MT_SUBTYPE, sub)?;
+                m.SetUINT64(&MF_MT_FRAME_SIZE, pair(s.w, s.h))?;
+                m.SetUINT64(&MF_MT_FRAME_RATE, pair(s.fps, 1))?;
+                m.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pair(1, 1))?;
+                m.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+                m.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+                m.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+                m.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
+                m.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+                Ok(m)
+            };
+            let out = kind(&sub).map_err(e("formato"))?;
+            let _ = out.SetUINT32(&MF_MT_AVG_BITRATE, s.kbps * 1000);
+            if s.codec == Codec::H264 {
+                let _ = out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32);
+            }
+            t.SetOutputType(0, &out, 0).map_err(e("formato de saída"))?;
+            t.SetInputType(0, &kind(&MFVideoFormat_NV12).map_err(e("formato"))?, 0).map_err(e("formato de entrada"))?;
+            let mut head = Vec::new();
+            if let Ok(cur) = t.GetOutputCurrentType(0) {
+                if let Ok(n) = cur.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) {
+                    head.resize(n as usize, 0);
+                    let _ = cur.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut head, None);
+                }
+            }
+            t.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).map_err(e("início"))?;
+            t.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(e("início"))?;
+            let ev = t.cast().map_err(e("eventos"))?;
+            Ok(Self { t, ev, api, input: input.clone(), _mgr: mgr, needs: 0, fps: s.fps, n: 0, head })
+        }
+    }
+
+    /// O codificador da mesma placa que captura.
+    unsafe fn find(dev: &ID3D11Device, sub: GUID) -> Result<IMFActivate, String> {
+        let luid = dev.cast::<IDXGIDevice>().and_then(|d| d.GetAdapter()).and_then(|a| a.GetDesc()).map_err(e("placa"))?.AdapterLuid;
+        let mut at = None;
+        MFCreateAttributes(&mut at, 1).map_err(e("placa"))?;
+        let at = at.unwrap();
+        let bytes = std::slice::from_raw_parts((&luid as *const windows::Win32::Foundation::LUID).cast::<u8>(), 8);
+        at.SetBlob(&MFT_ENUM_ADAPTER_LUID, bytes).map_err(e("placa"))?;
+        let i = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_NV12 };
+        let o = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: sub };
+        let (mut list, mut n) = (std::ptr::null_mut(), 0);
+        MFTEnum2(
+            MFT_CATEGORY_VIDEO_ENCODER,
+            MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
+            Some(&i),
+            Some(&o),
+            &at,
+            &mut list,
+            &mut n,
+        )
+        .map_err(e("codificador"))?;
+        let all: Vec<Option<IMFActivate>> = (0..n as usize).map(|k| std::ptr::read(list.add(k))).collect();
+        CoTaskMemFree(Some(list.cast()));
+        all.into_iter().flatten().next().ok_or_else(|| "nenhum codificador de hardware nesta placa".into())
+    }
+
+    pub fn set_bitrate(&mut self, kbps: u32) -> Result<(), String> {
+        unsafe {
+            let _ = self.api.SetValue(&CODECAPI_AVEncCommonBufferSize, &(kbps * 1000 / self.fps).into());
+            self.api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &(kbps * 1000).into()).map_err(e("bitrate"))
+        }
+    }
+
+    /// Lê eventos até `want`. Falso se o tempo acabar.
+    unsafe fn until(&mut self, want: MF_EVENT_TYPE, end: Instant) -> Result<bool, String> {
+        loop {
+            if want == METransformNeedInput && self.needs > 0 {
+                self.needs -= 1;
+                return Ok(true);
+            }
+            match self.ev.GetEvent(MF_EVENT_FLAG_NO_WAIT) {
+                Ok(v) => {
+                    let k = MF_EVENT_TYPE(v.GetType().map_err(e("eventos"))? as i32);
+                    if k == METransformNeedInput {
+                        self.needs += 1;
+                    } else if k == want {
+                        return Ok(true);
+                    }
+                }
+                Err(x) if x.code() == MF_E_NO_EVENTS_AVAILABLE => {
+                    if Instant::now() > end {
+                        return Ok(false);
+                    }
+                    std::thread::sleep(Duration::from_micros(200));
+                }
+                Err(x) => return Err(e("eventos")(x)),
+            }
+        }
+    }
+
+    pub fn encode(&mut self, idr: bool, out: &mut Vec<u8>) -> Result<bool, String> {
+        unsafe {
+            let end = Instant::now() + Duration::from_millis(500);
+            if !self.until(METransformNeedInput, end)? {
+                return Err("o codificador parou de aceitar quadros".into());
+            }
+            if idr {
+                let _ = self.api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &1u32.into());
+            }
+            let b = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &self.input, 0, false).map_err(e("quadro"))?;
+            if let Ok(b2) = b.cast::<IMF2DBuffer>() {
+                let _ = b.SetCurrentLength(b2.GetContiguousLength().unwrap_or(0));
+            }
+            let s = MFCreateSample().map_err(e("quadro"))?;
+            s.AddBuffer(&b).map_err(e("quadro"))?;
+            let dur = 10_000_000 / self.fps as i64;
+            let _ = s.SetSampleTime(self.n * dur);
+            let _ = s.SetSampleDuration(dur);
+            self.n += 1;
+            self.t.ProcessInput(0, &s, 0).map_err(e("quadro"))?;
+            // Alguns codificadores seguram o primeiro quadro: ele sai junto do próximo.
+            if !self.until(METransformHaveOutput, Instant::now() + Duration::from_millis(60))? {
+                return Ok(false);
+            }
+            self.pull(out)
+        }
+    }
+
+    unsafe fn pull(&mut self, out: &mut Vec<u8>) -> Result<bool, String> {
+        let mut d = [MFT_OUTPUT_DATA_BUFFER::default()];
+        let mut st = 0;
+        let r = self.t.ProcessOutput(0, &mut d, &mut st);
+        let sample = ManuallyDrop::take(&mut d[0].pSample);
+        drop(ManuallyDrop::take(&mut d[0].pEvents));
+        r.map_err(e("saída"))?;
+        let Some(s) = sample else { return Ok(false) };
+        let key = s.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
+        let b = s.ConvertToContiguousBuffer().map_err(e("saída"))?;
+        let (mut p, mut n) = (std::ptr::null_mut(), 0);
+        b.Lock(&mut p, None, Some(&mut n)).map_err(e("saída"))?;
+        let data = std::slice::from_raw_parts(p, n as usize);
+        if key && !self.head.is_empty() && !data.windows(self.head.len().min(16)).take(64).any(|w| self.head.starts_with(w)) {
+            out.extend_from_slice(&self.head);
+        }
+        out.extend_from_slice(data);
+        let _ = b.Unlock();
+        Ok(key)
+    }
+}
+
+impl Drop for Mft {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.t.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+            if let Ok(s) = self.t.cast::<IMFShutdown>() {
+                let _ = s.Shutdown();
+            }
+        }
+    }
+}

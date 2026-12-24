@@ -29,6 +29,10 @@ debug = "line-tables-only"
 opt-level = 2
 debug = false
 
+# Vídeo em tempo real não anda sem otimização, nem em dev.
+[profile.dev.package.prism-stream]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

@@ -151,8 +151,8 @@ Identidades do transcrito: A = `"prismhub-pc:" + pc`, B = `"prismhub-phone:" + p
 ### Chaves da sessão
 
 `HKDF-SHA256(ikm = Ke, info = "prismhub-stream-v1 keys")` gera, nesta ordem, quatro chaves AES-128 e
-quatro sais de 4 bytes: controle PC→celular, controle celular→PC, mídia PC→celular, comandos
-celular→PC. Tudo usa **AES-128-GCM**, com nonce `sal (4) || contador (8)`. Um contador nunca se
+quatro sais de 4 bytes (controle PC→celular, controle celular→PC, mídia PC→celular, comandos
+celular→PC) e, por fim, os 4 bytes que marcam os pacotes UDP da sessão. Tudo usa **AES-128-GCM**, com nonce `sal (4) || contador (8)`. Um contador nunca se
 repete na mesma chave.
 
 ---
@@ -166,7 +166,11 @@ em big-endian, com tamanho máximo de 1 MiB.
 |---|---|
 | 1 | JSON aberto (antes do pareamento) |
 | 2 | capa: 8 bytes do hash e o JPEG. O celular só aceita a que pediu e confere o hash |
-| 3 | JSON cifrado (depois do pareamento) |
+| 3 | JSON cifrado (depois do pareamento): `u64 contador`, dados, etiqueta. O contador só cresce |
+
+Pareamento, em mensagens do tipo 1: `pair{pc,name,pa}` → `pair{pb}` → `confirm{c}` → `confirm{c}` ou
+`no`. Se a conexão cair no meio da sessão, o PC volta à mesma porta com `resume{session}` e segue com
+as mesmas chaves e contadores.
 
 Mensagens cifradas:
 
@@ -217,14 +221,16 @@ também a remontagem.
    blocos de até 100 fragmentos, enviados intercalados, para uma rajada de perda se espalhar por
    todos. Padrão de 10%, ajustável de 0 a 30%.
 2. **Reenvio.** O celular percebe o buraco quando chega um fragmento posterior, espera 1 ms por
-   reordenação e pede só o que falta. O PC guarda os últimos quadros por 200 ms.
+   reordenação e pede só o que falta. O fragmento 65535 pede o quadro inteiro, para quando nenhum
+   pacote dele chegou. O PC guarda os últimos quadros por 200 ms.
 3. **Recuperação.** Se o quadro não puder ser remontado no prazo (dois intervalos de quadro), o
    celular pede um quadro completo e não mostra imagem quebrada.
 
 ### Pacotes cifrados pequenos (tipos 2 a 5)
 
 `cabeçalho (6) || u32 contador || dados cifrados || etiqueta (16)`. O cabeçalho e o contador entram
-na autenticação.
+na autenticação. Cada tipo tem um espaço próprio no nonce (bits 40 a 42): áudio 0, vídeo 1, relógio 2,
+comandos 3 e retorno 4, e assim contadores de tipos diferentes nunca coincidem na mesma chave.
 
 | Tipo | Sentido | Conteúdo |
 |---|---|---|
@@ -496,9 +502,15 @@ de 60 Hz"), sem bloquear a escolha.
 - Latência: o painel mede PC, rede e decodificação. A soma real, com a tela, é conferida filmando as
   duas telas juntas a 240 fps, porque nenhum programa enxerga o atraso do painel do celular.
 
-**Medido**
+**Medido no PC** (RTX 5060, Ryzen 5 5600, celular simulado na mesma máquina, imagem de teste difícil)
 
-Os números entram aqui depois dos testes, com aparelho, resolução e fps.
+| Caso | Da captura ao quadro remontado, meio / p99 | Entregue |
+|---|---|---|
+| 1080p, 120 fps, 150 Mbps | 4,6 / 5,4 ms | 133 Mbps, nenhum quadro perdido |
+| 1080p, 60 fps, 65 Mbps, 5% de perda forçada | 4,5 / 5,1 ms | 57 Mbps, 4 quadros em 218 |
+| 1080p, 60 fps, codificador do Windows | 4,1 / 7,1 ms | 60 Mbps |
+
+Rede de verdade, decodificação e tela do celular somam a isso e só saem com o aparelho.
 
 ---
 
