@@ -1448,7 +1448,7 @@ impl App {
                 NavAction::Back => Sfx::Back,
                 NavAction::TabPrev | NavAction::TabNext => Sfx::Section,
                 NavAction::Favorite => Sfx::Layout,
-                NavAction::Start | NavAction::Help | NavAction::Options | NavAction::Home => Sfx::Open,
+                NavAction::Start | NavAction::Help | NavAction::Options | NavAction::Home | NavAction::Resume | NavAction::Dismiss => Sfx::Open,
                 _ => continue,
             };
             sfx::intent(s);
@@ -1624,6 +1624,20 @@ impl App {
             if self.nav_views(a) {
                 continue;
             }
+            // Card "Voltar ao jogo": fica no cabeçalho, ao lado da hora. Para cima no cabeçalho (ou
+            // direita depois do último botão dele) leva o foco até lá.
+            if self.resume.visible() && !self.resume.focused() {
+                let header = if self.handheld.is_active() { self.handheld.header_end() } else { self.tv.header_end() };
+                let enter = match (a, header) {
+                    (NavAction::Move(Direction::Up), Some(_)) => true,
+                    (NavAction::Move(Direction::Right), Some(end)) => end,
+                    _ => false,
+                };
+                if enter && !self.handheld.settings_open() && !self.handheld.quick_open() {
+                    self.resume.take_focus();
+                    continue;
+                }
+            }
             if self.resume.nav(a) {
                 continue;
             }
@@ -1795,7 +1809,8 @@ impl App {
             let free = !self.overlay.open && !self.cat.intro_active() && !self.cat.tutorial_active() && self.portal.is_none()
                 && !(self.setup.is_open() || self.edit.is_open() || self.search.is_open() || self.add.is_open() || self.stream.is_open())
                 && !self.handheld.settings_open() && !self.handheld.quick_open();
-            self.resume.draw(&mut p, VIEWS_Z + 450, s, free);
+            let anchor = if self.handheld.is_active() { self.handheld.status_at } else { self.tv.status_at };
+            self.resume.draw(&mut p, VIEWS_Z + 450, anchor, free);
             if !self.overlay.open {
                 self.keys.draw_docked(&mut p, VIEWS_Z + 470, s);
             }

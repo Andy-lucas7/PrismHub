@@ -195,6 +195,8 @@ pub struct Handheld {
     shown: Option<prefs::LibraryStyle>,
     /// 0 a 1: véu escuro da troca de estilo.
     pub style_fade: f32,
+    /// Começo da rede e da hora no cabeçalho (x, centro y, unidade), em px.
+    pub status_at: (f32, f32, f32),
     /// As capas do estilo novo já estão na GPU (a troca espera, até 1 s, para não engasgar).
     pub style_warm: bool,
     style_wait: f32,
@@ -328,6 +330,7 @@ impl Handheld {
             drag_step: 230.0,
             shown: None,
             style_fade: 0.0,
+            status_at: (0.0, 0.0, 0.0),
             style_warm: false,
             style_wait: 0.0,
         }
@@ -640,6 +643,11 @@ impl Handheld {
     }
 
     /// Setas no topo: gato, abas e botão de estilo.
+    /// Foco no cabeçalho? O valor diz se está no último botão dele.
+    pub fn header_end(&self) -> Option<bool> {
+        self.hf.map(|i| i == self.tabs.len() + 1)
+    }
+
     fn header_action(&mut self, a: NavAction, games: &[Game]) -> Option<Command> {
         let Some(i) = self.hf else { return None };
         let last = self.tabs.len() + 1;

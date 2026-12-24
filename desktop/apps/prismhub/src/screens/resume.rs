@@ -1,12 +1,13 @@
 //! Card "Voltar ao jogo" no canto superior direito do hub, enquanto o jogo deixado pela
 //! sobreposição continua aberto: borda pulsando em bloom, play para retomar e X para fechar.
-//! No controle e no teclado, Guide (ou H) leva o foco ao card; um segundo aperto segue para o
-//! painel PrismHub.
+//! Fica no cabeçalho, ao lado da rede e da hora. No controle, R3 volta e L3 fecha direto (R e
+//! Delete no teclado); o foco também chega pelas setas (acima do cabeçalho) ou por Guide/H.
 
 use std::time::Instant;
 
 use prism_library::Game;
-use prism_ui::input::NavAction;
+use nivra::GlassLook;
+use prism_ui::input::{hint, NavAction};
 use prism_ui::Direction;
 
 use crate::overlay::sys;
@@ -57,6 +58,10 @@ impl ResumeCard {
         self.card.is_some()
     }
 
+    pub fn take_focus(&mut self) {
+        self.focus = Some(PLAY);
+    }
+
     fn activate(&mut self, button: usize) {
         let Some(hwnd) = self.running.as_ref().map(|r| r.hwnd) else { return };
         if button == PLAY {
@@ -76,19 +81,33 @@ impl ResumeCard {
         if self.card.is_none() {
             return false;
         }
+        // Botões próprios: valem com ou sem foco.
+        match a {
+            NavAction::Resume => {
+                self.activate(PLAY);
+                return true;
+            }
+            NavAction::Dismiss => {
+                self.activate(CLOSE);
+                return true;
+            }
+            _ => {}
+        }
         let Some(f) = self.focus else {
             if a == NavAction::Home {
                 self.focus = Some(PLAY);
                 return true;
             }
+            self.confirm = false;
             return false;
         };
         match a {
-            NavAction::Move(Direction::Left) => (self.focus, self.confirm) = (Some(PLAY), false),
+            NavAction::Move(Direction::Left) if f == CLOSE => (self.focus, self.confirm) = (Some(PLAY), false),
+            NavAction::Move(Direction::Left) => (self.focus, self.confirm) = (None, false),
             NavAction::Move(Direction::Right) => self.focus = Some(CLOSE),
             NavAction::Confirm => self.activate(f),
             NavAction::Back if self.confirm => self.confirm = false,
-            NavAction::Back | NavAction::Move(Direction::Down) => self.focus = None,
+            NavAction::Back | NavAction::Move(Direction::Down) => (self.focus, self.confirm) = (None, false),
             NavAction::Home => {
                 self.focus = None;
                 return false;
@@ -122,50 +141,76 @@ impl ResumeCard {
         inside(card, x, y)
     }
 
-    /// Desenha se o programa ainda está aberto e nada cobre o hub.
-    pub fn draw(&mut self, p: &mut Painter, z: u32, s: f32, free: bool) {
+    /// Desenha se o programa ainda está aberto e nada cobre o hub. `anchor` = onde começam a
+    /// rede e a hora no cabeçalho (x, centro y, unidade), em px.
+    pub fn draw(&mut self, p: &mut Painter, z: u32, anchor: (f32, f32, f32), free: bool) {
         self.card = None;
         if self.running.as_ref().is_some_and(|r| !sys::window_alive(r.hwnd)) {
             self.running = None;
             self.focus = None;
         }
         let (Some(run), true) = (&self.running, free) else { return };
+        let (right, cy, u) = anchor;
+        if u <= 0.0 {
+            return;
+        }
         let t = self.since.map_or(0.0, |i| i.elapsed().as_secs_f32());
-        // Entra deslizando da direita; o pulso é uma respiração de 1,8 s.
+        // Entra com fade; o pulso é uma respiração de 1,8 s.
         let e = 1.0 - (1.0 - (t / 0.28).min(1.0)).powi(3);
         let pulse = 0.5 - 0.5 * (t * std::f32::consts::TAU / 1.8).cos();
-        let (w, h) = (440.0 * s, 92.0 * s);
-        let r = Rect::new(p.w() - w - 48.0 * s + (1.0 - e) * 60.0 * s, 118.0 * s, w, h);
-        let radius = 28.0 * s;
+        let (w, h) = (380.0 * u, 64.0 * u);
+        let r = Rect::new(right - 20.0 * u - w, cy - h * 0.5, w, h);
+        let radius = 20.0 * u;
 
-        // Bloom: anéis cada vez maiores e mais fracos em volta da borda.
-        const RINGS: u32 = 12;
-        for i in 1..=RINGS {
-            let o = i as f32 * 1.8 * s;
-            let fall = 1.0 - i as f32 / (RINGS + 1) as f32;
-            let a = (0.05 + 0.17 * pulse) * fall * fall * e;
-            let rr = Rect::new(r.x - o, r.y - o, r.w + 2.0 * o, r.h + 2.0 * o);
-            p.panel(z, rr, radius + o, [0.0; 4], 2.0 * s, white(a));
+        // Bloom suave pulsando em volta (sem contorno).
+        p.shadow(z, r, radius, 22.0 * u, 0.0, white((0.10 + 0.22 * pulse) * e));
+        // Vidro fosco: blur do que está atrás (raio médio, para as formas continuarem legíveis),
+        // véu branco quase transparente e uma luz leve de cima para baixo.
+        let look = GlassLook { blur: 22.0 * u * e, veil: 0.06, tint: [1.0; 3], saturation: 1.45, brightness: 1.12, opacity: e, ..GlassLook::default() };
+        if !p.glass_plate(z + 1, r, radius, look) {
+            p.rect(z + 1, r, radius, rgba(0.22, 0.23, 0.26, 0.9 * e));
         }
-        p.panel(z + 1, r, radius, rgba(0.055, 0.055, 0.07, 0.94 * e), 1.6 * s, white((0.35 + 0.6 * pulse) * e));
+        p.gradient(z + 2, r, radius, white(0.09 * e), white(0.0), [0.45, 0.89]);
 
-        let pic = Rect::new(r.x + 16.0 * s, r.y + 16.0 * s, 60.0 * s, 60.0 * s);
-        p.rect(z + 2, pic, 16.0 * s, white(0.08));
-        if !run.game.as_ref().is_some_and(|g| crate::ui::edit::draw_picture(p, z + 3, g, pic, 16.0 * s)) {
-            p.icon(z + 3, "resume.pad", ic::GAME, 26.0 * s, TEXT, pic.x + pic.w * 0.5, pic.y + pic.h * 0.5);
+        let pic = Rect::new(r.x + 10.0 * u, r.y + 10.0 * u, 44.0 * u, 44.0 * u);
+        p.rect(z + 3, pic, 12.0 * u, white(0.10));
+        if !run.game.as_ref().is_some_and(|g| crate::ui::edit::draw_picture(p, z + 4, g, pic, 12.0 * u)) {
+            p.icon(z + 4, "resume.pad", ic::GAME, 22.0 * u, TEXT, pic.x + pic.w * 0.5, pic.y + pic.h * 0.5);
         }
-        let x = pic.right() + 14.0 * s;
-        p.text(z + 3, "resume.t", if self.confirm { "Fechar o jogo?" } else { "Voltar ao jogo" }, Txt::new(19.0 * s, 700, TEXT), x, r.y + 22.0 * s);
-        let sub = if self.confirm { "Aperte o X de novo".to_string() } else { ellipsize(&run.title, 22) };
-        p.text(z + 3, "resume.s", &sub, Txt::new(14.0 * s, 500, TEXT2), x, r.y + 50.0 * s);
+        let x = pic.right() + 12.0 * u;
+        p.text(z + 4, "resume.t", if self.confirm { "Fechar o jogo?" } else { "Voltar ao jogo" }, Txt::new(16.0 * u, 700, TEXT), x, r.y + 12.0 * u);
+        let sub = if self.confirm { format!("{} de novo", hint(NavAction::Dismiss)) } else { ellipsize(&run.title, 20) };
+        p.text(z + 4, "resume.s", &sub, Txt::new(12.0 * u, 500, white(0.75)), x, r.y + 36.0 * u);
 
-        let d = 52.0 * s;
-        let close = Rect::new(r.right() - 16.0 * s - d, r.y + (r.h - d) * 0.5, d, d);
-        let play = Rect::new(close.x - 10.0 * s - d, close.y, d, d);
-        for (i, (b, glyph)) in [(play, ic::PLAY), (close, ic::CLOSE)].into_iter().enumerate() {
+        // Dois botões redondos cheios, cada um com o seu botão do controle centrado embaixo.
+        let d = 34.0 * u;
+        let close = Rect::new(r.right() - 14.0 * u - d, r.y + 8.0 * u, d, d);
+        let play = Rect::new(close.x - 16.0 * u - d, close.y, d, d);
+        for (i, (b, action)) in [(play, NavAction::Resume), (close, NavAction::Dismiss)].into_iter().enumerate() {
             let on = self.focus == Some(i) || self.hover == Some(i) || (i == CLOSE && self.confirm);
-            p.rect(z + 2, b, d * 0.5, white(if on { 1.0 } else { 0.10 }));
-            p.icon(z + 3, &format!("resume.{i}"), glyph, 20.0 * s, if on { BLACK } else { TEXT }, b.x + d * 0.5, b.y + d * 0.5);
+            let solid = i == PLAY || on;
+            p.rect(z + 3, b, d * 0.5, white(if solid { e } else { 0.20 * e }));
+            if on {
+                p.focus_ring(z + 4, b, d * 0.5);
+            }
+            let fg = if solid { BLACK } else { TEXT };
+            let (bx, by) = (b.x + d * 0.5, b.y + d * 0.5);
+            if i == PLAY {
+                static PLAY_PNG: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+                let file = PLAY_PNG.get_or_init(|| crate::screens::status::icon_file("play.png", include_bytes!("../../assets/icons/play.png")));
+                let side = 20.0 * u;
+                let pen: &mut nivra::Painter = p;
+                pen.image_contain(z + 4, file, Rect::new(bx - side * 0.5, by - side * 0.5, side, side), [0.5, 0.5], [fg[0], fg[1], fg[2], fg[3] * e]);
+            } else {
+                // Duas barras cruzadas: cheias e exatamente no centro.
+                let bar = Rect::new(bx - 7.5 * u, by - 1.5 * u, 15.0 * u, 3.0 * u);
+                p.rect_rot(z + 4, bar, 1.5 * u, fg, std::f32::consts::FRAC_PI_4);
+                p.rect_rot(z + 4, bar, 1.5 * u, fg, -std::f32::consts::FRAC_PI_4);
+            }
+            let slot = format!("resume.k{i}");
+            let st = Txt::new(11.0 * u, 700, white(0.85 * e));
+            let (tw, _) = p.measure(&slot, hint(action), st);
+            p.text(z + 4, &slot, hint(action), st, bx - tw * 0.5, b.bottom() + 4.0 * u);
         }
         self.card = Some((r, [play, close]));
     }

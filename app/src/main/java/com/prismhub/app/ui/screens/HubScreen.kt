@@ -592,6 +592,7 @@ fun PrismHubAppRoot(
                             onCloseSearch = ::closeSearch,
                             onSearchFocusChanged = { controllerNavigator.textInputFocused = it },
                             firstButtonFocusRequester = topBarFocus,
+                            beside = { if (!showIntro) StreamCards() },
                             modifier = Modifier
                                 .padding(start = 8.dp, end = 20.dp, top = 8.dp, bottom = 4.dp)
                                 .prismFocusZone(
@@ -625,6 +626,7 @@ fun PrismHubAppRoot(
                         onCloseSearch = ::closeSearch,
                         onSearchFocusChanged = { controllerNavigator.textInputFocused = it },
                         firstButtonFocusRequester = topBarFocus,
+                        beside = { if (!showIntro) StreamCards() },
                         modifier = Modifier
                             .padding(start = 20.dp, end = 12.dp, top = 6.dp, bottom = 4.dp)
                             .prismFocusZone(
@@ -724,7 +726,6 @@ fun PrismHubAppRoot(
             }
 
             if (!showIntro) {
-                StreamCards(Modifier.align(Alignment.TopEnd))
                 PairCodeDialog(controllerActive = keyNav)
             }
 

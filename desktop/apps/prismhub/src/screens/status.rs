@@ -73,26 +73,28 @@ pub fn battery_icon(p: &mut Painter<'_>, z: u32, r: Rect, percent: u8, charging:
 pub fn network_icon(p: &mut nivra::Painter<'_>, z: u32, r: Rect, status: &DeviceStatus, u: f32, color: [f32; 4]) {
     let dim = [color[0], color[1], color[2], color[3] * 0.3];
     let net = &status.network;
+    let c = r.center();
+    // Caixa do leque: larga o bastante para o raio ser a altura toda.
+    let fan = Rect::new(c[0] - 12.5 * u, r.y, 25.0 * u, 16.0 * u);
     match net.connection {
         Connection::Wifi { signal } => {
-            let lit = if signal >= 70 { 3 } else if signal >= 35 { 2 } else { 1 };
-            wifi_fan(p, z, r, u, |i| if i < lit { color } else { dim });
+            let level = if signal >= 70 { 3 } else if signal >= 35 { 2 } else { 1 };
+            if level < 3 {
+                wifi_fan(p, z, fan, 3, dim);
+            }
+            wifi_fan(p, z + 1, fan, level, color);
         }
         Connection::None => {
-            wifi_fan(p, z, r, u, |_| dim);
-            let c = r.center();
-            p.rect_rot(z, Rect::new(c[0] - 1.1 * u, c[1] - 10.0 * u, 2.2 * u, 20.0 * u), u, color, -0.8);
+            wifi_fan(p, z, fan, 3, dim);
+            p.rect_rot(z + 1, Rect::new(c[0] - 1.3 * u, c[1] - 11.0 * u, 2.6 * u, 20.0 * u), 1.3 * u, color, -0.8);
         }
         Connection::Ethernet => {
-            // Plugue: corpo, três contatos e o cabo, com um Wi-Fi pequeno no canto inferior esquerdo.
-            let c = r.center();
-            p.stroke(z, Rect::new(c[0] - 7.0 * u, r.y + 1.0 * u, 14.0 * u, 10.0 * u), 2.0 * u, 1.6 * u, color);
+            // Plugue cheio: corpo, os três contatos vazados em escuro e o cabo.
+            p.rect(z, Rect::new(c[0] - 8.0 * u, r.y + 1.0 * u, 16.0 * u, 12.0 * u), 3.0 * u, color);
             for i in 0..3 {
-                p.rect(z, Rect::new(c[0] - 4.5 * u + i as f32 * 3.6 * u, r.y + 3.5 * u, 1.6 * u, 3.0 * u), 0.5 * u, color);
+                p.rect(z + 1, Rect::new(c[0] - 4.6 * u + i as f32 * 3.8 * u, r.y + 3.5 * u, 1.6 * u, 3.5 * u), 0.5 * u, [0.0, 0.0, 0.0, 0.55 * color[3]]);
             }
-            p.rect(z, Rect::new(c[0] - 0.9 * u, r.y + 11.0 * u, 1.8 * u, 3.0 * u), 0.6 * u, color);
-            let small = Rect::new(r.x - 4.0 * u, r.bottom() - 9.0 * u, 12.0 * u, 9.0 * u);
-            wifi_fan(p, z + 1, small, u * 0.5, |_| color);
+            p.rect(z, Rect::new(c[0] - 1.5 * u, r.y + 12.0 * u, 3.0 * u, 5.0 * u), 1.0 * u, color);
         }
         Connection::Mobile => {
             for i in 0..4 {
@@ -108,21 +110,29 @@ pub fn network_icon(p: &mut nivra::Painter<'_>, z: u32, r: Rect, status: &Device
     }
 }
 
-/// Leque do Wi-Fi: três arcos (contorno de círculo recortado) e o ponto.
-fn wifi_fan(p: &mut nivra::Painter<'_>, z: u32, r: Rect, u: f32, color_of: impl Fn(usize) -> [f32; 4]) {
-    let base = [r.x + r.w * 0.5, r.bottom() - 1.0 * u];
-    p.rect(z, Rect::new(base[0] - 1.6 * u, base[1] - 3.2 * u, 3.2 * u, 3.2 * u), 1.6 * u, color_of(0));
-    for i in 0..3 {
-        let rad = (6.0 + i as f32 * 4.6) * u;
-        let k = p.k;
-        let circle = Rect::new(base[0] - rad, base[1] - rad, rad * 2.0, rad * 2.0);
-        let arc = p.shape(circle).radius(rad * k).color([0.0; 4]).border(1.9 * u * k, color_of(i)).clip(
-            [base[0] * k, (base[1] - rad * 0.5) * k],
-            [rad * 0.74 * k, rad * 0.5 * k],
-            0.0,
-        );
-        p.push(z, TextureId::WHITE, arc);
+/// Grava um ícone embutido no disco uma vez (o motor carrega imagens por caminho).
+pub fn icon_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("PrismHub").join("icons");
+    let path = dir.join(name);
+    if std::fs::metadata(&path).map_or(true, |m| m.len() != bytes.len() as u64) {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(&path, bytes);
     }
+    path
+}
+
+/// Leque cheio do Wi-Fi, como na barra do Android: `level` de 1 a 3.
+fn wifi_fan(p: &mut nivra::Painter<'_>, z: u32, r: Rect, level: usize, color: [f32; 4]) {
+    static FILES: std::sync::OnceLock<[std::path::PathBuf; 3]> = std::sync::OnceLock::new();
+    let files = FILES.get_or_init(|| {
+        [
+            icon_file("wifi1.png", include_bytes!("../../assets/icons/wifi1.png")),
+            icon_file("wifi2.png", include_bytes!("../../assets/icons/wifi2.png")),
+            icon_file("wifi3.png", include_bytes!("../../assets/icons/wifi3.png")),
+        ]
+    });
+    p.image_contain(z, &files[level - 1], r, [0.5, 0.5], color);
 }
 
 /// Marca do PrismHub: a cabeça do gato (corpo arredondado, orelha translúcida e dois olhos).
