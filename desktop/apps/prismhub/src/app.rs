@@ -1252,6 +1252,8 @@ impl App {
         }
         self.ov_closing = false;
         self.overlay.give_back();
+        // O hub não desenha enquanto está coberto: atualiza o que ficou para trás.
+        overlay::win::invalidate(HWND(self.hwnd as _));
         let Some(ov) = &mut self.ov else { return };
         self.input.reset();
         let hud = self.overlay.hud();
@@ -1534,8 +1536,12 @@ impl App {
 
     fn hidden_by_overlay(&self) -> bool {
         use windows::Win32::Graphics::Gdi::MonitorFromWindow;
-        self.ov.as_ref().is_some_and(|o| {
-            o.shown == Shown::Full && unsafe { MonitorFromWindow(HWND(o.hwnd as _), MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(HWND(self.hwnd as _), MONITOR_DEFAULTTONEAREST) }
+        self.ov.as_ref().is_some_and(|o| match o.shown {
+            Shown::Full => unsafe { MonitorFromWindow(HWND(o.hwnd as _), MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(HWND(self.hwnd as _), MONITOR_DEFAULTTONEAREST) },
+            // Teclado sobre outro programa: o hub está atrás dele, e o `present` de cada quadro
+            // encoberto segura a mesma thread que anima o teclado.
+            Shown::Keys => (unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }).0 as isize != self.hwnd,
+            _ => false,
         })
     }
 
@@ -1580,7 +1586,7 @@ impl App {
             moving |= self.handle_input(dt);
         }
         self.sound_tick();
-        let views = self.add.step(dt) | self.search.animating(dt) | self.step_portal(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.stream.animating(dt) | self.keys.step(dt) | self.toast.active();
+        let views = self.add.step(dt) | self.search.animating(dt) | self.step_portal(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.stream.animating(dt) | (!keys_window && self.keys.step(dt)) | self.toast.active();
         moving |= views | self.handheld.step(dt) | self.handheld.tick_style(dt);
         let (cat_moving, cat_out) = self.cat.update(dt, if self.handheld.is_active() { 0.0 } else { self.tv.splash_alpha() });
         moving |= cat_moving | crate::ui::mark::animating() | crate::screens::style_icon::name_active();
