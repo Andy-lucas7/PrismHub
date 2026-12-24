@@ -63,8 +63,14 @@ Section
 
   ; "Abrir com o Windows" ligado numa cópia antiga passa a apontar para a instalada.
   ReadRegStr $0 HKCU "${RUN}" "${NAME}"
-  StrCmp $0 "" +2
-  WriteRegStr HKCU "${RUN}" "${NAME}" '"$INSTDIR\${NAME}.exe"'
+  StrCmp $0 "" autostart_fim
+  ; "Iniciar minimizado" mora no comando registrado: mantém.
+  StrCpy $1 $0 "" -12
+  StrCpy $2 ""
+  StrCmp $1 "--minimizado" 0 +2
+  StrCpy $2 " --minimizado"
+  WriteRegStr HKCU "${RUN}" "${NAME}" '"$INSTDIR\${NAME}.exe"$2'
+  autostart_fim:
 SectionEnd
 
 ; A biblioteca e as configurações (%LOCALAPPDATA%\PrismHub) ficam.
