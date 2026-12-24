@@ -98,8 +98,7 @@ fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, o
                 .padding(16.dp)
                 .widthIn(max = 720.dp)
                 .fillMaxWidth()
-                .background(PlayerPanel, RoundedCornerShape(30.dp))
-                .prismPopupPanel(RoundedCornerShape(30.dp))
+                .then(if (inPlayer) Modifier.glass() else Modifier.background(PlayerPanel, RoundedCornerShape(30.dp)).prismPopupPanel(RoundedCornerShape(30.dp)))
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 22.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
