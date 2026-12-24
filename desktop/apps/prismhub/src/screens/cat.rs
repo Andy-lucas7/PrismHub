@@ -26,6 +26,8 @@ pub enum CatOut {
 pub struct CatLayer {
     assets: Option<CatAssets>,
     intro: Option<HeroIntro>,
+    /// A entrada ainda não passou: ela nasce com as texturas, no primeiro despertar.
+    intro_pending: bool,
     loading: Cat,
     guide: Cat,
     /// Gato decorativo da primeira abertura.
@@ -41,25 +43,17 @@ impl CatLayer {
     /// O device foi recriado.
     pub fn set_assets(&mut self, assets: Option<CatAssets>) {
         self.assets = assets;
+        if self.assets.is_some() && std::mem::take(&mut self.intro_pending) {
+            self.start_intro();
+        }
     }
 
-    pub fn new(assets: Option<CatAssets>) -> Self {
-        // O som é gerado numa thread (alguns ms) e toca junto com a entrada.
-        let _ = std::thread::Builder::new().name("prismhub-intro-sound".into()).spawn(|| {
-            let prefs = crate::screens::handheld::prefs::Prefs::load();
-            if prefs.sound != prism_cat::sound::Theme::Off {
-                prism_cat::sound::play_intro_gain(prefs.sound_volume * 1.5);
-            }
-            crate::sfx::prepare(prefs.sound);
-        });
-        let intro = assets.as_ref().map(|_| {
-            let mut hero = HeroIntro::new();
-            hero.set_phrase(next_phrase());
-            hero
-        });
+    /// `intro` = abrir com a entrada (não quando o app sobe minimizado).
+    pub fn new(intro: bool) -> Self {
         Self {
-            assets,
-            intro,
+            assets: None,
+            intro: None,
+            intro_pending: intro,
             loading: Cat::new(CatMode::Loading),
             guide: Cat::new(CatMode::Guide),
             badge: Cat::new(CatMode::Loading),
@@ -68,6 +62,19 @@ impl CatLayer {
             tutorial_pending: !tutorial_done_path().is_some_and(|p| p.exists()),
             t: 0.0,
         }
+    }
+
+    fn start_intro(&mut self) {
+        // O som é gerado numa thread (alguns ms) e toca junto com a entrada.
+        let _ = std::thread::Builder::new().name("prismhub-intro-sound".into()).spawn(|| {
+            let prefs = crate::screens::handheld::prefs::Prefs::load();
+            if prefs.sound != prism_cat::sound::Theme::Off {
+                prism_cat::sound::play_intro_gain(prefs.sound_volume * 1.5);
+            }
+        });
+        let mut hero = HeroIntro::new();
+        hero.set_phrase(next_phrase());
+        self.intro = Some(hero);
     }
 
     /// A entrada está na tela (fica com toda a entrada).

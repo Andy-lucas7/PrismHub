@@ -278,7 +278,7 @@ impl App {
             svc,
             hwnd,
             handheld,
-            cat: CatLayer::new(None),
+            cat: CatLayer::new(!asleep),
             add: AddMenuView::new(),
             search: SearchView::new(),
             portal: None,
