@@ -9,6 +9,17 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import com.prismhub.app.ui.theme.PrismSkeleton
+import com.prismhub.app.ui.theme.PrismSparkles
+import com.prismhub.app.ui.theme.prismShimmer
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -84,6 +95,9 @@ import com.prismhub.app.data.ApkArchiveInspector
 import com.prismhub.app.data.ArtworkStorage
 import com.prismhub.app.data.EntryArtworkBundle
 import com.prismhub.app.data.GameMatch
+import androidx.compose.runtime.CompositionLocalProvider
+import com.prismhub.app.ui.components.ArtworkHooks
+import com.prismhub.app.ui.components.LocalArtworkHooks
 import com.prismhub.app.data.HubRepository
 import com.prismhub.app.data.LaunchableAppCandidate
 import com.prismhub.app.data.OnlineArtworkFetcher
@@ -108,6 +122,7 @@ import com.prismhub.app.ui.theme.frostedChrome
 import com.prismhub.app.ui.theme.prismButton
 import com.prismhub.app.ui.theme.prismGlass
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -129,7 +144,9 @@ fun AddEditGameModal(
     onDismiss: () -> Unit,
     onSave: (HubEntry) -> Unit,
     onDelete: ((HubEntry) -> Unit)? = null,
-    libraryPackages: Set<String> = emptySet()
+    libraryPackages: Set<String> = emptySet(),
+    /** Artwork files created by this editor session that end up unused (cancel / replaced before saving). */
+    onDiscardFiles: (List<String>) -> Unit = {}
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -166,6 +183,10 @@ fun AddEditGameModal(
     // Editing usually starts from the art; adding starts from what the card opens (app / APK).
     var activeTab by remember(initialEntry) { mutableStateOf(if (isEditing) ModalTab.ART else ModalTab.SOURCE) }
     var statusNote by remember { mutableStateOf<String?>(null) }
+    var fetchingArt by remember { mutableStateOf(false) }
+    // Files written by this editor session (picked or downloaded); unused ones are discarded on close.
+    val createdFiles = remember { mutableListOf<String>() }
+    fun track(path: String?): String? = path?.also { if (it !in createdFiles) createdFiles += it }
 
     // "Which game is this?" lookup
     val sgdbKey by HubRepository.steamGridDbKeyFlow(ctx).collectAsState(initial = "")
@@ -173,6 +194,8 @@ fun AddEditGameModal(
     var lookupResults by remember { mutableStateOf<List<GameMatch>>(emptyList()) }
     var lookupBusy by remember { mutableStateOf(false) }
     var lookupSearched by remember { mutableStateOf(false) }
+    // The match whose art is being downloaded: its row stays on screen, alive, until the art is in
+    var applying by remember { mutableStateOf<GameMatch?>(null) }
 
     var showInstalledPicker by remember { mutableStateOf(false) }
     var installedCandidates by remember { mutableStateOf<List<LaunchableAppCandidate>?>(null) }
@@ -197,7 +220,7 @@ fun AddEditGameModal(
             isInstalled = res.isInstalledOnDevice
             sourceOrigin = SourceOrigin.RECOMP_PORT_APK
             if (res.iconBitmap != null && customIconPath.isNullOrBlank()) {
-                val savedIcon = ArtworkStorage.saveExtractedIconBitmap(ctx, draftId, res.iconBitmap)
+                val savedIcon = track(ArtworkStorage.saveExtractedIconBitmap(ctx, draftId, res.iconBitmap))
                 if (savedIcon != null) customIconPath = savedIcon
             }
             statusNote = if (res.isInstalledOnDevice) {
@@ -214,8 +237,10 @@ fun AddEditGameModal(
             statusNote = "Digite o nome do jogo antes de buscar capa & logo online."
             return
         }
+        if (fetchingArt) return
         scope.launch {
-            statusNote = "Buscando capa e logo PNG na Steam / Play Store..."
+            fetchingArt = true
+            statusNote = "Buscando capa e logo PNG na Steam / Wikipedia / Play Store..."
             val draftForFetch = HubEntry(
                 id = draftId,
                 title = cleanTitle,
@@ -224,9 +249,17 @@ fun AddEditGameModal(
                 sourceOrigin = sourceOrigin,
                 consolePlatform = consolePlatform
             )
-            val fetched = OnlineArtworkFetcher.fetchForEntry(ctx, draftForFetch, forceRefresh = true, steamGridDbKey = sgdbKey)
-            if (!fetched.backgroundPath.isNullOrBlank()) customBgPath = fetched.backgroundPath
-            if (!fetched.logoPath.isNullOrBlank()) customLogoPath = fetched.logoPath
+            val fetched = try {
+                OnlineArtworkFetcher.fetchForEntry(ctx, draftForFetch, forceRefresh = true, steamGridDbKey = sgdbKey)
+            } finally {
+                fetchingArt = false
+            }
+            if (!fetched.backgroundPath.isNullOrBlank() && fetched.backgroundPath != customBgPath) {
+                customBgPath = track(fetched.backgroundPath)
+            }
+            if (!fetched.logoPath.isNullOrBlank() && fetched.logoPath != customLogoPath) {
+                customLogoPath = track(fetched.logoPath)
+            }
             statusNote = when {
                 !fetched.backgroundPath.isNullOrBlank() && !fetched.logoPath.isNullOrBlank() ->
                     "Capa Hero e Logo transparente baixados!"
@@ -235,7 +268,7 @@ fun AddEditGameModal(
                 !fetched.logoPath.isNullOrBlank() ->
                     "Logo transparente baixada!"
                 else ->
-                    "Nenhuma capa encontrada automaticamente para \"$cleanTitle\"."
+                    "Nenhuma capa encontrada para \"$cleanTitle\". Confira o nome e a conexão, ou adicione a arte manualmente."
             }
         }
     }
@@ -256,15 +289,21 @@ fun AddEditGameModal(
     }
 
     fun pickMatch(match: GameMatch) {
+        if (applying != null) return
         scope.launch {
             statusNote = "Baixando capa, logo e ícone de ${match.name}…"
-            lookupResults = emptyList()
-            lookupSearched = false
+            applying = match
             title = match.name
-            val applied = OnlineArtworkFetcher.applyGameMatch(ctx, draftId, match, sgdbKey)
-            applied.backgroundPath?.let { customBgPath = it }
-            applied.logoPath?.let { customLogoPath = it }
-            applied.iconPath?.let { customIconPath = it }
+            val applied = try {
+                OnlineArtworkFetcher.applyGameMatch(ctx, draftId, match, sgdbKey)
+            } finally {
+                applying = null
+                lookupResults = emptyList()
+                lookupSearched = false
+            }
+            track(applied.backgroundPath)?.let { customBgPath = it }
+            track(applied.logoPath)?.let { customLogoPath = it }
+            track(applied.iconPath)?.let { customIconPath = it }
             val got = listOfNotNull(
                 "capa".takeIf { applied.backgroundPath != null },
                 "logo".takeIf { applied.logoPath != null },
@@ -292,7 +331,7 @@ fun AddEditGameModal(
     val bgPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                val saved = ArtworkStorage.saveBackgroundFromUri(ctx, draftId, uri)
+                val saved = track(ArtworkStorage.saveBackgroundFromUri(ctx, draftId, uri))
                 if (saved != null) customBgPath = saved
             }
         }
@@ -301,7 +340,7 @@ fun AddEditGameModal(
     val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                val saved = ArtworkStorage.saveLogoFromUri(ctx, draftId, uri)
+                val saved = track(ArtworkStorage.saveLogoFromUri(ctx, draftId, uri))
                 if (saved != null) customLogoPath = saved
             }
         }
@@ -310,18 +349,20 @@ fun AddEditGameModal(
     val iconPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                val saved = ArtworkStorage.saveIconFromUri(ctx, draftId, uri)
+                val saved = track(ArtworkStorage.saveIconFromUri(ctx, draftId, uri))
                 if (saved != null) customIconPath = saved
             }
         }
     }
 
+    // Every edited field is a key: a missing key silently dropped that edit on save (ROM / emulator did).
     val previewEntry = remember(
         draftId, title, packageName, apkPathOrUri, romOrLaunchUri, targetEmulatorPkg, section, sourceOrigin,
         consolePlatform, customBgPath, customLogoPath, customIconPath, logoScale, isFavorite, isInstalled,
         showPortTag, gridLogoOverlay
     ) {
-        HubEntry(
+        // Start from the existing entry so fields the editor does not show (hidden state, colors, stats) survive.
+        (initialEntry ?: HubEntry(id = draftId, title = "")).copy(
             id = draftId,
             title = title.ifBlank { "Novo Jogo" },
             packageName = packageName.ifBlank { null },
@@ -335,15 +376,34 @@ fun AddEditGameModal(
             customLogoPath = customLogoPath,
             customIconPath = customIconPath,
             logoScale = logoScale,
-            logoVerticalBias = initialEntry?.logoVerticalBias ?: 0.78f,
             isInstalled = isInstalled,
             isFavorite = isFavorite,
             isDemoSeed = false,
-            lastPlayedEpochMs = initialEntry?.lastPlayedEpochMs ?: 0L,
-            launchCount = initialEntry?.launchCount ?: 0,
             showPortTag = showPortTag && consolePlatform == null,
             gridLogoOverlay = gridLogoOverlay
         )
+    }
+
+    fun discardUnusedFiles(kept: HubEntry?) {
+        val keep = setOfNotNull(kept?.customBackgroundPath, kept?.customLogoPath, kept?.customIconPath)
+        val unused = createdFiles.filter { it !in keep }
+        createdFiles.clear()
+        if (unused.isNotEmpty()) onDiscardFiles(unused)
+    }
+
+    val dismiss: () -> Unit = {
+        discardUnusedFiles(initialEntry)
+        onDismiss()
+    }
+
+    val romPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            // Persist the grant so the emulator can still be handed the ROM after a reboot.
+            runCatching {
+                ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            romOrLaunchUri = uri.toString()
+        }
     }
 
     var previewArtwork by remember { mutableStateOf<EntryArtworkBundle?>(null) }
@@ -370,7 +430,7 @@ fun AddEditGameModal(
     val pickIcon = { iconPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
 
     PrismDialog(
-        onDismiss = onDismiss,
+        onDismiss = dismiss,
         controllerActive = controllerActive,
         initialFocus = tabFocus,
         onControllerKey = { ev ->
@@ -387,21 +447,25 @@ fun AddEditGameModal(
             forward != null
         }
     ) {
+        // With the keyboard up the dialog shrinks to what is left above it. In that "typing" mode
+        // only the editor stays (header, preview and footer fold away), so the field being
+        // typed in is always on screen, big, right above the keyboard.
+        val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
         Column(
             modifier = Modifier
                 .padding(horizontal = if (isLandscape) 12.dp else 8.dp, vertical = 6.dp)
                 .fillMaxWidth(if (isLandscape) 0.97f else 1f)
                 .widthIn(max = 1180.dp)
-                .fillMaxHeight(if (isLandscape) 0.97f else 0.95f)
+                .fillMaxHeight(if (typing) 1f else if (isLandscape) 0.97f else 0.95f)
                 .prismPopupPanel(RoundedCornerShape(24.dp))
-                .padding(horizontal = 18.dp, vertical = 12.dp),
+                .padding(horizontal = 18.dp, vertical = if (typing) 8.dp else 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            ModalHeader(
+            if (!typing) ModalHeader(
                 isEditing = isEditing,
                 isFavorite = isFavorite,
                 onToggleFavorite = { isFavorite = !isFavorite },
-                onDismiss = onDismiss
+                onDismiss = dismiss
             )
 
             val previewRail: @Composable (Modifier) -> Unit = { mod ->
@@ -415,14 +479,15 @@ fun AddEditGameModal(
                     logoScale = logoScale,
                     onLogoScaleChange = { logoScale = it },
                     hasLogo = !customLogoPath.isNullOrBlank(),
+                    fetchingArt = fetchingArt,
                     modifier = mod
                 )
             }
             val editorPane: @Composable (Modifier) -> Unit = { mod ->
                 Column(modifier = mod, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ModalTabSelector(active = activeTab, onSelect = { activeTab = it }, activeFocus = tabFocus)
+                    if (!typing) ModalTabSelector(active = activeTab, onSelect = { activeTab = it }, activeFocus = tabFocus)
                     // Status of the last action (lookup, APK read, download) always visible, never buried
-                    StatusNote(statusNote)
+                    StatusNote(statusNote, busy = applying != null || fetchingArt || lookupBusy)
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -472,6 +537,7 @@ fun AddEditGameModal(
                                 searchBusy = lookupBusy,
                                 searched = lookupSearched,
                                 results = lookupResults,
+                                applying = applying,
                                 onPick = ::pickMatch,
                                 // Default: off when the grid cover already has the logo printed on it
                                 logoOverCover = gridLogoOverlay ?: !OnlineArtworkFetcher.gridHasLogo(ctx, draftId),
@@ -493,13 +559,16 @@ fun AddEditGameModal(
                                 targetEmulatorPkg = targetEmulatorPkg,
                                 onEmulatorChange = { targetEmulatorPkg = it },
                                 romOrLaunchUri = romOrLaunchUri,
-                                onRomUriChange = { romOrLaunchUri = it }
+                                onRomUriChange = { romOrLaunchUri = it },
+                                onPickRom = { romPicker.launch(arrayOf("*/*")) }
                             )
                         }
                     }
                 }
             }
 
+            // One fixed tree whatever the keyboard does: the editor must keep its place, or the focused
+            // field is rebuilt and the keyboard closes. Only the preview comes and goes beside it.
             if (isLandscape) {
                 Row(
                     modifier = Modifier
@@ -507,8 +576,8 @@ fun AddEditGameModal(
                         .fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
-                    previewRail(Modifier.weight(0.34f).fillMaxHeight())
-                    editorPane(Modifier.weight(0.66f).fillMaxHeight())
+                    if (!typing) previewRail(Modifier.weight(0.34f).fillMaxHeight())
+                    editorPane(Modifier.weight(if (typing) 1f else 0.66f).fillMaxHeight())
                 }
             } else {
                 Column(
@@ -517,16 +586,24 @@ fun AddEditGameModal(
                         .fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    previewRail(Modifier.fillMaxWidth().weight(0.38f))
-                    editorPane(Modifier.fillMaxWidth().weight(0.62f))
+                    if (!typing) previewRail(Modifier.fillMaxWidth().weight(0.38f))
+                    editorPane(Modifier.fillMaxWidth().weight(if (typing) 1f else 0.62f))
                 }
             }
 
-            ModalFooter(
+            if (!typing) ModalFooter(
                 canDelete = initialEntry != null && onDelete != null,
-                onDelete = { if (initialEntry != null) onDelete?.invoke(initialEntry) },
-                onCancel = onDismiss,
-                onSave = { onSave(previewEntry) }
+                onDelete = {
+                    if (initialEntry != null) {
+                        discardUnusedFiles(null)
+                        onDelete?.invoke(initialEntry)
+                    }
+                },
+                onCancel = dismiss,
+                onSave = {
+                    discardUnusedFiles(previewEntry)
+                    onSave(previewEntry)
+                }
             )
         }
     }
@@ -660,17 +737,20 @@ private fun ModalTabSelector(
 }
 
 @Composable
-private fun StatusNote(statusNote: String?) {
+private fun StatusNote(statusNote: String?, busy: Boolean = false) {
     if (statusNote.isNullOrBlank()) return
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .prismGlass(RoundedCornerShape(12.dp), Color(0x14FFFFFF))
+            // While something downloads, a glass reflection sweeps over the note
+            .prismShimmer(active = busy, highlight = Color(0x30FFFFFF))
             .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Icon(MIcons.Rounded.AutoAwesome, null, tint = PrismColors.SubtleLight, modifier = Modifier.size(14.dp))
+        // The sparkles twinkle and turn while it works, and rest when it is done
+        PrismSparkles(active = busy, size = 14.dp, tint = PrismColors.SubtleLight)
         Text(
             text = statusNote,
             color = PrismColors.SubtleLight,
@@ -691,8 +771,13 @@ private fun PreviewRail(
     logoScale: Float,
     onLogoScaleChange: (Float) -> Unit,
     hasLogo: Boolean,
+    fetchingArt: Boolean,
     modifier: Modifier = Modifier
 ) {
+    // The preview decodes its own draft art; it must not push draft bitmaps into the hub's shared cache.
+    val previewHooks = remember(entry.id, fetchingArt) {
+        ArtworkHooks(request = {}, fetchingIds = if (fetchingArt) setOf(entry.id) else emptySet())
+    }
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -737,14 +822,16 @@ private fun PreviewRail(
                 .fillMaxWidth(),
             contentAlignment = Alignment.Center
         ) {
-            PrismGameCard(
-                entry = entry,
-                artwork = artwork,
-                layoutMode = previewMode,
-                isFocused = false,
-                cornerDp = if (previewMode == HubLayoutMode.GRID) PrismShapes.TileRadius else PrismShapes.CardRadius,
-                modifier = Modifier.aspectRatio(ratio, matchHeightConstraintsFirst = true)
-            )
+            CompositionLocalProvider(LocalArtworkHooks provides previewHooks) {
+                PrismGameCard(
+                    entry = entry,
+                    artwork = artwork,
+                    layoutMode = previewMode,
+                    isFocused = false,
+                    cornerDp = if (previewMode == HubLayoutMode.GRID) PrismShapes.TileRadius else PrismShapes.CardRadius,
+                    modifier = Modifier.aspectRatio(ratio, matchHeightConstraintsFirst = true)
+                )
+            }
         }
 
         if (hasLogo) {
@@ -908,6 +995,7 @@ private fun ArtTab(
     searchBusy: Boolean = false,
     searched: Boolean = false,
     results: List<GameMatch> = emptyList(),
+    applying: GameMatch? = null,
     onPick: (GameMatch) -> Unit = {},
     logoOverCover: Boolean = true,
     onLogoOverCoverChange: (Boolean) -> Unit = {}
@@ -922,25 +1010,40 @@ private fun ArtTab(
             onValueChange = onTitleChange,
             label = "Nome usado na busca",
             placeholder = "Ex: Zelda 64 Recompiled",
+            leadingIcon = MIcons.Rounded.Search,
+            // The keyboard's own key searches, like any search field
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { if (!searchBusy) onFetchOnlineArtwork() }),
+            onClear = { onTitleChange("") },
             modifier = Modifier.weight(1f)
         )
         GlassActionButton(
             icon = MIcons.Rounded.AutoAwesome,
-            label = "Buscar pelo nome",
-            onClick = onFetchOnlineArtwork,
+            label = if (searchBusy) "Buscando…" else "Buscar pelo nome",
+            onClick = { if (!searchBusy) onFetchOnlineArtwork() },
             selected = true
         )
     }
     // Search results to choose from (the art is only applied after a pick)
     if (searchBusy) {
-        Text("Buscando…", color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 11.sp)
+        // Skeletons keep the place of the answers: the list does not jump when they arrive
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            repeat(3) { MatchRowSkeleton() }
+        }
     } else if (searched && results.isEmpty()) {
         Text("Nada encontrado. Tente o nome em inglês, como na Steam.", color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 11.sp)
     }
     if (results.isNotEmpty()) {
         Text("Escolha o jogo certo", color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontWeight = FontWeight.Medium, fontSize = 12.sp)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            results.forEach { m -> GameMatchRow(m, onClick = { onPick(m) }) }
+            results.forEach { m ->
+                GameMatchRow(
+                    match = m,
+                    applying = applying != null && applying == m,
+                    dimmed = applying != null && applying != m,
+                    onClick = { onPick(m) }
+                )
+            }
         }
     }
 
@@ -1003,7 +1106,8 @@ private fun PlaceTab(
     targetEmulatorPkg: String,
     onEmulatorChange: (String) -> Unit,
     romOrLaunchUri: String,
-    onRomUriChange: (String) -> Unit
+    onRomUriChange: (String) -> Unit,
+    onPickRom: () -> Unit
 ) {
     ModalSectionLabel("SEÇÃO DO HUB")
     FlowRow(
@@ -1066,12 +1170,20 @@ private fun PlaceTab(
                 }
             }
         }
-        PrismTextField(
-            value = romOrLaunchUri,
-            onValueChange = onRomUriChange,
-            label = "ROM / atalho (opcional)",
-            placeholder = "content://... ou caminho da ROM"
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            PrismTextField(
+                value = romOrLaunchUri,
+                onValueChange = onRomUriChange,
+                label = "ROM / atalho (opcional)",
+                placeholder = "Selecione a ROM (recomendado) ou cole um URI",
+                modifier = Modifier.weight(1f)
+            )
+            GlassActionButton(icon = MIcons.Rounded.FolderOpen, label = "Selecionar ROM", onClick = onPickRom)
+        }
     }
 }
 
@@ -1129,15 +1241,37 @@ private fun GameLookupField(
     }
 }
 
+/** A result row that is still loading: same size as the real one, glass blocks with the reflection on. */
 @Composable
-private fun GameMatchRow(match: GameMatch, onClick: () -> Unit) {
+private fun MatchRowSkeleton() {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .prismGlass(RoundedCornerShape(14.dp), Color(0x0FFFFFFF))
+            .padding(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        PrismSkeleton(Modifier.size(width = 92.dp, height = 35.dp), RoundedCornerShape(8.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            PrismSkeleton(Modifier.fillMaxWidth(0.6f).height(11.dp), CircleShape)
+            PrismSkeleton(Modifier.fillMaxWidth(0.3f).height(8.dp), CircleShape)
+        }
+        PrismSkeleton(Modifier.size(width = 64.dp, height = 32.dp), CircleShape)
+    }
+}
+
+@Composable
+private fun GameMatchRow(match: GameMatch, applying: Boolean = false, dimmed: Boolean = false, onClick: () -> Unit) {
     val thumb by produceState<ImageBitmap?>(null, match.thumbUrl) {
         value = match.thumbUrl?.let { OnlineArtworkFetcher.loadThumb(it) }?.asImageBitmap()
     }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .prismButton(onClick = onClick, shape = RoundedCornerShape(12.dp), focusedScale = 1.02f)
+            .graphicsLayer { alpha = if (dimmed) 0.45f else 1f }
+            .prismButton(onClick = { if (!applying && !dimmed) onClick() }, shape = RoundedCornerShape(14.dp), focusedScale = 1.02f)
+            .prismShimmer(active = applying, highlight = Color(0x33FFFFFF))
             .padding(6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1145,8 +1279,9 @@ private fun GameMatchRow(match: GameMatch, onClick: () -> Unit) {
         Box(
             modifier = Modifier
                 .size(width = 92.dp, height = 35.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(PrismColors.SurfaceElevated),
+                .clip(RoundedCornerShape(8.dp))
+                .background(PrismColors.SurfaceElevated)
+                .prismShimmer(active = thumb == null && match.thumbUrl != null, highlight = Color(0x24FFFFFF)),
             contentAlignment = Alignment.Center
         ) {
             val t = thumb
@@ -1165,7 +1300,38 @@ private fun GameMatchRow(match: GameMatch, onClick: () -> Unit) {
                 fontSize = 8.sp
             )
         }
-        Text("Usar", color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, modifier = Modifier.padding(end = 8.dp))
+        UseButton(applying = applying, enabled = !dimmed, onClick = onClick)
+    }
+}
+
+/**
+ * "Usar" as a real button: solid white glass pill with an icon, a press squeeze, and while the
+ * art downloads it turns into "Baixando" with live sparkles and a reflection sweeping across.
+ */
+@Composable
+private fun UseButton(applying: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .height(34.dp)
+            .prismButton(onClick = { if (enabled && !applying) onClick() }, shape = CircleShape, selected = true, focusedScale = 1.06f)
+            .prismShimmer(active = applying, highlight = Color(0x66FFFFFF))
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (applying) {
+            PrismSparkles(active = true, size = 14.dp, tint = PrismColors.PureBlack)
+        } else {
+            Icon(MIcons.Rounded.Download, null, tint = PrismColors.PureBlack, modifier = Modifier.size(16.dp))
+        }
+        Text(
+            if (applying) "Baixando" else "Usar",
+            color = PrismColors.PureBlack,
+            fontFamily = PrismFonts.Outfit,
+            fontWeight = FontWeight.Bold,
+            fontSize = 13.sp,
+            maxLines = 1
+        )
     }
 }
 
@@ -1182,16 +1348,30 @@ private fun ModalFooter(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (canDelete) {
+            // Two-step remove (works the same with touch and controller): first press arms, second confirms.
+            var armed by remember { mutableStateOf(false) }
+            LaunchedEffect(armed) {
+                if (armed) {
+                    delay(3500L)
+                    armed = false
+                }
+            }
             Row(
                 modifier = Modifier
                     .height(40.dp)
-                    .prismButton(onClick = onDelete, shape = CircleShape)
+                    .prismButton(onClick = { if (armed) onDelete() else armed = true }, shape = CircleShape)
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(MIcons.Rounded.DeleteOutline, null, tint = PrismColors.DangerRed, modifier = Modifier.size(16.dp))
-                Text("Remover", color = PrismColors.DangerRed, fontFamily = PrismFonts.Inter, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                Text(
+                    if (armed) "Confirmar remoção" else "Remover",
+                    color = PrismColors.DangerRed,
+                    fontFamily = PrismFonts.Inter,
+                    fontWeight = if (armed) FontWeight.Bold else FontWeight.Medium,
+                    fontSize = 12.sp
+                )
             }
         }
         Spacer(Modifier.weight(1f))
@@ -1237,11 +1417,19 @@ private fun PrismTextField(
     modifier: Modifier = Modifier,
     leadingIcon: ImageVector? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
-    keyboardActions: KeyboardActions = KeyboardActions.Default
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    /** Shows a clear (x) button while there is text. */
+    onClear: (() -> Unit)? = null
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val shape = RoundedCornerShape(12.dp)
+    // A clear ring while focused: "you are typing here", visible from across the room
+    val ring by animateColorAsState(
+        if (focused) Color(0xB3FFFFFF) else Color.Transparent,
+        PrismGlass.invertTween(),
+        label = "FieldRing"
+    )
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (label != null) ModalSectionLabel(label.uppercase())
         BasicTextField(
@@ -1263,7 +1451,8 @@ private fun PrismTextField(
                         Modifier
                     }
                 )
-                .prismGlass(shape, if (focused) PrismGlass.Focused else PrismGlass.Idle),
+                .prismGlass(shape, if (focused) PrismGlass.Focused else PrismGlass.Idle)
+                .border(1.5.dp, ring, shape),
             decorationBox = { inner ->
                 Row(
                     modifier = Modifier
@@ -1280,6 +1469,18 @@ private fun PrismTextField(
                             Text(placeholder, color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         inner()
+                    }
+                    if (onClear != null && value.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x26FFFFFF))
+                                .clickable(onClick = onClear),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(MIcons.Rounded.Close, "Limpar", tint = PrismColors.PureWhite, modifier = Modifier.size(14.dp))
+                        }
                     }
                 }
             }

@@ -408,8 +408,8 @@ private fun VolumeSpine(
 }
 
 /**
- * Draws [img] turned 90° so its long side runs along the height (a case spine), scaled to
- * cover the whole area and centred.
+ * Draws [img] turned 90° counter-clockwise so its long side runs along the height (a case
+ * spine), the same way as the logo/title on the spine, scaled to cover the whole area and centred.
  */
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawRotatedCover(img: androidx.compose.ui.graphics.ImageBitmap) {
     val iw = img.width.toFloat().coerceAtLeast(1f)
@@ -419,7 +419,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawRotatedCover(im
     val dw = iw * scale
     val dh = ih * scale
     val c = center
-    rotate(90f, pivot = c) {
+    rotate(-90f, pivot = c) {
         drawImage(
             img,
             dstOffset = androidx.compose.ui.unit.IntOffset((c.x - dw / 2f).toInt(), (c.y - dh / 2f).toInt()),

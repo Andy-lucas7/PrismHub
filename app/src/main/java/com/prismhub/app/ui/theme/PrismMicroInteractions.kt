@@ -15,7 +15,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.BlurredEdgeTreatment
@@ -147,16 +149,31 @@ fun BlurRevealText(
     }
 }
 
-fun Modifier.staggeredEnter(index: Int, stepMs: Int = 35): Modifier = composed {
+/**
+ * True only during a viewport's first entrance. Items composed later (scrolled into view) skip the stagger,
+ * so lazy lists do not replay the fade every time a card scrolls in.
+ */
+@Composable
+fun rememberStaggerEntranceActive(): Boolean {
+    var active by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        delay((STAGGER_MAX_STEPS * STAGGER_STEP_MS + PrismMotion.Duration.BASE).toLong())
+        active = false
+    }
+    return active
+}
+
+private const val STAGGER_MAX_STEPS = 6
+private const val STAGGER_STEP_MS = 35
+
+fun Modifier.staggeredEnter(index: Int, entranceActive: Boolean = true, stepMs: Int = STAGGER_STEP_MS): Modifier = composed {
     val ctx = LocalContext.current
     val reducedMotion = remember(ctx) { PrismMotion.isPowerSaveOrReducedMotion(ctx) }
-    val prog = remember { Animatable(if (reducedMotion) 1f else 0f) }
-    LaunchedEffect(reducedMotion) {
-        if (reducedMotion) {
-            prog.snapTo(1f)
-            return@LaunchedEffect
-        }
-        val d = (index.coerceIn(0, 6) * stepMs).toLong()
+    val animate = entranceActive && !reducedMotion
+    val prog = remember { Animatable(if (animate) 0f else 1f) }
+    LaunchedEffect(Unit) {
+        if (prog.value >= 1f) return@LaunchedEffect
+        val d = (index.coerceIn(0, STAGGER_MAX_STEPS) * stepMs).toLong()
         if (d > 0L) delay(d)
         prog.animateTo(1f, tween(PrismMotion.Duration.BASE, easing = PrismMotion.Easing.Decelerate))
     }

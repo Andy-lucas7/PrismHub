@@ -19,9 +19,31 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // Release signing comes from Gradle properties (e.g. ~/.gradle/gradle.properties) or environment variables:
+    // PRISMHUB_KEYSTORE_FILE, PRISMHUB_KEYSTORE_PASSWORD, PRISMHUB_KEY_ALIAS, PRISMHUB_KEY_PASSWORD.
+    // Never commit the keystore or its passwords.
+    fun signingValue(name: String): String? =
+        (project.findProperty(name) as String?) ?: System.getenv(name)
+    val releaseKeystore = signingValue("PRISMHUB_KEYSTORE_FILE")?.let { file(it) }?.takeIf { it.isFile }
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = releaseKeystore
+                storePassword = signingValue("PRISMHUB_KEYSTORE_PASSWORD")
+                keyAlias = signingValue("PRISMHUB_KEY_ALIAS")
+                keyPassword = signingValue("PRISMHUB_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (releaseKeystore != null) {
+                signingConfigs.getByName("release")
+            } else {
+                logger.warn("PrismHub: no release keystore configured (PRISMHUB_KEYSTORE_FILE); release APK is signed with the debug key.")
+                signingConfigs.getByName("debug")
+            }
             optimization {
                 enable = true
             }

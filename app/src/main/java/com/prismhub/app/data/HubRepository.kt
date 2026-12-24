@@ -4,7 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.os.Build
+import android.content.pm.ResolveInfo
+import android.util.AtomicFile
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -38,9 +39,14 @@ object HubRepository {
 
     private val json = Json {
         ignoreUnknownKeys = true
-        prettyPrint = true
         encodeDefaults = true
     }
+
+    val librarySortOrder: Comparator<HubEntry> =
+        compareByDescending<HubEntry> { it.isFavorite }
+            .thenByDescending { it.lastPlayedEpochMs }
+            .thenBy { it.isDemoSeed }
+            .thenBy { it.title.lowercase() }
 
     fun layoutModeFlow(context: Context): Flow<HubLayoutMode> =
         context.prismDataStore.data.map { prefs ->
@@ -86,58 +92,70 @@ object HubRepository {
         context.prismDataStore.edit { it[KEY_SHOW_DEMO] = show }
     }
 
-    private fun libraryFile(context: Context): File =
-        File(context.filesDir, "prism_library.json")
+    private fun libraryFile(context: Context): AtomicFile =
+        AtomicFile(File(context.filesDir, "prism_library.json"))
 
+    /**
+     * Reads the saved library. A file that cannot be decoded is moved aside (never overwritten),
+     * so a corrupt write or an incompatible schema can be recovered by hand instead of silently wiping the library.
+     */
     suspend fun loadSavedLibrary(context: Context): List<HubEntry> = withContext(Dispatchers.IO) {
         val file = libraryFile(context)
-        if (!file.exists()) return@withContext emptyList()
+        if (!file.baseFile.exists()) return@withContext emptyList()
         runCatching {
-            json.decodeFromString<List<HubEntry>>(file.readText())
-        }.getOrDefault(emptyList())
-    }
-
-    suspend fun saveLibrary(context: Context, entries: List<HubEntry>) = withContext(Dispatchers.IO) {
-        runCatching {
-            val file = libraryFile(context)
-            val tmp = File(context.filesDir, "prism_library.json.tmp")
-            tmp.writeText(json.encodeToString(entries))
-            // renameTo replaces atomically on Android's filesystems; deleting first could lose
-            // the whole library if the process died between the two calls.
-            if (!tmp.renameTo(file)) {
-                file.writeText(tmp.readText())
-                tmp.delete()
-            }
+            json.decodeFromString<List<HubEntry>>(file.readFully().decodeToString())
+        }.getOrElse {
+            val backup = File(context.filesDir, "prism_library.corrupt-${System.currentTimeMillis()}.json")
+            file.baseFile.renameTo(backup)
+            emptyList()
         }
     }
 
-    suspend fun scanAndMergeLibrary(context: Context): List<HubEntry> = withContext(Dispatchers.IO) {
-        val saved = loadSavedLibrary(context)
+    /** Atomic write: readers see either the old or the new file, never a partial one. */
+    suspend fun saveLibrary(context: Context, entries: List<HubEntry>) = withContext(Dispatchers.IO) {
+        val file = libraryFile(context)
+        val out = file.startWrite()
+        try {
+            out.write(json.encodeToString(entries).encodeToByteArray())
+            file.finishWrite(out)
+        } catch (t: Throwable) {
+            file.failWrite(out)
+        }
+    }
+
+    private fun queryLauncherActivities(pm: PackageManager): List<ResolveInfo> =
+        pm.queryIntentActivities(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
+            PackageManager.ResolveInfoFlags.of(0L)
+        )
+
+    private fun isGameApp(appInfo: ApplicationInfo): Boolean =
+        appInfo.category == ApplicationInfo.CATEGORY_GAME ||
+            @Suppress("DEPRECATION")
+            ((appInfo.flags and ApplicationInfo.FLAG_IS_GAME) != 0)
+
+    /**
+     * Merges installed launcher apps into [saved] (the in-memory library, the single source of truth).
+     * Pure merge: the caller persists the result under its own lock, so a scan can never race a user edit.
+     */
+    suspend fun scanAndMergeLibrary(context: Context, saved: List<HubEntry>): List<HubEntry> = withContext(Dispatchers.IO) {
         val savedById = saved.associateBy { it.id }
-        // When a package has both an auto-scanned ("pkg:") and a user-created entry, the user's
-        // entry wins; otherwise the package showed up twice in the library.
-        val savedByPkg = saved
-            .filter { !it.packageName.isNullOrBlank() && !it.isDemoSeed }
-            .sortedBy { if (it.id.startsWith("pkg:")) 1 else 0 }
-            .reversed()
-            .associateBy { it.packageName!! }
-        val customPkgs = saved.filter { !it.id.startsWith("pkg:") && !it.isDemoSeed }
-            .mapNotNull { it.packageName }.toSet()
+        // A user-created entry wins over an auto-scanned one for the same package (no duplicates).
+        val savedByPkg = HashMap<String, HubEntry>()
+        for (item in saved) {
+            val pkg = item.packageName?.takeIf { it.isNotBlank() } ?: continue
+            val current = savedByPkg[pkg]
+            if (current == null || (current.id.startsWith("pkg:") && !item.id.startsWith("pkg:"))) {
+                savedByPkg[pkg] = item
+            }
+        }
 
         val pm = context.packageManager
         val selfPkg = context.packageName
-        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val resolveInfos = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pm.queryIntentActivities(launcherIntent, PackageManager.ResolveInfoFlags.of(0L))
-        } else {
-            @Suppress("DEPRECATION")
-            pm.queryIntentActivities(launcherIntent, 0)
-        }
-
         val installedPackages = HashSet<String>()
         val merged = LinkedHashMap<String, HubEntry>()
 
-        for (ri in resolveInfos) {
+        for (ri in queryLauncherActivities(pm)) {
             val pkg = ri.activityInfo?.packageName ?: continue
             if (pkg == selfPkg || !installedPackages.add(pkg)) continue
 
@@ -147,24 +165,19 @@ object HubRepository {
                 ?.takeIf { it.isNotBlank() }
                 ?: pkg
 
-            val isGame = (appInfo.category == ApplicationInfo.CATEGORY_GAME) ||
-                @Suppress("DEPRECATION")
-                ((appInfo.flags and ApplicationInfo.FLAG_IS_GAME) != 0)
-
-            val installer = resolveInstallerPackage(pm, pkg)
             val classified = CategoryClassifier.classify(
                 AppClassificationInput(
                     packageName = pkg,
                     appLabel = label,
-                    isCategoryGame = isGame,
-                    installerPackage = installer
+                    isCategoryGame = isGameApp(appInfo),
+                    installerPackage = resolveInstallerPackage(pm, pkg)
                 )
             )
 
             val existing = savedByPkg[pkg]
             if (existing != null) {
-                if (existing.id.startsWith("pkg:") && pkg !in customPkgs) {
-                    // Auto-scanned entries always follow fresh classification so false positives get purged
+                if (existing.id.startsWith("pkg:") && !existing.isUserCustomized) {
+                    // Untouched auto-scanned entries follow fresh classification so false positives get purged
                     if (classified != null) {
                         merged[existing.id] = existing.copy(
                             title = label,
@@ -175,7 +188,7 @@ object HubRepository {
                         )
                     }
                 } else {
-                    // User-created custom entries keep user-chosen section & metadata
+                    // User-created or user-edited entries keep their title, section & metadata
                     merged[existing.id] = existing.copy(isInstalled = true)
                 }
             } else if (classified != null) {
@@ -194,11 +207,12 @@ object HubRepository {
 
         // Preserve user-added entries (recomp APKs, console games, custom paths) and update install state
         for (item in saved) {
-            if (item.isDemoSeed || item.id.startsWith("pkg:")) continue
-            if (!merged.containsKey(item.id)) {
-                val installed = item.packageName?.let { it in installedPackages } ?: false
-                merged[item.id] = item.copy(isInstalled = installed)
-            }
+            if (item.isDemoSeed || merged.containsKey(item.id)) continue
+            // Auto entries only live while installed; one shadowed by a custom entry is dropped (no duplicates).
+            if (item.id.startsWith("pkg:")) continue
+            val pkg = item.packageName
+            val installed = pkg != null && pkg in installedPackages
+            merged[item.id] = item.copy(isInstalled = installed)
         }
 
         val showDemos = showDemoFlow(context).first()
@@ -213,40 +227,23 @@ object HubRepository {
             merged.values.toList()
         }
 
-        saveLibrary(context, finalResult)
-        finalResult.sortedWith(
-            compareByDescending<HubEntry> { it.isFavorite }
-                .thenByDescending { it.lastPlayedEpochMs }
-                .thenBy { it.isDemoSeed }
-                .thenBy { it.title.lowercase() }
-        )
+        finalResult.sortedWith(librarySortOrder)
     }
 
     suspend fun listAllLaunchableCandidates(context: Context): List<LaunchableAppCandidate> =
         withContext(Dispatchers.IO) {
             val pm = context.packageManager
             val selfPkg = context.packageName
-            val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val resolveInfos = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.queryIntentActivities(launcherIntent, PackageManager.ResolveInfoFlags.of(0L))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.queryIntentActivities(launcherIntent, 0)
-            }
-
             val seen = HashSet<String>()
             val out = ArrayList<LaunchableAppCandidate>()
-            for (ri in resolveInfos) {
+            for (ri in queryLauncherActivities(pm)) {
                 val pkg = ri.activityInfo?.packageName ?: continue
                 if (pkg == selfPkg || !seen.add(pkg)) continue
                 val appInfo = ri.activityInfo.applicationInfo
                 val label = runCatching { ri.loadLabel(pm).toString() }.getOrNull().orEmpty().ifBlank { pkg }
-                val isGame = (appInfo.category == ApplicationInfo.CATEGORY_GAME) ||
-                    @Suppress("DEPRECATION")
-                    ((appInfo.flags and ApplicationInfo.FLAG_IS_GAME) != 0)
                 val installer = resolveInstallerPackage(pm, pkg)
                 val isStore = !installer.isNullOrBlank() && installer.lowercase() in KnownCatalog.OFFICIAL_STORE_INSTALLERS
-                out.add(LaunchableAppCandidate(pkg, label, isStore, isGame))
+                out.add(LaunchableAppCandidate(pkg, label, isStore, isGameApp(appInfo)))
             }
             // Games first, then everything else alphabetically
             out.sortedWith(
@@ -255,16 +252,8 @@ object HubRepository {
             )
         }
 
-    private fun resolveInstallerPackage(pm: PackageManager, pkg: String): String? {
-        return runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                pm.getInstallSourceInfo(pkg).installingPackageName
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getInstallerPackageName(pkg)
-            }
-        }.getOrNull()
-    }
+    private fun resolveInstallerPackage(pm: PackageManager, pkg: String): String? =
+        runCatching { pm.getInstallSourceInfo(pkg).installingPackageName }.getOrNull()
 
     fun buildDemoShowcaseEntries(): List<HubEntry> = listOf(
         HubEntry(

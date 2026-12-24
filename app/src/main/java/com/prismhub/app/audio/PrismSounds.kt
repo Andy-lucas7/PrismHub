@@ -4,6 +4,10 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.SoundPool
 import android.os.SystemClock
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
@@ -46,9 +50,17 @@ object PrismSounds {
     @Volatile var theme: SoundTheme = SoundTheme.MODERN
         private set
 
+    /** False until the saved theme was applied once (before that, [theme] is only the default). */
+    @Volatile private var themeKnown = false
+
+    /** Bumped whenever a sample finishes loading or the theme changes: [playWhenReady] waits on it. */
+    private val readiness = MutableStateFlow(0)
+
     fun setTheme(t: SoundTheme) {
         theme = t
+        themeKnown = true
         prepare(t)
+        readiness.update { it + 1 }
     }
 
     /** Plays a short sample of the theme (used when picking it in settings). */
@@ -77,6 +89,7 @@ object PrismSounds {
         p.setOnLoadCompleteListener { sp, sampleId, status ->
             if (status != 0) return@setOnLoadCompleteListener
             loaded += sampleId
+            readiness.update { it + 1 }
             val pending = pendingPreview
             if (pending != null && ids[pending] == sampleId) {
                 pendingPreview = null
@@ -92,7 +105,8 @@ object PrismSounds {
         val ctx = appContext ?: return
         val p = pool ?: return
         Thread {
-            Sfx.entries.forEach { sfx ->
+            // The intro plays first on every launch: render and load it before the others
+            (listOf(Sfx.INTRO) + Sfx.entries.filter { it != Sfx.INTRO }).forEach { sfx ->
                 val f = File(ctx.cacheDir, "sfx_${VERSION}_${t.name.lowercase()}_${sfx.name.lowercase()}.wav")
                 if (!f.exists() || f.length() < 100) writeWav(f, render(t, sfx))
                 ids[t to sfx] = p.load(f.absolutePath, 1)
@@ -110,12 +124,30 @@ object PrismSounds {
         ids.clear()
         loaded.clear()
         prepared.clear()
+        themeKnown = false
         p.release()
     }
 
     /** Stops a stream started by [play] (e.g. the intro when it is skipped). */
     fun stop(streamId: Int) {
         if (streamId != 0) pool?.stop(streamId)
+    }
+
+    private fun isReady(sfx: Sfx): Boolean {
+        if (!themeKnown) return false
+        val t = theme
+        return t == SoundTheme.OFF || ids[t to sfx]?.let { it in loaded } == true
+    }
+
+    /**
+     * Waits (at most [timeoutMs]) until the saved theme is known and [sfx] is loaded in it, then
+     * plays it. SoundPool loads asynchronously and silently drops a play() of a sample that is
+     * not loaded yet, which is what left the intro mute on cold starts and right after the saved
+     * theme replaced the default one. Returns the stream id (0 when nothing played).
+     */
+    suspend fun playWhenReady(sfx: Sfx, timeoutMs: Long): Int {
+        if (!isReady(sfx)) withTimeoutOrNull(timeoutMs) { readiness.first { isReady(sfx) } }
+        return play(sfx)
     }
 
     /** Plays [sfx] in the current style; returns the stream id (0 when nothing played). */

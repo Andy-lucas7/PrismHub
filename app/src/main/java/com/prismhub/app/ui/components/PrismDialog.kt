@@ -15,6 +15,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import com.prismhub.app.ui.theme.LocalPrismPopupBlur
 import com.prismhub.app.ui.theme.PrismPopupBlurWhile
 import com.prismhub.app.ui.theme.LocalPrismNestedPopup
@@ -81,9 +88,19 @@ fun PrismDialog(
         }
 
         CompositionLocalProvider(LocalPrismBackdrop provides null, LocalPrismNestedPopup provides nested) {
+            // Window insets reach a dialog a frame or two after its first layout, which showed as a hop.
+            // Wait for them (two frames), then fade in, so the panel only ever appears where it stays.
+            var settled by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) {
+                withFrameNanos { }
+                withFrameNanos { }
+                settled = true
+            }
+            val shown by animateFloatAsState(if (settled) 1f else 0f, tween(150), label = "PrismDialogIn")
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .graphicsLayer { alpha = shown }
                     .onPreviewKeyEvent { ev -> handleDialogControllerKey(ev, view, onDismiss, onControllerKey) }
                     .systemBarsPadding()
                     .imePadding(),

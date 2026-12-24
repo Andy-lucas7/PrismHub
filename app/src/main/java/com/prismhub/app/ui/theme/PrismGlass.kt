@@ -109,6 +109,7 @@ fun Modifier.prismButton(
         focused -> PrismGlass.Focused
         else -> idleTint
     }
+    PrismFocusMoveSound(focused)
     val tint by animateColorAsState(targetTint, PrismGlass.invertTween(), label = "PrismGlassTint")
     val invert by animateFloatAsState(if (inverted) 1f else 0f, PrismGlass.invertTween(), label = "PrismGlassInvert")
     // No elevation glow: a white elevation shadow rendered as a dark line under the option
@@ -122,8 +123,19 @@ fun Modifier.prismButton(
             indication = null,
             enabled = enabled,
             onLongClick = onLongClick,
-            onClick = onClick
+            onClick = { if (enabled) com.prismhub.app.audio.PrismSounds.play(com.prismhub.app.audio.Sfx.SELECT); onClick() }
         )
+}
+
+/** Controller / keyboard focus arriving on a control ticks, except the focus a dialog gives on opening. */
+@Composable
+internal fun PrismFocusMoveSound(focused: Boolean) {
+    val born = remember { System.nanoTime() }
+    androidx.compose.runtime.LaunchedEffect(focused) {
+        if (focused && System.nanoTime() - born > 400_000_000L) {
+            com.prismhub.app.audio.PrismSounds.play(com.prismhub.app.audio.Sfx.MOVE)
+        }
+    }
 }
 
 /**
@@ -187,7 +199,7 @@ fun Modifier.prismClickable(
             indication = null,
             enabled = enabled,
             onLongClick = onLongClick,
-            onClick = onClick
+            onClick = { if (enabled) com.prismhub.app.audio.PrismSounds.play(com.prismhub.app.audio.Sfx.SELECT); onClick() }
         )
 }
 

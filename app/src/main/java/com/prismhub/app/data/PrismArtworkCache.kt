@@ -3,13 +3,12 @@ package com.prismhub.app.data
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Shader
-import android.os.Build
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -38,13 +37,24 @@ object PrismArtworkCache {
         val byteCostKb: Int
     )
 
-    private val memoryCache = object : LruCache<String, CachedSlot>(28 * 1024) {
+    /**
+     * Bounded by decoded size (KB). Hardware bitmaps live in graphics memory, so the budget is sized for
+     * the cards that can be on screen at once (carousel strip / PS5 row / a few grid rows) plus headroom.
+     */
+    private val memoryCache = object : LruCache<String, CachedSlot>(CACHE_BUDGET_KB) {
         override fun sizeOf(key: String, value: CachedSlot): Int = value.byteCostKb.coerceAtLeast(1)
     }
 
+    private const val CACHE_BUDGET_KB = 128 * 1024
+
+    /** Drops every decoded bundle (the hub closed). */
     fun clear() {
         memoryCache.evictAll()
     }
+
+    /** Current cached bundles by entry id (what the UI may draw without decoding). */
+    fun snapshot(): Map<String, EntryArtworkBundle> =
+        memoryCache.snapshot().mapValues { it.value.bundle }
 
     fun signatureFor(entry: HubEntry): String {
         val bgStamp = entry.customBackgroundPath?.let { File(it).lastModified() } ?: 0L
@@ -120,21 +130,22 @@ object PrismArtworkCache {
             bundle
         }
 
+    /** Decodes straight to at most [maxEdge] on the longest side (aspect ratio kept), in software for post-processing. */
     private fun loadCustomBitmap(path: String?, maxEdge: Int): Bitmap? {
         if (path.isNullOrBlank()) return null
         val file = File(path)
         if (!file.exists() || !file.isFile) return null
         return runCatching {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, bounds)
-            val largest = maxOf(bounds.outWidth, bounds.outHeight)
-            var sample = 1
-            while (largest / sample > maxEdge * 2) sample *= 2
-            val opts = BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.ARGB_8888
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val w = info.size.width
+                val h = info.size.height
+                val largest = maxOf(w, h)
+                if (largest > maxEdge) {
+                    val scale = maxEdge.toFloat() / largest
+                    decoder.setTargetSize((w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1))
+                }
             }
-            BitmapFactory.decodeFile(file.absolutePath, opts)
         }.getOrNull()
     }
 
@@ -143,7 +154,7 @@ object PrismArtworkCache {
         val pm = context.packageManager
         return runCatching {
             val drawable = pm.getApplicationIcon(packageName)
-            ApkArchiveInspector.drawableToBitmap(drawable, targetSize = 256)
+            ApkArchiveInspector.drawableToBitmap(drawable, maxEdge = 256)
         }.getOrNull()
     }
 
@@ -151,14 +162,9 @@ object PrismArtworkCache {
         if (packageName.isNullOrBlank()) return null
         val pm = context.packageManager
         return runCatching {
-            val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0L))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getApplicationInfo(packageName, 0)
-            }
+            val appInfo = pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0L))
             val bannerDrawable = pm.getApplicationBanner(appInfo) ?: return@runCatching null
-            ApkArchiveInspector.drawableToBitmap(bannerDrawable, targetSize = 720)
+            ApkArchiveInspector.drawableToBitmap(bannerDrawable, maxEdge = 720)
         }.getOrNull()
     }
 
@@ -254,7 +260,7 @@ object PrismArtworkCache {
 
     fun bakeTinyAmbientBitmap(src: Bitmap, outW: Int = 64, outH: Int = 36, radius: Int = 10): Bitmap {
         val scaled = Bitmap.createScaledBitmap(src, outW, outH, true)
-        val tiny = if (scaled.config == Bitmap.Config.ARGB_8888 && scaled.isMutable) {
+        val tiny = if (scaled !== src && scaled.config == Bitmap.Config.ARGB_8888 && scaled.isMutable) {
             scaled
         } else {
             scaled.copy(Bitmap.Config.ARGB_8888, true).also {
@@ -352,6 +358,10 @@ object PrismArtworkCache {
         return ((alpha and 0xFF) shl 24) or (color and 0x00FFFFFF)
     }
 
+    /**
+     * Uploads to a hardware bitmap. Every bitmap passed here is created by this class (decoded or drawn into a new
+     * bitmap), never a bitmap owned by a Drawable/PackageManager cache, so recycling the software copy is safe.
+     */
     private fun Bitmap.toGpuBitmap(): Bitmap {
         if (config == Bitmap.Config.HARDWARE) return this
         val hw = copy(Bitmap.Config.HARDWARE, false) ?: return this

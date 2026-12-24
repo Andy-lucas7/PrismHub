@@ -84,6 +84,11 @@ import com.prismhub.app.input.InputMode
 import com.prismhub.app.model.HubLayoutMode
 import com.prismhub.app.model.HubSection
 import com.prismhub.app.ui.theme.PrismColors
+import com.prismhub.app.ui.theme.PrismIcons
+import com.prismhub.app.ui.theme.PrismGlass
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.AutoAwesomeMosaic
 import com.prismhub.app.ui.theme.PrismFonts
 import com.prismhub.app.ui.theme.PrismMotion
 import com.prismhub.app.ui.theme.PrismShapes
@@ -105,9 +110,9 @@ import java.time.format.DateTimeFormatter
 val HubSection.icon: ImageVector
     get() = when (this) {
         HubSection.GAMES -> MIcons.Rounded.SportsEsports
-        HubSection.EMULATORS -> MIcons.Rounded.Memory
-        HubSection.HUBS -> MIcons.Rounded.Apps
-        HubSection.CONSOLES -> MIcons.Rounded.Tv
+        HubSection.EMULATORS -> PrismIcons.Emulators
+        HubSection.HUBS -> PrismIcons.Hubs
+        HubSection.CONSOLES -> PrismIcons.Consoles
     }
 
 val HubLayoutMode.icon: ImageVector
@@ -116,7 +121,7 @@ val HubLayoutMode.icon: ImageVector
         HubLayoutMode.CAROUSEL -> MIcons.Rounded.ViewCarousel
         HubLayoutMode.GRID -> MIcons.Rounded.GridView
         HubLayoutMode.SHELF -> MIcons.Rounded.ViewWeek
-        HubLayoutMode.ORBIT -> MIcons.Rounded.Autorenew
+        HubLayoutMode.ORBIT -> PrismIcons.Orbit
     }
 
 /** Hub-wide tool actions shared by the rail (landscape) and the top bar (portrait). */
@@ -146,41 +151,116 @@ fun HubOptionsMenu(tools: HubToolActions, size: androidx.compose.ui.unit.Dp) {
     if (tools.gamesFilter == null) return
     Box {
         GlassIconButton(
-            MIcons.Rounded.Tune, "Filtros", { tools.onMenuOpenChange(!tools.menuOpen) },
+            PrismIcons.ViewFinder, "O que mostrar", { tools.onMenuOpenChange(!tools.menuOpen) },
             size = size,
             active = tools.menuOpen || (tools.gamesFilter != null && tools.gamesFilter != GamesSubFilter.ALL)
         )
         PrismPopupBlurWhile(tools.menuOpen)
+        LaunchedEffect(tools.menuOpen) { if (tools.menuOpen) com.prismhub.app.audio.PrismSounds.play(com.prismhub.app.audio.Sfx.OPEN) }
         DropdownMenu(
             expanded = tools.menuOpen,
             onDismissRequest = { tools.onMenuOpenChange(false) },
-            shape = PrismShapes.Tile,
+            shape = MenuShape,
             containerColor = Color.Transparent,
             shadowElevation = 0.dp,
             tonalElevation = 0.dp,
             border = null,
-            modifier = Modifier.widthIn(min = 220.dp).prismPopupPanel(PrismShapes.Tile, elevation = 0.dp)
+            modifier = Modifier.width(276.dp).prismPopupPanel(MenuShape, elevation = 0.dp)
         ) {
-            if (tools.gamesFilter != null) {
-                MenuHeader("MOSTRAR")
-                GamesSubFilter.entries.forEach { f ->
-                    MenuRow(
-                        icon = when (f) {
-                            GamesSubFilter.ALL -> MIcons.Rounded.Apps
-                            GamesSubFilter.STORE -> MIcons.Rounded.Storefront
-                            GamesSubFilter.RECOMP_PORTS -> MIcons.Rounded.Memory
-                            GamesSubFilter.FAVORITES -> MIcons.Rounded.Star
-                        },
-                        label = f.label,
-                        trailing = (tools.filterCounts[f] ?: 0).toString(),
-                        selected = f == tools.gamesFilter,
-                        onClick = { tools.onFilter(f); tools.onMenuOpenChange(false) }
-                    )
+            val current = tools.gamesFilter
+            MenuTitle("Mostrar", "Escolha o que aparece na biblioteca")
+            // 2×2 tiles: icon, how many games it holds, and the name; the active one is solid white
+            Column(
+                modifier = Modifier.padding(horizontal = 10.dp).padding(bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                GamesSubFilter.entries.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pair.forEach { f ->
+                            FilterTile(
+                                icon = when (f) {
+                                    GamesSubFilter.ALL -> MIcons.Rounded.AutoAwesomeMosaic
+                                    GamesSubFilter.STORE -> MIcons.Rounded.Storefront
+                                    GamesSubFilter.RECOMP_PORTS -> MIcons.Rounded.Android
+                                    GamesSubFilter.FAVORITES -> MIcons.Rounded.Star
+                                },
+                                label = f.label,
+                                count = tools.filterCounts[f] ?: 0,
+                                selected = f == current,
+                                onClick = { tools.onFilter(f); tools.onMenuOpenChange(false) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 }
+
+private val MenuShape = RoundedCornerShape(26.dp)
+
+@Composable
+private fun MenuTitle(title: String, subtitle: String) {
+    Column(
+        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(title, color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+        Text(subtitle, color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun FilterTile(
+    icon: ImageVector,
+    label: String,
+    count: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fg = PrismGlass.contentColor(selected)
+    Column(
+        modifier = modifier
+            .height(84.dp)
+            .prismButton(onClick = onClick, shape = RoundedCornerShape(20.dp), selected = selected, focusedScale = 1.04f)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(PrismShapes.Pill)
+                    .background(if (selected) Color(0x14000000) else Color(0x1FFFFFFF)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, null, tint = fg, modifier = Modifier.size(17.dp))
+            }
+            Spacer(Modifier.weight(1f))
+            Text(count.toString(), color = fg, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
+        }
+        Text(
+            label,
+            color = fg,
+            fontFamily = PrismFonts.Inter,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+private val HubLayoutMode.blurb: String
+    get() = when (this) {
+        HubLayoutMode.CAROUSEL -> "Capas grandes, uma de cada vez"
+        HubLayoutMode.PS5 -> "Arte em tela cheia, como num console"
+        HubLayoutMode.GRID -> "A biblioteca inteira de uma vez"
+        HubLayoutMode.SHELF -> "Caixas lado a lado numa estante"
+        HubLayoutMode.ORBIT -> "Os jogos giram em volta do centro"
+    }
 
 /**
  * The hub style button: a tap switches to the next style, holding it opens a popup
@@ -196,71 +276,74 @@ fun HubLayoutMenu(tools: HubToolActions, size: androidx.compose.ui.unit.Dp) {
             onLongClick = { open = true }
         )
         PrismPopupBlurWhile(open)
+        LaunchedEffect(open) { if (open) com.prismhub.app.audio.PrismSounds.play(com.prismhub.app.audio.Sfx.OPEN) }
         DropdownMenu(
             expanded = open,
             onDismissRequest = { open = false },
-            shape = PrismShapes.Tile,
+            shape = MenuShape,
             containerColor = Color.Transparent,
             shadowElevation = 0.dp,
             tonalElevation = 0.dp,
             border = null,
-            modifier = Modifier.widthIn(min = 200.dp).prismPopupPanel(PrismShapes.Tile, elevation = 0.dp)
+            modifier = Modifier.width(292.dp).prismPopupPanel(MenuShape, elevation = 0.dp)
         ) {
-            MenuHeader("ESTILO DO HUB")
-            HubLayoutMode.entries.forEach { m ->
-                MenuRow(
-                    icon = m.icon,
-                    label = m.label,
-                    trailing = null,
-                    selected = m == tools.layoutMode,
-                    onClick = { tools.onSelectLayout(m); open = false }
-                )
+            MenuTitle("Estilo do hub", "Toque no botão troca, segure para ver todos")
+            Column(
+                modifier = Modifier.padding(horizontal = 8.dp).padding(bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                HubLayoutMode.entries.forEach { m ->
+                    StyleRow(
+                        mode = m,
+                        selected = m == tools.layoutMode,
+                        onClick = { tools.onSelectLayout(m); open = false }
+                    )
+                }
             }
         }
     }
 }
 
+/** One style: its icon in a glass bubble, name and one line on what it looks like. */
 @Composable
-private fun MenuHeader(text: String) {
-    Text(
-        text,
-        color = PrismColors.MutedZinc,
-        fontFamily = PrismFonts.JetBrainsMono,
-        fontSize = 9.sp,
-        letterSpacing = 1.sp,
-        modifier = Modifier.padding(start = 14.dp, top = 8.dp, bottom = 2.dp)
-    )
-}
-
-@Composable
-private fun MenuRow(icon: ImageVector, label: String, trailing: String?, selected: Boolean, onClick: () -> Unit) {
-    // Focus or press turns the option solid white with black text and icons (animated)
+private fun StyleRow(mode: HubLayoutMode, selected: Boolean, onClick: () -> Unit) {
+    val fg = PrismGlass.contentColor(selected)
     Row(
         modifier = Modifier
-            .padding(horizontal = 6.dp, vertical = 1.dp)
             .fillMaxWidth()
             .prismButton(
                 onClick = onClick,
-                shape = PrismShapes.Control,
-                focusedScale = 1f,
+                shape = RoundedCornerShape(18.dp),
+                selected = selected,
+                focusedScale = 1.02f,
                 invertOnFocus = true,
                 idleTint = Color.Transparent
             )
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Icon(icon, null, tint = if (selected) PrismColors.PureWhite else PrismColors.MutedZinc, modifier = Modifier.size(18.dp))
-        Text(
-            label,
-            color = PrismColors.PureWhite,
-            fontFamily = PrismFonts.Inter,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            fontSize = 13.sp,
-            modifier = Modifier.weight(1f)
-        )
-        if (trailing != null) Text(trailing, color = PrismColors.MutedZinc, fontFamily = PrismFonts.JetBrainsMono, fontSize = 11.sp)
-        if (selected) Icon(MIcons.Rounded.Check, null, tint = PrismColors.PureWhite, modifier = Modifier.size(16.dp))
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(13.dp))
+                .background(if (selected) Color(0x14000000) else Color(0x1AFFFFFF)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(mode.icon, null, tint = fg, modifier = Modifier.size(20.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(mode.label, color = fg, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1)
+            Text(
+                mode.blurb,
+                color = if (selected) Color(0x99000000) else PrismColors.MutedZinc,
+                fontFamily = PrismFonts.Inter,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (selected) Icon(MIcons.Rounded.Check, null, tint = fg, modifier = Modifier.size(18.dp))
     }
 }
 

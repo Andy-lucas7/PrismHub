@@ -88,6 +88,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.hypot
 
+/** Longest the intro waits for its sound before starting silent (first run renders the WAVs). */
+private const val INTRO_SOUND_WAIT_MS = 1500L
+
 private const val HERO_BEAM_AGSL = """
     uniform float2 uResolution;
     uniform float2 uConvergeTarget;
@@ -455,7 +458,10 @@ fun PrismHeroIntro(
             onEnterComplete()
             return@LaunchedEffect
         }
-        introStream = PrismSounds.play(Sfx.INTRO)
+        // The intro music is synced to the timeline: start both together once the sample is
+        // loaded (cached after the first run, so the wait is usually a few ms)
+        val stream = PrismSounds.playWhenReady(Sfx.INTRO, timeoutMs = INTRO_SOUND_WAIT_MS)
+        if (isEntering) PrismSounds.stop(stream) else introStream = stream
         timeline.animateTo(
             targetValue = 1f,
             animationSpec = tween(durationMillis = PrismMotion.Duration.INTRO, easing = LinearEasing)

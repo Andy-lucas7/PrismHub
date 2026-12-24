@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 16:9 Android TV launcher banner (required by LEANBACK_LAUNCHER): app icon centered on the carbon background. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp">
+    <item android:drawable="@color/prism_carbon_black" />
+    <item
+        android:width="140dp"
+        android:height="140dp"
+        android:drawable="@mipmap/ic_launcher"
+        android:gravity="center" />
+</layer-list>

@@ -26,7 +26,14 @@ import com.prismhub.app.model.HubLayoutMode
 import com.prismhub.app.ui.components.PrismGameCard
 import com.prismhub.app.ui.theme.PrismShapes
 import com.prismhub.app.ui.theme.pressAndFocusScale
+import com.prismhub.app.ui.theme.rememberStaggerEntranceActive
 import com.prismhub.app.ui.theme.staggeredEnter
+
+/**
+ * Columns of every hub grid (games + consoles). Controller navigation uses the same function, so the D-pad
+ * always moves by a real row. Portrait still happens in split-screen / large screens where orientation is not forced.
+ */
+fun hubGridColumns(isLandscape: Boolean): Int = if (isLandscape) 4 else 2
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -51,10 +58,11 @@ fun GridViewport(
             gridState.animateScrollToItem(safeIndex)
         }
     }
+    val staggerEntrance = rememberStaggerEntranceActive()
 
     LazyVerticalGrid(
         state = gridState,
-        columns = if (isLandscape) GridCells.Fixed(4) else GridCells.Fixed(2),
+        columns = GridCells.Fixed(hubGridColumns(isLandscape)),
         contentPadding = PaddingValues(
             start = if (isLandscape) 24.dp else 20.dp,
             end = if (isLandscape) 24.dp else 20.dp,
@@ -77,7 +85,7 @@ fun GridViewport(
                 cornerDp = PrismShapes.TileRadius,
                 modifier = Modifier
                     .animateItem()
-                    .staggeredEnter(idx)
+                    .staggeredEnter(idx, staggerEntrance)
                     .pressAndFocusScale(interactionSource = interaction, focused = focused)
                     .fillMaxWidth()
                     .aspectRatio(1f)

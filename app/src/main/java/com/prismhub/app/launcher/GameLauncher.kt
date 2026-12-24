@@ -1,9 +1,10 @@
 package com.prismhub.app.launcher
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.prismhub.app.model.HubEntry
 import java.io.File
@@ -16,60 +17,34 @@ sealed interface LaunchOutcome {
 
 object GameLauncher {
 
+    /** True when [launch] would open an installed app right away (no installer, no error). */
+    fun canLaunchDirectly(context: Context, entry: HubEntry): Boolean {
+        val pm = context.packageManager
+        return listOfNotNull(entry.packageName, entry.targetEmulatorPackage)
+            .any { it.isNotBlank() && pm.getLaunchIntentForPackage(it) != null }
+    }
+
     fun launch(context: Context, entry: HubEntry): LaunchOutcome {
         val pm = context.packageManager
-        val romUri = entry.romOrLaunchUri?.trim()?.takeIf { it.isNotEmpty() }
-            ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        val romUri = entry.romOrLaunchUri?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
 
-        // 1. Console game / ROM: hand the file to the target emulator with ACTION_VIEW.
-        //    (Setting data on the MAIN/LAUNCHER intent is ignored by emulators.)
-        if (romUri != null) {
-            val emulatorPkg = entry.targetEmulatorPackage?.takeIf { it.isNotBlank() } ?: entry.packageName
-            if (!emulatorPkg.isNullOrBlank() && isInstalled(context, emulatorPkg)) {
-                val view = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(romUri, context.contentResolver.getType(romUri) ?: "*/*")
-                    setPackage(emulatorPkg)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                if (view.resolveActivity(pm) != null) {
-                    runCatching { context.startActivity(view) }
-                        .onSuccess { return LaunchOutcome.Launched(entry.title) }
-                }
-                // Emulator does not accept files: open it so the user picks the game inside.
-                pm.getLaunchIntentForPackage(emulatorPkg)?.let { launcher ->
-                    launcher.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    return runCatching {
-                        context.startActivity(launcher)
-                        LaunchOutcome.Launched(entry.title)
-                    }.getOrElse {
-                        LaunchOutcome.Error("Falha ao abrir o emulador de ${entry.title}")
-                    }
-                }
-            }
+        // 1. Installed package (store game, installed recomp APK, emulator, hub), optionally opening a ROM with it.
+        // 2. Console game targeting a specific installed emulator.
+        val targetPackage = listOfNotNull(entry.packageName, entry.targetEmulatorPackage)
+            .firstOrNull { it.isNotBlank() && pm.getLaunchIntentForPackage(it) != null }
+        if (targetPackage != null) {
+            val intent = romUri?.let { buildRomIntent(context, targetPackage, it) }
+                ?: pm.getLaunchIntentForPackage(targetPackage)!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return startOrError(context, intent, entry.title) { LaunchOutcome.Launched(entry.title) }
         }
 
-        // 2. Installed package (store game, installed port, emulator, hub)
-        val directPkg = entry.packageName?.takeIf { it.isNotBlank() }
-            ?: entry.targetEmulatorPackage?.takeIf { it.isNotBlank() }
-        if (directPkg != null) {
-            pm.getLaunchIntentForPackage(directPkg)?.let { launchIntent ->
-                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                return runCatching {
-                    context.startActivity(launchIntent)
-                    LaunchOutcome.Launched(entry.title)
-                }.getOrElse {
-                    LaunchOutcome.Error("Não foi possível abrir ${entry.title}: ${it.localizedMessage ?: "erro desconhecido"}")
-                }
-            }
-        }
-
-        // 3. Not installed but an APK is linked -> Android package installer
+        // 3. External APK (SAF URI or file path) -> Android package installer
         if (!entry.apkPathOrUri.isNullOrBlank()) {
             return requestApkInstall(context, entry.title, entry.apkPathOrUri)
         }
 
         if (entry.isDemoSeed) {
-            return LaunchOutcome.Error("Item de demonstração · vincule um app ou APK real em Personalizar.")
+            return LaunchOutcome.Error("Item de demonstração. Vincule um APK ou app instalado no editor.")
         }
         if (!entry.targetEmulatorPackage.isNullOrBlank()) {
             return LaunchOutcome.Error("Emulador de ${entry.title} não está instalado.")
@@ -77,37 +52,56 @@ object GameLauncher {
         return LaunchOutcome.Error("${entry.title} não está instalado e não tem APK vinculado.")
     }
 
-    private fun isInstalled(context: Context, pkg: String): Boolean = runCatching {
-        context.packageManager.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
-        true
-    }.getOrDefault(false)
+    /**
+     * Opens [rom] in [emulatorPackage] the way emulators expect it: ACTION_VIEW on the content URI, scoped to that
+     * package, with a read grant (PrismHub holds a persisted permission from the picker). Null when the emulator
+     * declares no matching VIEW handler, so the caller falls back to a plain launch.
+     */
+    private fun buildRomIntent(context: Context, emulatorPackage: String, rom: Uri): Intent? =
+        EmulatorProfiles.resolve(context, emulatorPackage, rom)
 
     fun requestApkInstall(context: Context, label: String, pathOrUri: String): LaunchOutcome {
-        val trimmed = pathOrUri.trim()
-        val uri: Uri = when {
-            trimmed.startsWith("content://") -> Uri.parse(trimmed)
-            trimmed.startsWith("file://") -> {
-                val f = File(Uri.parse(trimmed).path ?: trimmed)
-                if (!f.exists()) return LaunchOutcome.Error("APK não encontrado em: $trimmed")
-                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
-            }
-            else -> {
-                val f = File(trimmed)
-                if (!f.exists()) return LaunchOutcome.Error("APK não encontrado: ${f.name}. Selecione o arquivo pelo seletor em Personalizar.")
-                if (!f.canRead()) return LaunchOutcome.Error("Sem acesso a ${f.name}. Selecione o APK pelo seletor de arquivos.")
-                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+        if (!context.packageManager.canRequestPackageInstalls()) {
+            // Send the user straight to "Install unknown apps" for PrismHub instead of a dead-end installer prompt.
+            val settings = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return startOrError(context, settings, label) {
+                LaunchOutcome.Error("Permita \"Instalar apps desconhecidos\" para o PrismHub e tente de novo.")
             }
         }
 
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val trimmed = pathOrUri.trim()
+        val uri: Uri = try {
+            if (trimmed.startsWith("content://")) {
+                Uri.parse(trimmed)
+            } else {
+                val f = File(if (trimmed.startsWith("file://")) Uri.parse(trimmed).path.orEmpty() else trimmed)
+                if (!f.isFile || !f.canRead()) {
+                    return LaunchOutcome.Error("APK inacessível em: $trimmed. Selecione o arquivo pelo editor (Selecionar .APK).")
+                }
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+            }
+        } catch (_: IllegalArgumentException) {
+            return LaunchOutcome.Error("Caminho de APK não suportado: $trimmed. Selecione o arquivo pelo editor.")
         }
-        return runCatching {
-            context.startActivity(intent)
-            LaunchOutcome.InstallRequested(label)
-        }.getOrElse {
-            LaunchOutcome.Error("Não foi possível iniciar o instalador para $label.")
-        }
+
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        return startOrError(context, intent, label) { LaunchOutcome.InstallRequested(label) }
+    }
+
+    private inline fun startOrError(
+        context: Context,
+        intent: Intent,
+        label: String,
+        onStarted: () -> LaunchOutcome
+    ): LaunchOutcome = try {
+        context.startActivity(intent)
+        onStarted()
+    } catch (_: ActivityNotFoundException) {
+        LaunchOutcome.Error("Nenhum app consegue abrir $label.")
+    } catch (_: SecurityException) {
+        LaunchOutcome.Error("Sem permissão para abrir $label. Selecione o arquivo de novo no editor.")
     }
 }

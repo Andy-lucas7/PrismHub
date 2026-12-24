@@ -1,6 +1,11 @@
 package com.prismhub.app.ui.components
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import com.prismhub.app.ui.theme.PrismSparkles
+import com.prismhub.app.ui.theme.prismButton
+import com.prismhub.app.ui.theme.prismShimmer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -12,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons as MIcons
+import androidx.compose.material.icons.rounded.ImageNotSupported
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -37,8 +44,7 @@ import com.prismhub.app.data.EntryArtworkBundle
 import com.prismhub.app.model.CardDisplayPolicy
 import com.prismhub.app.model.HubEntry
 import com.prismhub.app.model.HubLayoutMode
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
+import com.prismhub.app.model.HubSection
 import androidx.compose.material.icons.rounded.Star
 import com.prismhub.app.ui.screens.entryOriginLabel
 import com.prismhub.app.ui.theme.PrismColors
@@ -72,6 +78,17 @@ fun PrismGameCard(
     val logoBmp: ImageBitmap? = artwork?.logoBitmap
     val iconBmp: ImageBitmap? = artwork?.iconBitmap
     val hasRealHero = artwork?.hasRealHeroArt == true
+    val hooks = LocalArtworkHooks.current
+    // Downloading wins even when a composed (blurred) picture is showing: that picture is not the real cover
+    val coverState = when {
+        hooks != null && entry.id in hooks.fetchingIds -> CoverState.LOADING
+        hooks != null && entry.id in hooks.failedIds && entry.customBackgroundPath.isNullOrBlank() -> CoverState.FAILED
+        entry.section == HubSection.GAMES && !entry.isDemoSeed && entry.customBackgroundPath.isNullOrBlank() && artwork != null -> CoverState.MISSING
+        else -> CoverState.OK
+    }
+
+    // Decode on demand: when the entry (paths) changes, and again if the bounded cache evicted it.
+    RequestArtwork(entry, loaded = artwork != null)
 
     Box(
         modifier = modifier
@@ -85,7 +102,7 @@ fun PrismGameCard(
         if (heroBmp != null) {
             Image(
                 bitmap = heroBmp,
-                contentDescription = entry.title,
+                contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
@@ -120,6 +137,9 @@ fun PrismGameCard(
                     )
                 )
         )
+
+        // Cover state (downloading / failed + retry / no cover): never a silently blurry card
+        ArtworkStateLayer(coverState, compact = compactTile || showIcon, onRetry = { hooks?.retry?.invoke(entry) })
 
         // 3. Grade cards show only the logo (or the name): no app icon badge
 
@@ -210,4 +230,72 @@ fun PrismGameCard(
 
         overlayContent()
     }
+}
+
+private enum class CoverState { OK, LOADING, FAILED, MISSING }
+
+/**
+ * What the card says about its cover, so a card is never just "blurry and unexplained":
+ * - downloading: the art dims and a glass reflection sweeps over it, with live sparkles and "Buscando capa";
+ * - failed: a red chip with a real "Tentar de novo" button;
+ * - no cover: a quiet "Sem capa" chip (the picture shown is only composed from the icon).
+ */
+@Composable
+private fun BoxScope.ArtworkStateLayer(state: CoverState, compact: Boolean, onRetry: () -> Unit) {
+    if (state == CoverState.OK) return
+    if (state == CoverState.LOADING) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x59000000))
+                .prismShimmer(highlight = Color(0x3DFFFFFF))
+        )
+    }
+    val pad = if (compact) 8.dp else 12.dp
+    when (state) {
+        CoverState.LOADING -> StateChip(Modifier.align(Alignment.TopCenter).padding(top = pad), tint = PrismColors.PureWhite) {
+            PrismSparkles(active = true, size = if (compact) 12.dp else 14.dp)
+            if (!compact) ChipText("Buscando capa", PrismColors.PureWhite)
+        }
+        CoverState.FAILED -> StateChip(
+            Modifier.align(Alignment.TopCenter).padding(top = pad),
+            tint = PrismColors.DangerRed,
+            onClick = onRetry
+        ) {
+            Icon(MIcons.Rounded.Refresh, null, tint = PrismColors.DangerRed, modifier = Modifier.size(if (compact) 12.dp else 14.dp))
+            ChipText(if (compact) "Repetir" else "Falhou · tentar de novo", PrismColors.DangerRed)
+        }
+        CoverState.MISSING -> if (!compact) {
+            StateChip(Modifier.align(Alignment.TopCenter).padding(top = pad), tint = PrismColors.MutedZinc) {
+                Icon(MIcons.Rounded.ImageNotSupported, null, tint = PrismColors.MutedZinc, modifier = Modifier.size(13.dp))
+                ChipText("Sem capa", PrismColors.SubtleLight)
+            }
+        }
+        CoverState.OK -> Unit
+    }
+}
+
+@Composable
+private fun ChipText(text: String, color: Color) {
+    Text(text, color = color, fontFamily = PrismFonts.Inter, fontWeight = FontWeight.Medium, fontSize = 10.sp, maxLines = 1)
+}
+
+@Composable
+private fun StateChip(
+    modifier: Modifier,
+    tint: Color,
+    onClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit
+) {
+    val shape = PrismShapes.Pill
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(Color(0xB3000000))
+            .border(1.dp, tint.copy(alpha = 0.35f), shape)
+            .then(if (onClick != null) Modifier.prismButton(onClick = onClick, shape = shape, focusedScale = 1.06f, idleTint = Color.Transparent) else Modifier)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) { content() }
 }

@@ -85,7 +85,7 @@ object AppIconCache {
         return withContext(Dispatchers.IO) {
             runCatching {
                 val drawable = context.packageManager.getApplicationIcon(pkg)
-                ApkArchiveInspector.drawableToBitmap(drawable, targetSize = 144).asImageBitmap()
+                ApkArchiveInspector.drawableToBitmap(drawable, maxEdge = 144).asImageBitmap()
             }.getOrNull()?.also { cache.put(pkg, it) }
         }
     }

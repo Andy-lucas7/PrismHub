@@ -73,6 +73,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -104,6 +106,8 @@ import com.prismhub.app.model.SourceOrigin
 import com.prismhub.app.ui.GamesSubFilter
 import com.prismhub.app.ui.HubViewModel
 import com.prismhub.app.ui.components.AmbientArtBackdrop
+import com.prismhub.app.ui.components.ArtworkHooks
+import com.prismhub.app.ui.components.LocalArtworkHooks
 import com.prismhub.app.ui.components.HubNavDock
 import com.prismhub.app.ui.components.HubNavRail
 import com.prismhub.app.ui.components.HubToolActions
@@ -170,6 +174,8 @@ fun PrismHubAppRoot(
     val visibleItems by viewModel.visibleSectionItems.collectAsStateWithLifecycle()
     val artworks by viewModel.artworks.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val artworkFetching by viewModel.artworkFetching.collectAsStateWithLifecycle()
+    val artworkFailed by viewModel.artworkFailed.collectAsStateWithLifecycle()
     val steamGridDbKey by viewModel.steamGridDbKey.collectAsStateWithLifecycle()
     val soundTheme by viewModel.soundTheme.collectAsStateWithLifecycle()
 
@@ -263,6 +269,11 @@ fun PrismHubAppRoot(
 
     fun triggerLaunch(entry: HubEntry) {
         PrismSounds.play(Sfx.SELECT)
+        // The portal animation is only for something that will actually open; installers/errors go straight through.
+        if (!viewModel.canLaunchDirectly(entry)) {
+            viewModel.launchEntry(entry)
+            return
+        }
         portalController.launch(
             snap = artworks[entry.id]?.heroBitmap,
             rect = cardBounds[entry.id],
@@ -429,7 +440,14 @@ fun PrismHubAppRoot(
     }
 
     val popupBlur = rememberPrismPopupBlur()
-    CompositionLocalProvider(LocalInputMode provides inputMode, LocalPrismPopupBlur provides popupBlur) {
+    val artworkHooks = remember(artworkFetching, artworkFailed) {
+        ArtworkHooks(viewModel::ensureArtwork, artworkFetching, artworkFailed, viewModel::retryArtwork)
+    }
+    CompositionLocalProvider(
+        LocalInputMode provides inputMode,
+        LocalPrismPopupBlur provides popupBlur,
+        LocalArtworkHooks provides artworkHooks
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -701,7 +719,8 @@ fun PrismHubAppRoot(
                         viewModel.removeEntry(toDelete)
                         showAddModal = false
                     },
-                    libraryPackages = libraryPackages
+                    libraryPackages = libraryPackages,
+                    onDiscardFiles = viewModel::discardArtworkFiles
                 )
             }
 
@@ -816,17 +835,20 @@ private fun PrismSettingsDialog(
                 .padding(16.dp)
                 .widthIn(max = 720.dp)
                 .fillMaxWidth()
-                .prismPopupPanel(PrismShapes.Card)
+                .prismPopupPanel(RoundedCornerShape(30.dp))
                 .verticalScroll(rememberScrollState())
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(horizontal = 22.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Configurações", color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
+                Column {
+                    Text("Configurações", color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+                    Text("Biblioteca, sons e controles do PrismHub", color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 12.sp)
+                }
                 Box(
                     modifier = Modifier
                         .size(34.dp)
@@ -841,16 +863,21 @@ private fun PrismSettingsDialog(
 
             SteamGridDbKeyField(current = steamGridDbKey, onSave = onSaveSteamGridDbKey)
 
-            SettingsHeader("BIBLIOTECA")
-            SettingsActionRow(icon = MIcons.Rounded.Refresh, title = "Reescanear apps e buscar capas", onClick = onRescan)
-            SettingsActionRow(icon = MIcons.Rounded.Visibility, title = "Restaurar itens ocultos", onClick = onRestoreHidden)
-            SettingsActionRow(icon = MIcons.Rounded.AutoAwesome, title = "Rever abertura holográfica", onClick = onReplayIntro)
-            UpdateRow()
+            SettingsGroup("BIBLIOTECA") {
+                SettingsActionRow(icon = MIcons.Rounded.Refresh, title = "Reescanear apps e buscar capas", subtitle = "Procura jogos novos e baixa as capas que faltam", onClick = onRescan)
+                SettingsActionRow(icon = MIcons.Rounded.Visibility, title = "Restaurar itens ocultos", subtitle = "Traz de volta o que você escondeu", onClick = onRestoreHidden)
+                SettingsActionRow(icon = MIcons.Rounded.AutoAwesome, title = "Rever abertura holográfica", subtitle = "Toca a animação de entrada de novo", onClick = onReplayIntro)
+                UpdateRow()
+            }
 
-            SoundThemePicker(soundTheme, onSoundTheme)
-            SettingsSwitchRow("Vitrine demo", "Exemplos quando a biblioteca está vazia", showDemo, onToggleDemo)
+            SettingsGroup("SOM E VITRINE") {
+                SoundThemePicker(soundTheme, onSoundTheme)
+                SettingsSwitchRow("Vitrine demo", "Exemplos quando a biblioteca está vazia", showDemo, onToggleDemo)
+            }
 
-            ControlsReference()
+            SettingsGroup("ATALHOS") {
+                ControlsReference()
+            }
         }
     }
 }
@@ -953,6 +980,29 @@ internal fun SettingsSwitchRow(title: String, subtitle: String, checked: Boolean
 @Composable
 private fun SettingsHeader(text: String) {
     Text(text, color = PrismColors.MutedZinc, fontFamily = PrismFonts.JetBrainsMono, fontSize = 10.sp, letterSpacing = 0.8.sp)
+}
+
+/** A titled block on a soft glass card: the settings read as groups, not one long list. */
+@Composable
+private fun SettingsGroup(title: String, content: @Composable () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            title,
+            color = PrismColors.MutedZinc,
+            fontFamily = PrismFonts.JetBrainsMono,
+            fontSize = 10.sp,
+            letterSpacing = 1.sp,
+            modifier = Modifier.padding(start = 6.dp)
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(24.dp))
+                .background(Color(0x0FFFFFFF))
+                .padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) { content() }
+    }
 }
 
 private const val SGDB_API_PAGE = "https://www.steamgriddb.com/profile/preferences/api"
@@ -1153,17 +1203,29 @@ private fun ControlsReference() {
 private fun SettingsActionRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     title: String,
+    subtitle: String? = null,
     onClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .prismButton(onClick = onClick, shape = PrismShapes.Control, focusedScale = 1.02f, invertOnFocus = true)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .prismButton(onClick = onClick, shape = RoundedCornerShape(18.dp), focusedScale = 1.02f, invertOnFocus = true, idleTint = Color.Transparent)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Icon(icon, null, tint = PrismColors.PureWhite, modifier = Modifier.size(18.dp))
-        Text(title, color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Box(
+            modifier = Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(Color(0x1FFFFFFF)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, null, tint = PrismColors.PureWhite, modifier = Modifier.size(18.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(title, color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            if (subtitle != null) {
+                Text(subtitle, color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 11.sp)
+            }
+        }
+        Icon(MIcons.Rounded.ChevronRight, null, tint = PrismColors.MutedZinc, modifier = Modifier.size(18.dp))
     }
 }
