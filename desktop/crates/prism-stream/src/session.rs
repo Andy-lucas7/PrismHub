@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use windows::Win32::Foundation::HWND;
 
+use crate::adapt::Adapt;
 use crate::capture::{self, Capture, Lost};
 use crate::crypto::Keys;
 use crate::encoder::Encoder;
@@ -60,6 +61,8 @@ struct Wish {
     height: u32,
     fps: u32,
     kbps: u32,
+    /// O celular deixou o bitrate por conta do app: `kbps` é o teto.
+    auto: bool,
     fec: u32,
     audio: bool,
     mute: bool,
@@ -77,6 +80,7 @@ impl Wish {
             height: n("height", 1080, 144, 4320),
             fps: n("fps", 60, 10, 240),
             kbps: n("kbps", 40_000, 500, 300_000),
+            auto: v["auto"].as_bool().unwrap_or(false),
             fec: n("fec", 10, 0, 30),
             audio: v["audio"].as_bool().unwrap_or(true),
             mute: v["mute"].as_bool().unwrap_or(false),
@@ -95,6 +99,8 @@ struct Live {
     /// Muda quando o pedido exige refazer a captura (não só o bitrate).
     rebuild: AtomicU32,
     idr: AtomicBool,
+    /// Última perda informada pelo celular, em décimos de %.
+    loss: AtomicU32,
     /// Quadros codificados ainda não enviados.
     queued: AtomicU32,
     /// Milissegundos desde `born` do último pacote do celular.
@@ -410,6 +416,7 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
         wish: Mutex::new(Wish::read(&first)),
         rebuild: AtomicU32::new(0),
         idr: AtomicBool::new(true),
+        loss: AtomicU32::new(0),
         queued: AtomicU32::new(0),
         heard: AtomicU64::new(0),
         born: Instant::now(),
@@ -559,6 +566,8 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
         }
     };
     let mut trouble = None::<Instant>;
+    let mut adapt = Adapt::default();
+    let mut sampled = Instant::now();
     while !l.over() {
         let hwnd = sh.window.load(Relaxed);
         if hwnd == 0 {
@@ -582,7 +591,8 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
             }
         };
         let fps = wish.fps.min(cap.monitor.hz);
-        let (mut enc, codec) = Encoder::open(&cap, &wish.codecs, fps, wish.kbps)?;
+        let start_kbps = if wish.auto { adapt.kbps(wish.kbps) } else { wish.kbps };
+        let (mut enc, codec) = Encoder::open(&cap, &wish.codecs, fps, start_kbps)?;
         let r = cap.monitor.rect;
         *l.screen.lock().unwrap() = r;
         let mh = (r.bottom - r.top) as u32;
@@ -605,7 +615,7 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
         let mut ideal = Instant::now();
         let mut moved = Instant::now();
         let mut sent = Instant::now();
-        let mut kbps = wish.kbps;
+        let mut kbps = start_kbps;
         let mut checked = Instant::now();
         l.idr.store(true, Relaxed);
         loop {
@@ -646,11 +656,20 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
             }
             let (want, fec) = {
                 let w = l.wish.lock().unwrap();
-                (w.kbps, w.fec)
+                if sampled.elapsed() >= Duration::from_secs(1) {
+                    sampled = now;
+                    if w.auto {
+                        adapt.second(l.loss.load(Relaxed) as u16, w.kbps);
+                    }
+                }
+                (if w.auto { adapt.kbps(w.kbps) } else { w.kbps }, w.fec)
             };
             if want != kbps {
                 kbps = want;
                 enc.set_bitrate(kbps)?;
+                if std::env::var_os("PRISM_TRACE").is_some() {
+                    eprintln!("[stream] bitrate {kbps} kbps");
+                }
             }
             let idr = l.idr.swap(false, Relaxed);
             let stamp = l.us();
@@ -804,6 +823,7 @@ fn listen(l: Arc<Live>, tx: mpsc::Sender<Job>) {
                 last_fb = n;
                 if let Some(f) = wire::read_feedback(body) {
                     echo = f.clock_us;
+                    l.loss.store(f.loss as u32, Relaxed);
                     if f.key {
                         l.idr.store(true, Relaxed);
                     }

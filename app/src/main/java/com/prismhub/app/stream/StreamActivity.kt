@@ -140,7 +140,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
                 fit()
                 if (p.smooth != old.smooth || p.saver != old.saver) remakeVideo()
                 old = p
-                fun net(x: StreamPrefs) = listOf(x.height, x.fps, x.kbps, x.fec, x.audio, x.mutePc, x.codec)
+                fun net(x: StreamPrefs) = listOf(x.height, x.fps, x.kbps, x.autoRate, x.fec, x.audio, x.mutePc, x.codec)
                 if (net(store.effective()) != net(sent)) {
                     // A slider passes many values: only the one it stops at reaches the PC.
                     delay(250)
@@ -163,7 +163,11 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
             var bad = 0
             session.stats.drop(1).filterNotNull().collect { s ->
                 bad = if (s.loss > 5f) bad + 1 else 0
-                if (bad == 3) notice("A rede está perdendo ${s.loss.roundToInt()}% dos pacotes. Baixe o bitrate em Configurações.", 6000)
+                if (bad == 3) notice(
+                    "A rede está perdendo ${s.loss.roundToInt()}% dos pacotes. " +
+                        if (store.effective().autoRate) "O bitrate baixa até ela melhorar." else "Baixe o bitrate em Configurações.",
+                    6000
+                )
             }
         }
     }

@@ -218,7 +218,7 @@ Mensagens cifradas:
 
 | `t` | Sentido | Campos |
 |---|---|---|
-| `client` | celular → PC | `game` (opcional), `udp`, `codecs`, `height`, `fps`, `kbps`, `fec`, `audio`, `mute`, `pad` (há controle físico no celular), `screen{w,h,hz}` |
+| `client` | celular → PC | `game` (opcional), `udp`, `codecs`, `height`, `fps`, `kbps`, `auto`, `fec`, `audio`, `mute`, `pad` (há controle físico no celular), `screen{w,h,hz}` |
 | `stream` | PC → celular | `codec`, `w`, `h`, `fps`, `kbps`, `title`, `monitor{w,h,hz}`, `pad`, `limits[]` |
 | `config` | celular → PC | mesmos campos do `client`, para mudar durante o jogo |
 | `state` | PC → celular | `launching`, `live`, `paused` (tela segura do Windows), `ended` |
@@ -524,6 +524,21 @@ A 120 fps multiplica por 1,6; a 90, por 1,3; a 30, por 0,6; a 15, por 0,4. H.264
 300 Mbps. Opções que o aparelho não consegue mostrar aparecem com o motivo ("a tela deste celular é
 de 60 Hz"), sem bloquear a escolha.
 
+**Acompanhando a rede.** Com o bitrate escolhido pelo app (Automático ou uma qualidade pronta), o
+celular manda `auto: true` e o `kbps` vira teto. O PC olha a perda informada uma vez por segundo:
+
+| Perda | O PC faz |
+|---|---|
+| 5% ou mais | corta o bitrate para 70% |
+| 2 a 5% | corta para 85% |
+| 1 a 2% | mantém |
+| menos de 1% por 3 s | sobe 10% do teto por segundo |
+
+O relatório logo depois de um corte é ignorado, porque ainda mede o bitrate antigo. Se uma subida
+volta a perder pacotes, a próxima espera o dobro (até 24 s). O piso é o maior entre um décimo do teto
+e 3 Mbps. A troca vale no quadro seguinte, sem quadro completo nem interrupção. Um número escolhido à
+mão fica fixo.
+
 ---
 
 ## 13. Falhas previstas
@@ -531,7 +546,7 @@ de 60 Hz"), sem bloquear a escolha.
 | O que acontece | Resposta |
 |---|---|
 | Wi-Fi do celular em 2,4 GHz | aviso no player: "Wi-Fi 2,4 GHz: use 5 ou 6 GHz para imagem melhor" |
-| Perda acima de 5% por 3 s | aviso no canto, com botão para baixar o bitrate |
+| Perda acima de 5% por 3 s | aviso no canto: o bitrate baixa sozinho, ou, se for fixo, sugere baixar |
 | Celular mais lento que o fps pedido | descarta quadros antigos, nunca acumula |
 | Rede do celular cai | tenta de novo por 60 s, com as chaves da mesma sessão |
 | Jogo muda de resolução ou de monitor | captura refeita, novo `stream`, sem derrubar a sessão |

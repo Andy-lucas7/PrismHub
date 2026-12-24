@@ -141,7 +141,7 @@ fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, o
                 ) { f -> custom { it.copy(fps = f) } }
                 ValueSlider(
                     "Bitrate",
-                    if (p.mbps == 0) "${p.kbps / 1000} Mbps para esta resolução e fps" else "Todo à esquerda, o app escolhe pela resolução e pelo fps",
+                    if (p.autoRate) "Até ${p.kbps / 1000} Mbps: baixa se a rede piorar e volta sozinho" else "Fixo. Todo à esquerda, o app escolhe e acompanha a rede",
                     remember(p.mbps) { StreamPrefs.BITRATES.let { l -> if (p.mbps in l) l else (l + p.mbps).sorted() } },
                     p.mbps, { if (it == 0) "Automático" else "$it Mbps" }
                 ) { m -> custom { it.copy(mbps = m) } }

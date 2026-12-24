@@ -1,5 +1,6 @@
 //! Transmissão completa dentro desta máquina: o PC de verdade e um celular simulado, com perda opcional.
 //! Uso: `stream-loop [altura] [fps] [kbps] [perda%] [segundos] [arquivo]`. Os tempos saem do mesmo relógio.
+//! Com `PRISM_LOOP_AUTO=1` o bitrate é automático e a perda para na metade: dá para ver cair e voltar.
 
 use std::collections::BTreeMap;
 use std::net::{TcpListener, UdpSocket};
@@ -23,6 +24,7 @@ fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let num = |i: usize, d: u32| a.get(i).and_then(|s| s.parse().ok()).unwrap_or(d);
     let (height, fps, kbps, loss, secs) = (num(0, 1080), num(1, 60), num(2, 65_000), num(3, 0), num(4, 5));
+    let auto = std::env::var_os("PRISM_LOOP_AUTO").is_some();
     unsafe {
         use windows::Win32::UI::HiDpi::*;
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -57,7 +59,7 @@ fn main() {
     let udp: UdpSocket = udp.into();
     udp.set_read_timeout(Some(Duration::from_millis(2))).unwrap();
     let hello = json!({"t": "client", "udp": udp.local_addr().unwrap().port(), "codecs": ["hevc", "h264"],
-        "height": height, "fps": fps, "kbps": kbps, "fec": 10, "audio": true, "mute": false});
+        "height": height, "fps": fps, "kbps": kbps, "auto": auto, "fec": 10, "audio": true, "mute": false});
     net::write_frame(&mut s, 3, &net::seal_control(&keys.control_up, 1, hello.to_string().as_bytes())).unwrap();
     let k = keys.clone();
     std::thread::spawn(move || {
@@ -79,6 +81,7 @@ fn main() {
     let mut beat = Instant::now();
     let mut ask_key = true;
     let mut first_at = None;
+    let (mut tick, mut bytes, mut got, mut gone, mut report) = (Instant::now(), 0usize, 0u32, 0u32, 0u16);
     while start.elapsed() < Duration::from_secs(secs as u64) {
         let mut missing = Vec::new();
         if let Ok((n, from)) = udp.recv_from(&mut buf) {
@@ -88,7 +91,11 @@ fn main() {
                 wire::T_VIDEO => {
                     packets += 1;
                     rnd = rnd.wrapping_mul(1103515245).wrapping_add(12345);
-                    if (rnd >> 16) % 100 < loss {
+                    let calm = auto && start.elapsed() > Duration::from_secs(secs as u64 / 2);
+                    bytes += n;
+                    got += 1;
+                    if !calm && (rnd >> 16) % 100 < loss {
+                        gone += 1;
                         dropped += 1;
                         continue;
                     }
@@ -139,6 +146,13 @@ fn main() {
                 _ => {}
             }
         }
+        if tick.elapsed() >= Duration::from_secs(1) {
+            report = (gone * 1000 / got.max(1)) as u16;
+            if auto {
+                println!("{:>2} s: {:.1} Mbps, perda {:.1}%", start.elapsed().as_secs(), bytes as f64 * 8e-6 / tick.elapsed().as_secs_f64(), report as f64 / 10.0);
+            }
+            (tick, bytes, got, gone) = (Instant::now(), 0, 0, 0);
+        }
         let newest = frames.keys().next_back().copied().unwrap_or(0);
         for (id, f) in &mut frames {
             if *id < newest && f.asked.map_or(true, |t| t.elapsed() > Duration::from_millis(5)) {
@@ -149,7 +163,7 @@ fn main() {
         if let Some(to) = peer {
             if !missing.is_empty() || ask_key || beat.elapsed() > Duration::from_millis(50) {
                 beat = Instant::now();
-                let f = Feedback { clock_us: us(), key: std::mem::take(&mut ask_key), loss: 0, missing };
+                let f = Feedback { clock_us: us(), key: std::mem::take(&mut ask_key), loss: report, missing };
                 wire::seal(4, ses, ctr, 4 << 40, &keys.input, &wire::write_feedback(&f), &mut out);
                 udp.send_to(&out, to).unwrap();
                 // Controle em repouso: prova o caminho dos comandos sem mexer no PC.

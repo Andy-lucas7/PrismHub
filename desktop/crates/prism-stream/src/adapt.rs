@@ -1,0 +1,108 @@
+//! Bitrate que acompanha a rede: cai quando o celular perde pacotes e volta aos poucos quando a rede
+//! melhora. Só vale quando é o app do celular que escolhe o bitrate (`auto`).
+
+/// Perda, em décimos de %, que corta forte, que corta de leve e abaixo da qual a rede está limpa.
+const BAD: u16 = 50;
+const MILD: u16 = 20;
+const CLEAN: u16 = 10;
+/// Abaixo disso a imagem deixa de ser útil.
+const FLOOR_KBPS: u32 = 3_000;
+/// Segundos limpos antes de subir, e o máximo depois de subidas que não se sustentaram.
+const CALM: u32 = 3;
+const CALM_MAX: u32 = 24;
+
+pub struct Adapt {
+    /// Fração do teto em uso, em milésimos.
+    share: u32,
+    calm: u32,
+    need: u32,
+    /// Segundos desde a última subida: perda logo depois dela significa que subiu demais.
+    since_raise: u32,
+    /// O relatório seguinte a um corte ainda mede o bitrate antigo.
+    skip: bool,
+}
+
+impl Default for Adapt {
+    fn default() -> Self {
+        Self { share: 1000, calm: 0, need: CALM, since_raise: u32::MAX, skip: false }
+    }
+}
+
+impl Adapt {
+    /// Uma amostra por segundo da perda informada pelo celular.
+    pub fn second(&mut self, loss: u16, ceiling: u32) {
+        self.since_raise = self.since_raise.saturating_add(1);
+        if std::mem::take(&mut self.skip) {
+            return;
+        }
+        if loss >= MILD {
+            self.need = if self.since_raise <= 3 { (self.need * 2).min(CALM_MAX) } else { CALM };
+            let cut = if loss >= BAD { 700 } else { 850 };
+            let floor = (FLOOR_KBPS as u64 * 1000 / ceiling.max(1) as u64).clamp(100, 1000) as u32;
+            self.share = (self.share * cut / 1000).max(floor);
+            self.calm = 0;
+            self.skip = true;
+        } else if loss < CLEAN {
+            self.calm += 1;
+            if self.calm >= self.need && self.share < 1000 {
+                self.share = (self.share + 100).min(1000);
+                self.since_raise = 0;
+            }
+        } else {
+            self.calm = 0;
+        }
+    }
+
+    /// O bitrate a usar agora, nunca acima do que o celular pediu.
+    pub fn kbps(&self, ceiling: u32) -> u32 {
+        ((ceiling as u64 * self.share as u64 / 1000) as u32).max(FLOOR_KBPS.min(ceiling))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cai_com_perda_e_volta_quando_limpa() {
+        let mut a = Adapt::default();
+        a.second(120, 60_000);
+        assert_eq!(a.kbps(60_000), 42_000);
+        // A amostra seguinte ainda é do bitrate antigo.
+        a.second(120, 60_000);
+        assert_eq!(a.kbps(60_000), 42_000);
+        for _ in 0..2 {
+            a.second(0, 60_000);
+        }
+        assert_eq!(a.kbps(60_000), 42_000);
+        for _ in 0..6 {
+            a.second(0, 60_000);
+        }
+        assert_eq!(a.kbps(60_000), 60_000);
+    }
+
+    #[test]
+    fn tem_piso_e_espera_mais_depois_de_subir_demais() {
+        let mut a = Adapt::default();
+        for _ in 0..40 {
+            a.second(300, 60_000);
+        }
+        assert_eq!(a.kbps(60_000), 6_000);
+        assert_eq!(a.kbps(2_000), 2_000);
+        for _ in 0..4 {
+            a.second(0, 60_000);
+        }
+        let raised = a.kbps(60_000);
+        assert!(raised > 6_000);
+        a.second(80, 60_000);
+        assert!(a.kbps(60_000) < raised);
+        // Agora são 6 segundos limpos (mais o ignorado) antes de tentar de novo.
+        let low = a.kbps(60_000);
+        for _ in 0..6 {
+            a.second(0, 60_000);
+        }
+        assert_eq!(a.kbps(60_000), low);
+        a.second(0, 60_000);
+        assert!(a.kbps(60_000) > low);
+    }
+}

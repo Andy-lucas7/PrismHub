@@ -147,6 +147,8 @@ class StreamSession internal constructor(
             put("height", p.height)
             put("fps", p.fps)
             put("kbps", p.kbps)
+            // A number typed by hand stays; otherwise the PC lowers it while the network is bad.
+            put("auto", p.autoRate)
             put("fec", p.fec)
             put("audio", p.audio)
             put("mute", p.mutePc)

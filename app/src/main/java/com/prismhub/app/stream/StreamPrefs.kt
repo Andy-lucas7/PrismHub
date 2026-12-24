@@ -52,6 +52,9 @@ data class StreamPrefs(
 ) {
     val kbps: Int get() = if (mbps > 0) mbps * 1000 else autoMbps(height, fps, codec == "h264") * 1000
 
+    /** The app chose the bitrate (automatic or a preset): [kbps] is the most it will use. */
+    val autoRate: Boolean get() = mbps == 0 || quality != StreamQuality.CUSTOM
+
     /** The presets write the same three values the custom screen edits. */
     fun with(q: StreamQuality, screenHeight: Int, screenHz: Int, pc: PcScreen? = null): StreamPrefs = when (q) {
         StreamQuality.MAX -> {

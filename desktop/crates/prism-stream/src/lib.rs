@@ -1,5 +1,6 @@
 //! Transmissão de jogos para o celular. Especificação: `docs/streaming.md`.
 
+pub mod adapt;
 pub mod crypto;
 pub mod fec;
 pub mod links;
