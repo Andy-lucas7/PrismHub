@@ -15,6 +15,8 @@ use windows::Win32::System::Registry::{
 
 const RUN_KEY: windows::core::PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_VALUE: windows::core::PCWSTR = w!("PrismHub");
+/// Argumento da entrada do Windows: abre sem janela, só com o ícone na bandeja.
+pub const MINIMIZED_ARG: &str = "--minimizado";
 
 /// Volume mestre (0.0..=1.0) do dispositivo de saída padrão.
 fn endpoint() -> Option<IAudioEndpointVolume> {
@@ -167,11 +169,22 @@ pub fn autostart_enabled() -> bool {
     unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE, RRF_RT_REG_SZ, None, None, Some(&mut size)) }.is_ok()
 }
 
-pub fn set_autostart(on: bool) -> bool {
+/// Ao abrir com o Windows, fica só na bandeja? A escolha mora no próprio comando registrado.
+pub fn autostart_minimized() -> bool {
+    let mut buf = [0u16; 1024];
+    let mut size = std::mem::size_of_val(&buf) as u32;
+    let rc = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut size))
+    };
+    rc.is_ok() && String::from_utf16_lossy(&buf).trim_end_matches('\0').ends_with(MINIMIZED_ARG)
+}
+
+pub fn set_autostart(on: bool, minimized: bool) -> bool {
     unsafe {
         if on {
             let Ok(exe) = std::env::current_exe() else { return false };
-            let cmd: Vec<u16> = format!("\"{}\"", exe.display()).encode_utf16().chain(std::iter::once(0)).collect();
+            let arg = if minimized { format!(" {MINIMIZED_ARG}") } else { String::new() };
+            let cmd: Vec<u16> = format!("\"{}\"{arg}", exe.display()).encode_utf16().chain(std::iter::once(0)).collect();
             RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE, REG_SZ.0, Some(cmd.as_ptr().cast()), (cmd.len() * 2) as u32)
                 .is_ok()
         } else {
