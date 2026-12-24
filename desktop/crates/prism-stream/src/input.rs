@@ -208,10 +208,13 @@ impl Injector {
                 let rumble = self.rumble.clone();
                 n.spawn_thread(move |_, n| rumble(i, n.large_motor, n.small_motor));
             }
+            // O controle nasce com os analógicos fora do centro, e o driver ignora um estado igual ao anterior.
+            report(&mut t, &XGamepad { thumb_lx: 1, ..Default::default() }, 400);
+            report(&mut t, &XGamepad::default(), 50);
             *slot = Some(t);
         }
         if let Some(t) = slot {
-            let _ = t.update(&XGamepad {
+            let g = XGamepad {
                 buttons: XButtons { raw: p.buttons },
                 left_trigger: p.lt,
                 right_trigger: p.rt,
@@ -219,7 +222,8 @@ impl Injector {
                 thumb_ly: p.axes[1],
                 thumb_rx: p.axes[2],
                 thumb_ry: p.axes[3],
-            });
+            };
+            report(t, &g, 20);
         }
     }
 
@@ -229,8 +233,19 @@ impl Injector {
         v.extend(std::mem::take(&mut self.buttons).into_iter().filter_map(|b| button_input(b, false)));
         send(&v);
         for p in self.pads.iter_mut().flatten() {
-            let _ = p.update(&XGamepad::default());
+            report(p, &XGamepad::default(), 20);
         }
+    }
+}
+
+/// Entrega o estado ao Windows. O driver recusa enquanto ninguém está lendo o controle, e um estado recusado se
+/// perde: sem insistir, um botão poderia ficar preso.
+fn report(t: &mut Xbox360Wired<Arc<Client>>, g: &XGamepad, tries: u32) {
+    for _ in 0..tries {
+        if t.update(g).is_ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_micros(500));
     }
 }
 
