@@ -2209,7 +2209,7 @@ impl App {
                 && !(self.setup.is_open() || self.edit.is_open() || self.search.is_open() || self.add.is_open() || self.stream.is_open())
                 && !self.handheld.settings_open() && !self.handheld.quick_open();
             let anchor = if self.handheld.is_active() { self.handheld.status_at } else { self.tv.status_at };
-            self.resume.draw(&mut p, VIEWS_Z + 450, anchor, free);
+            self.resume.draw(&mut p, VIEWS_Z + 450, anchor, free, self.handheld.prefs.reduced_motion);
             if !self.overlay.open {
                 self.keys.draw_docked(&mut p, VIEWS_Z + 470, s);
             }

@@ -1,11 +1,13 @@
 //! Card "Voltar ao jogo" no canto superior direito do hub, enquanto o jogo deixado pela
-//! sobreposição continua aberto: borda pulsando em bloom, play para retomar e X para fechar.
+//! sobreposição continua aberto: o player do app Android (mesmas medidas e mesma entrada em
+//! ilha), com play para retomar e X para fechar.
 //! Fica no cabeçalho, ao lado da rede e da hora. No controle, R3 volta e L3 fecha direto (R e
 //! Delete no teclado); o foco também chega pelas setas (acima do cabeçalho) ou por Guide/H.
 
 use std::time::Instant;
 
 use prism_library::Game;
+use nivra::compositor::{GradientKind, QuadInstance, TextureId};
 use nivra::GlassLook;
 use prism_ui::input::{hint, NavAction};
 use prism_ui::Direction;
@@ -37,6 +39,40 @@ pub struct ResumeCard {
     since: Option<Instant>,
 }
 
+/// Mola do Compose (massa 1) de 0 a 1.
+fn spring(t: f32, damping: f32, stiffness: f32) -> f32 {
+    if t <= 0.0 {
+        return 0.0;
+    }
+    let w = stiffness.sqrt();
+    let wd = w * (1.0 - damping * damping).sqrt();
+    1.0 - (-damping * w * t).exp() * ((wd * t).cos() + damping * w / wd * (wd * t).sin())
+}
+
+/// `CubicBezierEasing(0.4, 0, 0.2, 1)`.
+fn ease(x: f32) -> f32 {
+    let at = |a: f32, b: f32, t: f32| 3.0 * (1.0 - t) * (1.0 - t) * t * a + 3.0 * (1.0 - t) * t * t * b + t * t * t;
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..20 {
+        let mid = (lo + hi) * 0.5;
+        if at(0.4, 0.2, mid) < x { lo = mid } else { hi = mid }
+    }
+    at(0.0, 1.0, lo)
+}
+
+/// Entrada como a ilha de um celular: (ponto, abertura, luz que atravessa) no instante `t`.
+fn island(t: f32) -> (f32, f32, f32) {
+    // Quando a mola do ponto assenta; a da abertura começa aí.
+    const DROP: f32 = 0.39;
+    let settle = |v: f32, t: f32, end: f32| if t >= end { 1.0 } else { v };
+    let drop = settle(spring(t, 0.6, 420.0), t, DROP);
+    let o = t - DROP;
+    let open = settle(spring(o, 0.68, 260.0), o, 0.55);
+    let l = o - 0.26;
+    let sweep = if l < 0.0 { 1.0 } else { ease((l / 0.9).min(1.0)) };
+    (drop, open, sweep)
+}
+
 fn inside(r: Rect, x: f32, y: f32) -> bool {
     x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
 }
@@ -46,7 +82,8 @@ impl ResumeCard {
         self.running = Some(running);
         self.focus = focus.then_some(PLAY);
         self.confirm = false;
-        self.since = Some(Instant::now());
+        // A entrada começa no primeiro quadro em que o card aparece.
+        self.since = None;
     }
 
     pub fn focused(&self) -> bool {
@@ -143,7 +180,7 @@ impl ResumeCard {
 
     /// Desenha se o programa ainda está aberto e nada cobre o hub. `anchor` = onde começam a
     /// rede e a hora no cabeçalho (x, centro y, unidade), em px.
-    pub fn draw(&mut self, p: &mut Painter, z: u32, anchor: (f32, f32, f32), free: bool) {
+    pub fn draw(&mut self, p: &mut Painter, z: u32, anchor: (f32, f32, f32), free: bool, still: bool) {
         self.card = None;
         if self.running.as_ref().is_some_and(|r| !sys::window_alive(r.hwnd)) {
             self.running = None;
@@ -154,76 +191,116 @@ impl ResumeCard {
         if u <= 0.0 {
             return;
         }
-        let t = self.since.map_or(0.0, |i| i.elapsed().as_secs_f32());
-        // Entra com fade; o pulso é uma respiração de 1,8 s.
-        let e = 1.0 - (1.0 - (t / 0.28).min(1.0)).powi(3);
-        let pulse = 0.5 - 0.5 * (t * std::f32::consts::TAU / 1.8).cos();
-        let (w, h) = (380.0 * u, 64.0 * u);
+        let t = self.since.get_or_insert_with(Instant::now).elapsed().as_secs_f32();
+        let (drop, open, sweep) = if still { (1.0, 1.0, 1.0) } else { island(t) };
+        let pulse = if still { 0.5 } else { 0.5 - 0.5 * (t * std::f32::consts::TAU / 1.8).cos() };
+        // Medidas do card do Android (284×52 dp), na altura do cabeçalho do PC.
+        let s = u * 64.0 / 52.0;
+        let (w, h) = (284.0 * s, 52.0 * s);
         let r = Rect::new(right - 20.0 * u - w, cy - h * 0.5, w, h);
-        let radius = 20.0 * u;
 
-        // Bloom suave pulsando em volta (sem contorno).
-        p.shadow(z, r, radius, 22.0 * u, 0.0, white((0.10 + 0.22 * pulse) * e));
-        // Vidro fosco: blur do que está atrás (raio médio, para as formas continuarem legíveis),
-        // véu branco quase transparente e uma luz leve de cima para baixo.
-        let look = GlassLook { blur: 22.0 * u * e, veil: 0.30, tint: [1.0; 3], saturation: 1.45, brightness: 1.12, opacity: e, ..GlassLook::default() };
-        if !p.glass_plate(z + 1, r, radius, look) {
-            p.rect(z + 1, r, radius, rgba(0.22, 0.23, 0.26, 0.9 * e));
+        // A ilha: um ponto no meio que estica até o card; cápsula enquanto pequena.
+        let dot = 26.0 * s;
+        let (iw, ih) = (dot * drop + (w - dot) * open, dot * drop + (h - dot) * open);
+        let isle = Rect::new(r.x + (w - iw) * 0.5, r.y + (h - ih) * 0.5, iw, ih);
+        let radius = (ih * 0.5 + (16.0 * s - ih * 0.5) * open.min(1.0)).max(0.0);
+        // O conteúdo aparece depois que abre; o que ainda está fora da ilha não aparece.
+        let content = ((open - 0.45) / 0.55).clamp(0.0, 1.0) * open.min(1.0);
+        let fit = |b: Rect| content * ((b.right().min(isle.right()) - b.x.max(isle.x)) / b.w).clamp(0.0, 1.0);
+
+        // Bloom pulsando em volta, mais forte enquanto a luz passa.
+        let burst = 0.45 * (1.0 - sweep);
+        let glow = ((0.10 + 0.22 * pulse + burst) * drop).clamp(0.0, 1.0);
+        p.shadow(z, isle, ih * 0.5, 1.8 * (10.0 + 8.0 * (1.0 - sweep)) * s, 0.0, white(glow));
+        // Vidro fosco: blur do que está atrás, véu branco quase transparente e uma luz de cima.
+        let look = GlassLook { blur: 22.0 * s, veil: 0.30, tint: [1.0; 3], saturation: 1.45, brightness: 1.12, ..GlassLook::default() };
+        if !p.glass_plate(z + 1, isle, radius, look) {
+            p.rect(z + 1, isle, radius, rgba(0.23, 0.24, 0.27, 0.9));
         }
-        p.gradient(z + 2, r, radius, white(0.18 * e), white(0.04 * e), [0.45, 0.89]);
+        p.gradient(z + 2, isle, radius, white(0.18), white(0.04), [0.45, 0.89]);
+        // Nasce escura e vira vidro enquanto abre.
+        if open < 1.0 {
+            p.rect(z + 2, isle, radius, rgba(0.0, 0.0, 0.0, (1.0 - open).clamp(0.0, 1.0)));
+        }
+        // A luz que atravessa: duas metades de um degradê inclinado, presas à ilha.
+        if sweep < 1.0 && sweep > 0.0 {
+            let k = p.k;
+            let x = r.x - w * 0.4 + w * 1.8 * sweep;
+            let len = (120.0f32 * 120.0 + 52.0 * 52.0).sqrt() * s;
+            let (cos, sin) = (120.0 * s / len, 52.0 * s / len);
+            let peak = white(0.45 * (1.0 - sweep * sweep));
+            let clip = [(isle.x + isle.w * 0.5) * k, (isle.y + isle.h * 0.5) * k];
+            for (side, from, to) in [(-1.0, white(0.0), peak), (1.0, peak, white(0.0))] {
+                let c = [(x + side * len * 0.25 * cos) * k, (cy + side * len * 0.25 * sin) * k];
+                let q = QuadInstance::new(c, [len * 0.25 * k, h * k], [cos, sin, -sin, cos], 1.0)
+                    .color(from)
+                    .gradient(GradientKind::Linear, to, [1.0, 0.0])
+                    .clip(clip, [isle.w * 0.5 * k, isle.h * 0.5 * k], radius * k);
+                p.push(z + 3, TextureId::WHITE, q);
+            }
+        }
 
-        let pic = Rect::new(r.x + 10.0 * u, r.y + 10.0 * u, 44.0 * u, 44.0 * u);
-        p.rect(z + 3, pic, 12.0 * u, white(0.10));
+        let pic = Rect::new(r.x + 8.0 * s, r.y + 8.0 * s, 36.0 * s, 36.0 * s);
+        let e = fit(pic);
+        p.rect(z + 4, pic, 10.0 * s, white(0.10 * e));
         let drawn = run.game.as_ref().is_some_and(|g| match crate::ui::edit::card_art(g) {
             Some((back, logo)) => {
-                let ok = p.image_cover(z + 4, back, pic, 12.0 * u, 0.6 * e);
+                let ok = p.image_cover(z + 5, back, pic, 10.0 * s, 0.6 * e);
                 let inner = Rect::new(pic.x + pic.w * 0.04, pic.y + pic.h * 0.12, pic.w * 0.92, pic.h * 0.76);
-                p.image_contain(z + 5, logo, inner, e);
+                p.image_contain(z + 6, logo, inner, e);
                 ok
             }
-            None => crate::ui::edit::draw_picture(p, z + 4, g, pic, 12.0 * u),
+            None => e > 0.0 && crate::ui::edit::draw_picture(p, z + 5, g, pic, 10.0 * s),
         });
         if !drawn {
-            p.icon(z + 4, "resume.pad", ic::GAME, 22.0 * u, TEXT, pic.x + pic.w * 0.5, pic.y + pic.h * 0.5);
+            p.icon(z + 5, "resume.pad", ic::GAME, 19.0 * s, white(e), pic.x + pic.w * 0.5, pic.y + pic.h * 0.5);
         }
-        let x = pic.right() + 12.0 * u;
-        p.text(z + 4, "resume.t", if self.confirm { "Fechar o jogo?" } else { "Voltar ao jogo" }, Txt::new(16.0 * u, 700, TEXT), x, r.y + 12.0 * u);
-        let sub = if self.confirm { format!("{} de novo", hint(NavAction::Dismiss)) } else { ellipsize(&run.title, 20) };
-        p.text(z + 4, "resume.s", &sub, Txt::new(12.0 * u, 500, white(0.92)), x, r.y + 36.0 * u);
+        let x = pic.right() + 8.0 * s;
+        let e = fit(Rect::new(x, r.y, 120.0 * s, h));
+        p.text(z + 5, "resume.t", if self.confirm { "Fechar o jogo?" } else { "Voltar ao jogo" }, Txt::new(12.0 * s, 700, white(e)), x, r.y + 12.0 * s);
+        let sub = if self.confirm { format!("{} de novo", hint(NavAction::Dismiss)) } else { ellipsize(&run.title, 22) };
+        p.text(z + 5, "resume.s", &sub, Txt::new(10.0 * s, 500, white(0.92 * e)), x, r.y + 28.0 * s);
 
         // Dois botões redondos no centro do card (alinhados à capa), a tecla num selo no canto.
-        let d = 34.0 * u;
-        let close = Rect::new(r.right() - 16.0 * u - d, r.y + (h - d) * 0.5, d, d);
-        let play = Rect::new(close.x - 20.0 * u - d, close.y, d, d);
+        let d = 28.0 * s;
+        let close = Rect::new(r.right() - 10.0 * s - d, r.y + (h - d) * 0.5, d, d);
+        let play = Rect::new(close.x - 10.0 * s - d, close.y, d, d);
         for (i, (b, action)) in [(play, NavAction::Resume), (close, NavAction::Dismiss)].into_iter().enumerate() {
             let on = self.focus == Some(i) || self.hover == Some(i) || (i == CLOSE && self.confirm);
-            // Apertável: translúcido parado, branco no foco ou no mouse.
+            let e = fit(b);
+            // O play é branco cheio; o X é translúcido parado, branco no foco ou no mouse. Em foco
+            // o botão cresce, apertado encolhe.
             let lit = crate::ui::fx::on(("resume.b", i), on);
+            let solid = if i == PLAY { 1.0 } else { lit };
+            let zoom = if self.pressed == Some(i) { 0.94 } else { 1.0 + 0.14 * lit };
+            let g = Rect::new(b.x - b.w * (zoom - 1.0) * 0.5, b.y - b.h * (zoom - 1.0) * 0.5, b.w * zoom, b.h * zoom);
             if self.focus == Some(i) {
-                crate::ui::fx::mark_focus(b);
+                crate::ui::fx::mark_focus(g);
             }
-            p.rect(z + 3, b, d * 0.5, white((0.28 + 0.72 * lit) * e));
-            let fg = crate::ui::fx::mix(TEXT, BLACK, lit);
+            p.rect(z + 4, g, g.w * 0.5, white((0.28 + 0.72 * solid) * e));
+            let fg = crate::ui::fx::mix(TEXT, BLACK, solid);
             let (bx, by) = (b.x + d * 0.5, b.y + d * 0.5);
             if i == PLAY {
                 static PLAY_PNG: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
                 let file = PLAY_PNG.get_or_init(|| crate::screens::status::icon_file("play.png", include_bytes!("../../assets/icons/play.png")));
-                let side = 20.0 * u;
+                let side = 18.0 * s * zoom;
                 let pen: &mut nivra::Painter = p;
-                pen.image_contain(z + 4, file, Rect::new(bx - side * 0.5, by - side * 0.5, side, side), [0.5, 0.5], [fg[0], fg[1], fg[2], fg[3] * e]);
+                pen.image_contain(z + 5, file, Rect::new(bx - side * 0.5, by - side * 0.5, side, side), [0.5, 0.5], [fg[0], fg[1], fg[2], fg[3] * e]);
             } else {
                 // Duas barras cruzadas: cheias e exatamente no centro.
-                let bar = Rect::new(bx - 7.5 * u, by - 1.5 * u, 15.0 * u, 3.0 * u);
-                p.rect_rot(z + 4, bar, 1.5 * u, fg, std::f32::consts::FRAC_PI_4);
-                p.rect_rot(z + 4, bar, 1.5 * u, fg, -std::f32::consts::FRAC_PI_4);
+                let (lw, lh) = (12.2 * s * zoom, 2.4 * s * zoom);
+                let bar = Rect::new(bx - lw * 0.5, by - lh * 0.5, lw, lh);
+                let fg = [fg[0], fg[1], fg[2], fg[3] * e];
+                p.rect_rot(z + 5, bar, lh * 0.5, fg, std::f32::consts::FRAC_PI_4);
+                p.rect_rot(z + 5, bar, lh * 0.5, fg, -std::f32::consts::FRAC_PI_4);
             }
             let slot = format!("resume.k{i}");
             let st = Txt::new(10.0 * u, 700, white(0.95 * e));
             let (tw, th) = p.measure(&slot, hint(action), st);
             let bw = (tw + 8.0 * u).max(16.0 * u);
             let badge = Rect::new(b.right() - bw * 0.5, b.bottom() - 10.0 * u, bw, 16.0 * u);
-            p.rect(z + 5, badge, 5.0 * u, rgba(0.10, 0.11, 0.13, 0.92 * e));
-            p.text(z + 6, &slot, hint(action), st, badge.x + (bw - tw) * 0.5, badge.y + (badge.h - th) * 0.5);
+            p.rect(z + 6, badge, 5.0 * u, rgba(0.10, 0.11, 0.13, 0.92 * e));
+            p.text(z + 7, &slot, hint(action), st, badge.x + (bw - tw) * 0.5, badge.y + (badge.h - th) * 0.5);
         }
         self.card = Some((r, [play, close]));
     }
