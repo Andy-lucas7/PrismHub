@@ -64,6 +64,8 @@ pub struct Capture {
     vp: ID3D11VideoProcessor,
     pub monitor: Monitor,
     pub out: [u32; 2],
+    /// Imagens que a tela mostrou desde a última leitura, pegas ou não.
+    pub presents: u32,
     cursor: (isize, i32, i32),
     ready: bool,
 }
@@ -229,6 +231,7 @@ impl Capture {
                 vp,
                 monitor: Monitor { handle: mon, rect, hz },
                 out,
+                presents: 0,
                 cursor: (0, 0, 0),
                 ready: false,
             })
@@ -246,6 +249,7 @@ impl Capture {
                 Err(e) => return Err(e.into()),
             }
             let fresh = info.LastPresentTime != 0 || !self.ready;
+            self.presents += info.AccumulatedFrames;
             let copied = match (fresh, res) {
                 (true, Some(r)) => {
                     let t: ID3D11Texture2D = r.cast()?;
@@ -264,11 +268,17 @@ impl Capture {
     /// por imagem nova depois disso. Verdadeiro se algo mudou (imagem ou cursor).
     pub fn wait(&mut self, due: Instant, limit: Duration) -> Result<bool, Lost> {
         let now = Instant::now();
-        if due > now {
+        let early = due > now;
+        if early {
             precise_sleep(due - now);
         }
-        // O que se acumulou antes da hora é velho: vale só se nada mais novo chegar logo.
         let mut changed = self.grab(Duration::ZERO)?;
+        // Atrasado (codificar passou de um quadro do monitor): o que já chegou é o mais novo que há. Esperar
+        // o seguinte joga um quadro fora a cada volta e a transmissão cai para metade ou um terço.
+        if !early && changed && self.ready {
+            return Ok(true);
+        }
+        // O que se acumulou antes da hora é velho: vale só se nada mais novo chegar logo.
         let frame = Duration::from_millis(1000 / self.monitor.hz.max(1) as u64 + 1);
         let end = Instant::now() + if changed { frame.min(limit) } else { limit };
         loop {
@@ -346,7 +356,8 @@ pub fn precise_sleep(d: Duration) {
     if d > Duration::from_millis(2) {
         std::thread::sleep(d - Duration::from_millis(1));
     }
+    // Girando, sem ceder a vez: com o processador lotado, ceder custa uma fatia inteira do Windows.
     while Instant::now() < end {
-        std::thread::yield_now();
+        std::hint::spin_loop();
     }
 }
