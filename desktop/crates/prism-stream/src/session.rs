@@ -17,6 +17,7 @@ use crate::crypto::Keys;
 use crate::encoder::Encoder;
 use crate::input::Injector;
 use crate::links::{self, Link, Links};
+use crate::meter::{Log, Meter};
 use crate::net::{self, Ident, Offer, Outbox, PairError, Phone, Radar};
 use crate::wire::{self, Frame, FrameMeta};
 use crate::{audio, input, Codec};
@@ -108,6 +109,7 @@ struct Live {
     born: Instant,
     screen: Mutex<windows::Win32::Foundation::RECT>,
     clock: AtomicU32,
+    log: Log,
 }
 
 impl Live {
@@ -134,6 +136,8 @@ struct Shared {
     close_game: AtomicBool,
     seen: Box<dyn Fn(&str) -> Option<SocketAddr> + Send + Sync>,
     links: Mutex<Links>,
+    /// `transmissao.log`.
+    log: std::path::PathBuf,
     /// A sessão veio de um celular emparelhado; dentro, o jogo que ele escolheu.
     called: Mutex<Option<Option<String>>>,
     /// Chamada em andamento: o celular repete o pedido até a conexão chegar.
@@ -170,6 +174,7 @@ pub struct Host {
 impl Host {
     pub fn new(id: String, name: String, wake: Waker, links: std::path::PathBuf) -> Self {
         let me = Arc::new(Ident { id, name });
+        let log = links.with_file_name("transmissao.log");
         let links = Links::load(links);
         let radar = Radar::new(me.clone(), wake.clone());
         tell(&radar, &links);
@@ -188,6 +193,7 @@ impl Host {
                 close_game: AtomicBool::new(false),
                 seen,
                 links: Mutex::new(links),
+                log,
                 called: Mutex::new(None),
                 dialing: Mutex::new(None),
             }),
@@ -446,7 +452,9 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
         born: Instant::now(),
         screen: Mutex::default(),
         clock: AtomicU32::new(1),
+        log: Log::open(sh.log.clone()),
     });
+    live.log.line(&format!("--- sessão com {}", phone.name));
     {
         let mut g = sh.live.lock().unwrap();
         if sh.attempt.load(Relaxed) != attempt {
@@ -500,10 +508,12 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
                     }
                     break;
                 }
+                Some("stats") => live.log.line(&format!("fone {v}")),
                 _ => {}
             },
             Err(_) if live.over() => break,
-            Err(_) => {
+            Err(e) => {
+                live.log.line(&format!("conexão de controle caiu: {e}"));
                 live.out.replace(None);
                 let gone = Instant::now();
                 let back = loop {
@@ -666,6 +676,8 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
         let fps = wish.fps.min(cap.monitor.hz);
         let start_kbps = if wish.auto { adapt.kbps(wish.kbps) } else { wish.kbps };
         let (mut enc, codec) = Encoder::open(&cap, &wish.codecs, fps, start_kbps)?;
+        l.log.line(&format!("captura {}x{} {} a {fps} fps, monitor {} Hz", cap.out[0], cap.out[1], codec.name(), cap.monitor.hz));
+        let mut meter = Meter::default();
         let r = cap.monitor.rect;
         *l.screen.lock().unwrap() = r;
         let mh = (r.bottom - r.top) as u32;
@@ -702,6 +714,7 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
             }
             // Rede ou envio atrasado: perde-se o quadro, não se acumula atraso.
             if l.queued.load(Relaxed) > 1 {
+                meter.busy();
                 std::thread::sleep(Duration::from_micros(300));
                 continue;
             }
@@ -709,6 +722,7 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
             let changed = match cap.wait(ideal - tick / 2, if still { gap.max(Duration::from_millis(16)) } else { gap }) {
                 Ok(c) => c,
                 Err(Lost::Again) => {
+                    l.log.line("captura perdida: refazendo");
                     trouble = Some(Instant::now());
                     break;
                 }
@@ -747,19 +761,24 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
             }
             let idr = l.idr.swap(false, Relaxed);
             let stamp = l.us();
+            meter.flush(&l.log, &mut cap.presents, kbps);
+            let began = Instant::now();
             match cap.convert() {
                 Ok(()) => {}
                 Err(Lost::Again) => {
+                    l.log.line("conversão perdida: refazendo");
                     trouble = Some(Instant::now());
                     break;
                 }
                 Err(Lost::Fatal(e)) => return Err(format!("A conversão da imagem falhou: {e}")),
             }
             let mut data = Vec::with_capacity(kbps as usize * 1000 / 8 / fps as usize * 2 + 64);
+            let converted = began.elapsed();
             let key = enc.encode(idr, &mut data)?;
             if data.is_empty() {
                 continue;
             }
+            meter.sent(converted, began.elapsed() - converted);
             sent = now;
             l.queued.fetch_add(1, Relaxed);
             if tx.send(Job::Video { data, key, stamp, at: now, fec, gap }).is_err() {
@@ -909,6 +928,9 @@ fn listen(l: Arc<Live>, tx: mpsc::Sender<Job>) {
                     echo = f.clock_us;
                     l.loss.store(f.loss as u32, Relaxed);
                     if f.key {
+                        if !l.idr.load(Relaxed) {
+                            l.log.line("celular pediu quadro completo");
+                        }
                         l.idr.store(true, Relaxed);
                     }
                     if !f.missing.is_empty() {

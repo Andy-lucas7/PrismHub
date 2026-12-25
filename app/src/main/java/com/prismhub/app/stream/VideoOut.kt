@@ -75,6 +75,13 @@ internal class VideoOut(
     @Volatile var decodeUs = 0L
     @Volatile var decoded = 0
 
+    // For the PC's log: what really reached the screen, the longest wait between two pictures and the frames
+    // thrown away because the decoder was behind.
+    @Volatile var rendered = 0
+    @Volatile var renderGapMs = 0L
+    @Volatile var dropped = 0
+    private var renderedAt = 0L
+
     /** Takes a whole frame. False = could not use it, a full frame is needed. */
     fun feed(frame: ByteArray, size: Int, isKey: Boolean, nowNs: Long): Boolean = synchronized(lock) {
         if (isKey) {
@@ -92,6 +99,7 @@ internal class VideoOut(
         if (i != null) return put(c, i, frame, size, pts)
         // The decoder is behind: more than three waiting frames would only grow the delay.
         if (late.size >= 3) {
+            dropped += late.size + 1
             late.clear()
             return false
         }
@@ -220,6 +228,11 @@ internal class VideoOut(
                 synchronized(paced) { paced.clear() }
                 c.setCallback(callback, handler)
                 c.configure(f, surface, null, 0)
+                c.setOnFrameRenderedListener({ _, _, at ->
+                    rendered++
+                    if (renderedAt != 0L) renderGapMs = maxOf(renderGapMs, (at - renderedAt) / 1_000_000)
+                    renderedAt = at
+                }, handler)
                 c.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT)
                 codec = c
                 broken = false

@@ -311,8 +311,11 @@ class StreamSession internal constructor(
         var stamp = 0
         var hostTenths = 0
         var arrived = 0L
+        var arrivalGap = 0L
         val frames = Assembler(id, keys.media.copy()) { f, n, isKey, us, host, _ ->
-            arrived = System.nanoTime()
+            val t = System.nanoTime()
+            if (arrived != 0L) arrivalGap = maxOf(arrivalGap, t - arrived)
+            arrived = t
             stamp = us
             hostTenths = host
             // Without a screen (app in the background) frames are read and dropped.
@@ -439,7 +442,9 @@ class StreamSession internal constructor(
                     lostFrames = frames.lost
                 )
                 if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "${stats.value} total ${stats.value?.totalMs} repaired ${frames.repaired}")
-                v?.let { it.shown = 0; it.decoded = 0; it.decodeUs = 0L }
+                report(v, stats.value!!, arrivalGap / 1_000_000)
+                arrivalGap = 0
+                v?.let { it.shown = 0; it.decoded = 0; it.decodeUs = 0L; it.rendered = 0; it.renderGapMs = 0; it.dropped = 0 }
                 bytes = 0
                 hostSum = 0
                 netSum = 0
@@ -457,6 +462,29 @@ class StreamSession internal constructor(
             }
         }
     }
+
+    /** One line a second in the PC's log, next to what the PC measured. */
+    private fun report(v: VideoOut?, s: StreamStats, arrivalGapMs: Long) {
+        if (v == null) return
+        outbox.add(buildJsonObject {
+            put("t", "stats")
+            put("recebidos", s.received)
+            put("entregues", s.shown)
+            put("na_tela", v.rendered)
+            put("intervalo_chegada_max", arrivalGapMs)
+            put("intervalo_tela_max", v.renderGapMs)
+            put("descartados_decod", v.dropped)
+            put("perdidos_total", s.lostFrames)
+            put("decod_ms", s.decodeMs.toInt())
+            put("rede_ms", s.netMs.toInt())
+            put("perda", s.loss)
+            put("tela_hz", screenHz())
+        })
+    }
+
+    private fun screenHz(): Int =
+        app.getSystemService(android.hardware.display.DisplayManager::class.java)
+            .getDisplay(android.view.Display.DEFAULT_DISPLAY)?.refreshRate?.toInt() ?: 0
 
     private var lastFrames = 0
 
