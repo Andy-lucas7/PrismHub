@@ -10,6 +10,7 @@ use windows::Win32::Graphics::Gdi::{CreateCompatibleDC, CreateDIBSection, Delete
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::UI::HiDpi::{GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
@@ -153,6 +154,38 @@ fn capture(hwnd: isize) -> Option<Frame> {
         if IsIconic(hwnd).as_bool() || IsHungAppWindow(hwnd).as_bool() {
             return None;
         }
+        // A janela e o quadro dela como aparecem na tela (px físicos).
+        let mut full = RECT::default();
+        GetWindowRect(hwnd, &mut full).ok()?;
+        let mut seen = RECT::default();
+        let framed = DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, std::ptr::from_mut(&mut seen).cast(), std::mem::size_of::<RECT>() as u32).is_ok();
+        // Programa sem suporte a DPI alto desenha no tamanho que ele enxerga: mede como ele.
+        let before = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(hwnd));
+        let img = print(hwnd);
+        SetThreadDpiAwarenessContext(before);
+        let img = img?;
+        // Corta a borda invisível que o Windows põe em volta da janela.
+        let img = if framed {
+            let kx = img.width() as f32 / (full.right - full.left).max(1) as f32;
+            let ky = img.height() as f32 / (full.bottom - full.top).max(1) as f32;
+            let x = (((seen.left - full.left).max(0) as f32 * kx) as u32).min(img.width() - 1);
+            let y = (((seen.top - full.top).max(0) as f32 * ky) as u32).min(img.height() - 1);
+            let cw = (((seen.right - seen.left).max(1) as f32 * kx) as u32).clamp(1, img.width() - x);
+            let ch = (((seen.bottom - seen.top).max(1) as f32 * ky) as u32).clamp(1, img.height() - y);
+            image::imageops::crop_imm(&img, x, y, cw, ch).to_image()
+        } else {
+            img
+        };
+        let k = (THUMB.0 as f32 / img.width() as f32).min(THUMB.1 as f32 / img.height() as f32).min(1.0);
+        let (tw, th) = (((img.width() as f32 * k) as u32).max(1), ((img.height() as f32 * k) as u32).max(1));
+        let small = image::imageops::thumbnail(&img, tw, th);
+        Some(Frame { w: tw, h: th, rgba: small.into_raw() })
+    }
+}
+
+/// O que a janela desenha, no tamanho dela.
+fn print(hwnd: HWND) -> Option<image::RgbaImage> {
+    unsafe {
         let mut r = RECT::default();
         GetWindowRect(hwnd, &mut r).ok()?;
         let (w, h) = (r.right - r.left, r.bottom - r.top);
@@ -186,20 +219,7 @@ fn capture(hwnd: isize) -> Option<Frame> {
             p.swap(0, 2);
             p[3] = 255;
         }
-        let img = image::RgbaImage::from_raw(w as u32, h as u32, rgba)?;
-        // Corta a borda invisível que o Windows põe em volta da janela.
-        let mut seen = RECT::default();
-        let img = if DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, std::ptr::from_mut(&mut seen).cast(), std::mem::size_of::<RECT>() as u32).is_ok() {
-            let (x, y) = ((seen.left - r.left).max(0) as u32, (seen.top - r.top).max(0) as u32);
-            let (cw, ch) = (((seen.right - seen.left).max(1) as u32).min(w as u32 - x), ((seen.bottom - seen.top).max(1) as u32).min(h as u32 - y));
-            image::imageops::crop_imm(&img, x, y, cw, ch).to_image()
-        } else {
-            img
-        };
-        let k = (THUMB.0 as f32 / img.width() as f32).min(THUMB.1 as f32 / img.height() as f32).min(1.0);
-        let (tw, th) = (((img.width() as f32 * k) as u32).max(1), ((img.height() as f32 * k) as u32).max(1));
-        let small = image::imageops::thumbnail(&img, tw, th);
-        Some(Frame { w: tw, h: th, rgba: small.into_raw() })
+        image::RgbaImage::from_raw(w as u32, h as u32, rgba)
     }
 }
 

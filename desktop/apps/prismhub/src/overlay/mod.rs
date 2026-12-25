@@ -537,7 +537,7 @@ impl Overlay {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => self.apps_read = None,
             }
         }
-        again |= self.tick_tasks();
+        again |= self.tick_tasks(dt);
         // Ícones carregam fora da thread da tela: mais quadros só até os visíveis aparecerem.
         again |= self.apps_open && (self.icons_pending || self.apps_read.is_some());
         if self.capture.as_ref().is_some_and(|c| c.0.elapsed() > Duration::from_secs(6)) {
@@ -594,7 +594,7 @@ impl Overlay {
     }
 
     /// Mantém a lista e as miniaturas em dia enquanto ela está à mostra. `true` = redesenhar.
-    fn tick_tasks(&mut self) -> bool {
+    fn tick_tasks(&mut self, dt: f32) -> bool {
         let mut again = false;
         while let Some(c) = &self.shots {
             match c.try_recv() {
@@ -648,7 +648,7 @@ impl Overlay {
         if self.shots.is_none() && self.shots_read.elapsed() >= Duration::from_secs(2) {
             self.read_shots();
         }
-        again | self.task_scroll.step(1.0 / 60.0) | !self.new_thumbs.is_empty()
+        again | self.task_scroll.step(dt) | !self.new_thumbs.is_empty()
     }
 
     /// Miniaturas novas para subir à GPU.
