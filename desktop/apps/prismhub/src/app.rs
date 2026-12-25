@@ -773,6 +773,21 @@ impl App {
         for id in [back.sharp, back.weak, back.strong].into_iter().flatten() {
             self.gfx.compositor.release_texture(id);
         }
+        self.overlay.drop_thumbs();
+        self.sync_thumbs();
+    }
+
+    /// Sobe as miniaturas dos apps abertos e solta as que saíram.
+    fn sync_thumbs(&mut self) {
+        let g: &mut Renderer = &mut self.gfx;
+        for (hwnd, f) in self.overlay.take_thumbs() {
+            if let Some(id) = g.compositor.create_texture_rgba(g.gpu.device(), g.gpu.queue(), f.w, f.h, &f.rgba) {
+                self.overlay.put_thumb(hwnd, id, f.w, f.h);
+            }
+        }
+        for id in self.overlay.take_dead_thumbs() {
+            g.compositor.release_texture(id);
+        }
     }
 
     /// Traz o quadro novo da captura. `sharp` = também a imagem nítida (durante um fade).
@@ -1601,6 +1616,7 @@ impl App {
             return false;
         }
         self.pull_frost(!self.overlay.open || self.overlay.alpha() < 0.99);
+        self.sync_thumbs();
         let Some(ovw) = &mut self.ov else { return false };
         if ovw.shown == Shown::Hidden {
             return false;

@@ -59,7 +59,7 @@ pub fn read() -> mpsc::Receiver<Vec<App>> {
         order.sort_by_key(|&i| suggestion_rank(&apps[i]).unwrap_or(SUGGESTED.len()));
         for (n, i) in order.iter().enumerate() {
             let path = icon_path(&dir, &apps[*i].id);
-            if save_icon(&apps[*i].id, &path).is_some() {
+            if save_icon(&format!("shell:AppsFolder\\{}", apps[*i].id), &path).is_some() {
                 apps[*i].icon = Some(path);
             }
             if (n % 16 == 15 || n + 1 == order.len()) && tx.send(apps.clone()).is_err() {
@@ -76,10 +76,22 @@ fn icon_path(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{h:016x}.png"))
 }
 
-/// Ícone de 64 px que o Explorer mostraria, gravado em PNG.
-fn save_icon(id: &str, path: &Path) -> Option<()> {
+/// Ícone de um programa aberto, pelo exe (extraído uma vez). Chame com o COM iniciado.
+pub fn exe_icon(exe: &Path) -> Option<PathBuf> {
+    let dir = prism_library::Library::default_dir().join("appicons");
+    let _ = std::fs::create_dir_all(&dir);
+    let name = exe.to_string_lossy();
+    let path = icon_path(&dir, &name);
+    if !path.is_file() {
+        save_icon(&name, &path)?;
+    }
+    Some(path)
+}
+
+/// Ícone de 64 px que o Explorer mostraria, gravado em PNG. `item` é um nome do Shell.
+fn save_icon(item: &str, path: &Path) -> Option<()> {
     unsafe {
-        let item: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(format!("shell:AppsFolder\\{id}")), None).ok()?;
+        let item: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(item), None).ok()?;
         let bmp = item.GetImage(SIZE { cx: 64, cy: 64 }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).ok()?;
         let out = pixels(bmp).and_then(|(w, h, rgba)| image::RgbaImage::from_raw(w, h, rgba)?.save(path).ok());
         let _ = DeleteObject(bmp);

@@ -1,0 +1,212 @@
+//! Os apps abertos agora (as mesmas janelas do Alt+Tab), com uma miniatura de cada.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+
+use windows::core::PWSTR;
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Gdi::{CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS};
+use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+};
+
+use super::sys::Frame;
+
+/// Maior miniatura guardada.
+const THUMB: (u32, u32) = (480, 270);
+/// `PW_RENDERFULLCONTENT`: inclui o que o programa desenha pela placa de vídeo.
+const FULL_CONTENT: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2);
+/// Janela que hospeda os apps da Store: um processo só para todos.
+const UWP_HOST: &str = "applicationframehost.exe";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Task {
+    pub hwnd: isize,
+    pub pid: u32,
+    /// Nome do programa.
+    pub name: String,
+    pub title: String,
+    pub exe: Option<PathBuf>,
+}
+
+impl Task {
+    pub fn is_uwp(exe: Option<&Path>) -> bool {
+        exe.and_then(|e| e.file_name()).is_some_and(|n| n.eq_ignore_ascii_case(UWP_HOST))
+    }
+}
+
+/// Janelas de apps abertos, da frente para o fundo, sem as deste processo.
+pub fn list() -> Vec<Task> {
+    unsafe extern "system" fn each(hwnd: HWND, out: LPARAM) -> BOOL {
+        let out = &mut *(out.0 as *mut Vec<Task>);
+        if let Some(t) = task(hwnd) {
+            out.push(t);
+        }
+        BOOL(1)
+    }
+    let mut out: Vec<Task> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(std::ptr::from_mut(&mut out) as isize));
+    }
+    out
+}
+
+unsafe fn task(hwnd: HWND) -> Option<Task> {
+    if !IsWindowVisible(hwnd).as_bool() {
+        return None;
+    }
+    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+    let app = ex & WS_EX_APPWINDOW.0 != 0;
+    if !app && (ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0 || GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.0.is_null())) {
+        return None;
+    }
+    // Encoberta: app da Store suspenso ou janela de outra área de trabalho virtual.
+    let mut cloaked = 0u32;
+    let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, std::ptr::from_mut(&mut cloaked).cast(), 4);
+    if cloaked != 0 {
+        return None;
+    }
+    let mut buf = [0u16; 256];
+    let n = GetWindowTextW(hwnd, &mut buf).max(0) as usize;
+    let title = String::from_utf16_lossy(&buf[..n]);
+    if title.is_empty() {
+        return None;
+    }
+    let n = GetClassNameW(hwnd, &mut buf).max(0) as usize;
+    if matches!(String::from_utf16_lossy(&buf[..n]).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") {
+        return None;
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == std::process::id() {
+        return None;
+    }
+    let exe = exe_of(pid);
+    let name = app_name(exe.as_deref(), &title);
+    Some(Task { hwnd: hwnd.0 as isize, pid, name, title, exe })
+}
+
+unsafe fn exe_of(pid: u32) -> Option<PathBuf> {
+    let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+    let _ = windows::Win32::Foundation::CloseHandle(h);
+    ok.then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
+}
+
+/// A descrição do exe ("Google Chrome"); nos apps da Store, ou sem ela, o título ou o exe.
+fn app_name(exe: Option<&Path>, title: &str) -> String {
+    if Task::is_uwp(exe) {
+        return title.to_string();
+    }
+    // A lista é relida enquanto está na tela: a descrição de cada exe é lida uma vez.
+    thread_local!(static SEEN: std::cell::RefCell<std::collections::HashMap<PathBuf, String>> = Default::default());
+    let Some(exe) = exe else { return title.to_string() };
+    SEEN.with(|seen| {
+        seen.borrow_mut()
+            .entry(exe.to_path_buf())
+            .or_insert_with(|| {
+                prism_library::util::pe::read(exe)
+                    .and_then(|i| i.file_description)
+                    .map(|d| d.trim().to_string())
+                    .filter(|d| !d.is_empty())
+                    .unwrap_or_else(|| exe.file_stem().map_or_else(|| title.to_string(), |s| s.to_string_lossy().into_owned()))
+            })
+            .clone()
+    })
+}
+
+pub struct Shot {
+    pub hwnd: isize,
+    /// `None` = minimizada ou o Windows não entregou a imagem: vale o ícone.
+    pub thumb: Option<Frame>,
+    pub icon: Option<PathBuf>,
+}
+
+/// Miniaturas e ícones numa thread (uma janela lenta não trava a sobreposição).
+pub fn shots(tasks: &[Task]) -> mpsc::Receiver<Shot> {
+    let (tx, rx) = mpsc::channel();
+    let tasks: Vec<(isize, Option<PathBuf>)> = tasks.iter().map(|t| (t.hwnd, t.exe.clone())).collect();
+    let _ = std::thread::Builder::new().name("prismhub-tasks".into()).spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        for (hwnd, exe) in tasks {
+            let shot = Shot { hwnd, thumb: capture(hwnd), icon: exe.as_deref().and_then(super::apps::exe_icon) };
+            if tx.send(shot).is_err() {
+                return;
+            }
+        }
+    });
+    rx
+}
+
+/// Imagem de uma janela, mesmo coberta, já reduzida.
+fn capture(hwnd: isize) -> Option<Frame> {
+    let hwnd = HWND(hwnd as _);
+    unsafe {
+        if IsIconic(hwnd).as_bool() || IsHungAppWindow(hwnd).as_bool() {
+            return None;
+        }
+        let mut r = RECT::default();
+        GetWindowRect(hwnd, &mut r).ok()?;
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        if w < 8 || h < 8 {
+            return None;
+        }
+        let screen = GetDC(HWND::default());
+        let mem = CreateCompatibleDC(screen);
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
+            ..Default::default()
+        };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let mut rgba = None;
+        if let Ok(bmp) = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            let old = SelectObject(mem, bmp);
+            if !bits.is_null() && PrintWindow(hwnd, mem, FULL_CONTENT).as_bool() {
+                rgba = Some(std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize).to_vec());
+            }
+            SelectObject(mem, old);
+            let _ = DeleteObject(bmp);
+        }
+        let _ = DeleteDC(mem);
+        ReleaseDC(HWND::default(), screen);
+        let mut rgba = rgba?;
+        // Tudo preto: o programa não deixou capturar.
+        if rgba.chunks_exact(4).step_by(97).all(|p| p[0] < 4 && p[1] < 4 && p[2] < 4) {
+            return None;
+        }
+        for p in rgba.chunks_exact_mut(4) {
+            p.swap(0, 2);
+            p[3] = 255;
+        }
+        let img = image::RgbaImage::from_raw(w as u32, h as u32, rgba)?;
+        // Corta a borda invisível que o Windows põe em volta da janela.
+        let mut seen = RECT::default();
+        let img = if DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, std::ptr::from_mut(&mut seen).cast(), std::mem::size_of::<RECT>() as u32).is_ok() {
+            let (x, y) = ((seen.left - r.left).max(0) as u32, (seen.top - r.top).max(0) as u32);
+            let (cw, ch) = (((seen.right - seen.left).max(1) as u32).min(w as u32 - x), ((seen.bottom - seen.top).max(1) as u32).min(h as u32 - y));
+            image::imageops::crop_imm(&img, x, y, cw, ch).to_image()
+        } else {
+            img
+        };
+        let k = (THUMB.0 as f32 / img.width() as f32).min(THUMB.1 as f32 / img.height() as f32).min(1.0);
+        let (tw, th) = (((img.width() as f32 * k) as u32).max(1), ((img.height() as f32 * k) as u32).max(1));
+        let small = image::imageops::thumbnail(&img, tw, th);
+        Some(Frame { w: tw, h: th, rgba: small.into_raw() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn open_windows_have_name_and_title() {
+        assert!(super::list().iter().all(|t| !t.name.is_empty() && !t.title.is_empty() && t.pid != std::process::id()));
+    }
+}

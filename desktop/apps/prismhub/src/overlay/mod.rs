@@ -14,8 +14,11 @@ pub mod apps;
 pub mod fps;
 pub mod settings;
 pub mod sys;
+pub mod tasks;
 pub mod win;
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
 use nivra::compositor::TextureId;
@@ -58,6 +61,11 @@ enum Ctl {
     App(usize),
     /// Tecla do teclado da pesquisa (`\u{8}` apaga).
     Key(char),
+    /// Botão da lista de apps abertos, ao lado do painel.
+    Tasks,
+    /// Card de um app aberto, e o botão de fechar dele.
+    Task(usize),
+    TaskClose(usize),
     GameVol,
     Brightness,
     Section(usize),
@@ -122,7 +130,7 @@ pub struct Overlay {
     refocus: Option<isize>,
     /// Troca de página ao lado do painel (seção, pesquisa ou código), de 0 a 1.
     turn: Spring,
-    turn_key: (usize, bool, bool),
+    turn_key: (usize, bool, bool, bool),
     section: usize,
     zone: usize,
     focus: [usize; 2],
@@ -162,6 +170,24 @@ pub struct Overlay {
     key_at: Option<(usize, usize)>,
     /// A última entrada foi de um controle (o app avisa).
     pub pad: bool,
+    /// Lista de apps abertos ao lado do painel.
+    tasks_open: bool,
+    tasks: Vec<tasks::Task>,
+    task_sel: usize,
+    /// Cards por coluna (do último desenho).
+    task_rows: usize,
+    /// Primeira coluna à mostra, deslizando.
+    task_scroll: Spring,
+    tasks_read: Instant,
+    shots: Option<std::sync::mpsc::Receiver<tasks::Shot>>,
+    shots_read: Instant,
+    /// Miniaturas para o app subir à GPU, as que já subiram (com o tamanho) e as a soltar.
+    new_thumbs: Vec<(isize, Frame)>,
+    thumbs: HashMap<isize, (TextureId, u32, u32)>,
+    dead_thumbs: Vec<TextureId>,
+    task_icons: HashMap<isize, PathBuf>,
+    /// Pedidos de fechar ainda sem resposta.
+    closing_tasks: Vec<(isize, Instant)>,
     /// Algum ícone visível ainda está carregando (pede outro quadro).
     icons_pending: bool,
     radios: Radios,
@@ -200,7 +226,7 @@ impl Overlay {
             back: Backdrop::default(),
             refocus: None,
             turn: Spring::expand(1.0),
-            turn_key: (0, false, false),
+            turn_key: (0, false, false, false),
             section: 0,
             zone: 0,
             focus: [0, 0],
@@ -232,6 +258,19 @@ impl Overlay {
             keys_shown: false,
             key_at: None,
             pad: false,
+            tasks_open: false,
+            tasks: Vec::new(),
+            task_sel: 0,
+            task_rows: 1,
+            task_scroll: Spring::expand(0.0),
+            tasks_read: Instant::now(),
+            shots: None,
+            shots_read: Instant::now(),
+            new_thumbs: Vec::new(),
+            thumbs: HashMap::new(),
+            dead_thumbs: Vec::new(),
+            task_icons: HashMap::new(),
+            closing_tasks: Vec::new(),
             icons_pending: false,
             radios: Radios::default(),
             radios_read: None,
@@ -287,7 +326,7 @@ impl Overlay {
 
     /// Foco atual, para o som de mover.
     pub fn focus_key(&self) -> u64 {
-        crate::ui::focus_hash(&[self.section, self.zone, self.focus[0], self.focus[1], usize::from(self.confirm_exit), usize::from(self.apps_open), self.app_sel, self.key_at.map_or(0, |k| 1 + k.0 * 16 + k.1), usize::from(self.cast_open), self.code.focus_key()])
+        crate::ui::focus_hash(&[self.section, self.zone, self.focus[0], self.focus[1], usize::from(self.confirm_exit), usize::from(self.apps_open), self.app_sel, self.key_at.map_or(0, |k| 1 + k.0 * 16 + k.1), usize::from(self.cast_open), self.code.focus_key(), usize::from(self.tasks_open), self.task_sel])
     }
 
     pub fn wants_text(&self) -> bool {
@@ -349,11 +388,15 @@ impl Overlay {
         self.capture = None;
         self.apps_open = false;
         self.cast_open = false;
+        self.tasks_open = false;
+        self.drop_thumbs();
+        self.closing_tasks.clear();
+        self.tasks = self.other_tasks();
         (self.outputs, self.output) = sys::audio_outputs();
         self.radios_read = Some(radios::read());
         self.appear.snap(0.0);
         self.appear.set_target(1.0);
-        (self.turn_key, self.turn) = ((0, false, false), Spring::expand(1.0));
+        (self.turn_key, self.turn) = ((0, false, false, false), Spring::expand(1.0));
         self.opened_at = Instant::now();
         self.sampled = Instant::now() - Duration::from_secs(5);
         self.fg.clone()
@@ -494,6 +537,7 @@ impl Overlay {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => self.apps_read = None,
             }
         }
+        again |= self.tick_tasks();
         // Ícones carregam fora da thread da tela: mais quadros só até os visíveis aparecerem.
         again |= self.apps_open && (self.icons_pending || self.apps_read.is_some());
         if self.capture.as_ref().is_some_and(|c| c.0.elapsed() > Duration::from_secs(6)) {
@@ -511,6 +555,154 @@ impl Overlay {
             }
         }
         again
+    }
+
+    /// Os apps abertos, sem o jogo quando ele está na frente.
+    fn other_tasks(&self) -> Vec<tasks::Task> {
+        let mut all = tasks::list();
+        if let Some(f) = self.fg.as_ref().filter(|_| self.playing()) {
+            // Apps da Store dividem um processo: aí só a janela do jogo sai.
+            let shared = tasks::Task::is_uwp(f.exe.as_deref());
+            all.retain(|t| t.hwnd != f.hwnd && (shared || t.pid != f.pid));
+        }
+        all
+    }
+
+    fn toggle_tasks(&mut self) {
+        self.apps_open = false;
+        self.cast_open = false;
+        self.capture = None;
+        self.tasks_open = !self.tasks_open;
+        if self.tasks_open {
+            self.editing_notes = false;
+            self.save_notes();
+            self.task_sel = 0;
+            self.task_scroll.snap(0.0);
+            self.tasks = self.other_tasks();
+            self.tasks_read = Instant::now();
+            self.read_shots();
+            self.zone = 1;
+        } else {
+            self.zone = 0;
+            self.focus[1] = 0;
+        }
+    }
+
+    fn read_shots(&mut self) {
+        self.shots = Some(tasks::shots(&self.tasks));
+        self.shots_read = Instant::now();
+    }
+
+    /// Mantém a lista e as miniaturas em dia enquanto ela está à mostra. `true` = redesenhar.
+    fn tick_tasks(&mut self) -> bool {
+        let mut again = false;
+        while let Some(c) = &self.shots {
+            match c.try_recv() {
+                Ok(shot) => {
+                    if let Some(f) = shot.thumb {
+                        self.new_thumbs.push((shot.hwnd, f));
+                    }
+                    if let Some(i) = shot.icon {
+                        self.task_icons.insert(shot.hwnd, i);
+                    }
+                    again = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.shots = None,
+            }
+        }
+        if !self.open || !self.tasks_open {
+            return again;
+        }
+        let wait = if self.closing_tasks.is_empty() { 1000 } else { 200 };
+        if self.tasks_read.elapsed() >= Duration::from_millis(wait) {
+            self.tasks_read = Instant::now();
+            let now = self.other_tasks();
+            let alive = |h: isize| now.iter().any(|t| t.hwnd == h);
+            self.closing_tasks.retain(|c| alive(c.0));
+            if let Some(i) = self.closing_tasks.iter().position(|c| c.1.elapsed() > Duration::from_secs(3)) {
+                let (h, _) = self.closing_tasks.remove(i);
+                if let Some(t) = now.iter().find(|t| t.hwnd == h) {
+                    let name = t.name.clone();
+                    self.say(format!("{name} não fechou. Abra para ver o que ele pede."));
+                    again = true;
+                }
+            }
+            // Os que continuam ficam onde estão; os novos entram no fim.
+            let mut next: Vec<tasks::Task> = self.tasks.iter().filter_map(|t| now.iter().find(|n| n.hwnd == t.hwnd).cloned()).collect();
+            next.extend(now.iter().filter(|n| !self.tasks.iter().any(|t| t.hwnd == n.hwnd)).cloned());
+            if next != self.tasks {
+                let added = next.iter().any(|n| !self.tasks.iter().any(|t| t.hwnd == n.hwnd));
+                let gone: Vec<isize> = self.thumbs.keys().copied().filter(|h| !next.iter().any(|t| t.hwnd == *h)).collect();
+                for h in gone {
+                    self.dead_thumbs.extend(self.thumbs.remove(&h).map(|t| t.0));
+                }
+                self.tasks = next;
+                self.task_sel = self.task_sel.min(self.tasks.len().saturating_sub(1));
+                if added {
+                    self.shots = None;
+                }
+                again = true;
+            }
+        }
+        if self.shots.is_none() && self.shots_read.elapsed() >= Duration::from_secs(2) {
+            self.read_shots();
+        }
+        again | self.task_scroll.step(1.0 / 60.0) | !self.new_thumbs.is_empty()
+    }
+
+    /// Miniaturas novas para subir à GPU.
+    pub fn take_thumbs(&mut self) -> Vec<(isize, Frame)> {
+        std::mem::take(&mut self.new_thumbs)
+    }
+
+    pub fn put_thumb(&mut self, hwnd: isize, id: TextureId, w: u32, h: u32) {
+        if let Some(old) = self.thumbs.insert(hwnd, (id, w, h)) {
+            self.dead_thumbs.push(old.0);
+        }
+    }
+
+    /// Texturas que o app já pode soltar.
+    pub fn take_dead_thumbs(&mut self) -> Vec<TextureId> {
+        std::mem::take(&mut self.dead_thumbs)
+    }
+
+    pub fn drop_thumbs(&mut self) {
+        self.dead_thumbs.extend(self.thumbs.drain().map(|t| t.1 .0));
+        self.new_thumbs.clear();
+        self.shots = None;
+    }
+
+    /// Vai para o app escolhido: fecha a sobreposição e o foco vai para ele.
+    fn switch_task(&mut self, i: usize) {
+        let Some(hwnd) = self.tasks.get(i).map(|t| t.hwnd) else { return };
+        self.close();
+        self.refocus = Some(hwnd);
+    }
+
+    fn close_task(&mut self, i: usize) {
+        let Some(hwnd) = self.tasks.get(i).map(|t| t.hwnd) else { return };
+        if !self.closing_tasks.iter().any(|c| c.0 == hwnd) {
+            sys::close_window(hwnd);
+            self.closing_tasks.push((hwnd, Instant::now()));
+        }
+    }
+
+    fn tasks_nav(&mut self, a: NavAction) {
+        let (i, rows, n) = (self.task_sel, self.task_rows.max(1), self.tasks.len());
+        let last = n.saturating_sub(1);
+        match a {
+            NavAction::Back | NavAction::Home => self.toggle_tasks(),
+            NavAction::Move(Direction::Up) => self.task_sel = i.saturating_sub(1),
+            NavAction::Move(Direction::Down) => self.task_sel = (i + 1).min(last),
+            NavAction::Move(Direction::Left) if i >= rows => self.task_sel = i - rows,
+            NavAction::Move(Direction::Left) => self.zone = 0,
+            // Há outra coluna: vai para ela, mesmo mais curta.
+            NavAction::Move(Direction::Right) if i / rows < last / rows => self.task_sel = (i + rows).min(last),
+            NavAction::Confirm => self.switch_task(i),
+            NavAction::Options => self.close_task(i),
+            _ => {}
+        }
     }
 
     fn say(&mut self, m: impl Into<String>) {
@@ -533,6 +725,7 @@ impl Overlay {
 
     fn toggle_cast(&mut self) {
         self.apps_open = false;
+        self.tasks_open = false;
         self.capture = None;
         self.cast_open = !self.cast_open;
         self.zone = usize::from(self.cast_open);
@@ -599,6 +792,7 @@ impl Overlay {
 
     fn toggle_apps(&mut self) {
         self.cast_open = false;
+        self.tasks_open = false;
         self.apps_open = !self.apps_open;
         self.capture = None;
         if self.apps_open {
@@ -632,6 +826,12 @@ impl Overlay {
 
     /// Roda do mouse no menu de apps (`rows` positivo = descer).
     pub fn wheel(&mut self, rows: isize) -> bool {
+        if self.tasks_open && !self.tasks.is_empty() {
+            // Uma coluna por passo da roda.
+            let step = rows * self.task_rows.max(1) as isize;
+            self.task_sel = (self.task_sel as isize + step).clamp(0, self.tasks.len() as isize - 1) as usize;
+            return true;
+        }
         if !self.apps_open || self.hits.is_empty() {
             return false;
         }
@@ -826,6 +1026,10 @@ impl Overlay {
             self.apps_nav(a);
             return Out::None;
         }
+        if self.tasks_open && self.zone == 1 {
+            self.tasks_nav(a);
+            return Out::None;
+        }
         // Capturando um atalho: o controle vira botão do atalho; só B/Esc cancela.
         if self.capture.is_some() {
             if a == NavAction::Back {
@@ -857,11 +1061,11 @@ impl Overlay {
                 let c = self.cur();
                 if !c.is_some_and(|c| self.adjust(c, delta)) {
                     // Fileiras de botões andam de lado; fora delas, troca de zona.
-                    let row = c.is_some_and(|c| matches!(c, Ctl::Resume | Ctl::Exit | Ctl::Keyboard | Ctl::Apps | Ctl::Shot | Ctl::Clip | Ctl::Record | Ctl::Slot(_) | Ctl::HudMode(_) | Ctl::PowerMode(_) | Ctl::ShortcutDel(_) | Ctl::Wifi | Ctl::Bluetooth));
+                    let row = c.is_some_and(|c| matches!(c, Ctl::Resume | Ctl::Exit | Ctl::Tasks | Ctl::Keyboard | Ctl::Apps | Ctl::Shot | Ctl::Clip | Ctl::Record | Ctl::Slot(_) | Ctl::HudMode(_) | Ctl::PowerMode(_) | Ctl::ShortcutDel(_) | Ctl::Wifi | Ctl::Bluetooth));
                     let i = self.focus[self.zone];
                     let same_row = |a: Ctl, b: Ctl| {
                         std::mem::discriminant(&a) == std::mem::discriminant(&b)
-                            || matches!((a, b), (Ctl::Resume, Ctl::Exit) | (Ctl::Exit, Ctl::Resume) | (Ctl::Keyboard, Ctl::Apps) | (Ctl::Apps, Ctl::Keyboard) | (Ctl::Wifi, Ctl::Bluetooth) | (Ctl::Bluetooth, Ctl::Wifi))
+                            || matches!((a, b), (Ctl::Resume, Ctl::Exit) | (Ctl::Exit, Ctl::Resume) | (Ctl::Resume | Ctl::Exit, Ctl::Tasks) | (Ctl::Tasks, Ctl::Resume | Ctl::Exit) | (Ctl::Keyboard, Ctl::Apps) | (Ctl::Apps, Ctl::Keyboard) | (Ctl::Wifi, Ctl::Bluetooth) | (Ctl::Bluetooth, Ctl::Wifi))
                             || matches!(a, Ctl::Shot | Ctl::Clip | Ctl::Record) && matches!(b, Ctl::Shot | Ctl::Clip | Ctl::Record)
                     };
                     let next = if d == Direction::Right { i + 1 } else { i.wrapping_sub(1) };
@@ -913,6 +1117,7 @@ impl Overlay {
     fn set_section(&mut self, i: usize) {
         self.cast_open = false;
         self.apps_open = false;
+        self.tasks_open = false;
         self.section = i;
         self.focus[1] = 0;
         self.capture = None;
@@ -1066,6 +1271,9 @@ impl Overlay {
                 self.settings.save();
             }
             Ctl::Apps => self.toggle_apps(),
+            Ctl::Tasks => self.toggle_tasks(),
+            Ctl::Task(i) => self.switch_task(i),
+            Ctl::TaskClose(i) => self.close_task(i),
             Ctl::Cast if self.air.phone.is_some() => self.stop_cast = true,
             Ctl::Cast => self.toggle_cast(),
             Ctl::CodeKey(c) => self.code.push(c),
@@ -1150,7 +1358,7 @@ impl Overlay {
             p.texture(0, id, full, [0.0, 0.0, 1.0, 1.0], 0.0, [1.0; 4]);
         }
         p.frost = self.back.strong;
-        let page = (self.section, self.apps_open, self.cast_open);
+        let page = (self.section, self.apps_open, self.cast_open, self.tasks_open);
         if page != self.turn_key && self.open {
             self.turn_key = page;
             self.turn.snap(0.0);
@@ -1167,8 +1375,11 @@ impl Overlay {
         self.draw_zone.set(1);
         // A página nova entra deslizando e acendendo.
         p.set_opacity(alpha * turn);
-        let main = Rect::new(aside.right() + 32.0 * s + (1.0 - turn) * 36.0 * s + off, 48.0 * s, (860.0 * s).min(w - aside.right() - 96.0 * s), h - 96.0 * s);
+        // Entre o painel e a página fica o botão dos apps abertos.
+        let left = aside.right() + 112.0 * s;
+        let main = Rect::new(left + (1.0 - turn) * 36.0 * s + off, 48.0 * s, (860.0 * s).min(w - left - 48.0 * s), h - 96.0 * s);
         match self.section {
+            _ if self.tasks_open => self.draw_tasks(p, s, Rect::new(main.x, main.y, w - left - 48.0 * s, main.h), &mut ctl1),
             _ if self.apps_open => self.draw_apps(p, s, main, &mut ctl1),
             _ if self.cast_open => self.draw_cast(p, s, main, &mut ctl1),
             0 => self.draw_game(p, s, main, &mut ctl1),
@@ -1182,6 +1393,11 @@ impl Overlay {
         if self.apps_open {
             // O foco do menu segue a seleção (teclado, controle e mouse).
             if let Some(i) = self.apps_focus().and_then(|f| self.ctls[1].iter().position(|c| *c == f)) {
+                self.focus[1] = i;
+            }
+        }
+        if self.tasks_open {
+            if let Some(i) = self.ctls[1].iter().position(|c| *c == Ctl::Task(self.task_sel)) {
                 self.focus[1] = i;
             }
         }
@@ -1229,6 +1445,7 @@ impl Overlay {
                 self.app_sel = i;
                 self.key_at = None;
             }
+            Ctl::Task(i) | Ctl::TaskClose(i) => self.task_sel = i,
             Ctl::Key(k) => {
                 self.key_at = KEY_ROWS.iter().enumerate().find_map(|(r, row)| row.chars().position(|x| x == k).map(|c| (r, c)));
             }
@@ -1300,6 +1517,25 @@ impl Overlay {
             p.pill(12, "ov.exit", exit, Some(ic::POWER), r, false, self.focused(0, ctls), 17.0 * s);
             self.reg(p, ctls, Ctl::Exit);
         }
+        // Apps abertos: fora do painel, ao lado dele, na altura de Retomar.
+        let r = Rect::new(a.right() + 20.0 * s, y - 10.0 * s, 76.0 * s, 76.0 * s);
+        let f = self.focused(0, ctls);
+        let lit = crate::ui::fx::on("ov.tk.btn", f);
+        let open = crate::ui::fx::on("ov.tk.on", self.tasks_open);
+        p.glass(10, r, 24.0 * s);
+        p.rect(11, r, 24.0 * s, white(lit + (1.0 - lit) * 0.16 * open));
+        if f {
+            crate::ui::fx::mark_focus(r);
+        }
+        let fg = crate::ui::fx::mix(TEXT, BLACK, lit);
+        p.icon(12, "ov.tk.i", ic::TASKS, 24.0 * s, fg, r.x + r.w * 0.5, r.y + 28.0 * s);
+        let n = self.tasks.len();
+        let count = format!("{n} {}", if n == 1 { "app" } else { "apps" });
+        let st = Txt::new(13.0 * s, 600, fg);
+        let (tw, _) = p.measure("ov.tk.n", &count, st);
+        p.text(12, "ov.tk.n", &count, st, r.x + (r.w - tw) * 0.5, r.y + 48.0 * s);
+        p.last = Some(r);
+        self.reg(p, ctls, Ctl::Tasks);
         y += 68.0 * s;
 
         // Captura.
@@ -1528,6 +1764,93 @@ impl Overlay {
             let hint = "X apaga    Y espaço    Menu abre    B fecha";
             p.text(21, "ov.ap.hint", hint, Txt::new(13.0 * s, 600, TEXT3), card.x + 20.0 * s, y + KEY_ROWS.len() as f32 * 52.0 * s + 2.0 * s);
         }
+    }
+
+    /// Apps abertos: cards de cima para baixo; o que não cabe continua em colunas à direita.
+    fn draw_tasks(&mut self, p: &mut Painter, s: f32, m: Rect, ctls: &mut Vec<Ctl>) {
+        let top = Self::heading(p, s, "ov.h", "Apps abertos", m);
+        let (cw, ch, gap) = ((300.0 * s).min(m.w), 238.0 * s, 16.0 * s);
+        let rows = (((m.bottom() - 30.0 * s - top + gap) / (ch + gap)) as usize).max(1);
+        let vis = (((m.w + gap) / (cw + gap)) as usize).max(1);
+        self.task_rows = rows;
+        let n = self.tasks.len();
+        if n == 0 {
+            let card = Rect::new(m.x, top, (600.0 * s).min(m.w), 96.0 * s);
+            p.glass(20, card, 24.0 * s);
+            p.text(21, "ov.tk.none", "Nenhum outro app aberto.", Txt::new(16.0 * s, 500, TEXT2), card.x + 24.0 * s, card.y + 36.0 * s);
+            return;
+        }
+        let cols = n.div_ceil(rows);
+        // A coluna escolhida fica sempre à mostra.
+        let col = self.task_sel / rows;
+        let first = self.task_scroll.target.round().max(0.0) as usize;
+        let first = first.clamp((col + 1).saturating_sub(vis), col).min(cols.saturating_sub(vis));
+        self.task_scroll.set_target(first as f32);
+        let scroll = self.task_scroll.value;
+        let alpha = self.alpha() * self.turn.value.clamp(0.0, 1.0);
+        for i in 0..n {
+            let x = m.x + ((i / rows) as f32 - scroll) * (cw + gap);
+            let out = (m.x - x).max(x + cw - (m.x + m.w)).max(0.0) / cw;
+            let fade = (1.0 - out * 3.0).clamp(0.0, 1.0);
+            if fade <= 0.0 {
+                continue;
+            }
+            p.set_opacity(alpha * fade);
+            let r = Rect::new(x, top + (i % rows) as f32 * (ch + gap), cw, ch);
+            let t = &self.tasks[i];
+            let on = self.task_sel == i && self.zone == 1;
+            let lit = crate::ui::fx::on(("ov.tk.f", t.hwnd), on);
+            let closing = self.closing_tasks.iter().any(|c| c.0 == t.hwnd);
+            p.glass(20, r, 22.0 * s);
+            p.rect(21, r, 22.0 * s, white(lit));
+            if on {
+                crate::ui::fx::mark_focus(r);
+            }
+            // Miniatura inteira, sem cortar, num fundo escuro.
+            let v = Rect::new(r.x + 10.0 * s, r.y + 10.0 * s, r.w - 20.0 * s, (r.w - 20.0 * s) * 9.0 / 16.0);
+            p.rect(22, v, 14.0 * s, gray(0.0, 0.35));
+            let icon = self.task_icons.get(&t.hwnd);
+            if let Some(&(id, tw, th)) = self.thumbs.get(&t.hwnd) {
+                let k = (v.w / tw as f32).min(v.h / th as f32);
+                let (w, h) = (tw as f32 * k, th as f32 * k);
+                p.texture(23, id, Rect::new(v.x + (v.w - w) * 0.5, v.y + (v.h - h) * 0.5, w, h), [0.0, 0.0, 1.0, 1.0], 10.0 * s, [1.0; 4]);
+            } else {
+                let c = Rect::new(v.x + v.w * 0.5 - 28.0 * s, v.y + v.h * 0.5 - 28.0 * s, 56.0 * s, 56.0 * s);
+                if !icon.is_some_and(|path| p.image_cover(23, path, c, 0.0, 1.0)) {
+                    p.icon(23, &format!("ov.tk.{i}.big"), ic::APP, 36.0 * s, TEXT2, v.x + v.w * 0.5, v.y + v.h * 0.5);
+                }
+            }
+            let y = v.bottom() + 12.0 * s;
+            let ir = Rect::new(r.x + 14.0 * s, y + 6.0 * s, 28.0 * s, 28.0 * s);
+            if !icon.is_some_and(|path| p.image_cover(23, path, ir, 0.0, 1.0)) {
+                p.icon(23, &format!("ov.tk.{i}.i"), ic::APP, 18.0 * s, TEXT2, ir.x + ir.w * 0.5, ir.y + ir.h * 0.5);
+            }
+            let chars = ((r.w - 116.0 * s) / (8.5 * s)).max(8.0) as usize;
+            let fg = crate::ui::fx::mix(TEXT, BLACK, lit);
+            let fg2 = crate::ui::fx::mix(TEXT2, gray(0.0, 0.7), lit);
+            p.text(23, &format!("ov.tk.{i}.t"), &ellipsize(&t.name, chars), Txt::new(16.0 * s, 700, fg), r.x + 52.0 * s, y);
+            let sub = if closing { "Fechando…" } else { t.title.as_str() };
+            p.text(23, &format!("ov.tk.{i}.s"), &ellipsize(sub, chars + 4), Txt::new(12.0 * s, 500, fg2), r.x + 52.0 * s, y + 24.0 * s);
+            if fade > 0.9 {
+                p.last = Some(r);
+                self.reg(p, ctls, Ctl::Task(i));
+            }
+            let x = Rect::new(r.right() - 50.0 * s, y + 2.0 * s, 38.0 * s, 38.0 * s);
+            p.rect(24, x, 19.0 * s, crate::ui::fx::mix(white(0.12), gray(0.0, 0.14), lit));
+            p.icon(25, &format!("ov.tk.{i}.x"), ic::CLOSE, 13.0 * s, fg, x.x + x.w * 0.5, x.y + x.h * 0.5);
+            if fade > 0.9 {
+                p.last = Some(x);
+                self.reg(p, ctls, Ctl::TaskClose(i));
+            }
+        }
+        p.set_opacity(alpha);
+        let more = cols.saturating_sub(first + vis);
+        let pos = match (first > 0, more > 0) {
+            (false, false) => String::new(),
+            (l, r) => format!("{}coluna {} de {cols}{}    ", if l { "‹  " } else { "" }, col + 1, if r { "  ›" } else { "" }),
+        };
+        let hint = format!("{pos}{} abrir    {} fechar    {} voltar", prism_ui::input::hint(NavAction::Confirm), prism_ui::input::hint(NavAction::Options), prism_ui::input::hint(NavAction::Back));
+        p.text(21, "ov.tk.hint", &hint, Txt::new(13.0 * s, 600, TEXT3), m.x + 4.0 * s, m.bottom() - 20.0 * s);
     }
 
     fn heading(p: &mut Painter, s: f32, slot: &str, t: &str, r: Rect) -> f32 {

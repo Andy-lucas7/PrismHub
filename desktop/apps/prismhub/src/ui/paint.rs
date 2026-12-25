@@ -62,6 +62,7 @@ pub mod ic {
     pub const LIGHTBULB: char = '\u{EA80}';
     pub const LINK: char = '\u{E71B}';
     pub const APP: char = '\u{ECAA}';
+    pub const TASKS: char = '\u{E7C4}';
     pub const DISC: char = '\u{E958}';
     pub const CHECK_OFF: char = '\u{E739}';
     pub const CHECK_ON: char = '\u{E73A}';
