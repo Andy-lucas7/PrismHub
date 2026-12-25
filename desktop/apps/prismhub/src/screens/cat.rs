@@ -26,7 +26,7 @@ pub enum CatOut {
 pub struct CatLayer {
     assets: Option<CatAssets>,
     intro: Option<HeroIntro>,
-    /// A entrada ainda não passou: ela nasce com as texturas, no primeiro despertar.
+    /// A entrada ainda não passou: ela nasce na primeira vez que a janela aparece.
     intro_pending: bool,
     loading: Cat,
     guide: Cat,
@@ -43,17 +43,20 @@ impl CatLayer {
     /// O device foi recriado.
     pub fn set_assets(&mut self, assets: Option<CatAssets>) {
         self.assets = assets;
+    }
+
+    /// A janela está à vista: começa a entrada, uma vez por execução do app.
+    pub fn begin_intro(&mut self) {
         if self.assets.is_some() && std::mem::take(&mut self.intro_pending) {
             self.start_intro();
         }
     }
 
-    /// `intro` = abrir com a entrada (não quando o app sobe minimizado).
-    pub fn new(intro: bool) -> Self {
+    pub fn new() -> Self {
         Self {
             assets: None,
             intro: None,
-            intro_pending: intro,
+            intro_pending: true,
             loading: Cat::new(CatMode::Loading),
             guide: Cat::new(CatMode::Guide),
             badge: Cat::new(CatMode::Loading),

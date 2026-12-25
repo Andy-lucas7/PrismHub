@@ -270,7 +270,12 @@ pub fn run() -> Result<(), WindowError> {
         let _ = RegisterHotKey(hwnd, OVERLAY_HOTKEY, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 0x48);
         // Controles (SDL3) não acordam o laço Win32: consulta a cada ~16 ms, barato sem eventos.
         let _ = SetTimer(hwnd, INPUT_TIMER, 16, None);
+        let full = app.wants_fullscreen();
         APP.with(|cell| *cell.borrow_mut() = Some(app));
+        // Antes de mostrar: nem um quadro com borda. Escondida (minimizado), continua escondida.
+        if full {
+            toggle_fullscreen(hwnd);
+        }
         crate::tray::add(hwnd, hinstance);
 
         // Minimizado: a janela fica escondida, como ao fechar; o ícone da bandeja a abre.
@@ -410,7 +415,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if wparam.0 == 0x7A && !repeat {
                 toggle_fullscreen(hwnd); // F11: tela cheia sem borda
                 let on = WINDOWED.get().is_some();
-                with_app(|app| app.set_fullscreen_pref(on));
+                with_app(|app| app.set_fullscreen(on));
                 let _ = InvalidateRect(hwnd, None, false);
                 return LRESULT(0);
             }
@@ -579,12 +584,16 @@ thread_local! {
 /// F11: alterna entre a janela e a tela cheia sem borda no monitor atual.
 fn toggle_fullscreen(hwnd: HWND) {
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, GWL_STYLE, SWP_FRAMECHANGED, WS_VISIBLE};
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, WS_VISIBLE};
     unsafe {
+        // A troca de estilo não mostra nem esconde a janela.
+        let visible = GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_VISIBLE.0 as isize;
+        // Escondida (subiu minimizado), não pode roubar o foco.
+        let flags = SWP_NOZORDER | SWP_FRAMECHANGED | if visible == 0 { SWP_NOACTIVATE } else { Default::default() };
         match WINDOWED.get() {
             Some((style, r)) => {
-                SetWindowLongPtrW(hwnd, GWL_STYLE, style);
-                let _ = SetWindowPos(hwnd, HWND::default(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_FRAMECHANGED);
+                SetWindowLongPtrW(hwnd, GWL_STYLE, (style & !(WS_VISIBLE.0 as isize)) | visible);
+                let _ = SetWindowPos(hwnd, HWND::default(), r.left, r.top, r.right - r.left, r.bottom - r.top, flags);
                 WINDOWED.set(None);
             }
             None => {
@@ -593,9 +602,9 @@ fn toggle_fullscreen(hwnd: HWND) {
                 let _ = GetWindowRect(hwnd, &mut r);
                 let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
                 if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
-                    SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_VISIBLE.0 as isize) | 0);
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, visible);
                     let m = mi.rcMonitor;
-                    let _ = SetWindowPos(hwnd, HWND::default(), m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_NOZORDER | SWP_FRAMECHANGED);
+                    let _ = SetWindowPos(hwnd, HWND::default(), m.left, m.top, m.right - m.left, m.bottom - m.top, flags);
                     WINDOWED.set(Some((style, r)));
                 }
             }

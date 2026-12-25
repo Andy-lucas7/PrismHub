@@ -278,7 +278,7 @@ impl App {
             svc,
             hwnd,
             handheld,
-            cat: CatLayer::new(!asleep),
+            cat: CatLayer::new(),
             add: AddMenuView::new(),
             search: SearchView::new(),
             portal: None,
@@ -465,17 +465,14 @@ impl App {
         std::mem::take(&mut self.quit)
     }
 
-    /// Tela cheia escolhida nas configurações (a janela aplica quando muda).
+    /// Tela cheia ligada agora (a janela aplica quando muda).
     pub fn wants_fullscreen(&self) -> bool {
         self.handheld.prefs.fullscreen
     }
 
-    /// F11 mudou a tela cheia: guarda a escolha para a próxima abertura.
-    pub fn set_fullscreen_pref(&mut self, on: bool) {
-        if self.handheld.prefs.fullscreen != on {
-            self.handheld.prefs.fullscreen = on;
-            self.handheld.prefs.save();
-        }
+    /// F11 mudou a tela cheia.
+    pub fn set_fullscreen(&mut self, on: bool) {
+        self.handheld.prefs.fullscreen = on;
     }
 
     fn design_k(&self) -> f32 {
@@ -1569,8 +1566,12 @@ impl App {
     pub fn show_hub(&mut self) {
         // Antes de mostrar: a janela já aparece desenhada.
         self.wake_or_log();
-        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW};
+        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW};
         unsafe {
+            // Reaberta da bandeja: sempre em tela cheia sem borda, mesmo que tenha saído com F11.
+            if !IsWindowVisible(HWND(self.hwnd as _)).as_bool() {
+                self.set_fullscreen(true);
+            }
             // Restaurar só a minimizada: numa maximizada, SW_RESTORE a encolheria.
             let min = IsIconic(HWND(self.hwnd as _)).as_bool();
             let _ = ShowWindow(HWND(self.hwnd as _), if min { SW_RESTORE } else { SW_SHOW });
@@ -1710,6 +1711,11 @@ impl App {
         if self.hidden_by_overlay() {
             self.last_frame = Instant::now();
             return false;
+        }
+        // A entrada espera a primeira vez que a janela aparece (minimizado, só quando abrirem). Um jogo
+        // pedido pelo celular passa direto.
+        if self.portal.is_none() && self.on_screen() {
+            self.cat.begin_intro();
         }
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);

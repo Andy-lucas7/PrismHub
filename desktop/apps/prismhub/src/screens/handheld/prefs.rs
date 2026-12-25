@@ -98,7 +98,7 @@ pub struct Prefs {
     pub reduced_motion: bool,
     /// Controle: o botão da direita confirma e o de baixo volta (layout Nintendo).
     pub swap_confirm: bool,
-    /// Janela em tela cheia sem borda ao abrir (F11 alterna e a escolha fica salva).
+    /// Janela em tela cheia sem borda. Não é salva: o app sempre abre assim (F11 vale até fechar).
     pub fullscreen: bool,
     /// Celulares na rede veem o jogo aberto (nome e capa).
     pub share_playing: bool,
@@ -183,7 +183,6 @@ impl Prefs {
                 "tudo_junto" => p.all_together = on,
                 "movimento_reduzido" => p.reduced_motion = on,
                 "trocar_a_b" => p.swap_confirm = on,
-                "tela_cheia" => p.fullscreen = on,
                 "mostrar_na_rede" => p.share_playing = on,
                 "atalho_teclado" => p.kbd_combo = v.parse::<usize>().unwrap_or(0).min(crate::ui::keys::COMBOS.len() - 1),
                 "tecla" => {
@@ -229,7 +228,7 @@ impl Prefs {
     pub fn save(&self) {
         let b = |v: bool| if v { "1" } else { "0" };
         let mut out = format!(
-            "familia={}\nescala={}\nsom={}\nvolume_sons={}\nestilo={}\nestilo_tela={}\nestilo_portatil={}\ntudo_junto={}\nmovimento_reduzido={}\ntrocar_a_b={}\ntela_cheia={}\nmostrar_na_rede={}\n",
+            "familia={}\nescala={}\nsom={}\nvolume_sons={}\nestilo={}\nestilo_tela={}\nestilo_portatil={}\ntudo_junto={}\nmovimento_reduzido={}\ntrocar_a_b={}\nmostrar_na_rede={}\n",
             self.family.key(),
             self.ui_scale,
             self.sound.key(),
@@ -240,7 +239,6 @@ impl Prefs {
             b(self.all_together),
             b(self.reduced_motion),
             b(self.swap_confirm),
-            b(self.fullscreen),
             b(self.share_playing),
         );
         out.push_str(&format!("atalho_teclado={}\n", self.kbd_combo));

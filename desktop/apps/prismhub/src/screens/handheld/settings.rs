@@ -185,7 +185,7 @@ impl Settings {
                     sel: SCALES.iter().position(|(_, v)| (*v - prefs.ui_scale).abs() < 0.01).unwrap_or(2),
                     note: "Muda menus, fontes e itens de todos os estilos".to_string(),
                 },
-                Row::Toggle { id: "fullscreen", title: "Tela cheia", desc: "Sem borda e por cima da barra de tarefas · F11 alterna".into(), on: prefs.fullscreen },
+                Row::Toggle { id: "fullscreen", title: "Tela cheia", desc: "F11 alterna com a janela redimensionável · ao abrir, volta à tela cheia".into(), on: prefs.fullscreen },
                 Row::Toggle { id: "reduced", title: "Movimento reduzido", desc: "Troca molas e 3D por cortes curtos".into(), on: prefs.reduced_motion },
                 Row::Choice {
                     id: "sound",
