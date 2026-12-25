@@ -118,11 +118,11 @@ internal fun PlayerOverlay(
             contentAlignment = Alignment.TopCenter
         ) { Box(Modifier.padding(top = 5.dp).size(34.dp, 4.dp).clip(CircleShape).background(Color(0x59FFFFFF))) }
 
-        // Mouse mode, beside the handle: only while the on-screen pad is there.
+        // Mouse mode, under the handle (the pad has its own buttons on both sides): only with the pad.
         if (state.padShown && !state.menu) Box(
             Modifier
                 .align(Alignment.TopCenter)
-                .offset(x = 56.dp, y = 4.dp)
+                .offset(y = 30.dp)
                 .size(34.dp)
                 .clip(CircleShape)
                 .background(if (prefs.mouseMode) Color(0xE6FFFFFF) else Color(0x40FFFFFF))

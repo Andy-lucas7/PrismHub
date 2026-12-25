@@ -349,7 +349,7 @@ fun PcLibraryDialog(controllerActive: Boolean) {
                 .widthIn(max = 720.dp)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(32.dp))
-                .background(Brush.verticalGradient(listOf(Color(0xF0181820), Color(0xF5060608))))
+                .background(Brush.verticalGradient(listOf(Color(0xFC181820), Color(0xFE060608))))
                 .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(32.dp))
                 .padding(horizontal = 22.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
