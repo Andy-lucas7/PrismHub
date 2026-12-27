@@ -245,7 +245,8 @@ mod tests {
     #[test]
     fn suggestions_put_recent_first() {
         let a = apps(&["Aaa", "Discord", "Steam", "Zeta"]);
-        assert_eq!(suggestions(&a, &["Zeta".into()], 4), [3, 2, 1, 0]);
+        // "Aaa" não é recente nem comum: não entra só para completar.
+        assert_eq!(suggestions(&a, &["Zeta".into()], 4), [3, 2, 1]);
     }
 
     #[test]
