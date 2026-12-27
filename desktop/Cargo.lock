@@ -1065,8 +1065,8 @@ dependencies = [
 
 [[package]]
 name = "nivra"
-version = "0.1.1"
-source = "git+https://github.com/Andy-lucas7/nivra?tag=v0.1.1#394488b4ee7899c7513b14ff05011c5db14f0db2"
+version = "0.1.2"
+source = "git+https://github.com/Andy-lucas7/nivra?rev=e335fbc79d1210a40ae38711d70fa2916d45eeca#e335fbc79d1210a40ae38711d70fa2916d45eeca"
 dependencies = [
  "bytemuck",
  "cosmic-text",
