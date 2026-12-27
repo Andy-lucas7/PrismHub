@@ -81,6 +81,8 @@ pub struct NetMenu {
     pass: Option<Password>,
     /// Número a conferir no pareamento: nada é aceito sem a resposta.
     pin: Option<Pin>,
+    /// Linha cuja lixeira está sob o mouse.
+    bin: Option<usize>,
     on: Option<bool>,
     /// O que está sendo feito agora (nome e verbo).
     busy: Option<(String, &'static str)>,
@@ -106,6 +108,7 @@ impl Default for NetMenu {
             visible_rows: 6,
             pass: None,
             pin: None,
+            bin: None,
             on: None,
             busy: None,
             message: String::new(),
@@ -374,7 +377,13 @@ impl NetMenu {
         }
     }
 
+    /// O mouse saiu de qualquer área clicável.
+    pub fn unhover(&mut self) {
+        self.bin = None;
+    }
+
     pub fn nav(&mut self, a: NavAction) {
+        self.bin = None;
         if let Some(p) = &mut self.pin {
             match a {
                 NavAction::Move(Direction::Left) => p.focus = 0,
@@ -505,6 +514,7 @@ impl NetMenu {
             }
             return true;
         }
+        self.bin = (id >= HOT_FORGET && !act).then(|| (id - HOT_FORGET) as usize);
         if id >= HOT_FORGET {
             let i = (id - HOT_FORGET) as usize;
             self.focus = Focus::Row(i);
@@ -627,7 +637,8 @@ impl NetMenu {
         self.first_row = self.first_row.min(n.saturating_sub(rows));
         for (slot, i) in (self.first_row..n.min(self.first_row + rows)).enumerate() {
             let row = Rect::new(x - 8.0 * s, top + slot as f32 * (rh + gap), iw + 16.0 * s, rh);
-            let on = self.focus == Focus::Row(i);
+            // Com o mouse na lixeira, quem acende é ela, não a linha.
+            let on = self.focus == Focus::Row(i) && self.bin != Some(i);
             let lit = super::fx::on(("nm.row", i), on);
             p.rect(z + 2, row, 18.0 * s, white(0.06 + 0.94 * lit));
             if on {
@@ -690,8 +701,12 @@ impl NetMenu {
             p.text(z + 3, &format!("nm.{slot}.a"), action, Txt::new(14.0 * s, 700, fg).align(Align::End), right, row.y + rh * 0.5 - 9.0 * s);
             if forget {
                 let b = Rect::new(row.right() - 48.0 * s, row.y + rh * 0.5 - 18.0 * s, 36.0 * s, 36.0 * s);
-                p.rect(z + 4, b, 18.0 * s, super::fx::mix(white(0.12), gray(0.0, 0.12), lit));
-                p.icon(z + 5, &format!("nm.{slot}.x"), '\u{E74D}', 15.0 * s, fg, b.x + b.w * 0.5, b.y + b.h * 0.5);
+                // Só o ícone; vira botão branco, sem borda, sob o mouse.
+                let h = super::fx::on(("nm.bin", i), self.bin == Some(i));
+                if h > 0.0 {
+                    p.rect(z + 4, b, 18.0 * s, white(h));
+                }
+                p.icon(z + 5, &format!("nm.{slot}.x"), '\u{E74D}', 16.0 * s, super::fx::mix(fg, BLACK, h), b.x + b.w * 0.5, b.y + b.h * 0.5 - 2.5 * s);
                 p.hot(z + 5, b, HOT_FORGET + i as u32);
             }
         }

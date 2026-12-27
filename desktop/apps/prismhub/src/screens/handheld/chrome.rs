@@ -411,8 +411,16 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
             // Só o ">" no meio da altura do bloco; a área de toque é a faixa direita inteira.
             let b = Rect::new(r.right() - f.s(44.0), r.y, f.s(44.0), r.h);
             p.hit(zi + 3, b, hit);
-            let shade = 0.7 + 0.3 * hh.lit(hit);
-            icon(p, zi + 2, &format!("hh.q.n{i}"), "\u{E76C}", f.s(14.0), [b.x + b.w * 0.5, b.y + b.h * 0.5 - f.s(2.0)], alpha(fg, shade * op));
+            let over = hh.hover.is_some_and(|[x, y]| x >= b.x && x <= b.right() && y >= b.y && y <= b.bottom());
+            let h = crate::ui::fx::on(("hh.net", i), over);
+            let mid = [b.x + b.w * 0.5, b.y + b.h * 0.5];
+            // Sob o mouse vira botão, sem borda: branco, ou preto no bloco que já é branco.
+            let (chip, ink_on) = if on { ([0.0, 0.0, 0.0, 1.0], WHITE) } else { (WHITE, ink(1.0, 1.0)) };
+            if h > 0.0 {
+                let d = f.s(32.0);
+                p.rect(zi + 1, Rect::new(mid[0] - d * 0.5, mid[1] - d * 0.5, d, d), d * 0.5, alpha(chip, h * op));
+            }
+            icon(p, zi + 2, &format!("hh.q.n{i}"), "\u{E76C}", f.s(14.0), [mid[0], mid[1] - f.s(2.0)], alpha(lerp4(fg, ink_on, h), op));
         }
         p.text_ellipsis(zi + 1, &format!("hh.q.s{i}"), &state, Font::new(BODY, f.s(13.0), 400), r.w - side, [r.x + f.s(16.0), r.y + f.s(40.0)], alpha(fg, 0.75 * op));
         if toggle {

@@ -1338,7 +1338,10 @@ impl App {
         if self.any_view_open() {
             match self.hot_at(x, y) {
                 Some(id) => self.view_click(id, false),
-                None => self.snd.hover_ui = None,
+                None => {
+                    self.snd.hover_ui = None;
+                    self.net.unhover();
+                }
             }
             return true;
         }
@@ -1700,6 +1703,8 @@ impl App {
                     sfx::intent(prism_cat::sound::Sfx::Select);
                 }
                 self.net.click(id, down && !drag);
+            } else {
+                self.net.unhover();
             }
             return true;
         }
