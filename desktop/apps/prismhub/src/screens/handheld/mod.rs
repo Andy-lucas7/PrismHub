@@ -147,6 +147,9 @@ pub struct Handheld {
     brightness: Option<u8>,
     brightness_ctl: Option<controls::Brightness>,
     pending_brightness: Option<std::sync::mpsc::Receiver<Option<u8>>>,
+    /// Preenchimento animado de Volume e Brilho (mola tátil, como o `ValueSlider` do Android).
+    /// `None` até o valor chegar: a barra nasce no lugar, sem correr do zero.
+    slider_fill: [Option<Spring>; 2],
     /// Menu de energia aberto para cima (Suspender, Hibernar, Bloquear, Reiniciar).
     power_open: bool,
     power_t: Spring,
@@ -303,6 +306,7 @@ impl Handheld {
             brightness: None,
             brightness_ctl: None,
             pending_brightness: None,
+            slider_fill: [None, None],
             power_open: false,
             power_t: Spring::expand(0.0),
             confirm: false,
@@ -532,6 +536,7 @@ impl Handheld {
         self.confirm = false;
         self.confirm_t.set_target(0.0);
         if open {
+            self.slider_fill = [None, None];
             crate::ui::mark::wink();
             self.quick_focus = 0;
             // Volume e brilho são lidos ao abrir (o brilho custa ~0,5 s: numa thread).
@@ -813,7 +818,7 @@ impl Handheld {
     /// o menu de energia de cima para baixo.
     fn quick_items(&self) -> Vec<QuickItem> {
         let mut v = vec![QuickItem::Wifi, QuickItem::Bluetooth];
-        v.push(if self.dev.power_mode.is_some() { QuickItem::Power } else { QuickItem::Settings });
+        v.push(QuickItem::Settings);
         v.push(QuickItem::Stream);
         v.push(QuickItem::Add);
         if self.volume.is_some() {
@@ -823,6 +828,10 @@ impl Handheld {
             v.push(QuickItem::Brightness);
         }
         v.extend([QuickItem::Close, QuickItem::Shutdown]);
+        // Só ícone, no cabeçalho do painel, quando o Windows oferece modos de energia.
+        if self.dev.power_mode.is_some() {
+            v.push(QuickItem::Power);
+        }
         if self.power_open {
             v.extend([QuickItem::Suspend, QuickItem::Hibernate, QuickItem::Lock, QuickItem::Restart]);
         }
@@ -908,6 +917,9 @@ impl Handheld {
                 let f = self.quick_focus;
                 let last_above = sliders.last().copied().unwrap_or(tiles);
                 match (cur, dir) {
+                    (QuickItem::Power, Direction::Down) => self.quick_focus = 1,
+                    (QuickItem::Power, _) => {}
+                    (QuickItem::Wifi | QuickItem::Bluetooth, Direction::Up) => self.focus_item(QuickItem::Power),
                     (c, Direction::Left | Direction::Right) if c.is_slider() => {
                         self.nudge_slider(cur, if dir == Direction::Right { 0.05 } else { -0.05 });
                     }
@@ -979,6 +991,8 @@ impl Handheld {
                         if let Some(m) = self.dev.power_mode {
                             if self.status.set_power_mode(m.next()) {
                                 self.dev = self.status.get();
+                                // O botão é só ícone: o aviso diz qual modo ficou.
+                                self.toast(&format!("Modo de energia: {}", m.next().label()));
                             } else {
                                 self.toast("O Windows não deixou trocar o modo de energia");
                             }
@@ -1006,6 +1020,41 @@ impl Handheld {
         None
     }
 
+    /// O deslizador que o mouse ou o dedo está segurando.
+    pub(super) fn dragged_slider(&self) -> Option<QuickItem> {
+        match self.drag.as_ref()?.hit {
+            Some(Hit::QuickSlider(item, ..)) => Some(item),
+            _ => None,
+        }
+    }
+
+    /// Onde o preenchimento está agora (0..1).
+    pub(super) fn slider_fill(&self, item: QuickItem, value: f32) -> f32 {
+        let i = usize::from(item == QuickItem::Brightness);
+        self.slider_fill[i].map_or(value, |s| s.value).clamp(0.0, 1.0)
+    }
+
+    /// Arrastando, a barra segue o dedo; solta, ou com o valor mudado pelo controle, assenta na mola.
+    fn step_sliders(&mut self, dt: f32, reduced: bool) -> bool {
+        let dragged = self.dragged_slider();
+        let values = [(QuickItem::Volume, self.volume), (QuickItem::Brightness, self.brightness.map(|b| b as f32 / 100.0))];
+        let mut moving = false;
+        for (slot, (item, value)) in self.slider_fill.iter_mut().zip(values) {
+            let Some(v) = value else {
+                *slot = None;
+                continue;
+            };
+            let s = slot.get_or_insert_with(|| Spring::tactile(v));
+            if reduced || dragged == Some(item) {
+                s.snap(v);
+            } else {
+                s.set_target(v);
+                moving |= s.step(dt);
+            }
+        }
+        moving
+    }
+
     fn nudge_slider(&mut self, item: QuickItem, step: f32) {
         match item {
             QuickItem::Volume => {
@@ -1015,7 +1064,7 @@ impl Handheld {
                 }
             }
             QuickItem::Brightness => {
-                let b = (self.brightness.unwrap_or(50) as f32 + step * 100.0).clamp(0.0, 100.0) as u8;
+                let b = (self.brightness.unwrap_or(50) as f32 + step * 100.0).clamp(0.0, 100.0).round() as u8;
                 self.brightness = Some(b);
                 self.pending_brightness = None;
                 if let Some(c) = &self.brightness_ctl {
@@ -1492,6 +1541,7 @@ impl Handheld {
             self.pwr_t.set_target(0.0);
         }
         let rm = self.prefs.reduced_motion;
+        moving |= self.step_sliders(dt, rm);
         for s in [
             &mut self.pos,
             &mut self.tab_x.t,
@@ -1652,6 +1702,7 @@ impl Handheld {
         let radius = match hit {
             // O destaque tem o mesmo raio do bloco que ele cobre.
             Some(Hit::Quick(QuickItem::Suspend | QuickItem::Hibernate | QuickItem::Lock | QuickItem::Restart)) => 16.0 * fu,
+            Some(Hit::Quick(QuickItem::Power)) => r.h * 0.5,
             Some(Hit::Quick(_)) => 20.0 * fu,
             // Blocos quadrados: a curva do próprio bloco (nada de virar pílula ou círculo).
             Some(Hit::Panel(_)) => 18.0 * fu,

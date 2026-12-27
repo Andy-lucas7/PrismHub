@@ -9,6 +9,7 @@ use super::paint::{alpha, lerp, Font, GlassLook, Painter, Rect, BODY, DISPLAY, F
 use super::PowerAct;
 use super::{wide_art, Handheld, Hit, QuickItem};
 use crate::screens::status::{cat_mark, draw_status};
+use crate::system::power::PowerMode;
 use crate::system::Connection;
 
 const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
@@ -107,7 +108,7 @@ fn header(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
         }
     }
 
-    let width = draw_status(p, z, &hh.dev, f.w - left, cy, f.u, SOFT);
+    let width = draw_status(p, z, &hh.dev, f.w - left, cy, f.u, SOFT, hh.prefs.reduced_motion);
     hh.status_at = (f.w - left - width, cy, f.u);
 }
 
@@ -343,6 +344,12 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     // Cabeçalho.
     cat_mark(p, zi, [x0 + f.s(17.0), y + f.s(17.0)], f.s(34.0), WHITE);
     p.text(zi, "hh.q.title", "PrismHub", Font::new(DISPLAY, f.s(22.0), 700), [x0 + f.s(46.0), y + f.s(3.0)], WHITE);
+    let mut right = panel.right() - pad;
+    if let Some(mode) = hh.dev.power_mode {
+        let r = Rect::new(right - f.s(40.0), y - f.s(3.0), f.s(40.0), f.s(40.0));
+        power_button(hh, p, f, r, mode, zi, op);
+        right = r.x - f.s(10.0);
+    }
     if let Some(b) = hh.dev.battery {
         let txt = if b.charging {
             format!("{}% · carregando", b.percent)
@@ -356,7 +363,7 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
         };
         let bf = Font::new(BODY, f.s(14.0), 500);
         let l = p.measure("hh.q.batt", &txt, bf, 0.0);
-        p.text(zi, "hh.q.batt", &txt, bf, [panel.right() - pad - l.width, y + f.s(9.0)], MUTED);
+        p.text(zi, "hh.q.batt", &txt, bf, [right - l.width, y + f.s(9.0)], MUTED);
     }
     y += f.s(34.0 + 18.0);
 
@@ -394,7 +401,6 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
                 Some(on) => ("Bluetooth".into(), if on { "Ligado".into() } else { "Desligado".into() }, on),
                 None => ("Bluetooth".into(), "Ajustes do Windows".into(), false),
             },
-            QuickItem::Power => ("Desempenho".into(), hh.dev.power_mode.map(|m| m.label()).unwrap_or("—").into(), true),
             QuickItem::Settings => ("Configurações".into(), "Do PrismHub".into(), false),
             QuickItem::Stream => match &hh.casting {
                 Some(phone) => ("Parar transmissão".into(), phone.clone(), true),
@@ -431,26 +437,41 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     p.text_centered(zi + 1, "hh.q.add", "+  Adicionar jogos", Font::new(DISPLAY, f.s(16.0), 700), add_r.center(), ink(lit, op));
     y += f.s(52.0 + 14.0);
 
-    // Volume e brilho.
+    // Volume e brilho: o `ValueSlider` do Android (barra grossa que enche até o dedo).
     for item in items.iter().filter(|x| x.is_slider()) {
         let (label, v) = match item {
             QuickItem::Volume => ("Volume", hh.volume.unwrap_or(0.0)),
             _ => ("Brilho", hh.brightness.unwrap_or(0) as f32 / 100.0),
         };
-        let row = Rect::new(x0, y, inner_w, f.s(58.0));
+        let row = Rect::new(x0, y, inner_w, f.s(64.0));
         let lf = Font::new(BODY, f.s(15.0), 500);
         p.text(zi, &format!("hh.q.{label}"), label, lf, [row.x, row.y], alpha(SOFT, op));
         let pct = format!("{}%", (v * 100.0).round() as i32);
-        let l = p.measure(&format!("hh.q.{label}.v"), &pct, lf, 0.0);
-        p.text(zi, &format!("hh.q.{label}.v"), &pct, lf, [row.right() - l.width, row.y], alpha(SOFT, op));
-        let track = Rect::new(row.x, row.y + f.s(36.0), row.w, f.s(6.0));
-        p.hit(zi, Rect::new(track.x, row.y, track.w, row.h), Hit::QuickSlider(*item, track.x, track.w));
-        p.rect(zi, track, f.s(3.0), [1.0, 1.0, 1.0, 0.18 * op]);
-        p.rect(zi, Rect::new(track.x, track.y, track.w * v.clamp(0.0, 1.0), track.h), f.s(3.0), alpha(WHITE, op));
-        let knob = Rect::new(track.x + track.w * v.clamp(0.0, 1.0) - f.s(10.0), track.center()[1] - f.s(10.0), f.s(20.0), f.s(20.0));
-        p.rect(zi + 1, knob, f.s(10.0), alpha(WHITE, op));
-        fade_focus(p, ("hh.q.sl", label), zi + 2, row.outset(f.s(4.0)), f.s(14.0), f.u, op, focus == Some(*item));
-        y += f.s(66.0);
+        let vf = Font::new(DISPLAY, f.s(16.0), 600);
+        let l = p.measure(&format!("hh.q.{label}.v"), &pct, vf, 0.0);
+        p.text(zi, &format!("hh.q.{label}.v"), &pct, vf, [row.right() - l.width, row.y - f.s(1.0)], alpha(WHITE, op));
+
+        let bar = Rect::new(row.x, row.y + f.s(28.0), row.w, f.s(36.0));
+        let h = bar.h;
+        // O valor nasce no centro da ponta arredondada: por isso a área útil desconta a altura.
+        p.hit(zi, Rect::new(bar.x, row.y, bar.w, row.h), Hit::QuickSlider(*item, bar.x + h * 0.5, bar.w - h));
+        let end = h + (bar.w - h) * hh.slider_fill(*item, v);
+        let grip = crate::ui::fx::on(("hh.q.grip", label), hh.dragged_slider() == Some(*item));
+        p.rect(zi, bar, h * 0.5, [1.0, 1.0, 1.0, 0.12 * op]);
+        p.rect(zi, Rect::new(bar.x, bar.y, end, h), h * 0.5, alpha(WHITE, op));
+        let (gw, gh) = (f.s(3.0), h * (0.36 + 0.14 * grip));
+        p.rect(zi + 1, Rect::new(bar.x + end - h * 0.5 - gw * 0.5, bar.y + (h - gh) * 0.5, gw, gh), gw * 0.5, [0.0, 0.0, 0.0, 0.55 * op]);
+
+        let on = focus == Some(*item);
+        let ring = crate::ui::fx::on(("hh.q.sl", label), on);
+        if on {
+            crate::ui::fx::mark_focus(bar);
+        }
+        if ring > 0.0 {
+            let gap = f.s(3.0);
+            p.stroke(zi + 2, bar.outset(gap), h * 0.5 + gap, f.s(1.5), alpha(WHITE, op * ring));
+        }
+        y += f.s(76.0);
     }
 
     // Conexão (dados reais no lugar da lista de aparelhos do canvas).
@@ -479,6 +500,27 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     confirm_popup(hh, p, f);
 }
 
+/// Modo de energia: botão redondo só com o velocímetro do modo atual; apertar passa ao próximo.
+fn power_button(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame, r: Rect, mode: PowerMode, z: u32, op: f32) {
+    let on = hh.quick_items().get(hh.quick_focus) == Some(&QuickItem::Power);
+    let hit = Hit::Quick(QuickItem::Power);
+    p.hit(z, r, hit);
+    let lit = crate::ui::fx::on("hh.q.mode", on).max(hh.lit(hit));
+    let r = if on {
+        crate::ui::fx::mark_focus(r);
+        r.scaled(hh.press.value)
+    } else {
+        r
+    };
+    p.panel(z, r, r.h * 0.5, alpha(lerp4([1.0, 1.0, 1.0, 0.07], WHITE, lit), op), f.s(1.0), [1.0, 1.0, 1.0, 0.16 * op]);
+    let glyph = match mode {
+        PowerMode::Efficiency => ICON_SPEED_LOW,
+        PowerMode::Balanced => ICON_SPEED_MID,
+        PowerMode::Performance => ICON_SPEED_HIGH,
+    };
+    icon(p, z + 1, "hh.q.ic.mode", glyph, f.s(19.0), r.center(), ink(lit, op));
+}
+
 /// Anel de foco que nunca pula: apaga no item atual e acende no próximo.
 #[allow(clippy::too_many_arguments)]
 fn fade_focus(p: &mut Painter<'_>, id: impl std::hash::Hash, z: u32, r: Rect, radius: f32, u: f32, op: f32, on: bool) {
@@ -491,6 +533,9 @@ fn fade_focus(p: &mut Painter<'_>, id: impl std::hash::Hash, z: u32, r: Rect, ra
     }
 }
 
+const ICON_SPEED_LOW: &str = "\u{EC48}";
+const ICON_SPEED_MID: &str = "\u{EC49}";
+const ICON_SPEED_HIGH: &str = "\u{EC4A}";
 const ICON_POWER: &str = "\u{E7E8}";
 const ICON_CLOSE: &str = "\u{E711}";
 const ICON_UP: &str = "\u{E70E}";

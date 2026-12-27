@@ -4,7 +4,7 @@
 
 use nivra::compositor::TextureId;
 
-use super::handheld::paint::{basis, Font, Painter, Rect, BODY, DISPLAY};
+use super::handheld::paint::{basis, Font, Painter, Rect, DISPLAY};
 use crate::system::{Connection, DeviceStatus};
 
 /// Hora local "21:32".
@@ -15,7 +15,7 @@ pub fn clock_text() -> String {
 
 /// Desenha os ícones da direita para a esquerda, terminando em `right` (px) e centrados em `cy`.
 /// `u` = escala (1.0 = tamanho do canvas). Devolve a largura usada.
-pub fn draw_status(p: &mut Painter<'_>, z: u32, status: &DeviceStatus, right: f32, cy: f32, u: f32, color: [f32; 4]) -> f32 {
+pub fn draw_status(p: &mut Painter<'_>, z: u32, status: &DeviceStatus, right: f32, cy: f32, u: f32, color: [f32; 4], still: bool) -> f32 {
     let gap = 16.0 * u;
     let mut x = right;
 
@@ -26,47 +26,18 @@ pub fn draw_status(p: &mut Painter<'_>, z: u32, status: &DeviceStatus, right: f3
     x -= l.width;
     p.text(z, "st.clock", &clock, font, [x, cy - l.height * 0.5], color);
 
-    // Bateria, só se existir.
+    // Bateria, só se existir: a mesma pílula do Android (o número vai dentro).
     if let Some(b) = status.battery {
-        x -= gap;
-        let pct = format!("{}%", b.percent);
-        let font = Font::new(BODY, 15.0 * u, 500);
-        let l = p.measure("st.batt", &pct, font, 0.0);
-        x -= l.width;
-        p.text(z, "st.batt", &pct, font, [x, cy - l.height * 0.5], color);
-        x -= 6.0 * u + 28.0 * u;
-        battery_icon(p, z, Rect::new(x, cy - 7.0 * u, 28.0 * u, 14.0 * u), b.percent, b.charging || b.plugged, u, color);
+        // Medidas do Android (40×20 dp ao lado de um relógio de 17 sp) na escala do nosso relógio.
+        let k = u * 19.5 / 17.0;
+        x -= 10.0 * k + 40.0 * k;
+        super::battery::pill(p, z, Rect::new(x, cy - 10.0 * k, 40.0 * k, 20.0 * k), b.percent, b.charging || b.plugged, still || b.saver, k, color[3]);
     }
 
     // Rede.
     x -= gap + 26.0 * u;
     network_icon(p, z, Rect::new(x, cy - 9.5 * u, 26.0 * u, 19.0 * u), status, u * 1.18, color);
     right - x
-}
-
-pub fn battery_icon(p: &mut Painter<'_>, z: u32, r: Rect, percent: u8, charging: bool, u: f32, color: [f32; 4]) {
-    let body = Rect::new(r.x + u, r.y + u, 23.0 * u, 12.0 * u);
-    p.stroke(z, body, 3.0 * u, 1.5 * u, color);
-    p.rect(z, Rect::new(body.right() + 1.0 * u, r.y + 4.5 * u, 2.0 * u, 5.0 * u), u, color);
-    let low = percent <= 15 && !charging;
-    let fill = if charging {
-        [0.45, 0.95, 0.85, color[3]]
-    } else if low {
-        [1.0, 0.35, 0.32, color[3]]
-    } else {
-        color
-    };
-    let inner = body.inset(2.0 * u);
-    let w = inner.w * (percent.min(100) as f32 / 100.0).max(0.08);
-    p.rect(z, Rect::new(inner.x, inner.y, w, inner.h), 1.5 * u, fill);
-    if charging {
-        // Raio: dois traços inclinados (o compositor não tem polígonos).
-        let c = body.center();
-        let dark = [0.0, 0.0, 0.0, 0.85 * color[3]];
-        for (dx, dy) in [(-1.2f32, -1.6f32), (1.2, 1.6)] {
-            p.rect_rot(z, Rect::new(c[0] + (dx - 1.0) * u, c[1] + (dy - 3.0) * u, 2.0 * u, 6.0 * u), 0.6 * u, dark, 0.45);
-        }
-    }
 }
 
 /// Ícone de rede, nas unidades do pincel (px no portátil, desenho no modo tela).

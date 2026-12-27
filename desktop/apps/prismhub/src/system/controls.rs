@@ -28,12 +28,33 @@ fn endpoint() -> Option<IAudioEndpointVolume> {
     }
 }
 
+thread_local! {
+    /// Achar o dispositivo custa várias chamadas COM; arrastar o deslizador escreve a cada
+    /// movimento do mouse, então a escrita reaproveita o que a última leitura abriu.
+    static ENDPOINT: std::cell::RefCell<Option<IAudioEndpointVolume>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Lê o volume. Reabre o dispositivo: a saída padrão pode ter mudado desde a última vez.
 pub fn volume() -> Option<f32> {
-    endpoint().and_then(|v| unsafe { v.GetMasterVolumeLevelScalar() }.ok())
+    ENDPOINT.with(|c| {
+        let v = endpoint();
+        let level = v.as_ref().and_then(|v| unsafe { v.GetMasterVolumeLevelScalar() }.ok());
+        *c.borrow_mut() = v;
+        level
+    })
 }
 
 pub fn set_volume(level: f32) -> bool {
-    endpoint().is_some_and(|v| unsafe { v.SetMasterVolumeLevelScalar(level.clamp(0.0, 1.0), std::ptr::null()) }.is_ok())
+    let level = level.clamp(0.0, 1.0);
+    let write = |v: &IAudioEndpointVolume| unsafe { v.SetMasterVolumeLevelScalar(level, std::ptr::null()) }.is_ok();
+    ENDPOINT.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.as_ref().is_some_and(write) {
+            return true;
+        }
+        *c = endpoint();
+        c.as_ref().is_some_and(write)
+    })
 }
 
 /// Brilho da tela integrada (WMI) e dos monitores externos (DDC/CI).
