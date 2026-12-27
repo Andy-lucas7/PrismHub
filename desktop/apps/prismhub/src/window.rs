@@ -419,7 +419,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let _ = InvalidateRect(hwnd, None, false);
                 return LRESULT(0);
             }
-            with_app(|app| app.key_down(wparam.0 as u32, repeat));
+            with_app(|app| {
+                app.touch();
+                app.key_down(wparam.0 as u32, repeat);
+            });
             let _ = InvalidateRect(hwnd, None, false);
             LRESULT(0)
         }
@@ -427,6 +430,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
             let (x, y) = (f32::from(lparam.0 as u16 as i16), f32::from((lparam.0 >> 16) as u16 as i16));
             let mut redraw = false;
+            with_app(|app| app.touch());
             match msg {
                 WM_LBUTTONDOWN => {
                     let _ = SetCapture(hwnd);
@@ -493,7 +497,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             // HIWORD de wparam = delta com sinal (120 por dente).
             let delta = f32::from((wparam.0 >> 16) as u16 as i16) / 120.0;
             let mut redraw = false;
-            with_app(|app| redraw = app.wheel(delta, msg == WM_MOUSEHWHEEL));
+            with_app(|app| {
+                app.touch();
+                redraw = app.wheel(delta, msg == WM_MOUSEHWHEEL);
+            });
             if redraw {
                 let _ = InvalidateRect(hwnd, None, false);
             }
