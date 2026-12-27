@@ -44,7 +44,6 @@ const HOT: usize = 100;
 /// Apps do "Abrir rápido" na aba Início.
 const QUICK_APPS: usize = 4;
 /// Teclado da pesquisa, para quem está só com o controle.
-const KEY_ROWS: [&str; 4] = ["1234567890", "qwertyuiop", "asdfghjklç", "zxcvbnm \u{8}"];
 
 const TABS: [(&str, char); 5] = [("Início", ic::HOME), ("Apps", ic::APP), ("Jogo", ic::GAME), ("Desempenho", ic::SPEED), ("Ajustes", ic::SETTINGS)];
 const HOME: usize = 0;
@@ -81,7 +80,6 @@ enum Ctl {
     CodeKey(char),
     App(usize),
     /// Tecla do teclado da pesquisa (`\u{8}` apaga).
-    Key(char),
     /// Card de um app aberto, e o botão de fechar dele.
     Task(usize),
     TaskClose(usize),
@@ -132,6 +130,8 @@ pub enum Out {
     Suspend,
     /// Abrir o teclado virtual sobre este programa (a sobreposição já fechou).
     Keyboard(isize),
+    /// Abre ou fecha o teclado virtual sobre a sobreposição.
+    Keys,
     /// Abrir a lista de redes ou de aparelhos por cima.
     NetMenu(RadioWhich),
     /// O controle passa a mover o cursor (a sobreposição já fechou).
@@ -196,7 +196,8 @@ pub struct Overlay {
     hits: Vec<usize>,
     app_sel: usize,
     /// Teclado da pesquisa à mostra (aberto pelo controle ou pelo botão).
-    keys_shown: bool,
+    /// O teclado virtual está aberto (o app avisa): acende o botão dele.
+    pub keys_open: bool,
     /// A última entrada foi de um controle (o app avisa).
     pub pad: bool,
     tasks: Vec<tasks::Task>,
@@ -281,7 +282,7 @@ impl Overlay {
             query: TextField::new(60),
             hits: Vec::new(),
             app_sel: 0,
-            keys_shown: false,
+            keys_open: false,
             pad: false,
             tasks: Vec::new(),
             task_sel: 0,
@@ -358,7 +359,12 @@ impl Overlay {
         self.open && (self.editing_notes || self.tab == APPS || self.cast_open)
     }
 
-    /// Escrevendo nas notas (a pesquisa e o código têm teclado próprio).
+    /// Na aba Apps, onde o teclado virtual serve à pesquisa (abre pelo botão).
+    pub fn searching(&self) -> bool {
+        self.open && self.tab == APPS
+    }
+
+    /// Escrevendo nas notas, onde o teclado abre sozinho (o código tem teclado próprio).
     pub fn wants_keyboard(&self) -> bool {
         self.open && self.editing_notes
     }
@@ -845,7 +851,6 @@ impl Overlay {
             if self.apps_read.is_none() {
                 self.apps_read = Some(apps::read());
             }
-            self.keys_shown = self.pad;
             self.filter_apps();
             self.task_sel = 0;
             self.task_scroll.snap(0.0);
@@ -857,9 +862,20 @@ impl Overlay {
 
     /// Anda o foco para o lado pedido, pelo que está desenhado.
     fn step_focus(&mut self, d: Direction) {
-        let at = self.focus.and_then(|f| self.ctls.iter().position(|c| *c == f));
+        // O ">" de Wi-Fi e Bluetooth é parte do botão: as setas não param nele.
+        let from = self.focus.map(|f| match f {
+            Ctl::NetList(RadioWhich::Wifi) => Ctl::Wifi,
+            Ctl::NetList(RadioWhich::Bluetooth) => Ctl::Bluetooth,
+            f => f,
+        });
+        let at = from.and_then(|f| self.ctls.iter().position(|c| *c == f));
         let next = match at {
-            Some(i) => nav::spatial(&self.rects.borrow(), i, d),
+            Some(i) => {
+                let rects = self.rects.borrow();
+                let keep: Vec<usize> = (0..self.ctls.len()).filter(|&j| !matches!(self.ctls[j], Ctl::NetList(_))).collect();
+                let seen: Vec<_> = keep.iter().map(|&j| rects[j]).collect();
+                keep.iter().position(|&j| j == i).and_then(|k| nav::spatial(&seen, k, d)).map(|k| keep[k])
+            }
             None => Some(0),
         };
         if let Some(&c) = next.and_then(|j| self.ctls.get(j)) {
@@ -1009,6 +1025,8 @@ impl Overlay {
             }
             NavAction::TabPrev => self.set_tab((self.tab + TABS.len() - 1) % TABS.len()),
             NavAction::TabNext => self.set_tab((self.tab + 1) % TABS.len()),
+            NavAction::Move(Direction::Right) if matches!(self.focus, Some(Ctl::Wifi | Ctl::NetList(RadioWhich::Wifi))) => return Out::NetMenu(RadioWhich::Wifi),
+            NavAction::Move(Direction::Right) if matches!(self.focus, Some(Ctl::Bluetooth | Ctl::NetList(RadioWhich::Bluetooth))) => return Out::NetMenu(RadioWhich::Bluetooth),
             NavAction::Move(d) => {
                 let delta = match d {
                     Direction::Right => 0.05,
@@ -1258,8 +1276,7 @@ impl Overlay {
             Ctl::Cast if self.air.phone.is_some() => self.stop_cast = true,
             Ctl::Cast => self.toggle_cast(),
             Ctl::CodeKey(c) => self.code.push(c),
-            Ctl::AppsKeyboard => self.keys_shown = !self.keys_shown,
-            Ctl::Key(k) => self.type_key(k),
+            Ctl::AppsKeyboard => return Out::Keys,
             Ctl::App(i) => {
                 if let Some(&n) = self.hits.get(i) {
                     self.open_app(n);
@@ -1473,12 +1490,16 @@ impl Overlay {
     }
 
     fn draw_hints(&self, p: &mut Painter, s: f32, w: f32, h: f32) {
+        // O teclado aberto cobre o rodapé e tem a legenda dele.
+        if self.keys_open {
+            return;
+        }
         use prism_ui::input::hint;
         let extra = match self.focus {
-            Some(Ctl::Wifi | Ctl::Bluetooth | Ctl::NetList(_)) => format!("    {} ver a lista", hint(NavAction::Options)),
+            Some(Ctl::Wifi | Ctl::Bluetooth | Ctl::NetList(_)) => format!("    → ou {} ver a lista", hint(NavAction::Options)),
             Some(Ctl::Task(_) | Ctl::TaskClose(_)) => format!("    {} fechar o app", hint(NavAction::Options)),
             Some(Ctl::GameVol | Ctl::SysVol | Ctl::Brightness | Ctl::Warmth) => "    ← → ajustar".into(),
-            Some(Ctl::App(_) | Ctl::Key(_) | Ctl::AppsKeyboard) => format!("    {} apagar    {} espaço", hint(NavAction::Options), hint(NavAction::Favorite)),
+            Some(Ctl::App(_) | Ctl::AppsKeyboard) => format!("    {} apagar    {} espaço", hint(NavAction::Options), hint(NavAction::Favorite)),
             _ => String::new(),
         };
         let t = format!("{} escolher    {} voltar ao jogo    {} {} abas{extra}", hint(NavAction::Confirm), hint(NavAction::Back), hint(NavAction::TabPrev), hint(NavAction::TabNext));
@@ -1596,7 +1617,7 @@ impl Overlay {
         let card = Rect::new(x, card.bottom() + 16.0 * s, w, 260.0 * s);
         let mut y = Self::card(p, s, "ov.md.cap", "Música e tela", card);
         let row = |y: f32, h: f32| Rect::new(bx, y, iw, h * s);
-        self.button_row(p, s, "ov.md", row(y, 56.0), &[(Ctl::Media(-1), "", Some('\u{E892}')), (Ctl::Media(0), "Tocar / pausar", Some('\u{E768}')), (Ctl::Media(1), "", Some('\u{E893}'))], None, ctls);
+        self.button_row(p, s, "ov.md", row(y, 56.0), &[(Ctl::Media(-1), "", Some('\u{E892}')), (Ctl::Media(0), "", Some('\u{E768}')), (Ctl::Media(1), "", Some('\u{E893}'))], None, ctls);
         y += 64.0 * s;
         let muted = self.mic == Some(true);
         let mic = match self.mic {
@@ -1620,16 +1641,16 @@ impl Overlay {
         if !self.playing() && self.game_vol.is_none() {
             sliders.remove(0);
         }
-        let card = Rect::new(x, top, w, (46.0 + sliders.len() as f32 * 60.0 + 64.0) * s);
+        let card = Rect::new(x, top, w, (46.0 + sliders.len() as f32 * 68.0 + 64.0) * s);
         let mut y = Self::card(p, s, "ov.snd.cap", "Som e brilho", card);
         let (bx, iw) = (card.x + 20.0 * s, card.w - 40.0 * s);
         for (c, label, v, slot) in sliders {
             p.text(21, &format!("{slot}.t"), label, Txt::new(14.0 * s, 600, TEXT2), bx, y);
             let val = v.map_or("sem som".to_string(), |v| format!("{}%", (v * 100.0).round()));
             p.text(21, &format!("{slot}.v"), &val, Txt::new(14.0 * s, 600, TEXT).align(Align::End), bx + iw, y);
-            p.slider(21, Rect::new(bx, y + 24.0 * s, iw, 22.0 * s), v.unwrap_or(0.0), self.on(c));
+            p.slider(21, Rect::new(bx, y + 24.0 * s, iw, 32.0 * s), v.unwrap_or(0.0), self.on(c));
             self.reg(p, ctls, c);
-            y += 60.0 * s;
+            y += 68.0 * s;
         }
         let name = self.outputs.get(self.output).map_or("sem saída", |o| o.1.as_str());
         let chars = ((iw - 90.0 * s) / (8.5 * s)).max(8.0) as usize;
@@ -1650,18 +1671,20 @@ impl Overlay {
                 } else {
                     format!("{label} · {}", if on { "ligado" } else { "desligado" })
                 };
-                let b = Rect::new(bx, y, iw - 68.0 * s, 58.0 * s);
+                let b = Rect::new(bx, y, iw, 58.0 * s);
                 p.pill(22, &format!("ov.net.{i}"), &state, Some(glyph), b, on, self.on(c), 15.0 * s);
                 self.reg(p, ctls, c);
-                let more = Rect::new(b.right() + 8.0 * s, y, 60.0 * s, 58.0 * s);
-                // Só o ">"; com o mouse ou o foco do controle vira botão branco, sem borda.
+                // O ">" mora dentro do botão: clique nele (ou seta para o lado) abre a lista.
+                let more = Rect::new(b.right() - 60.0 * s, y, 60.0 * s, 58.0 * s);
                 let h = crate::ui::fx::on(("ov.net.more", i), self.on(Ctl::NetList(which)));
+                let white_pill = on || self.on(c);
+                let (rest, chip, over) = if white_pill { (BLACK, BLACK, TEXT) } else { (TEXT, TEXT, BLACK) };
                 let mid = (more.x + more.w * 0.5, more.y + more.h * 0.5);
                 if h > 0.0 {
-                    let d = 44.0 * s;
-                    p.rect(22, Rect::new(mid.0 - d * 0.5, mid.1 - d * 0.5, d, d), d * 0.5, [1.0, 1.0, 1.0, h]);
+                    let d = 42.0 * s;
+                    p.rect(24, Rect::new(mid.0 - d * 0.5, mid.1 - d * 0.5, d, d), d * 0.5, [chip[0], chip[1], chip[2], h]);
                 }
-                p.icon(22, &format!("ov.net.{i}.m"), '\u{E76C}', 16.0 * s, crate::ui::fx::mix(TEXT, [0.0, 0.0, 0.0, 1.0], h), mid.0, mid.1 - 2.5 * s);
+                p.icon(25, &format!("ov.net.{i}.m"), '\u{E76C}', 16.0 * s, crate::ui::fx::mix(rest, over, h), mid.0, mid.1 - 2.5 * s);
                 p.last = Some(more);
                 self.reg(p, ctls, Ctl::NetList(which));
                 y += 66.0 * s;
@@ -1713,7 +1736,8 @@ impl Overlay {
             return Out::None;
         }
         if c.is_slider() {
-            let v = ((x - r.x) / r.w.max(1.0)).clamp(0.0, 1.0);
+            // O valor nasce no centro da ponta redonda, como no painel rápido.
+            let v = ((x - r.x - r.h * 0.5) / (r.w - r.h).max(1.0)).clamp(0.0, 1.0);
             let cur = match c {
                 Ctl::GameVol => self.game_vol.unwrap_or(1.0),
                 Ctl::SysVol => self.sys_vol,
@@ -1752,8 +1776,7 @@ impl Overlay {
         let rh = 54.0 * s;
         let w = m.w;
         let results = self.hits.len().max(1) as f32 * rh;
-        let keys = if self.keys_shown { KEY_ROWS.len() as f32 * 52.0 * s + 34.0 * s } else { 0.0 };
-        let card = Rect::new(m.x, m.y, w, 118.0 * s + results + keys);
+        let card = Rect::new(m.x, m.y, w, 118.0 * s + results);
         p.glass(20, card, 28.0 * s);
 
         let kb = 56.0 * s;
@@ -1769,7 +1792,7 @@ impl Overlay {
             p.rect(23, Rect::new(f.x + 56.0 * s + tw, f.y + 17.0 * s, 2.0 * s, 22.0 * s), 1.0 * s, white(0.9));
         }
         let r = Rect::new(f.right() + 12.0 * s, f.y, kb, 56.0 * s);
-        p.pill(22, "ov.ap.kb", "", Some(ic::KEYBOARD), r, self.keys_shown, self.on(Ctl::AppsKeyboard), 17.0 * s);
+        p.pill(22, "ov.ap.kb", "", Some(ic::KEYBOARD), r, self.keys_open, self.on(Ctl::AppsKeyboard), 17.0 * s);
         self.reg(p, ctls, Ctl::AppsKeyboard);
 
         let cap = if self.query.is_empty() { "Sugeridos" } else { "Resultados" };
@@ -1804,39 +1827,6 @@ impl Overlay {
             p.last = Some(r);
             self.reg(p, ctls, Ctl::App(i));
             y += rh;
-        }
-
-        if !self.keys_shown {
-            return;
-        }
-        y += 8.0 * s;
-        let gap = 6.0 * s;
-        let kw = (card.w - 32.0 * s - 9.0 * gap) / 10.0;
-        for (ri, row) in KEY_ROWS.iter().enumerate() {
-            let mut x = card.x + 16.0 * s;
-            for (ci, k) in row.chars().enumerate() {
-                // Na última fileira, espaço e apagar ocupam o resto.
-                let width = match k {
-                    ' ' => kw * 2.0 + gap,
-                    '\u{8}' => kw,
-                    _ => kw,
-                };
-                let label = match k {
-                    ' ' => "espaço".to_string(),
-                    '\u{8}' => "⌫".to_string(),
-                    k => k.to_string(),
-                };
-                let _ = ci;
-                let r = Rect::new(x, y + ri as f32 * 52.0 * s, width, 46.0 * s);
-                let on = self.on(Ctl::Key(k));
-                p.pill(22, &format!("ov.key.{ri}.{ci}"), &label, None, r, false, on, 16.0 * s);
-                self.reg(p, ctls, Ctl::Key(k));
-                x += width + gap;
-            }
-        }
-        if self.pad {
-            let hint = "X apaga    Y espaço    Menu abre o primeiro";
-            p.text(21, "ov.ap.hint", hint, Txt::new(13.0 * s, 600, TEXT3), card.x + 20.0 * s, y + KEY_ROWS.len() as f32 * 52.0 * s + 2.0 * s);
         }
     }
 
@@ -1984,7 +1974,8 @@ impl Overlay {
             if focus {
                 p.focus_ring(22, f, 14.0 * s);
             }
-            let (t, c) = if self.notes.is_empty() { ("Onde parei, senhas, a próxima missão… (A para escrever)", TEXT3) } else { (self.notes.text.as_str(), TEXT) };
+            let empty = format!("Onde parei, senhas, a próxima missão… ({} para escrever)", prism_ui::input::hint(NavAction::Confirm));
+        let (t, c) = if self.notes.is_empty() { (empty.as_str(), TEXT3) } else { (self.notes.text.as_str(), TEXT) };
             let t = t.to_string();
             p.text(23, "ov.notes", &t, Txt::new(15.0 * s, 500, c).wrap(f.w - 28.0 * s), f.x + 14.0 * s, f.y + 12.0 * s);
             p.last = Some(f);
@@ -2079,7 +2070,8 @@ impl Overlay {
             iy += 54.0 * s;
         }
         if add {
-            let label = if self.capture.is_some() { "Aperte o botão no controle… (B cancela)" } else { "Novo atalho" };
+            let cancel = format!("Aperte o botão no controle… ({} cancela)", prism_ui::input::hint(NavAction::Back));
+            let label = if self.capture.is_some() { cancel.as_str() } else { "Novo atalho" };
             let r = Rect::new(card.x + 20.0 * s, iy, card.w - 40.0 * s, 48.0 * s);
             p.pill(22, "ov.sc.add", label, Some(ic::PAD), r, self.capture.is_some(), self.on(Ctl::ShortcutAdd), 15.0 * s);
             self.reg(p, ctls, Ctl::ShortcutAdd);
@@ -2112,7 +2104,7 @@ impl Overlay {
         iy += 64.0 * s;
         if self.settings.night_light {
             p.text(21, "ov.nl.w", "Calor", Txt::new(15.0 * s, 600, TEXT2), card.x + 20.0 * s, iy);
-            p.slider(21, Rect::new(card.x + 120.0 * s, iy - 2.0 * s, card.w - 140.0 * s, 22.0 * s), self.settings.night_warmth, self.on(Ctl::Warmth));
+            p.slider(21, Rect::new(card.x + 120.0 * s, iy - 6.0 * s, card.w - 140.0 * s, 30.0 * s), self.settings.night_warmth, self.on(Ctl::Warmth));
             self.reg(p, ctls, Ctl::Warmth);
         }
         y = card.bottom() + 16.0 * s;

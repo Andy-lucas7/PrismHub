@@ -461,7 +461,9 @@ impl Painter<'_> {
         let fg = super::fx::mix(TEXT, BLACK, t);
         let st = Txt::new(size, 600, fg);
         // Mede para centralizar ícone + texto juntos.
-        let icon_w = if glyph.is_some() { size * 1.1 + 8.0 * s } else { 0.0 };
+        // Só o ícone: sem o respiro do texto, para ficar no centro.
+        let pad = if label.is_empty() { 0.0 } else { 8.0 * s };
+        let icon_w = if glyph.is_some() { size * 1.1 + pad } else { 0.0 };
         let (tw, th) = self.measure(slot, label, st);
         let x0 = r.x + (r.w - tw - icon_w) * 0.5;
         let ty = r.y + (r.h - th) * 0.5;
@@ -570,17 +572,16 @@ impl Painter<'_> {
 
     /// Barra de volume/brilho: trilho fino com preenchimento branco e bolinha.
     pub fn slider(&mut self, z: u32, r: Rect, value: f32, focus: bool) {
+        // O `ValueSlider` do Android, como no painel rápido: barra grossa que enche até o dedo.
         let s = self.s;
-        let v = value.clamp(0.0, 1.0);
         self.last = Some(r);
-        let track = Rect::new(r.x, r.y + r.h * 0.5 - 3.0 * s, r.w, 6.0 * s);
-        self.rect(z, track, 3.0 * s, white(0.18));
-        self.rect(z + 1, Rect::new(track.x, track.y, track.w * v, track.h), 3.0 * s, white(1.0));
-        let kr = if focus { 11.0 } else { 9.0 } * s;
-        let k = Rect::new(r.x + r.w * v - kr, r.y + r.h * 0.5 - kr, kr * 2.0, kr * 2.0);
-        self.rect(z + 2, k, kr, white(1.0));
+        let end = r.h + (r.w - r.h) * value.clamp(0.0, 1.0);
+        self.rect(z, r, r.h * 0.5, white(0.12));
+        self.rect(z + 1, Rect::new(r.x, r.y, end, r.h), r.h * 0.5, white(1.0));
+        let (gw, gh) = (3.0 * s, r.h * 0.36);
+        self.rect(z + 2, Rect::new(r.x + end - r.h * 0.5 - gw * 0.5, r.y + (r.h - gh) * 0.5, gw, gh), gw * 0.5, [0.0, 0.0, 0.0, 0.55]);
         if focus {
-            self.focus_ring(z + 3, Rect::new(r.x - 8.0 * s, r.y - 4.0 * s, r.w + 16.0 * s, r.h + 8.0 * s), 12.0 * s);
+            self.focus_ring(z + 3, r, r.h * 0.5);
         }
     }
 }

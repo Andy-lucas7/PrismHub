@@ -901,6 +901,8 @@ impl App {
                 self.net.nav(NavAction::Start);
                 self.keys.hide();
             }
+            // Na pesquisa o OK só fecha o teclado; o resultado se escolhe na lista.
+            KeyPress::Enter if self.overlay.searching() => self.keys.hide(),
             KeyPress::Enter if self.overlay.open => self.char_in('\r'),
             KeyPress::Enter => {
                 self.keys.hide();
@@ -949,8 +951,10 @@ impl App {
             self.keys.show();
         }
         self.had_text = auto;
-        let any = auto || (!self.overlay.open && (self.setup.wants_text() || self.stream.wants_keyboard()));
-        if self.keys.open && (!any || !pad) {
+        // A pesquisa da sobreposição abre o teclado pelo botão, com controle ou mouse.
+        let searching = self.overlay.searching();
+        let any = auto || searching || (!self.overlay.open && (self.setup.wants_text() || self.stream.wants_keyboard()));
+        if self.keys.open && (!any || (!pad && !searching)) {
             self.keys.hide();
         }
     }
@@ -1611,6 +1615,13 @@ impl App {
                 self.pin_keys(target);
             }
             overlay::Out::NetMenu(w) => self.open_net(w),
+            overlay::Out::Keys => {
+                if self.keys.open {
+                    self.keys.hide();
+                } else {
+                    self.keys.show();
+                }
+            }
             overlay::Out::Mouse => {
                 self.overlay.finish();
                 self.overlay.give_back();
@@ -1852,6 +1863,7 @@ impl App {
             let mut p = UiPainter::new(self.gfx.on(&mut ovw.canvas, (w, h), 1.0), self.scale);
             self.overlay.zoom = self.handheld.prefs.ui_scale;
             if full {
+                self.overlay.keys_open = self.keys.open;
                 self.overlay.draw(&mut p);
                 moving |= self.overlay.take_dirty() | self.keys.step(dt);
                 self.net.draw(&mut p, 60);
