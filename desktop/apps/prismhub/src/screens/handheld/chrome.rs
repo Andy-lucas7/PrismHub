@@ -408,11 +408,11 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
         if let QuickItem::Wifi | QuickItem::Bluetooth = item {
             let which = if *item == QuickItem::Wifi { RadioWhich::Wifi } else { RadioWhich::Bluetooth };
             let hit = Hit::QuickNet(which);
-            let b = Rect::new(r.right() - f.s(40.0), r.y + f.s(8.0), f.s(32.0), f.s(32.0));
+            // Só o ">" no meio da altura do bloco; a área de toque é a faixa direita inteira.
+            let b = Rect::new(r.right() - f.s(44.0), r.y, f.s(44.0), r.h);
             p.hit(zi + 3, b, hit);
-            let h = hh.lit(hit);
-            p.rect(zi + 1, b, b.h * 0.5, alpha(fg, (0.1 + 0.15 * h) * op));
-            p.text_centered(zi + 2, &format!("hh.q.n{i}"), "›", Font::new(DISPLAY, f.s(22.0), 600), [b.x + b.w * 0.5, b.y + b.h * 0.5 - f.s(2.0)], alpha(fg, op));
+            let shade = 0.7 + 0.3 * hh.lit(hit);
+            icon(p, zi + 2, &format!("hh.q.n{i}"), "\u{E76C}", f.s(14.0), [b.x + b.w * 0.5, b.y + b.h * 0.5 - f.s(2.0)], alpha(fg, shade * op));
         }
         p.text_ellipsis(zi + 1, &format!("hh.q.s{i}"), &state, Font::new(BODY, f.s(13.0), 400), r.w - side, [r.x + f.s(16.0), r.y + f.s(40.0)], alpha(fg, 0.75 * op));
         if toggle {

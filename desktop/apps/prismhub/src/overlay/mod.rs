@@ -1654,7 +1654,12 @@ impl Overlay {
                 p.pill(22, &format!("ov.net.{i}"), &state, Some(glyph), b, on, self.on(c), 15.0 * s);
                 self.reg(p, ctls, c);
                 let more = Rect::new(b.right() + 8.0 * s, y, 60.0 * s, 58.0 * s);
-                p.pill(22, &format!("ov.net.{i}.m"), "", Some('\u{E76C}'), more, false, self.on(Ctl::NetList(which)), 15.0 * s);
+                // Só o ">", sem corpo de botão; o anel aparece apenas com o foco do controle.
+                if self.on(Ctl::NetList(which)) {
+                    p.focus_ring(23, more, more.h * 0.5);
+                }
+                p.icon(22, &format!("ov.net.{i}.m"), '\u{E76C}', 16.0 * s, TEXT, more.x + more.w * 0.5, more.y + more.h * 0.5 - 2.5 * s);
+                p.last = Some(more);
                 self.reg(p, ctls, Ctl::NetList(which));
                 y += 66.0 * s;
             }
