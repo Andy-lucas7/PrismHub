@@ -215,6 +215,8 @@ pub struct Overlay {
     closing_tasks: Vec<(isize, Instant)>,
     /// Algum ícone visível ainda está carregando (pede outro quadro).
     icons_pending: bool,
+    /// Quando a aba à mostra mudou.
+    turned: Instant,
     dirty: bool,
     radios: Radios,
     radios_read: Option<std::sync::mpsc::Receiver<Radios>>,
@@ -293,6 +295,7 @@ impl Overlay {
             task_icons: HashMap::new(),
             closing_tasks: Vec::new(),
             icons_pending: false,
+            turned: Instant::now(),
             dirty: false,
             radios: Radios::default(),
             radios_read: None,
@@ -419,6 +422,7 @@ impl Overlay {
         self.appear.set_target(1.0);
         (self.turn_key, self.turn) = ((0, false), Spring::expand(1.0));
         self.opened_at = Instant::now();
+        self.turned = Instant::now();
         self.sampled = Instant::now() - Duration::from_secs(5);
         self.fg.clone()
     }
@@ -560,7 +564,9 @@ impl Overlay {
         }
         again |= self.tick_tasks(dt);
         // Ícones carregam fora da thread da tela: mais quadros só até os visíveis aparecerem.
-        again |= self.open && (self.icons_pending || (self.tab == APPS && self.apps_read.is_some()));
+        // Um ícone que não abre não pode redesenhar para sempre: a espera vale alguns segundos.
+        let waiting = self.turned.elapsed() < Duration::from_secs(3);
+        again |= self.open && ((self.icons_pending && waiting) || (self.tab == APPS && self.apps_read.is_some()));
         if self.capture.as_ref().is_some_and(|c| c.0.elapsed() > Duration::from_secs(6)) {
             self.capture = None;
             again = true;
@@ -1341,6 +1347,7 @@ impl Overlay {
         let page = (self.tab, self.cast_open);
         if page != self.turn_key && self.open {
             self.turn_key = page;
+            self.turned = Instant::now();
             self.turn.snap(0.0);
             self.turn.set_target(1.0);
         }
@@ -1359,7 +1366,7 @@ impl Overlay {
         };
         match self.tab {
             _ if self.cast_open => self.draw_cast(p, s, centered(600.0), &mut ctls),
-            HOME => self.draw_home(p, s, m, &mut ctls),
+            HOME => self.draw_home(p, s * (m.h / (640.0 * s)).clamp(1.0, 1.25), m, &mut ctls),
             APPS => {
                 let side = (560.0 * s).min(m.w * 0.42);
                 self.draw_tasks(p, s, Rect::new(m.x, m.y, m.w - side - 32.0 * s, m.h), &mut ctls);
@@ -2075,7 +2082,7 @@ impl Overlay {
     }
 
     fn draw_system(&mut self, p: &mut Painter, s: f32, m: Rect, ctls: &mut Vec<Ctl>) {
-        let mut y = Self::heading(p, s, "ov.h", "Sistema", m);
+        let mut y = Self::heading(p, s, "ov.h2", "Sistema", m);
         // Conforto.
         // Cresce para o ajuste de calor só quando a luz noturna está ligada.
         let card = Rect::new(m.x, y, m.w, if self.settings.night_light { 224.0 } else { 172.0 } * s);

@@ -1810,6 +1810,9 @@ impl App {
         let full = self.overlay.open || self.ov_closing;
         let (w, h) = ovw.size;
         ovw.canvas.begin(w, h);
+        // O orçamento de envios de imagem zera no quadro da janela principal, que não roda agora:
+        // sem isto os ícones param no terceiro e a janela redesenha sem parar.
+        self.gfx.images.begin_frame();
         fx::frame(1);
         crate::ui::paint::ring_begin(1);
         {

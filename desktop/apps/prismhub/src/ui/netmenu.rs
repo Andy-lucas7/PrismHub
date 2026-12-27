@@ -1,7 +1,7 @@
 //! Menu rápido de Wi-Fi e de Bluetooth: lista de redes ou de aparelhos, conectar, desconectar,
 //! parear e esquecer, tudo pelo controle. É um só, desenhado por cima do hub ou da sobreposição.
 
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use prism_ui::input::NavAction;
@@ -33,6 +33,13 @@ enum Item {
     Dev(Device),
 }
 
+struct Pin {
+    number: String,
+    answer: Sender<bool>,
+    /// 0 = é o mesmo, 1 = cancelar. Nasce no Cancelar, contra o Enter repetido.
+    focus: usize,
+}
+
 /// Senha de uma rede nova.
 struct Password {
     net: Network,
@@ -55,7 +62,8 @@ struct Pending {
     wifi: Option<Receiver<Result<Vec<Network>, ScanError>>>,
     bt: Option<Receiver<Vec<Device>>>,
     op: Option<Receiver<Result<(), String>>>,
-    code: Option<Receiver<String>>,
+    code: Option<Receiver<(String, bool)>>,
+    answer: Option<Sender<bool>>,
     radios: Option<Receiver<Radios>>,
     switch: Option<Receiver<(Radios, bool)>>,
 }
@@ -71,6 +79,8 @@ pub struct NetMenu {
     first_row: usize,
     visible_rows: usize,
     pass: Option<Password>,
+    /// Número a conferir no pareamento: nada é aceito sem a resposta.
+    pin: Option<Pin>,
     on: Option<bool>,
     /// O que está sendo feito agora (nome e verbo).
     busy: Option<(String, &'static str)>,
@@ -95,6 +105,7 @@ impl Default for NetMenu {
             first_row: 0,
             visible_rows: 6,
             pass: None,
+            pin: None,
             on: None,
             busy: None,
             message: String::new(),
@@ -118,6 +129,8 @@ impl NetMenu {
     pub fn close(&mut self) {
         self.which = None;
         self.pass = None;
+        // Largar o canal sem responder recusa o pareamento.
+        self.pin = None;
         self.appear.set_target(0.0);
     }
 
@@ -142,7 +155,7 @@ impl NetMenu {
             Focus::Settings => 3,
             Focus::Row(i) => 10 + i,
         };
-        (f + self.pass.as_ref().map_or(0, |p| 1000 * (p.focus + 1))) as u64
+        (f + self.pass.as_ref().map_or(0, |p| 1000 * (p.focus + 1)) + self.pin.as_ref().map_or(0, |p| 10_000 * (p.focus + 1))) as u64
     }
 
     /// Lê a lista em segundo plano. `fresh` varre de novo (Wi-Fi) ou procura novos (Bluetooth).
@@ -196,12 +209,21 @@ impl NetMenu {
             again = true;
         }
         if let Some(c) = self.pending.code.as_ref().and_then(|c| c.try_recv().ok()) {
-            self.message = c;
+            let (text, ask) = c;
+            match (ask, self.pending.answer.take()) {
+                (true, Some(answer)) => self.pin = Some(Pin { number: text, answer, focus: 1 }),
+                (_, answer) => {
+                    self.pending.answer = answer;
+                    self.message = text;
+                }
+            }
             again = true;
         }
         if let Some(r) = self.pending.op.as_ref().and_then(|c| c.try_recv().ok()) {
             self.pending.op = None;
             self.pending.code = None;
+            self.pending.answer = None;
+            self.pin = None;
             self.busy = None;
             self.message = r.err().unwrap_or_default();
             self.reload(false);
@@ -273,8 +295,9 @@ impl NetMenu {
                 let d = d.clone();
                 let name = d.name.clone();
                 if !d.paired {
-                    let (op, code) = bt::pair(d);
+                    let (op, code, answer) = bt::pair(d);
                     self.pending.code = Some(code);
+                    self.pending.answer = Some(answer);
                     self.start(name, "Pareando", op);
                 } else if d.connected {
                     self.start(name, "Desconectando", bt::disconnect(d));
@@ -345,7 +368,26 @@ impl NetMenu {
         super::super::system::controls::open_windows_settings(page);
     }
 
+    fn answer(&mut self, same: bool) {
+        if let Some(p) = self.pin.take() {
+            let _ = p.answer.send(same);
+        }
+    }
+
     pub fn nav(&mut self, a: NavAction) {
+        if let Some(p) = &mut self.pin {
+            match a {
+                NavAction::Move(Direction::Left) => p.focus = 0,
+                NavAction::Move(Direction::Right) => p.focus = 1,
+                NavAction::Confirm => {
+                    let same = p.focus == 0;
+                    self.answer(same);
+                }
+                NavAction::Back | NavAction::Home => self.answer(false),
+                _ => {}
+            }
+            return;
+        }
         if let Some(p) = &mut self.pass {
             match a {
                 NavAction::Back | NavAction::Home => self.pass = None,
@@ -421,7 +463,7 @@ impl NetMenu {
 
     /// Roda do mouse (`rows` positivo = descer).
     pub fn wheel(&mut self, rows: isize) {
-        if self.pass.is_none() {
+        if self.pass.is_none() && self.pin.is_none() {
             self.scroll(rows);
         }
     }
@@ -454,6 +496,14 @@ impl NetMenu {
     pub fn click(&mut self, id: u32, act: bool) -> bool {
         if id < HOT {
             return false;
+        }
+        if self.pin.is_some() {
+            match id {
+                HOT_JOIN if act => self.answer(true),
+                HOT_CANCEL | HOT_CLOSE if act => self.answer(false),
+                _ => {}
+            }
+            return true;
         }
         if id >= HOT_FORGET {
             let i = (id - HOT_FORGET) as usize;
@@ -527,6 +577,11 @@ impl NetMenu {
         p.hot(z + 3, close, HOT_CLOSE);
         if self.pass.is_some() {
             self.draw_password(p, z + 2, s, r);
+            p.set_opacity(1.0);
+            return;
+        }
+        if let Some(pin) = &self.pin {
+            self.draw_pin(p, z + 2, s, r, pin);
             p.set_opacity(1.0);
             return;
         }
@@ -668,6 +723,21 @@ impl NetMenu {
             super::fx::mark_focus(r);
         }
         p.icon(z + 1, slot, glyph, 18.0 * s, super::fx::mix(TEXT, BLACK, t), r.x + r.w * 0.5, r.y + r.h * 0.5);
+    }
+
+    fn draw_pin(&self, p: &mut Painter, z: u32, s: f32, r: Rect, pin: &Pin) {
+        let x = r.x + 28.0 * s;
+        let iw = r.w - 56.0 * s;
+        let mid = r.x + r.w * 0.5;
+        p.text(z, "nm.pin.t", "O aparelho mostra este número?", Txt::new(18.0 * s, 600, TEXT).align(Align::Center), mid, r.y + 150.0 * s);
+        p.text(z, "nm.pin.n", &pin.number, Txt::new(56.0 * s, 700, TEXT).align(Align::Center), mid, r.y + 200.0 * s);
+        let bw = (iw - 12.0 * s) / 2.0;
+        let same = Rect::new(x, r.y + 320.0 * s, bw, 56.0 * s);
+        p.pill(z, "nm.pin.ok", "É o mesmo", Some(ic::ACCEPT), same, false, pin.focus == 0, 17.0 * s);
+        p.hot(z + 3, same, HOT_JOIN);
+        let cancel = Rect::new(same.right() + 12.0 * s, same.y, bw, 56.0 * s);
+        p.pill(z, "nm.pin.no", "Cancelar", None, cancel, false, pin.focus == 1, 17.0 * s);
+        p.hot(z + 3, cancel, HOT_CANCEL);
     }
 
     fn draw_password(&self, p: &mut Painter, z: u32, s: f32, r: Rect) {

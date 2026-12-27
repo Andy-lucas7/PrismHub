@@ -201,7 +201,8 @@ fn connect_blocking(d: &Device) -> Result<(), String> {
 
 /// Pareamento sem as janelas do Windows. `code` recebe o número que o aparelho mostra, para a
 /// pessoa conferir ou digitar.
-fn pair_blocking(d: &Device, code: mpsc::Sender<String>) -> Result<(), String> {
+fn pair_blocking(d: &Device, code: mpsc::Sender<(String, bool)>, answer: mpsc::Receiver<bool>) -> Result<(), String> {
+    let answer = std::sync::Mutex::new(answer);
     let fail = |_| "Não pareou. Deixe o aparelho em modo de pareamento.".to_string();
     let info = DeviceInformation::CreateFromIdAsync(&HSTRING::from(&d.id)).and_then(|o| o.get()).map_err(fail)?;
     let custom = info.Pairing().and_then(|p| p.Custom()).map_err(fail)?;
@@ -211,11 +212,14 @@ fn pair_blocking(d: &Device, code: mpsc::Sender<String>) -> Result<(), String> {
         if kind == DevicePairingKinds::ConfirmOnly {
             args.Accept()?;
         } else if kind == DevicePairingKinds::DisplayPin {
-            let _ = code.send(format!("Digite {} no aparelho", args.Pin()?));
+            let _ = code.send((format!("Digite {} no aparelho", args.Pin()?), false));
             args.Accept()?;
         } else if kind == DevicePairingKinds::ConfirmPinMatch {
-            let _ = code.send(format!("Confira: o aparelho mostra {}", args.Pin()?));
-            args.Accept()?;
+            // Só aceita se a pessoa disser que o número é o mesmo; sem resposta, não pareia.
+            let _ = code.send((args.Pin()?.to_string(), true));
+            if answer.lock().is_ok_and(|a| a.recv_timeout(Duration::from_secs(30)) == Ok(true)) {
+                args.Accept()?;
+            }
         }
         Ok(())
     });
@@ -264,10 +268,11 @@ pub fn unpair(d: Device) -> mpsc::Receiver<Result<(), String>> {
     worker(move || unpair_blocking(&d))
 }
 
-/// Parear; o segundo canal traz o número a conferir, quando o aparelho pede.
-pub fn pair(d: Device) -> (mpsc::Receiver<Result<(), String>>, mpsc::Receiver<String>) {
+/// Parear; o segundo canal traz o texto a mostrar e, com `true`, pede a resposta no terceiro.
+pub fn pair(d: Device) -> (mpsc::Receiver<Result<(), String>>, mpsc::Receiver<(String, bool)>, mpsc::Sender<bool>) {
     let (tx, code) = mpsc::channel();
-    (worker(move || pair_blocking(&d, tx)), code)
+    let (answer, ask) = mpsc::channel();
+    (worker(move || pair_blocking(&d, tx, ask)), code, answer)
 }
 
 #[cfg(test)]
