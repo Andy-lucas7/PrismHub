@@ -5,6 +5,7 @@
 
 pub mod paint;
 pub mod sections;
+mod tour;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

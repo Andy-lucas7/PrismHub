@@ -1,14 +1,17 @@
 //! O gato no hub: a entrada (igual à do Android), o gato da splash ao abrir um jogo e o
-//! tutorial de 4 passos na primeira vez. Tudo desenhado no palco da frente, por cima das telas.
+//! tutorial na primeira vez. Tudo desenhado no palco da frente, por cima das telas.
 
 use std::path::PathBuf;
 
 use prism_cat::intro::{PHRASES, REVEAL_STOPS};
-use prism_cat::{title_font_px, Cat, CatAssets, CatMode, CatPlacement, HeroIntro, Tutorial, TutorialTarget};
+use prism_cat::tutorial::{Available, Button, Device, Glyphs, Response, Step, World};
+use prism_cat::{title_font_px, Cat, CatAssets, CatMode, CatPlacement, HeroIntro, Tutorial};
 use nivra::compositor::{GradientKind, QuadInstance, QuadKind, TextureId};
 use prism_ui::input::NavAction;
 
-use super::tv::paint::{Anchor, Painter, R};
+mod coach;
+
+use super::tv::paint::{Painter, R};
 
 const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 /// Camada do gato: acima de tudo (telas do hub < 2000).
@@ -34,6 +37,7 @@ pub struct CatLayer {
     badge: Cat,
     badge_on: bool,
     tutorial: Option<Tutorial>,
+    coach: coach::Coach,
     /// O tutorial começa quando a entrada e a primeira abertura terminam.
     tutorial_pending: bool,
     t: f32,
@@ -62,6 +66,7 @@ impl CatLayer {
             badge: Cat::new(CatMode::Loading),
             badge_on: false,
             tutorial: None,
+            coach: coach::Coach::new(),
             tutorial_pending: !tutorial_done_path().is_some_and(|p| p.exists()),
             t: 0.0,
         }
@@ -89,49 +94,63 @@ impl CatLayer {
         self.tutorial.is_some()
     }
 
+    pub fn tutorial_step(&self) -> Option<Step> {
+        self.tutorial.as_ref().map(Tutorial::step)
+    }
+
     /// Abre o tutorial (F1 ou na primeira vez, quando nada mais está aberto).
-    pub fn open_tutorial(&mut self) {
+    pub fn open_tutorial(&mut self, have: Available) {
         if self.assets.is_some() && self.tutorial.is_none() {
-            self.tutorial = Some(Tutorial::new());
+            self.tutorial = Some(Tutorial::new(have));
+            self.coach = coach::Coach::new();
             self.guide = Cat::new(CatMode::Guide);
         }
     }
 
     /// Primeira vez: abre o tutorial assim que o hub estiver livre.
-    pub fn maybe_start_tutorial(&mut self, hub_free: bool) {
-        if self.tutorial_pending && hub_free && self.intro.is_none() && self.tutorial.is_none() {
+    pub fn maybe_start_tutorial(&mut self, have: Available) {
+        if self.tutorial_pending && self.intro.is_none() && self.tutorial.is_none() && self.assets.is_some() {
             self.tutorial_pending = false;
-            self.open_tutorial();
+            self.open_tutorial(have);
         }
     }
 
-    /// Ação do controle/teclado. `true` = a camada usou a ação.
-    pub fn action(&mut self, a: NavAction) -> (bool, CatOut) {
-        if let Some(hero) = &mut self.intro {
-            // Qualquer botão pula a animação e entra (como no toque do Android).
-            if hero.enter() {
-                prism_cat::sound::stop();
-            }
-            return (true, CatOut::None);
+    pub fn tutorial_button(&mut self, b: Button, vertical: bool) -> Response {
+        let Some(t) = &mut self.tutorial else { return Response::Pass };
+        let out = t.button(b, vertical, &mut self.guide);
+        self.close_if_done();
+        out
+    }
+
+    pub fn tutorial_observe(&mut self, world: World, dt: f32) {
+        if let Some(t) = &mut self.tutorial {
+            t.observe(world, dt, &mut self.guide);
+            self.close_if_done();
         }
-        if let Some(tut) = &mut self.tutorial {
-            match a {
-                NavAction::Confirm | NavAction::Move(prism_ui::Direction::Right) => tut.next(&mut self.guide),
-                NavAction::Back | NavAction::Move(prism_ui::Direction::Left) => tut.back(&mut self.guide),
-                _ => {}
-            }
-            if tut.is_done() {
-                self.tutorial = None;
-                if let Some(p) = tutorial_done_path() {
-                    if let Some(dir) = p.parent() {
-                        let _ = std::fs::create_dir_all(dir);
-                    }
-                    let _ = std::fs::write(p, b"1");
-                }
-            }
-            return (true, CatOut::None);
+    }
+
+    /// Fim (concluído ou pulado): fecha e marca como visto.
+    fn close_if_done(&mut self) {
+        if !self.tutorial.as_ref().is_some_and(Tutorial::is_done) {
+            return;
         }
-        (false, CatOut::None)
+        self.tutorial = None;
+        if let Some(p) = tutorial_done_path() {
+            if let Some(dir) = p.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(p, b"1");
+        }
+    }
+
+    /// Ação do controle/teclado durante a entrada. `true` = a camada usou a ação.
+    pub fn action(&mut self, _: NavAction) -> bool {
+        let Some(hero) = &mut self.intro else { return false };
+        // Qualquer botão pula a animação e entra (como no toque do Android).
+        if hero.enter() {
+            prism_cat::sound::stop();
+        }
+        true
     }
 
     /// Analógico/dedo puxando as luzes da entrada (−1..1).
@@ -141,29 +160,26 @@ impl CatLayer {
         }
     }
 
-    /// Clique em coordenadas do desenho (1920×1080 lógico). Na entrada, qualquer clique pula a
-    /// animação e entra. No tutorial: "Pular"/"Voltar", "Começar"/"Próximo" e o gato têm cada
-    /// um o seu clique; fora deles nada acontece.
-    pub fn click(&mut self, x: f32, y: f32, design_w: f32) -> bool {
+    /// Clique em coordenadas do desenho. Na entrada, qualquer clique pula a animação. No
+    /// tutorial, os botões do cartão e o gato; fora deles nada acontece.
+    pub fn click(&mut self, x: f32, y: f32) -> bool {
         if self.intro.is_some() {
             self.action(NavAction::Confirm);
             return true;
         }
-        if self.tutorial.is_some() {
-            let (_, next, back) = tut_rects(design_w);
-            if next.contains(x, y) {
-                self.action(NavAction::Confirm);
-            } else if back.contains(x, y) {
-                self.action(NavAction::Back);
-            } else if self.assets.is_some() {
-                let place = guide_place(1080);
-                if CatAssets::hit(place, &self.guide.pose(), [x, y]) {
+        let Some(t) = &mut self.tutorial else { return false };
+        match self.coach.button_at(x, y) {
+            Some(coach::Press::Next) => t.next(&mut self.guide),
+            Some(coach::Press::Back) => t.back(&mut self.guide),
+            Some(coach::Press::Skip) => t.skip(),
+            None => {
+                if self.assets.is_some() && CatAssets::hit(self.coach.cat_place(1.0), &self.guide.pose(), [x, y]) {
                     self.guide.poke();
                 }
             }
-            return true;
         }
-        false
+        self.close_if_done();
+        true
     }
 
     /// Liga/desliga o gato decorativo da primeira abertura.
@@ -199,11 +215,8 @@ impl CatLayer {
             self.badge.update(dt);
             moving = true;
         }
-        if let Some(tut) = &self.tutorial {
-            let target = tutorial_target_design(tut.target());
-            let place = guide_place(1080);
-            let aim = target.map(|p| place.to_units(p));
-            tut.aim(&mut self.guide, aim);
+        if self.tutorial.is_some() {
+            self.coach.step(dt, &mut self.guide);
             self.guide.update(dt);
             moving = true;
         }
@@ -211,7 +224,7 @@ impl CatLayer {
     }
 
     /// Desenha por cima do hub. `scene` = textura do hub (para o portal da entrada revelar).
-    pub fn draw(&mut self, p: &mut Painter, scene: Option<TextureId>, splash_alpha: f32) {
+    pub fn draw(&mut self, p: &mut Painter, scene: Option<TextureId>, splash_alpha: f32, anchor: Option<R>, (device, glyphs): (Device, Glyphs)) {
         let Some(assets) = self.assets.as_ref() else { return };
         let vp = p.viewport;
         let (vw, vh) = (vp.0 as f32, vp.1 as f32);
@@ -279,28 +292,13 @@ impl CatLayer {
             assets.draw(p.canvas, CAT_Z, place, &pose);
         }
 
-        // Tutorial: cartão de vidro escuro embaixo, o gato guia ao lado e o destaque.
         if let Some(tut) = &self.tutorial {
-            let k = p.k;
-            let (card, next, back) = tut_rects(p.w);
-            let full = R::new(0.0, 0.0, p.w, p.h);
-            p.rect(CAT_Z, full, 0.0, [0.0, 0.0, 0.0, 0.45]);
-            if let Some(t) = tutorial_target_rect(tut.target(), p.w) {
-                p.stroke(CAT_Z + 1, t, 22.0, 3.0, [1.0, 1.0, 1.0, 0.95]);
-            }
-            p.rect(CAT_Z + 1, card, 28.0, [0.07, 0.07, 0.086, 0.94]);
-            p.stroke(CAT_Z + 2, card, 28.0, 1.0, [1.0, 1.0, 1.0, 0.14]);
-            p.text(CAT_Z + 2, "cat.tut.count", &tut.counter(), "Inter", 15.0, 600, card.x + 36.0, card.y + 30.0, Anchor::Start, [1.0, 1.0, 1.0, 0.55], 0.0);
-            p.text(CAT_Z + 2, "cat.tut.text", tut.text(), TITLE_FONT, 26.0, 500, card.x + 36.0, card.y + 62.0, Anchor::Start, [1.0; 4], card.w - 72.0);
-            // Botões: voltar/pular (contorno) e próximo (branco).
-            p.rect(CAT_Z + 2, next, 26.0, [1.0; 4]);
-            p.text(CAT_Z + 3, "cat.tut.next", tut.next_label(), TITLE_FONT, 19.0, 700, next.x + next.w * 0.5, next.y + 14.0, Anchor::Center, [0.0, 0.0, 0.0, 1.0], 0.0);
-            p.stroke(CAT_Z + 2, back, 26.0, 1.0, [1.0, 1.0, 1.0, 0.4]);
-            p.text(CAT_Z + 3, "cat.tut.back", tut.back_label(), TITLE_FONT, 19.0, 600, back.x + back.w * 0.5, back.y + 14.0, Anchor::Center, [1.0; 4], 0.0);
-            let place = guide_place_px(k);
+            self.coach.draw(p, tut, anchor, device, glyphs);
             let mut pose = self.guide.pose();
             pose.halo_opacity = 0.0;
-            assets.draw(p.canvas, CAT_Z + 3, place, &pose);
+            pose.opacity *= self.coach.opacity();
+            let place = self.coach.cat_place(p.k);
+            assets.draw(p.canvas, CAT_Z + 4, place, &pose);
         }
     }
 }
@@ -316,43 +314,11 @@ fn next_phrase() -> usize {
     i
 }
 
-/// Cartão do tutorial e seus dois botões (design 1920×1080).
-fn tut_rects(w: f32) -> (R, R, R) {
-    let card = R::new(w * 0.5 - 380.0, 760.0, 760.0, 220.0);
-    let next = R::new(card.x + card.w - 36.0 - 170.0, card.y + card.h - 36.0 - 52.0, 170.0, 52.0);
-    let back = R::new(next.x - 16.0 - 150.0, next.y, 150.0, 52.0);
-    (card, next, back)
-}
-
 fn mask_quad(center: [f32; 2], l: &nivra::text::TextLayout, color: [f32; 4]) -> QuadInstance {
     QuadInstance::new(center, [l.quad_width * 0.5, l.quad_height * 0.5], IDENTITY, 1.0)
         .kind(QuadKind::Mask)
         .color(color)
         .uv([0.0, 0.0, l.uv_max[0], l.uv_max[1]])
-}
-
-/// Gato guia à esquerda do cartão (design 1920×1080).
-fn guide_place(vh: u32) -> CatPlacement {
-    CatPlacement::guide([400.0, 850.0], vh)
-}
-
-fn guide_place_px(k: f32) -> CatPlacement {
-    CatPlacement::centered([400.0 * k, 850.0 * k], 250.0 * k)
-}
-
-/// Onde fica cada coisa do modo tela (design 1920×1080), para o destaque do tutorial.
-fn tutorial_target_rect(t: TutorialTarget, w: f32) -> Option<R> {
-    match t {
-        TutorialTarget::None => None,
-        TutorialTarget::GameRow => Some(R::new(80.0, 138.0, w - 160.0, 160.0)),
-        TutorialTarget::PlatformTabs => Some(R::new(150.0, 44.0, 520.0, 64.0)),
-        TutorialTarget::PlayButtons => Some(R::new(84.0, 848.0, 380.0, 92.0)),
-        TutorialTarget::QuickMenu => Some(R::new(72.0, 40.0, 72.0, 72.0)),
-    }
-}
-
-fn tutorial_target_design(t: TutorialTarget) -> Option<[f32; 2]> {
-    tutorial_target_rect(t, 1920.0).map(|r| [r.x + r.w * 0.5, r.y + r.h * 0.5])
 }
 
 /// Marca de "tutorial visto" em %LOCALAPPDATA%\PrismHub.
