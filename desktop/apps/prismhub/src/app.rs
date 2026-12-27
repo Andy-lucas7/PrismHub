@@ -123,6 +123,8 @@ impl<T> std::ops::DerefMut for Awake<T> {
 
 /// Fechado por este tempo, sem sobreposição nem teclado na tela, o PrismHub dorme.
 const SLEEP_AFTER: Duration = Duration::from_secs(10);
+/// Quanto tempo continuar a 60 fps depois do último comando. Custa bateria só nesse intervalo.
+const HOT: Duration = Duration::from_secs(3);
 
 pub struct App {
     // Ordem de queda: recursos da GPU antes do contexto.
@@ -207,6 +209,10 @@ pub struct App {
     snd: SoundTrack,
     actions: Vec<NavAction>,
     last_frame: Instant,
+    /// O último quadro não pediu outro: o próximo começa uma animação do zero.
+    idle: bool,
+    /// Até quando continuar desenhando depois de um comando (ver `HOT`).
+    hot_until: Instant,
 }
 
 impl App {
@@ -313,6 +319,8 @@ impl App {
             snd: SoundTrack::default(),
             actions: Vec::with_capacity(16),
             last_frame: Instant::now(),
+            idle: true,
+            hot_until: Instant::now(),
         };
         if !asleep {
             app.wake()?;
@@ -513,6 +521,11 @@ impl App {
     }
 
     /// Tecla pressionada (código virtual do Windows); `repeat` = auto-repetição do SO.
+    /// Comando do usuário (tecla, mouse, toque ou controle): mantém os quadros saindo por `HOT`.
+    pub fn touch(&mut self) {
+        self.hot_until = Instant::now() + HOT;
+    }
+
     pub fn key_down(&mut self, vk: u32, repeat: bool) {
         if prism_ui::input::capturing() {
             // Remapeando: a próxima tecla vira o atalho, nada mais reage.
@@ -624,6 +637,9 @@ impl App {
         let pads = self.poll_pads();
         let keys = self.sync_text();
         self.sleep_when_idle();
+        if pads {
+            self.touch();
+        }
         cast | pads | keys
     }
 
@@ -1726,6 +1742,7 @@ impl App {
         // e, na mesma thread, isso engasga a sobreposição.
         if self.hidden_by_overlay() {
             self.last_frame = Instant::now();
+            self.idle = true;
             return false;
         }
         // A entrada espera a primeira vez que a janela aparece (minimizado, só quando abrirem). Um jogo
@@ -1734,7 +1751,9 @@ impl App {
             self.cat.begin_intro();
         }
         let now = Instant::now();
-        let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
+        // Depois de uma pausa o tempo parado não é tempo de animação: sem isto o primeiro quadro
+        // saltava 100 ms e a animação começava com um tranco.
+        let dt = if self.idle { 1.0 / 60.0 } else { now.duration_since(self.last_frame).as_secs_f32().min(0.1) };
         self.last_frame = now;
         prof::frame_start(now);
 
@@ -1798,7 +1817,12 @@ impl App {
                 false
             }
         };
-        retry || moving || self.input.wants_tick() || self.gfx.images.take_completed()
+        // Logo depois de um comando os quadros continuam saindo: uma GPU integrada baixa o clock
+        // assim que o hub para, e o toque seguinte pagava a subida.
+        let hot = now < self.hot_until && self.we_are_foreground();
+        let again = retry || moving || self.input.wants_tick() || self.gfx.images.take_completed() || hot;
+        self.idle = !again;
+        again
     }
 
     fn poll_library(&mut self) {

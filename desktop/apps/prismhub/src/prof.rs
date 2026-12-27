@@ -17,13 +17,16 @@ struct P {
     gpu_sum: f32,
     gpu_max: f32,
     slow: u32,
+    /// Quadros que faltam registrar um a um depois de uma pausa.
+    wake: u8,
+    wake_gaps: String,
 }
 
 thread_local! {
     static P: RefCell<P> = RefCell::new(P {
         on: std::env::var_os("PRISM_PROF").is_some(),
         t0: Instant::now(), last: None, start: Instant::now(), built: Instant::now(),
-        frames: 0, gap_sum: 0.0, gap_max: 0.0, build_sum: 0.0, build_max: 0.0, gpu_sum: 0.0, gpu_max: 0.0, slow: 0,
+        frames: 0, gap_sum: 0.0, gap_max: 0.0, build_sum: 0.0, build_max: 0.0, gpu_sum: 0.0, gpu_max: 0.0, slow: 0, wake: 0, wake_gaps: String::new(),
     });
 }
 
@@ -42,6 +45,16 @@ pub fn frame_start(now: Instant) {
                 if g > 25.0 {
                     p.slow += 1;
                 }
+                if p.wake > 0 {
+                    p.wake -= 1;
+                    let _ = std::fmt::Write::write_fmt(&mut p.wake_gaps, format_args!(" {g:.1}"));
+                    if p.wake == 0 {
+                        eprintln!("[prof] retomada, intervalos em ms:{}", p.wake_gaps);
+                    }
+                }
+            } else {
+                p.wake = 10;
+                p.wake_gaps.clear();
             }
         }
         p.last = Some(now);
