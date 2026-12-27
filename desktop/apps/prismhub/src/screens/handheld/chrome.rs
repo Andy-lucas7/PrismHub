@@ -8,6 +8,7 @@ use super::library::Frame;
 use super::paint::{alpha, lerp, Font, GlassLook, Painter, Rect, BODY, DISPLAY, FRONT_Z};
 use super::PowerAct;
 use super::{wide_art, Handheld, Hit, QuickItem};
+use crate::system::radios::RadioWhich;
 use crate::screens::status::{cat_mark, draw_status};
 use crate::system::power::PowerMode;
 use crate::system::Connection;
@@ -419,7 +420,18 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
         let (bg, fg) = if on { (bg, fg) } else { (lerp4(bg, WHITE, lit), lerp4(fg, ink(1.0, 1.0), lit)) };
         p.panel(zi, r, f.s(20.0), alpha(bg, op), f.s(1.0), [1.0, 1.0, 1.0, 0.16 * op]);
         p.text(zi + 1, &format!("hh.q.t{i}"), &label, Font::new(DISPLAY, f.s(17.0), 700), [r.x + f.s(16.0), r.y + f.s(14.0)], alpha(fg, op));
-        p.text_ellipsis(zi + 1, &format!("hh.q.s{i}"), &state, Font::new(BODY, f.s(13.0), 400), r.w - f.s(32.0), [r.x + f.s(16.0), r.y + f.s(40.0)], alpha(fg, 0.75 * op));
+        // Wi-Fi e Bluetooth têm a seta que abre a lista (também no X, botão direito e toque longo).
+        let side = if matches!(item, QuickItem::Wifi | QuickItem::Bluetooth) { f.s(52.0) } else { f.s(32.0) };
+        if let QuickItem::Wifi | QuickItem::Bluetooth = item {
+            let which = if *item == QuickItem::Wifi { RadioWhich::Wifi } else { RadioWhich::Bluetooth };
+            let hit = Hit::QuickNet(which);
+            let b = Rect::new(r.right() - f.s(40.0), r.y + f.s(8.0), f.s(32.0), f.s(32.0));
+            p.hit(zi + 3, b, hit);
+            let h = hh.lit(hit);
+            p.rect(zi + 1, b, b.h * 0.5, alpha(fg, (0.1 + 0.15 * h) * op));
+            p.text_centered(zi + 2, &format!("hh.q.n{i}"), "›", Font::new(DISPLAY, f.s(22.0), 600), [b.x + b.w * 0.5, b.y + b.h * 0.5 - f.s(2.0)], alpha(fg, op));
+        }
+        p.text_ellipsis(zi + 1, &format!("hh.q.s{i}"), &state, Font::new(BODY, f.s(13.0), 400), r.w - side, [r.x + f.s(16.0), r.y + f.s(40.0)], alpha(fg, 0.75 * op));
         if toggle {
             fade_focus(p, ("hh.q", i), zi + 2, r, f.s(20.0), f.u, op, focus == Some(*item));
         } else if focus == Some(*item) {

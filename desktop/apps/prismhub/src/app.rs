@@ -14,6 +14,7 @@ use crate::ui::fx;
 use crate::ui::keys::{Keys, Press as KeyPress, COMBOS};
 use prism_stream::live::Frost;
 use prism_ui::input::PadButton;
+use crate::system::radios::RadioWhich;
 use windows::Win32::Graphics::Gdi::{InvalidateRect, MonitorFromRect, MONITOR_DEFAULTTONEAREST};
 use crate::textwatch::TextWatch;
 use std::sync::Arc;
@@ -53,6 +54,14 @@ const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const DESIGN: (f32, f32) = (1920.0, 1080.0);
 /// As telas por cima (adicionar, busca…) ficam acima das configurações do modo portátil.
 const VIEWS_Z: u32 = 1000;
+
+struct MouseMode {
+    last: Instant,
+    /// A e X segurados (botão esquerdo e direito).
+    held: [bool; 2],
+    /// Sobra de movimento menor que um pixel.
+    acc: (f32, f32),
+}
 
 /// Outfit (títulos) e Inter (corpo) por peso, como no canvas. Instâncias estáticas: o motor de
 /// texto não aplica o eixo `wght` de fontes variáveis.
@@ -172,6 +181,11 @@ pub struct App {
     resume: crate::screens::resume::ResumeCard,
     overlay: Overlay,
     stream: StreamView,
+    /// Menu rápido de Wi-Fi/Bluetooth: um só, sobre o hub ou sobre a sobreposição.
+    net: crate::ui::netmenu::NetMenu,
+    net_was_open: bool,
+    /// Controle movendo o cursor (pedido na sobreposição).
+    mouse: Option<MouseMode>,
     cast: crate::cast::Cast,
     /// Teclado de quem está no controle: no hub, nas notas ou sobre outro programa.
     keys: Keys,
@@ -291,6 +305,9 @@ impl App {
             resume: Default::default(),
             overlay,
             stream: StreamView::new(),
+            net: Default::default(),
+            net_was_open: false,
+            mouse: None,
             cast,
             keys: Keys::default(),
             watch: TextWatch::start(),
@@ -489,6 +506,9 @@ impl App {
 
     /// Alguma tela quer o teclado como texto (busca, endereço, nota, chave).
     fn wants_text(&self) -> bool {
+        if self.net.is_open() {
+            return self.net.wants_text();
+        }
         self.overlay.wants_text()
             || (!self.overlay.open
                 && (self.setup.wants_text()
@@ -500,7 +520,7 @@ impl App {
     }
 
     fn any_view_open(&self) -> bool {
-        self.setup.is_open() || self.edit.is_open() || self.search.is_open() || self.add.is_open() || self.stream.is_open()
+        self.setup.is_open() || self.edit.is_open() || self.search.is_open() || self.add.is_open() || self.stream.is_open() || self.net.is_open()
     }
 
     /// Algo cobre o hub (a entrada, o tutorial, uma tela, as configurações)?
@@ -563,6 +583,14 @@ impl App {
     /// Caractere digitado (WM_CHAR). Ctrl+N abre o menu de adicionar, Ctrl+F a busca.
     pub fn char_in(&mut self, c: char) {
         let svc = &self.svc;
+        if self.net.is_open() {
+            // O Enter físico já chega como Confirm.
+            if c != '\r' {
+                let h = self.ov.as_ref().filter(|_| self.overlay.open).map_or(self.hwnd, |o| o.hwnd);
+                self.net.char_in(c, h);
+            }
+            return;
+        }
         if self.overlay.open {
             let h = self.ov.as_ref().map_or(self.hwnd, |o| o.hwnd);
             self.overlay.char_in(c, h);
@@ -594,7 +622,9 @@ impl App {
     }
 
     fn backspace(&mut self, word: bool) {
-        if self.overlay.open {
+        if self.net.is_open() {
+            self.net.backspace(word);
+        } else if self.overlay.open {
             self.overlay.backspace(word);
         } else if self.setup.is_open() {
             self.setup.backspace(word);
@@ -842,6 +872,10 @@ impl App {
                 self.backspace(false);
                 self.char_in(c);
             }
+            KeyPress::Enter if self.net.is_open() => {
+                self.net.nav(NavAction::Start);
+                self.keys.hide();
+            }
             KeyPress::Enter if self.overlay.open => self.char_in('\r'),
             KeyPress::Enter => {
                 self.keys.hide();
@@ -858,6 +892,9 @@ impl App {
 
     /// Campo do hub onde o teclado abre sozinho.
     fn text_opens(&self) -> bool {
+        if self.net.is_open() {
+            return self.net.wants_text();
+        }
         if self.overlay.open {
             return self.overlay.wants_keyboard();
         }
@@ -866,7 +903,7 @@ impl App {
 
     /// Campo do hub onde o teclado abre a pedido: A no campo da chave, Y na busca e na grade.
     fn text_asked(&self, a: NavAction) -> bool {
-        if self.overlay.open || self.edit.is_open() {
+        if self.overlay.open || self.edit.is_open() || self.net.is_open() {
             return false;
         }
         match a {
@@ -992,6 +1029,9 @@ impl App {
             }
         }
         let keys_window = self.ov.as_ref().is_some_and(|o| o.shown == Shown::Keys);
+        if self.mouse.is_some() && !self.overlay.open && !keys_window {
+            return self.drive_mouse();
+        }
         if !self.overlay.open && (keys_window || !self.we_are_foreground()) {
             let mut acts = std::mem::take(&mut self.actions);
             self.input.poll(0.016, &mut acts);
@@ -1049,6 +1089,69 @@ impl App {
         self.input.wants_tick() || prism_library::info::take_fresh()
     }
 
+    /// Modo mouse: analógico esquerdo move, A clica, X botão direito, analógico direito rola,
+    /// Y abre o teclado, B ou Guide saem.
+    fn drive_mouse(&mut self) -> bool {
+        use overlay::sys::{mouse_button, mouse_move, mouse_wheel};
+        let Some(mut m) = self.mouse.take() else { return false };
+        let mut acts = std::mem::take(&mut self.actions);
+        self.input.poll(0.016, &mut acts);
+        let guide = acts.contains(&NavAction::Home);
+        acts.clear();
+        self.actions = acts;
+        let now = Instant::now();
+        let dt = now.duration_since(m.last).as_secs_f32().min(0.05);
+        m.last = now;
+        let (mut presses, mut held) = (Vec::new(), [false; 2]);
+        if let Some(p) = &mut self.pads {
+            presses = p.take_presses();
+            held = [p.is_held(PadButton::South), p.is_held(PadButton::West)];
+        }
+        for (i, (was, is)) in m.held.iter().zip(held).enumerate() {
+            if *was != is {
+                mouse_button(i == 1, is);
+            }
+        }
+        m.held = held;
+        // Curva quadrática: perto do centro é preciso, no fim atravessa a tela.
+        let (x, y) = self.input.stick_raw();
+        let k = x.hypot(y).min(1.0) * 1500.0 * dt;
+        m.acc = (m.acc.0 + x * k, m.acc.1 + y * k);
+        let (dx, dy) = (m.acc.0.trunc(), m.acc.1.trunc());
+        if dx != 0.0 || dy != 0.0 {
+            mouse_move(dx as i32, dy as i32);
+            m.acc = (m.acc.0 - dx, m.acc.1 - dy);
+        }
+        let rows = self.input.take_scroll(dt * 3.0);
+        if rows != 0 {
+            mouse_wheel(-rows);
+        }
+        let exit = guide || presses.contains(&PadButton::East);
+        let keyboard = presses.contains(&PadButton::North);
+        if exit || keyboard {
+            for (i, on) in m.held.iter().enumerate() {
+                if *on {
+                    mouse_button(i == 1, false);
+                }
+            }
+            self.input.reset();
+            if keyboard {
+                let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize;
+                self.pin_keys(fg);
+                // Ao fechar o teclado, o controle volta a ser mouse.
+                self.mouse = Some(m);
+            } else {
+                self.toast.show("Modo mouse desligado");
+                if guide {
+                    self.open_overlay();
+                }
+            }
+            return true;
+        }
+        self.mouse = Some(m);
+        false
+    }
+
     fn handheld_pointer(&self) -> bool {
         self.handheld.is_active() || self.handheld.settings_open() || self.handheld.quick_open()
     }
@@ -1075,6 +1178,10 @@ impl App {
         }
         let svc = &self.svc;
         let hwnd = self.hwnd;
+        if self.net.is_open() {
+            self.net.click(id, act);
+            return;
+        }
         if self.setup.is_open() {
             if self.setup.click(id, act, &setup::Ctx { svc, hwnd }) == setup::Out::OpenAdd {
                 self.add.open(svc);
@@ -1140,6 +1247,16 @@ impl App {
 
     /// Toque longo (o Windows o entrega como botão direito) ou botão direito do mouse.
     pub fn pointer_secondary(&mut self, x: f32, y: f32) -> bool {
+        // Botão direito ou toque longo num bloco Wi-Fi/Bluetooth do painel: abre a lista.
+        if !self.overlay.open && self.handheld.quick_open() && !self.any_view_open() {
+            if let Some(w) = self.handheld.net_at(x, y, &self.hits) {
+                self.handheld.cancel_drag();
+                self.pending = None;
+                fx::release(0);
+                self.open_net(w);
+                return true;
+            }
+        }
         if self.covered() || self.overlay.open {
             return false;
         }
@@ -1292,6 +1409,10 @@ impl App {
 
     /// Roda do mouse em "dentes" (+ = para cima / esquerda).
     pub fn wheel(&mut self, notches: f32, horizontal: bool) -> bool {
+        if self.net.is_open() && !self.overlay.open {
+            self.net.wheel(if notches > 0.0 { -1 } else { 1 });
+            return true;
+        }
         if self.any_view_open() && !self.overlay.open {
             let a = NavAction::Move(if notches > 0.0 { Direction::Up } else { Direction::Down });
             for _ in 0..(notches.abs().ceil() as usize).clamp(1, 4) {
@@ -1374,6 +1495,7 @@ impl App {
         }
         self.ov_closing = false;
         self.input.reset();
+        self.mouse = None;
         overlay::win::place(hwnd, r);
         // O WM_SIZE do SetWindowPos chega com o App emprestado e é ignorado: ajusta aqui.
         let (w, h) = ((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32);
@@ -1391,6 +1513,7 @@ impl App {
 
     pub fn close_overlay(&mut self) {
         self.keys.hide();
+        self.net.close();
         self.overlay.close();
         self.after_overlay_closed();
     }
@@ -1456,6 +1579,17 @@ impl App {
                 self.ov_closing = false;
                 self.pin_keys(target);
             }
+            overlay::Out::NetMenu(w) => self.open_net(w),
+            overlay::Out::Mouse => {
+                self.overlay.finish();
+                self.overlay.give_back();
+                self.after_overlay_closed();
+                self.input.reset();
+                if let Some(p) = &mut self.pads {
+                    p.take_presses();
+                }
+                self.mouse = Some(MouseMode { last: Instant::now(), held: [false; 2], acc: (0.0, 0.0) });
+            }
             overlay::Out::Suspend => {
                 self.overlay.keep_focus();
                 // O jogo fica aberto; o hub vem para a frente com o card já em foco.
@@ -1469,7 +1603,47 @@ impl App {
     }
 
     pub fn overlay_wheel(&mut self, rows: isize) {
-        self.overlay.wheel(rows);
+        if self.net.is_open() {
+            self.net.wheel(rows.signum());
+        } else {
+            self.overlay.wheel(rows);
+        }
+    }
+
+    pub fn open_net(&mut self, which: RadioWhich) {
+        self.net.pad = self.input.last_source() == prism_ui::input::InputSource::Gamepad;
+        self.net.open(which);
+        self.net_was_open = true;
+    }
+
+    /// Anda o menu de rede; ao fechar, o painel relê os rádios. `true` = redesenhar.
+    fn step_net(&mut self, dt: f32) -> bool {
+        let moving = self.net.tick(dt);
+        if self.net_was_open && !self.net.is_open() {
+            self.net_was_open = false;
+            self.handheld.refresh_radios();
+            self.overlay.refresh_radios();
+            return true;
+        }
+        moving
+    }
+
+    /// Botão direito ou toque longo na sobreposição.
+    pub fn overlay_secondary(&mut self, x: f32, y: f32) -> bool {
+        if !self.overlay.open || self.net.is_open() {
+            return false;
+        }
+        let hit = self
+            .ov_hot
+            .iter()
+            .filter(|(_, r, _)| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)
+            .max_by_key(|(z, _, _)| *z)
+            .map(|(_, _, id)| *id);
+        let Some(w) = hit.and_then(|id| self.overlay.net_of(id)) else { return false };
+        fx::release(1);
+        self.ov_pending = None;
+        self.open_net(w);
+        true
     }
 
     /// Mouse/toque na janela da sobreposição. `down` = botão apertado; `act` = clique/arrasto.
@@ -1491,6 +1665,15 @@ impl App {
         }
         if !self.overlay.open {
             return false;
+        }
+        if self.net.is_open() {
+            if let Some((_, id)) = hit {
+                if down && !drag {
+                    sfx::intent(prism_cat::sound::Sfx::Select);
+                }
+                self.net.click(id, down && !drag);
+            }
+            return true;
         }
         match hit {
             Some(_) if down && !drag => sfx::intent(prism_cat::sound::Sfx::Select),
@@ -1613,7 +1796,7 @@ impl App {
             self.handle_input(dt);
             self.sound_tick();
         }
-        let mut moving = self.overlay.tick(dt);
+        let mut moving = self.overlay.tick(dt) | (self.overlay.open && self.step_net(dt));
         if self.ov_closing && !self.overlay.fading() {
             self.after_overlay_closed();
             return false;
@@ -1634,7 +1817,8 @@ impl App {
             self.overlay.zoom = self.handheld.prefs.ui_scale;
             if full {
                 self.overlay.draw(&mut p);
-                moving |= self.keys.step(dt);
+                moving |= self.overlay.take_dirty() | self.keys.step(dt);
+                self.net.draw(&mut p, 60);
                 self.keys.draw_docked(&mut p, 80, self.scale);
                 moving |= p.ring_end();
                 p.set_opacity(1.0);
@@ -1766,6 +1950,9 @@ impl App {
         }
         let views = self.add.step(dt) | self.search.animating(dt) | self.step_portal(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.stream.animating(dt) | (!keys_window && self.keys.step(dt)) | self.toast.active();
         moving |= views | self.handheld.step(dt) | self.handheld.tick_style(dt);
+        if !self.overlay.open {
+            moving |= self.step_net(dt);
+        }
         let (cat_moving, cat_out) = self.cat.update(dt, if self.handheld.is_active() { 0.0 } else { self.tv.splash_alpha() });
         moving |= cat_moving | crate::ui::mark::animating() | crate::screens::style_icon::name_active();
         if cat_out == CatOut::Entered {
@@ -1857,6 +2044,7 @@ impl App {
             return;
         }
         let mut layers = u32::from(self.overlay.open)
+            | u32::from(self.net.is_open()) << 31
             | u32::from(self.setup.is_open()) << 1
             | u32::from(self.edit.is_open()) << 2
             | u32::from(self.search.is_open()) << 3
@@ -1878,6 +2066,8 @@ impl App {
 
         let key = if self.keys.open {
             (9, 0, self.keys.focus_key() as u64)
+        } else if self.net.is_open() {
+            (10, 0, self.net.focus_key())
         } else if self.overlay.open {
             (1, 0, self.overlay.focus_key())
         } else if self.setup.is_open() {
@@ -1998,6 +2188,12 @@ impl App {
             }
             if self.input.last_source() == prism_ui::input::InputSource::Gamepad && self.text_asked(a) {
                 self.keys.show();
+                continue;
+            }
+            // O menu de rede fica por cima de tudo, inclusive da sobreposição.
+            if self.net.is_open() {
+                self.net.pad = self.input.last_source() == prism_ui::input::InputSource::Gamepad;
+                self.net.nav(a);
                 continue;
             }
             // A sobreposição aberta fica com tudo.
@@ -2135,6 +2331,7 @@ impl App {
                     self.handheld.launch_result(r);
                 }
             }
+            Some(Command::NetMenu(w)) => self.open_net(w),
             Some(Command::Rescan) => self.svc.send(Cmd::Refresh),
             Some(Command::Setup) => self.setup.open_settings(&self.svc),
             Some(Command::Add) => self.add.open(&self.svc),
@@ -2221,10 +2418,13 @@ impl App {
                 }
                 p.set_opacity(1.0);
             }
+            if !self.overlay.open {
+                self.net.draw(&mut p, VIEWS_Z + 350);
+            }
             self.edit.draw(&mut p, VIEWS_Z + 300);
             self.setup.draw(&mut p, VIEWS_Z + 400);
             let free = !self.overlay.open && !self.cat.intro_active() && !self.cat.tutorial_active() && self.portal.is_none()
-                && !(self.setup.is_open() || self.edit.is_open() || self.search.is_open() || self.add.is_open() || self.stream.is_open())
+                && !(self.setup.is_open() || self.edit.is_open() || self.search.is_open() || self.add.is_open() || self.stream.is_open() || self.net.is_open())
                 && !self.handheld.settings_open() && !self.handheld.quick_open();
             let anchor = if self.handheld.is_active() { self.handheld.status_at } else { self.tv.status_at };
             self.resume.draw(&mut p, VIEWS_Z + 450, anchor, free, self.handheld.prefs.reduced_motion);

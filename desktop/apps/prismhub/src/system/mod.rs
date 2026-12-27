@@ -5,11 +5,13 @@
 //! As leituras de rede e Wi-Fi podem levar dezenas de ms, então rodam numa thread que acorda a
 //! cada poucos segundos; a UI só lê o último `DeviceStatus` (sem travar o quadro).
 
+pub mod bt;
 pub mod controls;
 pub mod device;
 pub mod network;
 pub mod power;
 pub mod radios;
+pub mod wlan;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

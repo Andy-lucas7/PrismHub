@@ -1,0 +1,282 @@
+//! Aparelhos Bluetooth: listar (pareados e, na procura, novos), conectar, desconectar, parear e
+//! remover. A lista e o pareamento são WinRT; o liga/desliga da conexão é da API clássica, que é
+//! o que o Windows oferece. Tudo bloqueia e roda numa thread; o resultado volta por canal.
+
+use std::sync::mpsc;
+use std::time::Duration;
+
+use windows::core::{Interface, GUID, HSTRING};
+use windows::Devices::Bluetooth::{BluetoothDevice, BluetoothLEDevice, BluetoothMajorClass};
+use windows::Devices::Enumeration::{
+    DeviceInformation, DeviceInformationCustomPairing, DeviceInformationKind, DevicePairingKinds,
+    DevicePairingRequestedEventArgs, DevicePairingResultStatus,
+};
+use windows::Foundation::Collections::IIterable;
+use windows::Foundation::{IPropertyValue, TypedEventHandler};
+use windows::Win32::Devices::Bluetooth::{
+    BluetoothFindFirstRadio, BluetoothFindRadioClose, BluetoothSetServiceState, BLUETOOTH_DEVICE_INFO,
+    BLUETOOTH_FIND_RADIO_PARAMS,
+};
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::System::IO::DeviceIoControl;
+
+const IS_CONNECTED: &str = "System.Devices.Aep.IsConnected";
+const DISCONNECT_IOCTL: u32 = 0x0041_000C;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Audio,
+    Controller,
+    Keyboard,
+    Mouse,
+    Phone,
+    Computer,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub kind: Kind,
+    pub paired: bool,
+    pub connected: bool,
+    pub low_energy: bool,
+}
+
+fn connected(info: &DeviceInformation) -> bool {
+    info.Properties()
+        .and_then(|p| p.Lookup(&HSTRING::from(IS_CONNECTED)))
+        .and_then(|v| v.cast::<IPropertyValue>())
+        .and_then(|v| v.GetBoolean())
+        .unwrap_or(false)
+}
+
+fn classic_kind(id: &HSTRING) -> Kind {
+    let read = || -> windows::core::Result<Kind> {
+        let d = BluetoothDevice::FromIdAsync(id)?.get()?;
+        let c = d.ClassOfDevice()?;
+        let major = c.MajorClass()?;
+        let minor = c.MinorClass()?.0;
+        Ok(match major {
+            BluetoothMajorClass::AudioVideo => Kind::Audio,
+            BluetoothMajorClass::Phone => Kind::Phone,
+            BluetoothMajorClass::Computer => Kind::Computer,
+            // Periférico: bits 4-5 = teclado/mouse; o resto do menor = controle.
+            BluetoothMajorClass::Peripheral => match (minor >> 4) & 0x3 {
+                1 => Kind::Keyboard,
+                2 => Kind::Mouse,
+                _ => Kind::Controller,
+            },
+            _ => Kind::Other,
+        })
+    };
+    read().unwrap_or(Kind::Other)
+}
+
+fn le_kind(id: &HSTRING) -> Kind {
+    let read = || -> windows::core::Result<Kind> {
+        let a = BluetoothLEDevice::FromIdAsync(id)?.get()?.Appearance()?;
+        // Categoria 0x0F = HID; subcategoria 1 teclado, 2 mouse, 3 joystick, 4 gamepad.
+        Ok(match (a.Category()?, a.SubCategory()?) {
+            (0x0F, 1) => Kind::Keyboard,
+            (0x0F, 2) => Kind::Mouse,
+            (0x0F, _) => Kind::Controller,
+            (0x01, _) => Kind::Phone,
+            (0x02, _) => Kind::Computer,
+            (0x21..=0x25, _) => Kind::Audio,
+            _ => Kind::Other,
+        })
+    };
+    read().unwrap_or(Kind::Other)
+}
+
+fn find(selector: HSTRING, paired: bool, low_energy: bool, out: &mut Vec<Device>) -> windows::core::Result<()> {
+    let props: IIterable<HSTRING> = vec![HSTRING::from(IS_CONNECTED)].try_into()?;
+    let list = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(&selector, &props, DeviceInformationKind::AssociationEndpoint)?.get()?;
+    for info in list {
+        let name = info.Name()?.to_string();
+        if name.trim().is_empty() {
+            continue;
+        }
+        let id = info.Id()?;
+        let connected = connected(&info);
+        // O mesmo aparelho pode aparecer no clássico e no LE: fica um só.
+        if let Some(d) = out.iter_mut().find(|d| d.name == name) {
+            d.connected |= connected;
+            continue;
+        }
+        let kind = if low_energy { le_kind(&id) } else { classic_kind(&id) };
+        out.push(Device { id: id.to_string(), name, kind, paired, connected, low_energy });
+    }
+    Ok(())
+}
+
+fn list_blocking(discover: bool) -> windows::core::Result<Vec<Device>> {
+    let mut out = Vec::new();
+    find(BluetoothDevice::GetDeviceSelectorFromPairingState(true)?, true, false, &mut out)?;
+    find(BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)?, true, true, &mut out)?;
+    if discover {
+        find(BluetoothDevice::GetDeviceSelectorFromPairingState(false)?, false, false, &mut out)?;
+        find(BluetoothLEDevice::GetDeviceSelectorFromPairingState(false)?, false, true, &mut out)?;
+    }
+    out.sort_by(|a, b| (b.paired, b.connected).cmp(&(a.paired, a.connected)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    Ok(out)
+}
+
+fn address(d: &Device) -> windows::core::Result<u64> {
+    let id = HSTRING::from(&d.id);
+    if d.low_energy {
+        BluetoothLEDevice::FromIdAsync(&id)?.get()?.BluetoothAddress()
+    } else {
+        BluetoothDevice::FromIdAsync(&id)?.get()?.BluetoothAddress()
+    }
+}
+
+/// Roda `job` com o primeiro rádio Bluetooth aberto.
+fn with_radio<T>(job: impl FnOnce(HANDLE) -> T) -> Option<T> {
+    unsafe {
+        let params = BLUETOOTH_FIND_RADIO_PARAMS { dwSize: std::mem::size_of::<BLUETOOTH_FIND_RADIO_PARAMS>() as u32 };
+        let mut radio = HANDLE::default();
+        let find = BluetoothFindFirstRadio(&params, &mut radio).ok()?;
+        let out = job(radio);
+        let _ = BluetoothFindRadioClose(find);
+        let _ = CloseHandle(radio);
+        Some(out)
+    }
+}
+
+fn disconnect_blocking(d: &Device) -> Result<(), String> {
+    if d.low_energy {
+        return Err("Este aparelho desconecta quando é desligado".into());
+    }
+    let addr = address(d).map_err(|_| "Aparelho não encontrado")?;
+    let ok = with_radio(|radio| unsafe {
+        let mut returned = 0u32;
+        DeviceIoControl(radio, DISCONNECT_IOCTL, Some((&addr as *const u64).cast()), 8, None, 0, Some(&mut returned), None).is_ok()
+    });
+    if ok == Some(true) {
+        std::thread::sleep(Duration::from_millis(800));
+        Ok(())
+    } else {
+        Err("O Windows não deixou desconectar".into())
+    }
+}
+
+/// Fones e caixas: desligar e religar os serviços de áudio faz o Windows chamar o aparelho.
+/// Os outros (controle, teclado) chamam o PC sozinhos quando ligam.
+fn connect_blocking(d: &Device) -> Result<(), String> {
+    const SINK: GUID = GUID::from_u128(0x0000110b_0000_1000_8000_00805f9b34fb);
+    const HANDSFREE: GUID = GUID::from_u128(0x0000111e_0000_1000_8000_00805f9b34fb);
+    if d.kind != Kind::Audio || d.low_energy {
+        return Err("Ligue o aparelho: ele conecta sozinho".into());
+    }
+    let addr = address(d).map_err(|_| "Aparelho não encontrado")?;
+    let ok = with_radio(|radio| unsafe {
+        let mut info = BLUETOOTH_DEVICE_INFO { dwSize: std::mem::size_of::<BLUETOOTH_DEVICE_INFO>() as u32, ..Default::default() };
+        info.Address.Anonymous.ullLong = addr;
+        let mut any = false;
+        for service in [SINK, HANDSFREE] {
+            BluetoothSetServiceState(radio, &info, &service, 0);
+            any |= BluetoothSetServiceState(radio, &info, &service, 1) == 0;
+        }
+        any
+    });
+    if ok != Some(true) {
+        return Err("O Windows não deixou conectar".into());
+    }
+    for _ in 0..16 {
+        std::thread::sleep(Duration::from_millis(500));
+        let up = BluetoothDevice::FromIdAsync(&HSTRING::from(&d.id))
+            .and_then(|o| o.get())
+            .and_then(|b| b.ConnectionStatus())
+            .is_ok_and(|s| s.0 == 1);
+        if up {
+            return Ok(());
+        }
+    }
+    Err("Não conectou. O aparelho está ligado e por perto?".into())
+}
+
+/// Pareamento sem as janelas do Windows. `code` recebe o número que o aparelho mostra, para a
+/// pessoa conferir ou digitar.
+fn pair_blocking(d: &Device, code: mpsc::Sender<String>) -> Result<(), String> {
+    let fail = |_| "Não pareou. Deixe o aparelho em modo de pareamento.".to_string();
+    let info = DeviceInformation::CreateFromIdAsync(&HSTRING::from(&d.id)).and_then(|o| o.get()).map_err(fail)?;
+    let custom = info.Pairing().and_then(|p| p.Custom()).map_err(fail)?;
+    let handler = TypedEventHandler::<DeviceInformationCustomPairing, DevicePairingRequestedEventArgs>::new(move |_, args| {
+        let Some(args) = args.as_ref() else { return Ok(()) };
+        let kind = args.PairingKind()?;
+        if kind == DevicePairingKinds::ConfirmOnly {
+            args.Accept()?;
+        } else if kind == DevicePairingKinds::DisplayPin {
+            let _ = code.send(format!("Digite {} no aparelho", args.Pin()?));
+            args.Accept()?;
+        } else if kind == DevicePairingKinds::ConfirmPinMatch {
+            let _ = code.send(format!("Confira: o aparelho mostra {}", args.Pin()?));
+            args.Accept()?;
+        }
+        Ok(())
+    });
+    let token = custom.PairingRequested(&handler).map_err(fail)?;
+    let kinds = DevicePairingKinds::ConfirmOnly | DevicePairingKinds::DisplayPin | DevicePairingKinds::ConfirmPinMatch;
+    let result = custom.PairAsync(kinds).and_then(|o| o.get()).and_then(|r| r.Status());
+    let _ = custom.RemovePairingRequested(token);
+    match result {
+        Ok(DevicePairingResultStatus::Paired | DevicePairingResultStatus::AlreadyPaired) => Ok(()),
+        _ => Err("Não pareou. Deixe o aparelho em modo de pareamento.".into()),
+    }
+}
+
+fn unpair_blocking(d: &Device) -> Result<(), String> {
+    let fail = |_| "O Windows não deixou remover".to_string();
+    let info = DeviceInformation::CreateFromIdAsync(&HSTRING::from(&d.id)).and_then(|o| o.get()).map_err(fail)?;
+    info.Pairing().and_then(|p| p.UnpairAsync()).and_then(|o| o.get()).map_err(fail)?;
+    Ok(())
+}
+
+fn worker<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> mpsc::Receiver<T> {
+    let (tx, rx) = mpsc::channel();
+    let _ = std::thread::Builder::new().name("prismhub-bt".into()).spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let _ = tx.send(job());
+    });
+    rx
+}
+
+/// `discover` procura também os que ainda não foram pareados (leva uns segundos).
+pub fn list(discover: bool) -> mpsc::Receiver<Vec<Device>> {
+    worker(move || list_blocking(discover).unwrap_or_default())
+}
+
+pub fn connect(d: Device) -> mpsc::Receiver<Result<(), String>> {
+    worker(move || connect_blocking(&d))
+}
+
+pub fn disconnect(d: Device) -> mpsc::Receiver<Result<(), String>> {
+    worker(move || disconnect_blocking(&d))
+}
+
+pub fn unpair(d: Device) -> mpsc::Receiver<Result<(), String>> {
+    worker(move || unpair_blocking(&d))
+}
+
+/// Parear; o segundo canal traz o número a conferir, quando o aparelho pede.
+pub fn pair(d: Device) -> (mpsc::Receiver<Result<(), String>>, mpsc::Receiver<String>) {
+    let (tx, code) = mpsc::channel();
+    (worker(move || pair_blocking(&d, tx)), code)
+}
+
+#[cfg(test)]
+mod tests {
+    /// `cargo test -- --ignored --nocapture`: mostra o que o PC enxerga (só leitura).
+    #[test]
+    #[ignore]
+    fn lists_devices_here() {
+        let v = super::list(false).recv().unwrap();
+        println!("{} aparelhos: {:?}", v.len(), v.iter().map(|d| (d.kind, d.connected)).collect::<Vec<_>>());
+    }
+}

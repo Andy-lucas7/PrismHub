@@ -44,7 +44,6 @@ pub fn icon_font() -> &'static str {
 /// Códigos dos ícones (mesmos nas duas fontes).
 pub mod ic {
     pub const PLAY: char = '\u{E768}';
-    pub const POWER: char = '\u{E7E8}';
     pub const CAMERA: char = '\u{E722}';
     pub const CLIP: char = '\u{E714}';
     pub const RECORD: char = '\u{E7C8}';
@@ -53,7 +52,6 @@ pub mod ic {
     pub const PAD: char = '\u{E967}';
     pub const SETTINGS: char = '\u{E713}';
     pub const VOLUME: char = '\u{E767}';
-    pub const BRIGHT: char = '\u{E706}';
     pub const SEARCH: char = '\u{E721}';
     pub const KEYBOARD: char = '\u{E765}';
     pub const ADD: char = '\u{E710}';
@@ -62,7 +60,6 @@ pub mod ic {
     pub const LIGHTBULB: char = '\u{EA80}';
     pub const LINK: char = '\u{E71B}';
     pub const APP: char = '\u{ECAA}';
-    pub const TASKS: char = '\u{E7C4}';
     pub const DISC: char = '\u{E958}';
     pub const CHECK_OFF: char = '\u{E739}';
     pub const CHECK_ON: char = '\u{E73A}';

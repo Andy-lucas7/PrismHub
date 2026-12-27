@@ -199,6 +199,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
+        // Botão direito e toque longo: lista de redes ou de aparelhos.
+        windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONUP => {
+            let (x, y) = ((lparam.0 & 0xFFFF) as i16 as f32, ((lparam.0 >> 16) & 0xFFFF) as i16 as f32);
+            let mut again = false;
+            with_app(|a| again = a.overlay_secondary(x, y));
+            if again {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
             with_app(|a| a.overlay_wheel(if delta > 0 { -1 } else { 1 }));

@@ -83,6 +83,8 @@ pub enum Command {
     Search,
     /// Fecha o hub (o botão X do painel PrismHub).
     Quit,
+    /// Abrir a lista de redes ou de aparelhos.
+    NetMenu(RadioWhich),
 }
 
 /// Teclas cruas além do vocabulário do prism-ui.
@@ -227,6 +229,8 @@ pub enum Hit {
     SheetPlay,
     QuickScrim,
     Quick(QuickItem),
+    /// Seta dos blocos Wi-Fi/Bluetooth: abre a lista.
+    QuickNet(RadioWhich),
     /// Seta '^' acima do botão de desligar: abre o menu de energia.
     PowerExpand,
     /// Botões da pergunta de confirmação.
@@ -908,6 +912,7 @@ impl Handheld {
         let items = self.quick_items();
         let cur = items.get(self.quick_focus).copied().unwrap_or(QuickItem::Wifi);
         match a {
+            NavAction::Options => return net_of(cur).map(Command::NetMenu),
             NavAction::Back if self.power_open => self.set_power(false),
             NavAction::Back | NavAction::Home => self.set_quick(false),
             NavAction::Move(dir) => {
@@ -1085,6 +1090,20 @@ impl Handheld {
             }
         }
         best.map(|(_, h)| h)
+    }
+
+    /// Bloco Wi-Fi/Bluetooth sob o ponteiro (botão direito e toque longo).
+    pub fn net_at(&self, x: f32, y: f32, hits: &[(u32, paint::Rect, Hit)]) -> Option<RadioWhich> {
+        match Self::topmost(hits, x, y)? {
+            Hit::Quick(i) => net_of(i),
+            Hit::QuickNet(w) => Some(w),
+            _ => None,
+        }
+    }
+
+    /// Relê Wi-Fi e Bluetooth (o menu de rede pode ter mudado).
+    pub fn refresh_radios(&mut self) {
+        self.radios_rx = Some(radios::read());
     }
 
     /// Botão do mouse (ou dedo) desceu em (x, y), px da janela.
@@ -1393,6 +1412,7 @@ impl Handheld {
                 }
                 None
             }
+            Hit::QuickNet(w) => Some(Command::NetMenu(w)),
             Hit::Quick(item) => {
                 if let Some(i) = self.quick_items().iter().position(|x| *x == item) {
                     self.quick_focus = i;
@@ -1814,6 +1834,14 @@ pub(crate) fn wide_art(g: &Game) -> Option<PathBuf> {
 /// Rótulo curto da aba de plataforma, o mesmo em todos os estilos (a pill não muda de largura).
 pub fn short_platform(label: &str) -> String {
     label.replace("Nintendo ", "").replace("PlayStation ", "PS").replace("PlayStation", "PS1")
+}
+
+fn net_of(i: QuickItem) -> Option<RadioWhich> {
+    match i {
+        QuickItem::Wifi => Some(RadioWhich::Wifi),
+        QuickItem::Bluetooth => Some(RadioWhich::Bluetooth),
+        _ => None,
+    }
 }
 
 fn push_button(h: Hit) -> bool {

@@ -7,11 +7,13 @@
 //! gama). FPS e frametime vêm do ETW (eventos de Present do DXGI), sem hook; FSR e filtros,
 //! que exigiriam hook, ficam de fora.
 //!
-//! Layout do canvas (1920×1080): coluna fixa à esquerda (540 px) com jogo, Retomar/Sair,
-//! captura, volume/brilho, as 4 seções com resumo e a legenda; à direita, o conteúdo da seção.
+//! Layout (1920×1080): barra do alto com o jogo, as abas (LB/RB) e o relógio; embaixo, o conteúdo
+//! da aba. "Início" junta o que se usa mais sem rolar. A navegação é espacial: cada direção vai
+//! ao controle mais perto naquele lado da tela.
 
 pub mod apps;
 pub mod fps;
+pub mod nav;
 pub mod settings;
 pub mod sys;
 pub mod tasks;
@@ -37,38 +39,54 @@ use sys::{Foreground, Frame, Probe, Stats};
 
 /// Linhas de resultado na pesquisa de apps.
 const APP_ROWS: usize = 6;
+/// Ids de clique: `HOT` + índice em `ctls`.
+const HOT: usize = 100;
+/// Apps do "Abrir rápido" na aba Início.
+const QUICK_APPS: usize = 4;
 /// Teclado da pesquisa, para quem está só com o controle.
 const KEY_ROWS: [&str; 4] = ["1234567890", "qwertyuiop", "asdfghjklç", "zxcvbnm \u{8}"];
 
-const SECTIONS: [(&str, char); 4] = [("Jogo", ic::GAME), ("Desempenho", ic::SPEED), ("Controle", ic::PAD), ("Sistema", ic::SETTINGS)];
+const TABS: [(&str, char); 5] = [("Início", ic::HOME), ("Apps", ic::APP), ("Jogo", ic::GAME), ("Desempenho", ic::SPEED), ("Ajustes", ic::SETTINGS)];
+const HOME: usize = 0;
+const APPS: usize = 1;
 
-/// Controles focáveis. A coluna (zona 0) e o conteúdo (zona 1) têm listas próprias.
+/// Modos do Win+P: rótulo e argumento do DisplaySwitch.
+const PROJECTIONS: [(&str, &str); 4] = [("Só PC", "/internal"), ("Duplicar", "/clone"), ("Estender", "/extend"), ("Só TV", "/external")];
+
+/// Controles focáveis da aba à mostra.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Ctl {
+    Tab(usize),
     Resume,
     Exit,
     Shot,
     Clip,
     Record,
     Keyboard,
-    /// Botão que abre o menu de pesquisa de apps.
-    Apps,
-    AppsKeyboard,
+    Mouse,
     /// Transmitir para o celular, ou parar.
     Cast,
+    Suspend,
+    Restart,
+    Shutdown,
+    /// Anterior, tocar/pausar e próxima (teclas de mídia).
+    Media(i8),
+    Mic,
+    Project(usize),
+    /// App do "Abrir rápido".
+    Quick(usize),
+    AllApps,
+    AppsKeyboard,
     /// Tecla do código do celular.
     CodeKey(char),
     App(usize),
     /// Tecla do teclado da pesquisa (`\u{8}` apaga).
     Key(char),
-    /// Botão da lista de apps abertos, ao lado do painel.
-    Tasks,
     /// Card de um app aberto, e o botão de fechar dele.
     Task(usize),
     TaskClose(usize),
     GameVol,
     Brightness,
-    Section(usize),
     // Jogo
     Slot(u8),
     SaveState,
@@ -77,25 +95,32 @@ enum Ctl {
     Disc,
     Notes,
     Guide,
-    OpenHub,
     // Desempenho
     HudMode(Hud),
     PowerMode(Power),
     PerGame,
-    // Controle
+    // Ajustes
     SwapAb,
     Vibration,
     ShortcutKey(usize),
     ShortcutDel(usize),
     ShortcutAdd,
-    // Sistema
     SysVol,
     Output,
     Wifi,
     Bluetooth,
+    /// Seta que abre a lista de redes ou de aparelhos.
+    NetList(RadioWhich),
     Night,
     Warmth,
     BreakReminder,
+    OpenHub,
+}
+
+impl Ctl {
+    fn is_slider(self) -> bool {
+        matches!(self, Ctl::GameVol | Ctl::SysVol | Ctl::Brightness | Ctl::Warmth)
+    }
 }
 
 /// Pedidos ao app.
@@ -107,6 +132,10 @@ pub enum Out {
     Suspend,
     /// Abrir o teclado virtual sobre este programa (a sobreposição já fechou).
     Keyboard(isize),
+    /// Abrir a lista de redes ou de aparelhos por cima.
+    NetMenu(RadioWhich),
+    /// O controle passa a mover o cursor (a sobreposição já fechou).
+    Mouse,
 }
 
 /// Texturas do fundo: a tela nítida (só importa no fade), o desfoque fraco de trás e o forte dos painéis.
@@ -130,11 +159,16 @@ pub struct Overlay {
     refocus: Option<isize>,
     /// Troca de página ao lado do painel (seção, pesquisa ou código), de 0 a 1.
     turn: Spring,
-    turn_key: (usize, bool, bool, bool),
-    section: usize,
-    zone: usize,
-    focus: [usize; 2],
-    ctls: [Vec<Ctl>; 2],
+    turn_key: (usize, bool),
+    tab: usize,
+    /// Controle em foco, pelo que é (a lista muda de um quadro para outro).
+    focus: Option<Ctl>,
+    ctls: Vec<Ctl>,
+    /// Ação que pede um segundo A (sair, desligar, reiniciar, desligar o Wi-Fi).
+    confirm: Option<Ctl>,
+    mic: Option<bool>,
+    /// Apps do "Abrir rápido" (índices em `apps`), do último desenho.
+    quick: Vec<usize>,
     settings: OverlaySettings,
     probe: Probe,
     stats: Stats,
@@ -143,9 +177,8 @@ pub struct Overlay {
     sampled: Instant,
     game_vol: Option<f32>,
     sys_vol: f32,
-    confirm_exit: bool,
-    /// Onde cada controle de `ctls` foi desenhado, para o cima/baixo seguir a tela.
-    rects: std::cell::RefCell<[Vec<Rect>; 2]>,
+    /// Onde cada controle de `ctls` foi desenhado, para as setas seguirem a tela.
+    rects: std::cell::RefCell<Vec<Rect>>,
     slot: u8,
     /// "Novo atalho": esperando os botões (desde quando, e os já apertados).
     capture: Option<(Instant, Vec<PadButton>)>,
@@ -157,8 +190,6 @@ pub struct Overlay {
     /// Estado da transmissão (o app atualiza).
     pub air: Air,
     stop_cast: bool,
-    /// Menu de pesquisa de apps aberto ao lado do painel.
-    apps_open: bool,
     apps: Vec<apps::App>,
     apps_read: Option<std::sync::mpsc::Receiver<Vec<apps::App>>>,
     query: TextField,
@@ -166,17 +197,11 @@ pub struct Overlay {
     app_sel: usize,
     /// Teclado da pesquisa à mostra (aberto pelo controle ou pelo botão).
     keys_shown: bool,
-    /// Tecla em foco (linha, coluna); `None` = o foco está nos resultados.
-    key_at: Option<(usize, usize)>,
     /// A última entrada foi de um controle (o app avisa).
     pub pad: bool,
-    /// Lista de apps abertos ao lado do painel.
-    tasks_open: bool,
     tasks: Vec<tasks::Task>,
     task_sel: usize,
-    /// Cards por coluna (do último desenho).
-    task_rows: usize,
-    /// Primeira coluna à mostra, deslizando.
+    /// Primeira fileira de apps abertos à mostra, deslizando.
     task_scroll: Spring,
     tasks_read: Instant,
     shots: Option<std::sync::mpsc::Receiver<tasks::Shot>>,
@@ -190,6 +215,7 @@ pub struct Overlay {
     closing_tasks: Vec<(isize, Instant)>,
     /// Algum ícone visível ainda está carregando (pede outro quadro).
     icons_pending: bool,
+    dirty: bool,
     radios: Radios,
     radios_read: Option<std::sync::mpsc::Receiver<Radios>>,
     radios_set: Option<std::sync::mpsc::Receiver<(Radios, bool)>>,
@@ -203,8 +229,6 @@ pub struct Overlay {
     opened_at: Instant,
     break_warned: bool,
     games: Vec<Game>,
-    /// Zona sendo desenhada (0 = coluna da esquerda, 1 = seção): vira o id do clique.
-    draw_zone: std::cell::Cell<usize>,
 }
 
 impl Default for Overlay {
@@ -226,11 +250,13 @@ impl Overlay {
             back: Backdrop::default(),
             refocus: None,
             turn: Spring::expand(1.0),
-            turn_key: (0, false, false, false),
-            section: 0,
-            zone: 0,
-            focus: [0, 0],
-            ctls: [Vec::new(), Vec::new()],
+            turn_key: (0, false),
+            tab: 0,
+            focus: None,
+            ctls: Vec::new(),
+            confirm: None,
+            mic: None,
+            quick: Vec::new(),
             settings,
             probe: Probe::new(),
             stats: Stats::default(),
@@ -239,7 +265,6 @@ impl Overlay {
             sampled: Instant::now() - Duration::from_secs(5),
             game_vol: None,
             sys_vol: 0.5,
-            confirm_exit: false,
             rects: Default::default(),
             slot: 1,
             capture: None,
@@ -249,19 +274,15 @@ impl Overlay {
             code: CodeBox::default(),
             air: Air::default(),
             stop_cast: false,
-            apps_open: false,
             apps: Vec::new(),
             apps_read: Some(apps::read()),
             query: TextField::new(60),
             hits: Vec::new(),
             app_sel: 0,
             keys_shown: false,
-            key_at: None,
             pad: false,
-            tasks_open: false,
             tasks: Vec::new(),
             task_sel: 0,
-            task_rows: 1,
             task_scroll: Spring::expand(0.0),
             tasks_read: Instant::now(),
             shots: None,
@@ -272,6 +293,7 @@ impl Overlay {
             task_icons: HashMap::new(),
             closing_tasks: Vec::new(),
             icons_pending: false,
+            dirty: false,
             radios: Radios::default(),
             radios_read: None,
             radios_set: None,
@@ -284,7 +306,6 @@ impl Overlay {
             opened_at: Instant::now(),
             break_warned: false,
             games: Vec::new(),
-            draw_zone: std::cell::Cell::new(0),
         }
     }
 
@@ -326,11 +347,12 @@ impl Overlay {
 
     /// Foco atual, para o som de mover.
     pub fn focus_key(&self) -> u64 {
-        crate::ui::focus_hash(&[self.section, self.zone, self.focus[0], self.focus[1], usize::from(self.confirm_exit), usize::from(self.apps_open), self.app_sel, self.key_at.map_or(0, |k| 1 + k.0 * 16 + k.1), usize::from(self.cast_open), self.code.focus_key(), usize::from(self.tasks_open), self.task_sel])
+        let at = self.focus.and_then(|f| self.ctls.iter().position(|c| *c == f)).map_or(0, |i| i + 1);
+        crate::ui::focus_hash(&[self.tab, at, self.app_sel, usize::from(self.confirm.is_some()), usize::from(self.cast_open), self.code.focus_key()])
     }
 
     pub fn wants_text(&self) -> bool {
-        self.open && (self.editing_notes || self.apps_open || self.cast_open)
+        self.open && (self.editing_notes || self.tab == APPS || self.cast_open)
     }
 
     /// Escrevendo nas notas (a pesquisa e o código têm teclado próprio).
@@ -380,15 +402,14 @@ impl Overlay {
         self.open = true;
         self.closing = false;
         self.refocus = None;
-        self.section = 0;
-        self.zone = 0;
-        self.focus = [0, 0];
-        self.confirm_exit = false;
+        self.tab = HOME;
+        self.focus = Some(Ctl::Resume);
+        self.confirm = None;
         self.editing_notes = false;
         self.capture = None;
-        self.apps_open = false;
         self.cast_open = false;
-        self.tasks_open = false;
+        self.query = TextField::new(60);
+        self.mic = sys::mic_muted();
         self.drop_thumbs();
         self.closing_tasks.clear();
         self.tasks = self.other_tasks();
@@ -396,7 +417,7 @@ impl Overlay {
         self.radios_read = Some(radios::read());
         self.appear.snap(0.0);
         self.appear.set_target(1.0);
-        (self.turn_key, self.turn) = ((0, false, false, false), Spring::expand(1.0));
+        (self.turn_key, self.turn) = ((0, false), Spring::expand(1.0));
         self.opened_at = Instant::now();
         self.sampled = Instant::now() - Duration::from_secs(5);
         self.fg.clone()
@@ -526,7 +547,7 @@ impl Overlay {
                 Ok(a) => {
                     let first = self.apps.is_empty();
                     self.apps = a;
-                    if self.apps_open && (first || self.query.is_empty()) {
+                    if first || self.query.is_empty() {
                         let sel = self.app_sel;
                         self.filter_apps();
                         self.app_sel = sel.min(self.hits.len().saturating_sub(1));
@@ -539,7 +560,7 @@ impl Overlay {
         }
         again |= self.tick_tasks(dt);
         // Ícones carregam fora da thread da tela: mais quadros só até os visíveis aparecerem.
-        again |= self.apps_open && (self.icons_pending || self.apps_read.is_some());
+        again |= self.open && (self.icons_pending || (self.tab == APPS && self.apps_read.is_some()));
         if self.capture.as_ref().is_some_and(|c| c.0.elapsed() > Duration::from_secs(6)) {
             self.capture = None;
             again = true;
@@ -568,26 +589,6 @@ impl Overlay {
         all
     }
 
-    fn toggle_tasks(&mut self) {
-        self.apps_open = false;
-        self.cast_open = false;
-        self.capture = None;
-        self.tasks_open = !self.tasks_open;
-        if self.tasks_open {
-            self.editing_notes = false;
-            self.save_notes();
-            self.task_sel = 0;
-            self.task_scroll.snap(0.0);
-            self.tasks = self.other_tasks();
-            self.tasks_read = Instant::now();
-            self.read_shots();
-            self.zone = 1;
-        } else {
-            self.zone = 0;
-            self.focus[1] = 0;
-        }
-    }
-
     fn read_shots(&mut self) {
         self.shots = Some(tasks::shots(&self.tasks));
         self.shots_read = Instant::now();
@@ -611,7 +612,7 @@ impl Overlay {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => self.shots = None,
             }
         }
-        if !self.open || !self.tasks_open {
+        if !self.open || self.tab != APPS {
             return again;
         }
         let wait = if self.closing_tasks.is_empty() { 1000 } else { 200 };
@@ -688,22 +689,6 @@ impl Overlay {
         }
     }
 
-    fn tasks_nav(&mut self, a: NavAction) {
-        let (i, rows, n) = (self.task_sel, self.task_rows.max(1), self.tasks.len());
-        let last = n.saturating_sub(1);
-        match a {
-            NavAction::Back | NavAction::Home => self.toggle_tasks(),
-            NavAction::Move(Direction::Up) => self.task_sel = i.saturating_sub(1),
-            NavAction::Move(Direction::Down) => self.task_sel = (i + 1).min(last),
-            NavAction::Move(Direction::Left) if i >= rows => self.task_sel = i - rows,
-            NavAction::Move(Direction::Left) => self.zone = 0,
-            // Há outra coluna: vai para ela, mesmo mais curta.
-            NavAction::Move(Direction::Right) if i / rows < last / rows => self.task_sel = (i + rows).min(last),
-            NavAction::Confirm => self.switch_task(i),
-            NavAction::Options => self.close_task(i),
-            _ => {}
-        }
-    }
 
     fn say(&mut self, m: impl Into<String>) {
         let m = m.into();
@@ -724,12 +709,9 @@ impl Overlay {
     }
 
     fn toggle_cast(&mut self) {
-        self.apps_open = false;
-        self.tasks_open = false;
         self.capture = None;
         self.cast_open = !self.cast_open;
-        self.zone = usize::from(self.cast_open);
-        self.focus[1] = 0;
+        self.focus = (!self.cast_open).then_some(Ctl::Cast);
         if self.cast_open {
             self.editing_notes = false;
             self.save_notes();
@@ -749,7 +731,7 @@ impl Overlay {
             }
             return;
         }
-        if self.apps_open {
+        if self.tab == APPS {
             if !c.is_control() {
                 self.query.push(c);
                 self.filter_apps();
@@ -774,7 +756,7 @@ impl Overlay {
         if self.cast_open {
             return if word { self.code.clear() } else { self.code.push(code::DEL) };
         }
-        if self.apps_open {
+        if self.tab == APPS {
             if word {
                 self.query.delete_word();
             } else {
@@ -790,29 +772,6 @@ impl Overlay {
         }
     }
 
-    fn toggle_apps(&mut self) {
-        self.cast_open = false;
-        self.tasks_open = false;
-        self.apps_open = !self.apps_open;
-        self.capture = None;
-        if self.apps_open {
-            self.editing_notes = false;
-            self.save_notes();
-            self.query = TextField::new(60);
-            // Relê em segundo plano (app recém-instalado aparece); a lista antiga já serve.
-            if self.apps_read.is_none() {
-                self.apps_read = Some(apps::read());
-            }
-            self.keys_shown = self.pad;
-            self.key_at = self.pad.then_some((1, 0));
-            self.filter_apps();
-            self.zone = 1;
-        } else {
-            self.zone = 0;
-            self.focus[1] = 0;
-        }
-    }
-
     fn filter_apps(&mut self) {
         self.hits = if self.query.is_empty() {
             apps::suggestions(&self.apps, &self.settings.recent_apps, APP_ROWS)
@@ -824,19 +783,13 @@ impl Overlay {
         self.app_sel = 0;
     }
 
-    /// Roda do mouse no menu de apps (`rows` positivo = descer).
+    /// Roda do mouse (`rows` positivo = descer).
     pub fn wheel(&mut self, rows: isize) -> bool {
-        if self.tasks_open && !self.tasks.is_empty() {
-            // Uma coluna por passo da roda.
-            let step = rows * self.task_rows.max(1) as isize;
-            self.task_sel = (self.task_sel as isize + step).clamp(0, self.tasks.len() as isize - 1) as usize;
-            return true;
-        }
-        if !self.apps_open || self.hits.is_empty() {
+        if !self.open || self.cast_open {
             return false;
         }
-        self.key_at = None;
-        self.app_sel = (self.app_sel as isize + rows).clamp(0, self.hits.len() as isize - 1) as usize;
+        let d = if rows > 0 { Direction::Down } else { Direction::Up };
+        self.step_focus(d);
         true
     }
 
@@ -849,53 +802,10 @@ impl Overlay {
         self.filter_apps();
     }
 
-    fn apps_nav(&mut self, a: NavAction) {
-        let last = self.hits.len().saturating_sub(1);
-        match (a, self.key_at) {
-            (NavAction::Back | NavAction::Home, _) => self.toggle_apps(),
-            // Atalhos do controle no teclado: X apaga, Y dá espaço, Menu abre o primeiro.
-            (NavAction::Options, _) => self.type_key('\u{8}'),
-            (NavAction::Favorite, _) => self.type_key(' '),
-            (NavAction::Start, _) => self.open_app(self.app_sel),
-            (NavAction::Move(Direction::Up), Some((0, _))) if !self.hits.is_empty() => {
-                self.key_at = None;
-                self.app_sel = last;
-            }
-            (NavAction::Move(d), Some((r, c))) => {
-                let n = |r: usize| KEY_ROWS[r].chars().count();
-                let (r, c) = match d {
-                    Direction::Up => (r.saturating_sub(1), c),
-                    Direction::Down => ((r + 1).min(KEY_ROWS.len() - 1), c),
-                    Direction::Left => (r, (c + n(r) - 1) % n(r)),
-                    Direction::Right => (r, (c + 1) % n(r)),
-                };
-                self.key_at = Some((r, c.min(n(r) - 1)));
-            }
-            (NavAction::Confirm, Some((r, c))) => {
-                if let Some(k) = KEY_ROWS[r].chars().nth(c) {
-                    self.type_key(k);
-                }
-            }
-            (NavAction::Move(Direction::Up), None) => self.app_sel = self.app_sel.saturating_sub(1),
-            (NavAction::Move(Direction::Down), None) if self.app_sel >= last && self.keys_shown => self.key_at = Some((0, 0)),
-            (NavAction::Move(Direction::Down), None) => self.app_sel = (self.app_sel + 1).min(last),
-            (NavAction::Move(Direction::Left), None) => self.zone = 0,
-            (NavAction::Confirm, None) => self.open_app(self.app_sel),
-            _ => {}
-        }
-    }
-
-    /// Controle em foco no menu de apps.
-    fn apps_focus(&self) -> Option<Ctl> {
-        match self.key_at {
-            Some((r, c)) => KEY_ROWS.get(r).and_then(|row| row.chars().nth(c)).map(Ctl::Key),
-            None => Some(Ctl::App(self.app_sel)),
-        }
-    }
-
-    /// Abre o app escolhido e sai da frente, sem devolver o foco ao jogo (o app novo fica com ele).
-    fn open_app(&mut self, i: usize) {
-        let Some(app) = self.hits.get(i).and_then(|&n| self.apps.get(n)).cloned() else { return };
+    /// Abre o app (índice em `apps`) e sai da frente, sem devolver o foco ao jogo (o app novo fica
+    /// com ele).
+    fn open_app(&mut self, n: usize) {
+        let Some(app) = self.apps.get(n).cloned() else { return };
         match app.launch() {
             Ok(()) => {
                 self.settings.recent_apps.retain(|x| x != &app.id);
@@ -904,7 +814,6 @@ impl Overlay {
                 self.settings.save();
                 self.open = false;
                 self.closing = true;
-                self.apps_open = false;
                 self.appear.set_target(0.0);
                 self.save_notes();
                 self.shot = None;
@@ -913,8 +822,55 @@ impl Overlay {
         }
     }
 
-    fn cur(&self) -> Option<Ctl> {
-        self.ctls[self.zone].get(self.focus[self.zone]).copied()
+    fn set_tab(&mut self, i: usize) {
+        if i == self.tab && !self.cast_open {
+            return;
+        }
+        self.save_notes();
+        self.tab = i;
+        self.cast_open = false;
+        self.editing_notes = false;
+        self.capture = None;
+        self.confirm = None;
+        self.focus = (i == HOME).then_some(Ctl::Resume);
+        if i == APPS {
+            self.query = TextField::new(60);
+            // Relê em segundo plano (app recém-instalado aparece); a lista antiga já serve.
+            if self.apps_read.is_none() {
+                self.apps_read = Some(apps::read());
+            }
+            self.keys_shown = self.pad;
+            self.filter_apps();
+            self.task_sel = 0;
+            self.task_scroll.snap(0.0);
+            self.tasks = self.other_tasks();
+            self.tasks_read = Instant::now();
+            self.read_shots();
+        }
+    }
+
+    /// Anda o foco para o lado pedido, pelo que está desenhado.
+    fn step_focus(&mut self, d: Direction) {
+        let at = self.focus.and_then(|f| self.ctls.iter().position(|c| *c == f));
+        let next = match at {
+            Some(i) => nav::spatial(&self.rects.borrow(), i, d),
+            None => Some(0),
+        };
+        if let Some(&c) = next.and_then(|j| self.ctls.get(j)) {
+            self.focus_on(c);
+        }
+    }
+
+    fn focus_on(&mut self, c: Ctl) {
+        if self.confirm != Some(c) {
+            self.confirm = None;
+        }
+        match c {
+            Ctl::App(i) => self.app_sel = i,
+            Ctl::Task(i) | Ctl::TaskClose(i) => self.task_sel = i,
+            _ => {}
+        }
+        self.focus = Some(c);
     }
 
     fn adjust(&mut self, c: Ctl, d: f32) -> bool {
@@ -1016,18 +972,10 @@ impl Overlay {
         if !self.open {
             return Out::None;
         }
-        if self.cast_open && self.zone == 1 {
+        if self.cast_open {
             if self.code.nav(a) == code::Out::Close {
                 self.toggle_cast();
             }
-            return Out::None;
-        }
-        if self.apps_open && self.zone == 1 {
-            self.apps_nav(a);
-            return Out::None;
-        }
-        if self.tasks_open && self.zone == 1 {
-            self.tasks_nav(a);
             return Out::None;
         }
         // Capturando um atalho: o controle vira botão do atalho; só B/Esc cancela.
@@ -1044,44 +992,44 @@ impl Overlay {
             }
             return Out::None;
         }
-        let n = self.ctls[self.zone].len().max(1);
+        let apps = self.tab == APPS;
         match a {
             NavAction::Back | NavAction::Home => {
-                if self.confirm_exit {
-                    self.confirm_exit = false;
+                if self.confirm.is_some() {
+                    self.confirm = None;
                 } else {
                     self.close();
                 }
             }
-            NavAction::TabPrev => self.set_section((self.section + 3) % 4),
-            NavAction::TabNext => self.set_section((self.section + 1) % 4),
-            NavAction::Move(d @ (Direction::Up | Direction::Down)) => self.focus[self.zone] = self.vertical(d == Direction::Down, n),
-            NavAction::Move(d @ (Direction::Left | Direction::Right)) => {
-                let delta = if d == Direction::Right { 0.05 } else { -0.05 };
-                let c = self.cur();
-                if !c.is_some_and(|c| self.adjust(c, delta)) {
-                    // Fileiras de botões andam de lado; fora delas, troca de zona.
-                    let row = c.is_some_and(|c| matches!(c, Ctl::Resume | Ctl::Exit | Ctl::Tasks | Ctl::Keyboard | Ctl::Apps | Ctl::Shot | Ctl::Clip | Ctl::Record | Ctl::Slot(_) | Ctl::HudMode(_) | Ctl::PowerMode(_) | Ctl::ShortcutDel(_) | Ctl::Wifi | Ctl::Bluetooth));
-                    let i = self.focus[self.zone];
-                    let same_row = |a: Ctl, b: Ctl| {
-                        std::mem::discriminant(&a) == std::mem::discriminant(&b)
-                            || matches!((a, b), (Ctl::Resume, Ctl::Exit) | (Ctl::Exit, Ctl::Resume) | (Ctl::Resume | Ctl::Exit, Ctl::Tasks) | (Ctl::Tasks, Ctl::Resume | Ctl::Exit) | (Ctl::Keyboard, Ctl::Apps) | (Ctl::Apps, Ctl::Keyboard) | (Ctl::Wifi, Ctl::Bluetooth) | (Ctl::Bluetooth, Ctl::Wifi))
-                            || matches!(a, Ctl::Shot | Ctl::Clip | Ctl::Record) && matches!(b, Ctl::Shot | Ctl::Clip | Ctl::Record)
-                    };
-                    let next = if d == Direction::Right { i + 1 } else { i.wrapping_sub(1) };
-                    let moved = row && c.zip(self.ctls[self.zone].get(next).copied()).is_some_and(|(a, b)| same_row(a, b));
-                    if moved {
-                        self.focus[self.zone] = next;
-                    } else if d == Direction::Right && self.zone == 0 {
-                        self.zone = 1;
-                    } else if d == Direction::Left && self.zone == 1 {
-                        self.zone = 0;
-                    }
+            NavAction::TabPrev => self.set_tab((self.tab + TABS.len() - 1) % TABS.len()),
+            NavAction::TabNext => self.set_tab((self.tab + 1) % TABS.len()),
+            NavAction::Move(d) => {
+                let delta = match d {
+                    Direction::Right => 0.05,
+                    Direction::Left => -0.05,
+                    _ => 0.0,
+                };
+                if delta == 0.0 || !self.focus.is_some_and(|c| self.adjust(c, delta)) {
+                    self.step_focus(d);
                 }
             }
             NavAction::Confirm => {
-                if let Some(c) = self.cur() {
+                if let Some(c) = self.focus.filter(|f| self.ctls.contains(f)) {
                     return self.activate(c);
+                }
+            }
+            NavAction::Options => match self.focus {
+                Some(Ctl::Task(i) | Ctl::TaskClose(i)) => self.close_task(i),
+                Some(Ctl::Wifi | Ctl::NetList(RadioWhich::Wifi)) => return Out::NetMenu(RadioWhich::Wifi),
+                Some(Ctl::Bluetooth | Ctl::NetList(RadioWhich::Bluetooth)) => return Out::NetMenu(RadioWhich::Bluetooth),
+                // Na pesquisa, X apaga.
+                _ if apps => self.type_key('\u{8}'),
+                _ => {}
+            },
+            NavAction::Favorite if apps => self.type_key(' '),
+            NavAction::Start if apps => {
+                if let Some(&n) = self.hits.get(self.app_sel) {
+                    self.open_app(n);
                 }
             }
             _ => {}
@@ -1089,50 +1037,42 @@ impl Overlay {
         Out::None
     }
 
-    /// Cima e baixo: a fileira vizinha, no controle mais perto na horizontal.
-    fn vertical(&self, down: bool, n: usize) -> usize {
-        let i = self.focus[self.zone];
-        let all = self.rects.borrow();
-        let rects = &all[self.zone];
-        // Sem desenho ainda: anda na ordem.
-        if rects.len() != n || i >= n {
-            return if down { (i + 1).min(n - 1) } else { i.saturating_sub(1) };
+    /// Wi-Fi ou Bluetooth sob este id (botão direito e toque longo).
+    pub fn net_of(&self, id: u32) -> Option<RadioWhich> {
+        match self.ctls.get((id as usize).checked_sub(HOT)?)? {
+            Ctl::Wifi => Some(RadioWhich::Wifi),
+            Ctl::Bluetooth => Some(RadioWhich::Bluetooth),
+            Ctl::NetList(w) => Some(*w),
+            _ => None,
         }
-        let mid = |r: &Rect| (r.x + r.w * 0.5, r.y + r.h * 0.5);
-        let (cur, (cx, cy)) = (rects[i], mid(&rects[i]));
-        let sign = if down { 1.0 } else { -1.0 };
-        let ahead: Vec<(usize, f32, f32)> = rects
-            .iter()
-            .enumerate()
-            .filter_map(|(j, r)| {
-                let (x, y) = mid(r);
-                let dy = (y - cy) * sign;
-                (r.h > 0.0 && dy > cur.h.min(r.h) * 0.5).then_some((j, dy, (x - cx).abs()))
-            })
-            .collect();
-        let row = ahead.iter().map(|a| a.1).fold(f32::INFINITY, f32::min);
-        ahead.iter().filter(|a| a.1 <= row + cur.h * 0.5).min_by(|a, b| a.2.total_cmp(&b.2)).map_or(i, |a| a.0)
     }
 
-    fn set_section(&mut self, i: usize) {
-        self.cast_open = false;
-        self.apps_open = false;
-        self.tasks_open = false;
-        self.section = i;
-        self.focus[1] = 0;
-        self.capture = None;
+    pub fn refresh_radios(&mut self) {
+        if self.open {
+            self.radios_read = Some(radios::read());
+        }
+    }
+
+    /// Primeiro A pede confirmação; o segundo faz.
+    fn confirmed(&mut self, c: Ctl) -> bool {
+        if self.confirm == Some(c) {
+            self.confirm = None;
+            return true;
+        }
+        self.confirm = Some(c);
+        false
     }
 
     fn activate(&mut self, c: Ctl) -> Out {
+        if self.confirm != Some(c) {
+            self.confirm = None;
+        }
         let pid_hwnd = self.fg.as_ref().map(|f| (f.pid, f.hwnd));
         match c {
             Ctl::Resume => self.close(),
             Ctl::Exit => {
-                if !self.confirm_exit {
-                    self.confirm_exit = true;
-                } else if let Some((_, h)) = pid_hwnd {
+                if let (true, Some((_, h))) = (self.confirmed(c), pid_hwnd) {
                     sys::close_window(h);
-                    self.confirm_exit = false;
                     self.open = false;
                     self.save_notes();
                     return Out::ShowHub;
@@ -1159,10 +1099,47 @@ impl Overlay {
                     }
                 });
             }
-            Ctl::Section(i) => {
-                self.set_section(i);
-                self.zone = 1;
+            Ctl::Tab(i) => self.set_tab(i),
+            Ctl::AllApps => self.set_tab(APPS),
+            Ctl::Mouse => {
+                self.close();
+                return Out::Mouse;
             }
+            Ctl::Suspend => {
+                self.close();
+                self.give_back();
+                crate::system::controls::suspend();
+            }
+            Ctl::Restart => {
+                if self.confirmed(c) {
+                    crate::system::controls::restart();
+                }
+            }
+            Ctl::Shutdown => {
+                if self.confirmed(c) {
+                    crate::system::controls::shutdown();
+                }
+            }
+            Ctl::Media(k) => sys::tap_key(match k {
+                -1 => 0xB1,
+                0 => 0xB3,
+                _ => 0xB0,
+            }),
+            Ctl::Mic => match self.mic {
+                Some(on) if sys::set_mic_muted(!on) => self.mic = Some(!on),
+                _ => self.say("Nenhum microfone para silenciar"),
+            },
+            Ctl::Project(i) => {
+                if !sys::project(PROJECTIONS[i].1) {
+                    self.say("O Windows não deixou trocar a tela");
+                }
+            }
+            Ctl::Quick(i) => {
+                if let Some(&n) = self.quick.get(i) {
+                    self.open_app(n);
+                }
+            }
+            Ctl::NetList(w) => return Out::NetMenu(w),
             Ctl::Slot(n) => self.slot = n,
             Ctl::SaveState | Ctl::LoadState | Ctl::Fast | Ctl::Disc => {
                 let Some(k) = self.emu else { return Out::None };
@@ -1270,19 +1247,18 @@ impl Overlay {
                 self.break_warned = false;
                 self.settings.save();
             }
-            Ctl::Apps => self.toggle_apps(),
-            Ctl::Tasks => self.toggle_tasks(),
             Ctl::Task(i) => self.switch_task(i),
             Ctl::TaskClose(i) => self.close_task(i),
             Ctl::Cast if self.air.phone.is_some() => self.stop_cast = true,
             Ctl::Cast => self.toggle_cast(),
             Ctl::CodeKey(c) => self.code.push(c),
-            Ctl::AppsKeyboard => {
-                self.keys_shown = !self.keys_shown;
-                self.key_at = None;
-            }
+            Ctl::AppsKeyboard => self.keys_shown = !self.keys_shown,
             Ctl::Key(k) => self.type_key(k),
-            Ctl::App(i) => self.open_app(i),
+            Ctl::App(i) => {
+                if let Some(&n) = self.hits.get(i) {
+                    self.open_app(n);
+                }
+            }
             Ctl::Keyboard => {
                 let target = self.fg.as_ref().map_or(0, |f| f.hwnd);
                 self.close();
@@ -1305,6 +1281,10 @@ impl Overlay {
             Ctl::Wifi | Ctl::Bluetooth => {
                 let (which, on) = if c == Ctl::Wifi { (RadioWhich::Wifi, self.radios.wifi) } else { (RadioWhich::Bluetooth, self.radios.bluetooth) };
                 if let (Some(on), None) = (on, &self.radios_set) {
+                    // Desligar o Wi-Fi derruba o que está em rede: pede outro A.
+                    if which == RadioWhich::Wifi && on && !self.confirmed(c) {
+                        return Out::None;
+                    }
                     self.radios_set = Some(radios::set(which, !on));
                 }
             }
@@ -1341,7 +1321,7 @@ impl Overlay {
     // ───────────────────────── Desenho ─────────────────────────
 
     pub fn draw(&mut self, p: &mut Painter) {
-        let s = p.s * (p.h() / (1080.0 * p.s)).clamp(0.6, 1.6) * self.zoom.clamp(0.5, 2.0);
+        let s = p.s * (p.h() / (1080.0 * p.s)).clamp(0.6, 1.6) * self.zoom.clamp(0.5, 1.2);
         let (w, h) = (p.w(), p.h());
         let k = self.appear.value.clamp(0.0, 1.0);
         // Fundo: o que está atrás, ao vivo e só levemente desfocado. A nítida por baixo faz o fundo
@@ -1358,104 +1338,366 @@ impl Overlay {
             p.texture(0, id, full, [0.0, 0.0, 1.0, 1.0], 0.0, [1.0; 4]);
         }
         p.frost = self.back.strong;
-        let page = (self.section, self.apps_open, self.cast_open, self.tasks_open);
+        let page = (self.tab, self.cast_open);
         if page != self.turn_key && self.open {
             self.turn_key = page;
             self.turn.snap(0.0);
             self.turn.set_target(1.0);
         }
         let turn = self.turn.value.clamp(0.0, 1.0);
-        let mut ctl0 = Vec::new();
-        let mut ctl1 = Vec::new();
-        *self.rects.borrow_mut() = Default::default();
-        let off = (1.0 - k) * -40.0 * s;
-        let aside = Rect::new(48.0 * s + off, 48.0 * s, (540.0 * s).min(w * 0.36), h - 96.0 * s);
-        self.draw_zone.set(0);
-        self.draw_aside(p, s, aside, &mut ctl0);
-        self.draw_zone.set(1);
-        // A página nova entra deslizando e acendendo.
+        let mut ctls = Vec::new();
+        self.rects.borrow_mut().clear();
+        self.icons_pending = false;
+        let off = (1.0 - k) * -24.0 * s;
+        self.draw_top(p, s, off, &mut ctls);
+        // A aba nova entra deslizando e acendendo.
         p.set_opacity(alpha * turn);
-        // Entre o painel e a página fica o botão dos apps abertos.
-        let left = aside.right() + 112.0 * s;
-        let main = Rect::new(left + (1.0 - turn) * 36.0 * s + off, 48.0 * s, (860.0 * s).min(w - left - 48.0 * s), h - 96.0 * s);
-        match self.section {
-            _ if self.tasks_open => self.draw_tasks(p, s, Rect::new(main.x, main.y, w - left - 48.0 * s, main.h), &mut ctl1),
-            _ if self.apps_open => self.draw_apps(p, s, main, &mut ctl1),
-            _ if self.cast_open => self.draw_cast(p, s, main, &mut ctl1),
-            0 => self.draw_game(p, s, main, &mut ctl1),
-            1 => self.draw_perf(p, s, main, &mut ctl1),
-            2 => self.draw_pad(p, s, main, &mut ctl1),
-            _ => self.draw_system(p, s, main, &mut ctl1),
+        let m = Rect::new(48.0 * s + (1.0 - turn) * 36.0 * s, 128.0 * s - off, w - 96.0 * s, h - 200.0 * s);
+        let centered = |cw: f32| {
+            let cw = (cw * s).min(m.w);
+            Rect::new(m.x + (m.w - cw) * 0.5, m.y, cw, m.h)
+        };
+        match self.tab {
+            _ if self.cast_open => self.draw_cast(p, s, centered(600.0), &mut ctls),
+            HOME => self.draw_home(p, s, m, &mut ctls),
+            APPS => {
+                let side = (560.0 * s).min(m.w * 0.42);
+                self.draw_tasks(p, s, Rect::new(m.x, m.y, m.w - side - 32.0 * s, m.h), &mut ctls);
+                p.set_opacity(alpha * turn);
+                self.draw_apps(p, s, Rect::new(m.right() - side, m.y, side, m.h), &mut ctls);
+            }
+            2 => self.draw_game(p, s, centered(920.0), &mut ctls),
+            3 => self.draw_perf(p, s, centered(920.0), &mut ctls),
+            _ => {
+                let pair = centered(1500.0);
+                let cw = (pair.w - 24.0 * s) * 0.5;
+                self.draw_pad(p, s, Rect::new(pair.x, pair.y, cw, pair.h), &mut ctls);
+                self.draw_system(p, s, Rect::new(pair.x + cw + 24.0 * s, pair.y, cw, pair.h), &mut ctls);
+            }
         }
         p.set_opacity(alpha);
-        self.draw_hud_box(p, s, w - 60.0 * s, 60.0 * s, true);
-        self.ctls = [ctl0, ctl1];
-        if self.apps_open {
-            // O foco do menu segue a seleção (teclado, controle e mouse).
-            if let Some(i) = self.apps_focus().and_then(|f| self.ctls[1].iter().position(|c| *c == f)) {
-                self.focus[1] = i;
+        self.draw_hints(p, s, w, h);
+        self.ctls = ctls;
+        // O foco sumiu (aba nova, item que saiu): escolhe outro no conteúdo.
+        if !self.cast_open && !self.focus.is_some_and(|f| self.ctls.contains(&f)) {
+            let want = |f: &dyn Fn(&Ctl) -> bool| self.ctls.iter().copied().find(|c| f(c));
+            let next = want(&|c| matches!(c, Ctl::Task(_)))
+                .or_else(|| want(&|c| matches!(c, Ctl::App(_))))
+                .or_else(|| want(&|c| !matches!(c, Ctl::Tab(_) | Ctl::AppsKeyboard)))
+                .or_else(|| want(&|_| true));
+            if next.is_some() {
+                self.focus = next;
+                self.dirty = true;
             }
         }
-        if self.tasks_open {
-            if let Some(i) = self.ctls[1].iter().position(|c| *c == Ctl::Task(self.task_sel)) {
-                self.focus[1] = i;
-            }
-        }
-        for z in 0..2 {
-            self.focus[z] = self.focus[z].min(self.ctls[z].len().saturating_sub(1));
-        }
-        self.toast.draw(p, 90, w * 0.5, h - 40.0 * s);
+        self.toast.draw(p, 40, w * 0.5, h - 56.0 * s);
     }
 
-    /// Registra o controle recém-desenhado: foco por teclado e área de clique.
+    /// O último desenho mudou algo que pede outro quadro.
+    pub fn take_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
+    }
+
+    /// Registra o controle recém-desenhado: foco pelas setas e área de clique.
     fn reg(&self, p: &mut Painter, ctls: &mut Vec<Ctl>, c: Ctl) {
-        let r = p.last.take();
-        if let Some(r) = r {
-            p.hot(50, r, (self.draw_zone.get() * 1000 + 100 + ctls.len()) as u32);
+        match p.last.take() {
+            Some(r) => self.reg_at(p, ctls, c, r, true),
+            None => self.reg_at(p, ctls, c, Rect::new(0.0, 0.0, 0.0, 0.0), false),
         }
-        self.rects.borrow_mut()[self.draw_zone.get().min(1)].push(r.unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)));
-        ctls.push(c);
+    }
+
+    /// Como `reg`, com o retângulo dado. Sem `click`, o controle está fora da tela e só as setas
+    /// chegam nele.
+    fn reg_at(&self, p: &mut Painter, ctls: &mut Vec<Ctl>, c: Ctl, r: Rect, click: bool) {
+        // O mesmo controle registrado fora da tela e depois visível conta uma vez só.
+        let at = match ctls.iter().position(|x| *x == c) {
+            Some(i) => i,
+            None => {
+                self.rects.borrow_mut().push(r);
+                ctls.push(c);
+                ctls.len() - 1
+            }
+        };
+        if click {
+            p.hot(50, r, (HOT + at) as u32);
+        }
+    }
+
+    /// Barra do alto: o que está rodando, as abas e o relógio.
+    fn draw_top(&mut self, p: &mut Painter, s: f32, off: f32, ctls: &mut Vec<Ctl>) {
+        let w = p.w();
+        let y = 32.0 * s + off;
+        let info_w = (w * 0.22).min(420.0 * s);
+        let ic_r = Rect::new(48.0 * s, y, 56.0 * s, 56.0 * s);
+        p.glass(10, ic_r, 16.0 * s);
+        let has_pic = self.game.as_ref().is_some_and(|g| crate::ui::edit::draw_picture(p, 12, g, ic_r, 16.0 * s));
+        if !has_pic {
+            p.icon(12, "ov.logo", ic::GAME, 24.0 * s, TEXT, ic_r.x + ic_r.w * 0.5, ic_r.y + ic_r.h * 0.5);
+        }
+        let name = self
+            .game
+            .as_ref()
+            .map(|g| g.title.clone())
+            .or_else(|| self.fg.as_ref().map(|f| f.title.clone()).filter(|t| !t.is_empty()))
+            .unwrap_or_else(|| "PrismHub".into());
+        let chars = ((info_w - 72.0 * s) / (11.0 * s)).max(8.0) as usize;
+        p.text(12, "ov.name", &ellipsize(&name, chars), Txt::new(20.0 * s, 700, TEXT), ic_r.right() + 14.0 * s, y + 5.0 * s);
+        let store = self.game.as_ref().map(|g| g.source.label().to_string()).unwrap_or_else(|| "Fora da biblioteca".into());
+        let sub = match self.session() {
+            Some(d) => format!("{store} · {}", fmt_dur(d)),
+            None => store,
+        };
+        p.text(12, "ov.sub", &sub, Txt::new(13.0 * s, 500, TEXT2), ic_r.right() + 14.0 * s, y + 32.0 * s);
+        p.text(12, "ov.clock", &clock(), Txt::new(24.0 * s, 700, TEXT).align(Align::End), w - 48.0 * s, y + 13.0 * s);
+
+        let gap = 8.0 * s;
+        let avail = w - info_w - 320.0 * s;
+        let tw = ((avail - 4.0 * gap) / TABS.len() as f32).min(196.0 * s);
+        let total = tw * TABS.len() as f32 + gap * 4.0;
+        let x0 = ((w - total) * 0.5).max(48.0 * s + info_w + 48.0 * s);
+        let hint = |a| prism_ui::input::hint(a);
+        p.text(12, "ov.lb", &hint(NavAction::TabPrev), Txt::new(13.0 * s, 700, TEXT3).align(Align::End), x0 - 12.0 * s, y + 18.0 * s);
+        p.text(12, "ov.rb", &hint(NavAction::TabNext), Txt::new(13.0 * s, 700, TEXT3), x0 + total + 12.0 * s, y + 18.0 * s);
+        for (i, (label, glyph)) in TABS.iter().enumerate() {
+            let r = Rect::new(x0 + i as f32 * (tw + gap), y + 2.0 * s, tw, 52.0 * s);
+            p.pill(12, &format!("ov.tab.{i}"), label, Some(*glyph), r, self.tab == i, self.on(Ctl::Tab(i)), 16.0 * s);
+            self.reg(p, ctls, Ctl::Tab(i));
+        }
+    }
+
+    fn draw_hints(&self, p: &mut Painter, s: f32, w: f32, h: f32) {
+        use prism_ui::input::hint;
+        let extra = match self.focus {
+            Some(Ctl::Wifi | Ctl::Bluetooth | Ctl::NetList(_)) => format!("    {} ver a lista", hint(NavAction::Options)),
+            Some(Ctl::Task(_) | Ctl::TaskClose(_)) => format!("    {} fechar o app", hint(NavAction::Options)),
+            Some(Ctl::GameVol | Ctl::SysVol | Ctl::Brightness | Ctl::Warmth) => "    ← → ajustar".into(),
+            Some(Ctl::App(_) | Ctl::Key(_) | Ctl::AppsKeyboard) => format!("    {} apagar    {} espaço", hint(NavAction::Options), hint(NavAction::Favorite)),
+            _ => String::new(),
+        };
+        let t = format!("{} escolher    {} voltar ao jogo    {} {} abas{extra}", hint(NavAction::Confirm), hint(NavAction::Back), hint(NavAction::TabPrev), hint(NavAction::TabNext));
+        p.text(12, "ov.legend", &t, Txt::new(14.0 * s, 600, TEXT2).align(Align::Center), w * 0.5, h - 44.0 * s);
+    }
+
+    /// Aba Início: o que se usa no meio do jogo, sem rolar, em três colunas.
+    fn draw_home(&mut self, p: &mut Painter, s: f32, m: Rect, ctls: &mut Vec<Ctl>) {
+        let gap = 24.0 * s;
+        let m = {
+            let cw = m.w.min(1640.0 * s);
+            Rect::new(m.x + (m.w - cw) * 0.5, m.y, cw, m.h)
+        };
+        let cw = (m.w - gap * 2.0) / 3.0;
+        let col = |i: usize| m.x + i as f32 * (cw + gap);
+        self.draw_home_game(p, s, col(0), m.y, cw, ctls);
+        self.draw_home_open(p, s, col(1), m.y, cw, ctls);
+        self.draw_home_sound(p, s, col(2), m.y, cw, ctls);
+    }
+
+    /// Fileira de botões iguais lado a lado.
+    fn button_row(&self, p: &mut Painter, s: f32, slot: &str, r: Rect, items: &[(Ctl, &str, Option<char>)], selected: Option<Ctl>, ctls: &mut Vec<Ctl>) {
+        let gap = 8.0 * s;
+        let bw = (r.w - gap * (items.len() as f32 - 1.0)) / items.len() as f32;
+        for (i, (c, label, glyph)) in items.iter().enumerate() {
+            let b = Rect::new(r.x + i as f32 * (bw + gap), r.y, bw, r.h);
+            p.pill(22, &format!("{slot}.{i}"), label, *glyph, b, selected == Some(*c), self.on(*c), 14.0 * s);
+            self.reg(p, ctls, *c);
+        }
+    }
+
+    /// Coluna do jogo: voltar, sair, capturas, teclado, mouse, transmissão e energia.
+    fn draw_home_game(&mut self, p: &mut Painter, s: f32, x: f32, top: f32, w: f32, ctls: &mut Vec<Ctl>) {
+        let can_exit = self.can_exit();
+        let casting = self.air.phone.clone();
+        let cast = can_exit || casting.is_some();
+        let card = Rect::new(x, top, w, (if cast { 556.0 } else { 492.0 }) * s);
+        p.glass(20, card, 24.0 * s);
+        let (x, iw) = (card.x + 16.0 * s, card.w - 32.0 * s);
+        let row = |y: f32, h: f32| Rect::new(x, y, iw, h * s);
+        let mut y = card.y + 16.0 * s;
+
+        p.pill(22, "ov.resume", if can_exit { "Voltar ao jogo" } else { "Fechar" }, Some(ic::PLAY), row(y, 76.0), false, self.on(Ctl::Resume), 20.0 * s);
+        self.reg(p, ctls, Ctl::Resume);
+        y += 84.0 * s;
+        let exit = if self.confirm == Some(Ctl::Exit) { "Confirmar" } else { "Sair do jogo" };
+        let mut items = vec![(Ctl::OpenHub, "PrismHub", Some(ic::HOME))];
+        if can_exit {
+            items.push((Ctl::Exit, exit, Some(ic::CLOSE)));
+        }
+        self.button_row(p, s, "ov.go", row(y, 56.0), &items, None, ctls);
+        y += 80.0 * s;
+
+        p.cap(21, "ov.cap.c", "Captura", x + 4.0 * s, y - 14.0 * s);
+        y += 8.0 * s;
+        self.button_row(p, s, "ov.shot", row(y, 56.0), &[(Ctl::Shot, "Print", Some(ic::CAMERA)), (Ctl::Clip, "30 s", Some(ic::CLIP)), (Ctl::Record, "Gravar", Some(ic::RECORD))], None, ctls);
+        y += 80.0 * s;
+
+        p.cap(21, "ov.in.c", "Sem largar o controle", x + 4.0 * s, y - 14.0 * s);
+        y += 8.0 * s;
+        self.button_row(p, s, "ov.in", row(y, 56.0), &[(Ctl::Keyboard, "Teclado", Some(ic::KEYBOARD)), (Ctl::Mouse, "Modo mouse", Some('\u{E962}'))], None, ctls);
+        y += 64.0 * s;
+        if cast {
+            let label = match &casting {
+                Some(n) => format!("Parar · {}", ellipsize(n, 20)),
+                None => "Transmitir para o celular".into(),
+            };
+            p.pill(22, "ov.cast", &label, Some(ic::CAST), row(y, 56.0), casting.is_some(), self.on(Ctl::Cast), 15.0 * s);
+            self.reg(p, ctls, Ctl::Cast);
+            y += 64.0 * s;
+        }
+        y += 16.0 * s;
+
+        p.cap(21, "ov.pwr.c", "Energia do PC", x + 4.0 * s, y - 14.0 * s);
+        y += 8.0 * s;
+        let restart = if self.confirm == Some(Ctl::Restart) { "Confirmar" } else { "Reiniciar" };
+        let off = if self.confirm == Some(Ctl::Shutdown) { "Confirmar" } else { "Desligar" };
+        self.button_row(p, s, "ov.pwr", row(y, 52.0), &[(Ctl::Suspend, "Suspender", None), (Ctl::Restart, restart, None), (Ctl::Shutdown, off, None)], None, ctls);
+    }
+
+    /// Coluna do meio: apps para abrir na hora, mídia, microfone e tela.
+    fn draw_home_open(&mut self, p: &mut Painter, s: f32, x: f32, top: f32, w: f32, ctls: &mut Vec<Ctl>) {
+        self.quick = apps::suggestions(&self.apps, &self.settings.recent_apps, QUICK_APPS);
+        let rows = self.quick.len().max(1) as f32;
+        let card = Rect::new(x, top, w, (46.0 + rows * 58.0 + 68.0) * s);
+        let mut y = Self::card(p, s, "ov.q.cap", "Abrir rápido", card);
+        let (bx, iw) = (card.x + 16.0 * s, card.w - 32.0 * s);
+        if self.quick.is_empty() {
+            p.text(21, "ov.q.none", "Procurando os apps…", Txt::new(15.0 * s, 500, TEXT2), bx + 4.0 * s, y + 14.0 * s);
+            y += 58.0 * s;
+        }
+        for (i, n) in self.quick.clone().into_iter().enumerate() {
+            let r = Rect::new(bx, y, iw, 52.0 * s);
+            let on = self.on(Ctl::Quick(i));
+            let lit = crate::ui::fx::on(("ov.q.f", i), on);
+            p.rect(21, r, 16.0 * s, white(0.07 + 0.93 * lit));
+            if on {
+                crate::ui::fx::mark_focus(r);
+            }
+            let ir = Rect::new(r.x + 12.0 * s, r.y + 10.0 * s, 32.0 * s, 32.0 * s);
+            let app = &self.apps[n];
+            if !app.icon.as_ref().is_some_and(|path| p.image_cover(23, path, ir, 0.0, 1.0)) {
+                self.icons_pending |= app.icon.is_some();
+                p.icon(23, &format!("ov.q.{i}.i"), ic::APP, 20.0 * s, TEXT2, ir.x + ir.w * 0.5, ir.y + ir.h * 0.5);
+            }
+            let chars = ((r.w - 72.0 * s) / (9.0 * s)).max(8.0) as usize;
+            p.text(23, &format!("ov.q.{i}.t"), &ellipsize(&app.name, chars), Txt::new(16.0 * s, 600, crate::ui::fx::mix(TEXT, BLACK, lit)), r.x + 56.0 * s, r.y + 15.0 * s);
+            p.last = Some(r);
+            self.reg(p, ctls, Ctl::Quick(i));
+            y += 58.0 * s;
+        }
+        p.pill(22, "ov.q.all", "Todos os apps e janelas abertas", Some(ic::SEARCH), Rect::new(bx, y, iw, 52.0 * s), false, self.on(Ctl::AllApps), 15.0 * s);
+        self.reg(p, ctls, Ctl::AllApps);
+
+        let card = Rect::new(x, card.bottom() + 16.0 * s, w, 260.0 * s);
+        let mut y = Self::card(p, s, "ov.md.cap", "Música e tela", card);
+        let row = |y: f32, h: f32| Rect::new(bx, y, iw, h * s);
+        self.button_row(p, s, "ov.md", row(y, 56.0), &[(Ctl::Media(-1), "", Some('\u{E892}')), (Ctl::Media(0), "Tocar / pausar", Some('\u{E768}')), (Ctl::Media(1), "", Some('\u{E893}'))], None, ctls);
+        y += 64.0 * s;
+        let muted = self.mic == Some(true);
+        let mic = match self.mic {
+            Some(true) => "Microfone mudo",
+            Some(false) => "Microfone ligado",
+            None => "Sem microfone",
+        };
+        p.pill(22, "ov.mic", mic, Some('\u{E720}'), row(y, 52.0), muted, self.on(Ctl::Mic), 15.0 * s);
+        self.reg(p, ctls, Ctl::Mic);
+        y += 74.0 * s;
+        p.cap(21, "ov.pj.c", "Projetar (Win+P)", bx + 4.0 * s, y - 14.0 * s);
+        y += 8.0 * s;
+        let items: Vec<(Ctl, &str, Option<char>)> = PROJECTIONS.iter().enumerate().map(|(i, p)| (Ctl::Project(i), p.0, None)).collect();
+        self.button_row(p, s, "ov.pj", row(y, 48.0), &items, None, ctls);
+    }
+
+    /// Coluna da direita: sons, brilho, conexões e os números do PC.
+    fn draw_home_sound(&mut self, p: &mut Painter, s: f32, x: f32, top: f32, w: f32, ctls: &mut Vec<Ctl>) {
+        // Volume do jogo só com um jogo na frente (ou outro app tocando som).
+        let mut sliders = vec![(Ctl::GameVol, "Volume do jogo", self.game_vol, "ov.vol"), (Ctl::SysVol, "Volume do PC", Some(self.sys_vol), "ov.sys"), (Ctl::Brightness, "Brilho", Some(self.settings.brightness), "ov.bri")];
+        if !self.playing() && self.game_vol.is_none() {
+            sliders.remove(0);
+        }
+        let card = Rect::new(x, top, w, (46.0 + sliders.len() as f32 * 60.0 + 64.0) * s);
+        let mut y = Self::card(p, s, "ov.snd.cap", "Som e brilho", card);
+        let (bx, iw) = (card.x + 20.0 * s, card.w - 40.0 * s);
+        for (c, label, v, slot) in sliders {
+            p.text(21, &format!("{slot}.t"), label, Txt::new(14.0 * s, 600, TEXT2), bx, y);
+            let val = v.map_or("sem som".to_string(), |v| format!("{}%", (v * 100.0).round()));
+            p.text(21, &format!("{slot}.v"), &val, Txt::new(14.0 * s, 600, TEXT).align(Align::End), bx + iw, y);
+            p.slider(21, Rect::new(bx, y + 24.0 * s, iw, 22.0 * s), v.unwrap_or(0.0), self.on(c));
+            self.reg(p, ctls, c);
+            y += 60.0 * s;
+        }
+        let name = self.outputs.get(self.output).map_or("sem saída", |o| o.1.as_str());
+        let chars = ((iw - 90.0 * s) / (8.5 * s)).max(8.0) as usize;
+        p.pill(22, "ov.snd.out", &ellipsize(name, chars), Some(ic::VOLUME), Rect::new(bx, y, iw, 48.0 * s), false, self.on(Ctl::Output), 14.0 * s);
+        self.reg(p, ctls, Ctl::Output);
+        let mut top = card.bottom() + 16.0 * s;
+
+        // Conexões (só o que o aparelho tem): o botão liga e desliga, a seta abre a lista.
+        let radios = [(Ctl::Wifi, RadioWhich::Wifi, "Wi-Fi", self.radios.wifi, '\u{E701}'), (Ctl::Bluetooth, RadioWhich::Bluetooth, "Bluetooth", self.radios.bluetooth, '\u{E702}')];
+        let n = radios.iter().filter(|r| r.3.is_some()).count();
+        if n > 0 {
+            let card = Rect::new(x, top, w, (46.0 + n as f32 * 66.0 + 6.0) * s);
+            let mut y = Self::card(p, s, "ov.net.cap", "Conexões", card);
+            for (i, (c, which, label, on, glyph)) in radios.into_iter().enumerate() {
+                let Some(on) = on else { continue };
+                let state = if c == Ctl::Wifi && self.confirm == Some(c) {
+                    "Desligar mesmo?".to_string()
+                } else {
+                    format!("{label} · {}", if on { "ligado" } else { "desligado" })
+                };
+                let b = Rect::new(bx, y, iw - 68.0 * s, 58.0 * s);
+                p.pill(22, &format!("ov.net.{i}"), &state, Some(glyph), b, on, self.on(c), 15.0 * s);
+                self.reg(p, ctls, c);
+                let more = Rect::new(b.right() + 8.0 * s, y, 60.0 * s, 58.0 * s);
+                p.pill(22, &format!("ov.net.{i}.m"), "", Some('\u{E76C}'), more, false, self.on(Ctl::NetList(which)), 15.0 * s);
+                self.reg(p, ctls, Ctl::NetList(which));
+                y += 66.0 * s;
+            }
+            top = card.bottom() + 16.0 * s;
+        }
+
+        let card = Rect::new(x, top, w, 100.0 * s);
+        p.glass(20, card, 24.0 * s);
+        let st = self.stats;
+        let cells = [
+            ("FPS", self.frames.map_or("—".into(), |f| format!("{:.0}", f.fps))),
+            ("CPU", format!("{:.0}%", st.cpu)),
+            ("GPU", st.gpu.map_or("—".into(), |g| format!("{g:.0}%"))),
+            ("RAM", format!("{:.1} GB", st.ram_used)),
+        ];
+        let cw = (card.w - 40.0 * s) / 4.0;
+        for (i, (l, v)) in cells.iter().enumerate() {
+            let x = card.x + 20.0 * s + i as f32 * cw;
+            p.text(21, &format!("ov.st.{i}.l"), l, Txt::new(13.0 * s, 600, TEXT2), x, card.y + 22.0 * s);
+            p.text(21, &format!("ov.st.{i}.v"), v, Txt::new(22.0 * s, 700, TEXT), x, card.y + 44.0 * s);
+        }
+    }
+
+
+    /// O controle sob este id é um slider (age no toque e no arrasto, sem esperar soltar).
+    pub fn is_slider(&self, id: u32) -> bool {
+        (id as usize).checked_sub(HOT).and_then(|i| self.ctls.get(i)).is_some_and(|c| c.is_slider())
     }
 
     /// Mouse/toque num controle (`id` da área, `r` o retângulo, `x` o ponteiro). `act` = clique;
     /// `drag` = botão já apertado (só sliders respondem).
-    /// O controle sob este id é um slider (age no toque e no arrasto, sem esperar soltar).
-    pub fn is_slider(&self, id: u32) -> bool {
-        let (zone, idx) = ((id / 1000) as usize, (id % 1000).saturating_sub(100) as usize);
-        zone <= 1 && self.ctls[zone].get(idx).is_some_and(|c| matches!(c, Ctl::GameVol | Ctl::SysVol | Ctl::Brightness | Ctl::Warmth))
-    }
-
     pub fn click(&mut self, id: u32, r: Rect, x: f32, act: bool, drag: bool) -> Out {
         if !self.open || self.editing_notes {
             return Out::None;
         }
-        let (zone, idx) = ((id / 1000) as usize, (id % 1000).saturating_sub(100) as usize);
-        if zone > 1 || idx >= self.ctls[zone].len() {
+        let Some(&c) = (id as usize).checked_sub(HOT).and_then(|i| self.ctls.get(i)) else { return Out::None };
+        if drag && !c.is_slider() {
             return Out::None;
         }
-        let c = self.ctls[zone][idx];
-        let slider = matches!(c, Ctl::GameVol | Ctl::SysVol | Ctl::Brightness | Ctl::Warmth);
-        if drag && !slider {
-            return Out::None;
+        // Aba não toma o foco: o conteúdo é quem fica com ele.
+        if !matches!(c, Ctl::Tab(_)) {
+            self.focus_on(c);
         }
-        self.zone = zone;
-        self.focus[zone] = idx;
-        match c {
-            Ctl::App(i) => {
-                self.app_sel = i;
-                self.key_at = None;
-            }
-            Ctl::Task(i) | Ctl::TaskClose(i) => self.task_sel = i,
-            Ctl::Key(k) => {
-                self.key_at = KEY_ROWS.iter().enumerate().find_map(|(r, row)| row.chars().position(|x| x == k).map(|c| (r, c)));
-            }
-            Ctl::CodeKey(_) if act => self.code.key = None,
-            _ => {}
+        if matches!(c, Ctl::CodeKey(_)) && act {
+            self.code.key = None;
         }
         if !act {
             return Out::None;
         }
-        if slider {
+        if c.is_slider() {
             let v = ((x - r.x) / r.w.max(1.0)).clamp(0.0, 1.0);
             let cur = match c {
                 Ctl::GameVol => self.game_vol.unwrap_or(1.0),
@@ -1466,196 +1708,11 @@ impl Overlay {
             self.adjust(c, v - cur);
             return Out::None;
         }
-        if c == Ctl::Notes {
-            return self.activate(c);
-        }
         self.activate(c)
     }
 
-    fn focused(&self, zone: usize, list: &[Ctl]) -> bool {
-        self.zone == zone && self.focus[zone] == list.len()
-    }
-
-    fn draw_aside(&mut self, p: &mut Painter, s: f32, a: Rect, ctls: &mut Vec<Ctl>) {
-        p.glass(10, a, 32.0 * s);
-        let x = a.x + 28.0 * s;
-        let iw = a.w - 56.0 * s;
-        let mut y = a.y + 28.0 * s;
-        // Cabeçalho: ícone, nome, loja · sessão, relógio.
-        let ic_r = Rect::new(x, y, 56.0 * s, 56.0 * s);
-        p.rect(11, ic_r, 14.0 * s, white(0.08));
-        let has_pic = self.game.as_ref().is_some_and(|g| crate::ui::edit::draw_picture(p, 12, g, ic_r, 14.0 * s));
-        if !has_pic {
-            p.icon(12, "ov.logo", ic::GAME, 24.0 * s, TEXT, ic_r.x + ic_r.w * 0.5, ic_r.y + ic_r.h * 0.5);
-        }
-        let name = self
-            .game
-            .as_ref()
-            .map(|g| g.title.clone())
-            .or_else(|| self.fg.as_ref().map(|f| f.title.clone()).filter(|t| !t.is_empty()))
-            .unwrap_or_else(|| "PrismHub".into());
-        p.text(12, "ov.name", &ellipsize(&name, 28), Txt::new(22.0 * s, 700, TEXT), x + 72.0 * s, y + 4.0 * s);
-        let store = self.game.as_ref().map(|g| g.source.label().to_string()).unwrap_or_else(|| "Fora da biblioteca".into());
-        let sub = match self.session() {
-            Some(d) => format!("{store} · sessão de {}", fmt_dur(d)),
-            None => store,
-        };
-        p.text(12, "ov.sub", &sub, Txt::new(14.0 * s, 500, TEXT2), x + 72.0 * s, y + 34.0 * s);
-        p.text(12, "ov.clock", &clock(), Txt::new(18.0 * s, 600, TEXT).align(Align::End), a.right() - 28.0 * s, y + 4.0 * s);
-        y += 76.0 * s;
-
-        // Retomar / Sair.
-        let can_exit = self.can_exit();
-        let bw = if can_exit { (iw - 12.0 * s) / 2.0 } else { iw };
-        let r = Rect::new(x, y, bw, 56.0 * s);
-        p.pill(12, "ov.resume", "Retomar", Some(ic::PLAY), r, false, self.focused(0, ctls), 17.0 * s);
-        self.reg(p, ctls, Ctl::Resume);
-        // Sem programa na frente não há do que sair.
-        if can_exit {
-            let r = Rect::new(x + bw + 12.0 * s, y, bw, 56.0 * s);
-            let exit = if self.confirm_exit { "Confirmar saída" } else { "Sair do jogo" };
-            p.pill(12, "ov.exit", exit, Some(ic::POWER), r, false, self.focused(0, ctls), 17.0 * s);
-            self.reg(p, ctls, Ctl::Exit);
-        }
-        // Apps abertos: fora do painel, ao lado dele, na altura de Retomar.
-        let r = Rect::new(a.right() + 20.0 * s, y - 10.0 * s, 76.0 * s, 76.0 * s);
-        let f = self.focused(0, ctls);
-        let lit = crate::ui::fx::on("ov.tk.btn", f);
-        let open = crate::ui::fx::on("ov.tk.on", self.tasks_open);
-        p.glass(10, r, 24.0 * s);
-        p.rect(11, r, 24.0 * s, white(lit + (1.0 - lit) * 0.16 * open));
-        if f {
-            crate::ui::fx::mark_focus(r);
-        }
-        let fg = crate::ui::fx::mix(TEXT, BLACK, lit);
-        p.icon(12, "ov.tk.i", ic::TASKS, 24.0 * s, fg, r.x + r.w * 0.5, r.y + 28.0 * s);
-        let n = self.tasks.len();
-        let count = format!("{n} {}", if n == 1 { "app" } else { "apps" });
-        let st = Txt::new(13.0 * s, 600, fg);
-        let (tw, _) = p.measure("ov.tk.n", &count, st);
-        p.text(12, "ov.tk.n", &count, st, r.x + (r.w - tw) * 0.5, r.y + 48.0 * s);
-        p.last = Some(r);
-        self.reg(p, ctls, Ctl::Tasks);
-        y += 68.0 * s;
-
-        // Captura.
-        let bw3 = (iw - 24.0 * s) / 3.0;
-        for (i, (c, l, g)) in [(Ctl::Shot, "Print", ic::CAMERA), (Ctl::Clip, "Últimos 30 s", ic::CLIP), (Ctl::Record, "Gravar", ic::RECORD)].into_iter().enumerate() {
-            let r = Rect::new(x + i as f32 * (bw3 + 12.0 * s), y, bw3, 48.0 * s);
-            p.pill(12, &format!("ov.cap.{i}"), l, Some(g), r, false, self.focused(0, ctls), 15.0 * s);
-            self.reg(p, ctls, c);
-        }
-        y += 60.0 * s;
-        let bw2 = (iw - 12.0 * s) / 2.0;
-        let r = Rect::new(x, y, bw2, 48.0 * s);
-        p.pill(12, "ov.kbd", "Teclado virtual", Some(ic::KEYBOARD), r, false, self.focused(0, ctls), 15.0 * s);
-        self.reg(p, ctls, Ctl::Keyboard);
-        let r = Rect::new(x + bw2 + 12.0 * s, y, bw2, 48.0 * s);
-        p.pill(12, "ov.apps", "Pesquisar apps", Some(ic::SEARCH), r, self.apps_open, self.focused(0, ctls), 15.0 * s);
-        self.reg(p, ctls, Ctl::Apps);
-        y += 60.0 * s;
-        // Transmitir pede um programa na frente; parar, só uma transmissão no ar.
-        if can_exit || self.air.phone.is_some() {
-            let r = Rect::new(x, y, iw, 48.0 * s);
-            let label = match &self.air.phone {
-                Some(n) => format!("Parar transmissão · {}", ellipsize(n, 24)),
-                None => "Transmitir para o celular".into(),
-            };
-            p.pill(12, "ov.cast", &label, Some(ic::CAST), r, self.cast_open || self.air.phone.is_some(), self.focused(0, ctls), 15.0 * s);
-            self.reg(p, ctls, Ctl::Cast);
-            y += 60.0 * s;
-        }
-        y += 4.0 * s;
-
-        // Volume do jogo e brilho.
-        for (c, label, v, slot) in [
-            (Ctl::GameVol, "Volume do jogo", self.game_vol, "ov.vol"),
-            (Ctl::Brightness, "Brilho", Some(self.settings.brightness), "ov.bri"),
-        ] {
-            // Volume do jogo só com um jogo na frente (ou outro app tocando som).
-            if c == Ctl::GameVol && !self.playing() && v.is_none() {
-                continue;
-            }
-            let g = if c == Ctl::GameVol { ic::VOLUME } else { ic::BRIGHT };
-            p.icon(12, &format!("{slot}.i"), g, 18.0 * s, TEXT2, x + 10.0 * s, y + 14.0 * s);
-            p.text(12, &format!("{slot}.t"), label, Txt::new(14.0 * s, 600, TEXT2), x + 30.0 * s, y + 4.0 * s);
-            let val = v.map_or("sem som".to_string(), |v| format!("{}%", (v * 100.0).round()));
-            p.text(12, &format!("{slot}.v"), &val, Txt::new(14.0 * s, 600, TEXT).align(Align::End), a.right() - 28.0 * s, y + 4.0 * s);
-            p.slider(12, Rect::new(x, y + 26.0 * s, iw, 22.0 * s), v.unwrap_or(0.0), self.focused(0, ctls));
-            self.reg(p, ctls, c);
-            y += 60.0 * s;
-        }
-        y += 4.0 * s;
-
-        // Seções com resumo.
-        let summaries = self.summaries();
-        let legend_h = 136.0 * s;
-        let sec_h = ((a.bottom() - legend_h - y) / 4.0 - 8.0 * s).clamp(56.0 * s, 80.0 * s);
-        for (i, (label, glyph)) in SECTIONS.iter().enumerate() {
-            let r = Rect::new(x, y, iw, sec_h);
-            let on = i == self.section;
-            let f = self.focused(0, ctls);
-            let t = crate::ui::fx::on(("ov.s", i), on);
-            // Branco é o foco; a seção aberta sem foco fica só acesa de leve.
-            let lit = crate::ui::fx::on(("ov.s.f", i), f);
-            p.rect(12, r, 20.0 * s, white(lit + (1.0 - lit) * 0.16 * t));
-            if f {
-                crate::ui::fx::mark_focus(r);
-            }
-            let t = lit;
-            let fg = crate::ui::fx::mix(TEXT, BLACK, t);
-            p.icon(14, &format!("ov.s.{i}.i"), *glyph, 22.0 * s, fg, r.x + 30.0 * s, r.y + r.h * 0.5);
-            p.text(14, &format!("ov.s.{i}.t"), label, Txt::new(19.0 * s, 700, fg), r.x + 60.0 * s, r.y + r.h * 0.5 - 22.0 * s);
-            p.text(14, &format!("ov.s.{i}.d"), &summaries[i], Txt::new(13.0 * s, 500, crate::ui::fx::mix(white(0.72), gray(0.0, 0.72), t)), r.x + 60.0 * s, r.y + r.h * 0.5 + 2.0 * s);
-            p.last = Some(r);
-            self.reg(p, ctls, Ctl::Section(i));
-            y += sec_h + 8.0 * s;
-        }
-
-        // Volta ao hub sem fechar o jogo.
-        let r = Rect::new(x, a.bottom() - 128.0 * s, iw, 52.0 * s);
-        p.pill(12, "ov.hub", "Voltar ao hub", Some(ic::HOME), r, false, self.focused(0, ctls), 16.0 * s);
-        self.reg(p, ctls, Ctl::OpenHub);
-
-        // Estado e legenda.
-        let ly = a.bottom() - 60.0 * s;
-        let warns = self.history.len();
-        let status = format!("{}    {} {}", self.pad_label(), warns, if warns == 1 { "aviso" } else { "avisos" });
-        p.text(12, "ov.status", &status, Txt::new(13.0 * s, 600, TEXT2), x, ly);
-        p.text(12, "ov.legend", &format!("{} {} seções    {} retomar    {} escolher", prism_ui::input::hint(NavAction::TabPrev), prism_ui::input::hint(NavAction::TabNext), prism_ui::input::hint(NavAction::Back), prism_ui::input::hint(NavAction::Confirm)), Txt::new(13.0 * s, 600, TEXT3), x, ly + 26.0 * s);
-    }
-
-    fn pad_label(&self) -> String {
-        "Controle e teclado".into()
-    }
-
-    fn summaries(&self) -> [String; 4] {
-        let game = match (&self.emu, self.session()) {
-            (Some(e), _) => format!("{} · slot {}", e.name, self.slot),
-            (None, Some(d)) => format!("Sessão de {}", fmt_dur(d)),
-            _ => "Notas e guia".into(),
-        };
-        let id = self.game.as_ref().map(|g| g.id.as_str());
-        let hud = match self.settings.hud_for(id) {
-            Hud::Off => "HUD desligado",
-            Hud::Fps => "HUD de FPS",
-            Hud::Basic => "HUD básico",
-            Hud::Full => "HUD completo",
-        };
-        let pw = match self.settings.power_for(id) {
-            Power::Quiet => "Silencioso",
-            Power::Balanced => "Equilibrado",
-            Power::Turbo => "Turbo",
-        };
-        let n = self.settings.shortcuts.len();
-        let pad = match (n, self.settings.swap_ab) {
-            (0, false) => "Atalhos e vibração".to_string(),
-            (0, true) => "A e B trocados".to_string(),
-            (1, _) => "1 atalho no jogo".to_string(),
-            _ => format!("{n} atalhos no jogo"),
-        };
-        let sysd = format!("Som {}% · {}", (self.sys_vol * 100.0).round(), if self.settings.night_light { "luz noturna" } else { "luz normal" });
-        [game, format!("{hud} · {pw}"), pad, sysd]
+    fn on(&self, c: Ctl) -> bool {
+        self.focus == Some(c)
     }
 
     /// Campo do código que o celular mostra.
@@ -1678,7 +1735,7 @@ impl Overlay {
     /// teclado. Fica no alto da tela.
     fn draw_apps(&mut self, p: &mut Painter, s: f32, m: Rect, ctls: &mut Vec<Ctl>) {
         let rh = 54.0 * s;
-        let w = (600.0 * s).min(m.w);
+        let w = m.w;
         let results = self.hits.len().max(1) as f32 * rh;
         let keys = if self.keys_shown { KEY_ROWS.len() as f32 * 52.0 * s + 34.0 * s } else { 0.0 };
         let card = Rect::new(m.x, m.y, w, 118.0 * s + results + keys);
@@ -1697,7 +1754,7 @@ impl Overlay {
             p.rect(23, Rect::new(f.x + 56.0 * s + tw, f.y + 17.0 * s, 2.0 * s, 22.0 * s), 1.0 * s, white(0.9));
         }
         let r = Rect::new(f.right() + 12.0 * s, f.y, kb, 56.0 * s);
-        p.pill(22, "ov.ap.kb", "", Some(ic::KEYBOARD), r, self.keys_shown, false, 17.0 * s);
+        p.pill(22, "ov.ap.kb", "", Some(ic::KEYBOARD), r, self.keys_shown, self.on(Ctl::AppsKeyboard), 17.0 * s);
         self.reg(p, ctls, Ctl::AppsKeyboard);
 
         let cap = if self.query.is_empty() { "Sugeridos" } else { "Resultados" };
@@ -1711,11 +1768,12 @@ impl Overlay {
         self.icons_pending = false;
         for (i, &n) in self.hits.iter().enumerate() {
             let r = Rect::new(card.x + 12.0 * s, y, card.w - 24.0 * s, rh - 4.0 * s);
-            let on = self.app_sel == i && self.key_at.is_none();
-            let lit = crate::ui::fx::on(("ov.ap.f", i), on && self.zone == 1);
+            let on = self.app_sel == i;
+            let focus = self.on(Ctl::App(i));
+            let lit = crate::ui::fx::on(("ov.ap.f", i), focus);
             let rest = if on { 0.13 } else { 0.0 };
             p.rect(21, r, 16.0 * s, white(rest + (1.0 - rest) * lit));
-            if on && self.zone == 1 {
+            if focus {
                 crate::ui::fx::mark_focus(r);
             }
             let ir = Rect::new(r.x + 12.0 * s, r.y + (r.h - 32.0 * s) * 0.5, 32.0 * s, 32.0 * s);
@@ -1753,26 +1811,27 @@ impl Overlay {
                     '\u{8}' => "⌫".to_string(),
                     k => k.to_string(),
                 };
+                let _ = ci;
                 let r = Rect::new(x, y + ri as f32 * 52.0 * s, width, 46.0 * s);
-                let on = self.key_at == Some((ri, ci)) && self.zone == 1;
+                let on = self.on(Ctl::Key(k));
                 p.pill(22, &format!("ov.key.{ri}.{ci}"), &label, None, r, false, on, 16.0 * s);
                 self.reg(p, ctls, Ctl::Key(k));
                 x += width + gap;
             }
         }
         if self.pad {
-            let hint = "X apaga    Y espaço    Menu abre    B fecha";
+            let hint = "X apaga    Y espaço    Menu abre o primeiro";
             p.text(21, "ov.ap.hint", hint, Txt::new(13.0 * s, 600, TEXT3), card.x + 20.0 * s, y + KEY_ROWS.len() as f32 * 52.0 * s + 2.0 * s);
         }
     }
 
-    /// Apps abertos: cards de cima para baixo; o que não cabe continua em colunas à direita.
+    /// Apps abertos: grade que rola na vertical, sempre com o card em foco à mostra.
     fn draw_tasks(&mut self, p: &mut Painter, s: f32, m: Rect, ctls: &mut Vec<Ctl>) {
-        let top = Self::heading(p, s, "ov.h", "Apps abertos", m);
-        let (cw, ch, gap) = ((300.0 * s).min(m.w), 238.0 * s, 16.0 * s);
-        let rows = (((m.bottom() - 30.0 * s - top + gap) / (ch + gap)) as usize).max(1);
-        let vis = (((m.w + gap) / (cw + gap)) as usize).max(1);
-        self.task_rows = rows;
+        let top = Self::heading(p, s, "ov.tk.h", "Abertos agora", m);
+        let gap = 16.0 * s;
+        let cols = (((m.w + gap) / (300.0 * s + gap)) as usize).max(1);
+        let cw = ((m.w - gap * (cols as f32 - 1.0)) / cols as f32).min(420.0 * s);
+        let ch = (cw - 20.0 * s) * 9.0 / 16.0 + 82.0 * s;
         let n = self.tasks.len();
         if n == 0 {
             let card = Rect::new(m.x, top, (600.0 * s).min(m.w), 96.0 * s);
@@ -1780,25 +1839,30 @@ impl Overlay {
             p.text(21, "ov.tk.none", "Nenhum outro app aberto.", Txt::new(16.0 * s, 500, TEXT2), card.x + 24.0 * s, card.y + 36.0 * s);
             return;
         }
-        let cols = n.div_ceil(rows);
-        // A coluna escolhida fica sempre à mostra.
-        let col = self.task_sel / rows;
+        let vis = (((m.bottom() - top + gap) / (ch + gap)) as usize).max(1);
+        let rows = n.div_ceil(cols);
+        let row = self.task_sel.min(n - 1) / cols;
         let first = self.task_scroll.target.round().max(0.0) as usize;
-        let first = first.clamp((col + 1).saturating_sub(vis), col).min(cols.saturating_sub(vis));
+        let first = first.clamp((row + 1).saturating_sub(vis), row).min(rows.saturating_sub(vis));
         self.task_scroll.set_target(first as f32);
         let scroll = self.task_scroll.value;
         let alpha = self.alpha() * self.turn.value.clamp(0.0, 1.0);
         for i in 0..n {
-            let x = m.x + ((i / rows) as f32 - scroll) * (cw + gap);
-            let out = (m.x - x).max(x + cw - (m.x + m.w)).max(0.0) / cw;
+            let r = Rect::new(m.x + (i % cols) as f32 * (cw + gap), top + ((i / cols) as f32 - scroll) * (ch + gap), cw, ch);
+            let out = (top - r.y).max(r.bottom() - m.bottom()).max(0.0) / ch;
             let fade = (1.0 - out * 3.0).clamp(0.0, 1.0);
+            let x = Rect::new(r.right() - 50.0 * s, r.bottom() - 62.0 * s, 38.0 * s, 38.0 * s);
+            if fade <= 0.9 {
+                // Fora da tela continua alcançável pelas setas (a grade rola até ele).
+                self.reg_at(p, ctls, Ctl::Task(i), r, false);
+                self.reg_at(p, ctls, Ctl::TaskClose(i), x, false);
+            }
             if fade <= 0.0 {
                 continue;
             }
             p.set_opacity(alpha * fade);
-            let r = Rect::new(x, top + (i % rows) as f32 * (ch + gap), cw, ch);
             let t = &self.tasks[i];
-            let on = self.task_sel == i && self.zone == 1;
+            let on = self.on(Ctl::Task(i));
             let lit = crate::ui::fx::on(("ov.tk.f", t.hwnd), on);
             let closing = self.closing_tasks.iter().any(|c| c.0 == t.hwnd);
             p.glass(20, r, 22.0 * s);
@@ -1832,25 +1896,19 @@ impl Overlay {
             let sub = if closing { "Fechando…" } else { t.title.as_str() };
             p.text(23, &format!("ov.tk.{i}.s"), &ellipsize(sub, chars + 4), Txt::new(12.0 * s, 500, fg2), r.x + 52.0 * s, y + 24.0 * s);
             if fade > 0.9 {
-                p.last = Some(r);
-                self.reg(p, ctls, Ctl::Task(i));
+                self.reg_at(p, ctls, Ctl::Task(i), r, true);
             }
-            let x = Rect::new(r.right() - 50.0 * s, y + 2.0 * s, 38.0 * s, 38.0 * s);
-            p.rect(24, x, 19.0 * s, crate::ui::fx::mix(white(0.12), gray(0.0, 0.14), lit));
-            p.icon(25, &format!("ov.tk.{i}.x"), ic::CLOSE, 13.0 * s, fg, x.x + x.w * 0.5, x.y + x.h * 0.5);
+            let cf = self.on(Ctl::TaskClose(i));
+            p.rect(24, x, 19.0 * s, if cf { white(1.0) } else { crate::ui::fx::mix(white(0.12), gray(0.0, 0.14), lit) });
+            if cf {
+                crate::ui::fx::mark_focus(x);
+            }
+            p.icon(25, &format!("ov.tk.{i}.x"), ic::CLOSE, 13.0 * s, if cf { BLACK } else { fg }, x.x + x.w * 0.5, x.y + x.h * 0.5);
             if fade > 0.9 {
-                p.last = Some(x);
-                self.reg(p, ctls, Ctl::TaskClose(i));
+                self.reg_at(p, ctls, Ctl::TaskClose(i), x, true);
             }
         }
         p.set_opacity(alpha);
-        let more = cols.saturating_sub(first + vis);
-        let pos = match (first > 0, more > 0) {
-            (false, false) => String::new(),
-            (l, r) => format!("{}coluna {} de {cols}{}    ", if l { "‹  " } else { "" }, col + 1, if r { "  ›" } else { "" }),
-        };
-        let hint = format!("{pos}{} abrir    {} fechar    {} voltar", prism_ui::input::hint(NavAction::Confirm), prism_ui::input::hint(NavAction::Options), prism_ui::input::hint(NavAction::Back));
-        p.text(21, "ov.tk.hint", &hint, Txt::new(13.0 * s, 600, TEXT3), m.x + 4.0 * s, m.bottom() - 20.0 * s);
     }
 
     fn heading(p: &mut Painter, s: f32, slot: &str, t: &str, r: Rect) -> f32 {
@@ -1880,7 +1938,7 @@ impl Overlay {
             let sw = 96.0 * s;
             for n in 1..=4u8 {
                 let r = Rect::new(card.x + 20.0 * s + (n - 1) as f32 * (sw + 10.0 * s), iy, sw, 44.0 * s);
-                p.choice(22, &format!("ov.slot.{n}"), &format!("Slot {n}"), None, r, self.slot == n, self.focused(1, ctls), 15.0 * s);
+                p.choice(22, &format!("ov.slot.{n}"), &format!("Slot {n}"), None, r, self.slot == n, self.on(Ctl::Slot(n)), 15.0 * s);
                 self.reg(p, ctls, Ctl::Slot(n));
             }
             iy += 60.0 * s;
@@ -1896,7 +1954,7 @@ impl Overlay {
             let bw = (card.w - 40.0 * s - 10.0 * s * (acts.len() as f32 - 1.0)) / acts.len() as f32;
             for (i, (c, l, g)) in acts.into_iter().enumerate() {
                 let r = Rect::new(card.x + 20.0 * s + i as f32 * (bw + 10.0 * s), iy, bw, 52.0 * s);
-                p.pill(22, &format!("ov.ea.{i}"), l, Some(g), r, false, self.focused(1, ctls), 15.0 * s);
+                p.pill(22, &format!("ov.ea.{i}"), l, Some(g), r, false, self.on(c), 15.0 * s);
                 self.reg(p, ctls, c);
             }
             p.text(21, "ov.emu.note", "Usa os atalhos padrão do emulador. Se você mudou os atalhos lá, mude de volta para estes funcionarem.", Txt::new(12.0 * s, 500, TEXT3).wrap(card.w - 40.0 * s), card.x + 20.0 * s, iy + 64.0 * s);
@@ -1906,7 +1964,7 @@ impl Overlay {
             let card = Rect::new(m.x, y, m.w, (m.bottom() - y).clamp(120.0 * s, 300.0 * s));
             let iy = Self::card(p, s, "ov.notes.cap", "Notas e guia", card);
             let f = Rect::new(card.x + 20.0 * s, iy, card.w - 40.0 * s, card.bottom() - iy - 80.0 * s);
-            let focus = self.focused(1, ctls);
+            let focus = self.on(Ctl::Notes);
             p.panel(21, f, 14.0 * s, white(0.05), 1.0 * s, white(if self.editing_notes { 0.5 } else { 0.12 }));
             if focus {
                 p.focus_ring(22, f, 14.0 * s);
@@ -1916,7 +1974,7 @@ impl Overlay {
             p.text(23, "ov.notes", &t, Txt::new(15.0 * s, 500, c).wrap(f.w - 28.0 * s), f.x + 14.0 * s, f.y + 12.0 * s);
             p.last = Some(f);
             self.reg(p, ctls, Ctl::Notes);
-            p.pill(21, "ov.guide", "Abrir guia na web", Some(ic::GLOBE), Rect::new(card.x + 20.0 * s, card.bottom() - 66.0 * s, 240.0 * s, 48.0 * s), false, self.focused(1, ctls), 15.0 * s);
+            p.pill(21, "ov.guide", "Abrir guia na web", Some(ic::GLOBE), Rect::new(card.x + 20.0 * s, card.bottom() - 66.0 * s, 240.0 * s, 48.0 * s), false, self.on(Ctl::Guide), 15.0 * s);
             self.reg(p, ctls, Ctl::Guide);
         }
     }
@@ -1930,7 +1988,7 @@ impl Overlay {
             let bw = (card.w - 40.0 * s - 10.0 * s * (items.len() as f32 - 1.0)) / items.len() as f32;
             for (i, (c, l)) in items.iter().enumerate() {
                 let r = Rect::new(card.x + 20.0 * s + i as f32 * (bw + 10.0 * s), iy, bw, 52.0 * s);
-                p.choice(22, &format!("{slot}.{i}"), l, None, r, *c == cur, this.focused(1, ctls), 16.0 * s);
+                p.choice(22, &format!("{slot}.{i}"), l, None, r, *c == cur, this.on(*c), 16.0 * s);
                 this.reg(p, ctls, *c);
             }
             if !note.is_empty() {
@@ -1947,7 +2005,7 @@ impl Overlay {
             p.glass(20, card, 24.0 * s);
             p.text(21, "ov.pg.t", "Salvar só para este jogo", Txt::new(18.0 * s, 600, TEXT), card.x + 20.0 * s, card.y + 18.0 * s);
             p.text(21, "ov.pg.d", "HUD e energia voltam a estes valores quando ele abrir", Txt::new(13.0 * s, 500, TEXT2), card.x + 20.0 * s, card.y + 48.0 * s);
-            p.switch(21, card.right() - 84.0 * s, card.y + 28.0 * s, self.per_game_on(), self.focused(1, ctls));
+            p.switch(21, card.right() - 84.0 * s, card.y + 28.0 * s, self.per_game_on(), self.on(Ctl::PerGame));
             self.reg(p, ctls, Ctl::PerGame);
             y = card.bottom() + 16.0 * s;
         }
@@ -1985,7 +2043,7 @@ impl Overlay {
             p.glass(20, card, 24.0 * s);
             p.text(21, &format!("ov.pad.{t}.t"), t, Txt::new(18.0 * s, 600, TEXT), card.x + 20.0 * s, card.y + 18.0 * s);
             p.text(21, &format!("ov.pad.{t}.d"), d, Txt::new(13.0 * s, 500, TEXT2), card.x + 20.0 * s, card.y + 48.0 * s);
-            p.switch(21, card.right() - 84.0 * s, card.y + 28.0 * s, on, self.focused(1, ctls));
+            p.switch(21, card.right() - 84.0 * s, card.y + 28.0 * s, on, self.on(c));
             self.reg(p, ctls, c);
             y = card.bottom() + 16.0 * s;
         }
@@ -1998,53 +2056,26 @@ impl Overlay {
             let (combo, key) = (self.settings.shortcuts[i].combo(), self.settings.shortcuts[i].key_name());
             p.text(21, &format!("ov.sc.{i}.b"), &combo, Txt::new(17.0 * s, 700, TEXT), card.x + 20.0 * s, iy + 10.0 * s);
             let r = Rect::new(card.x + 240.0 * s, iy, 220.0 * s, 44.0 * s);
-            p.pill(22, &format!("ov.sc.{i}.k"), &format!("‹  {key}  ›"), None, r, false, self.focused(1, ctls), 15.0 * s);
+            p.pill(22, &format!("ov.sc.{i}.k"), &format!("‹  {key}  ›"), None, r, false, self.on(Ctl::ShortcutKey(i)), 15.0 * s);
             self.reg(p, ctls, Ctl::ShortcutKey(i));
             let r = Rect::new(card.right() - 160.0 * s, iy, 140.0 * s, 44.0 * s);
-            p.pill(22, &format!("ov.sc.{i}.d"), "Remover", None, r, false, self.focused(1, ctls), 14.0 * s);
+            p.pill(22, &format!("ov.sc.{i}.d"), "Remover", None, r, false, self.on(Ctl::ShortcutDel(i)), 14.0 * s);
             self.reg(p, ctls, Ctl::ShortcutDel(i));
             iy += 54.0 * s;
         }
         if add {
             let label = if self.capture.is_some() { "Aperte o botão no controle… (B cancela)" } else { "Novo atalho" };
             let r = Rect::new(card.x + 20.0 * s, iy, card.w - 40.0 * s, 48.0 * s);
-            p.pill(22, "ov.sc.add", label, Some(ic::PAD), r, self.capture.is_some(), self.focused(1, ctls), 15.0 * s);
+            p.pill(22, "ov.sc.add", label, Some(ic::PAD), r, self.capture.is_some(), self.on(Ctl::ShortcutAdd), 15.0 * s);
             self.reg(p, ctls, Ctl::ShortcutAdd);
             iy += 62.0 * s;
         }
         p.text(21, "ov.sc.note", "Valem com um jogo da biblioteca na frente. O jogo também continua vendo o botão.", Txt::new(12.0 * s, 500, TEXT3), card.x + 20.0 * s, iy);
-        y = card.bottom() + 16.0 * s;
 
-        let card = Rect::new(m.x, y, m.w, 190.0 * s);
-        let iy = Self::card(p, s, "ov.keys.cap", "Na sobreposição", card);
-        let rows = [
-            ("Guide ou Ctrl+Shift+H", "abre e fecha"),
-            ("LB / RB  ou  Q / E", "troca de seção"),
-            ("B ou Esc", "volta ao jogo"),
-            ("← →", "ajusta volume, brilho e tecla do atalho"),
-        ];
-        for (i, (k, d)) in rows.iter().enumerate() {
-            let ry = iy + i as f32 * 34.0 * s;
-            p.text(21, &format!("ov.k.{i}.k"), k, Txt::new(15.0 * s, 600, TEXT), card.x + 20.0 * s, ry);
-            p.text(21, &format!("ov.k.{i}.d"), d, Txt::new(15.0 * s, 500, TEXT2), card.x + card.w * 0.46, ry);
-        }
     }
 
     fn draw_system(&mut self, p: &mut Painter, s: f32, m: Rect, ctls: &mut Vec<Ctl>) {
         let mut y = Self::heading(p, s, "ov.h", "Sistema", m);
-        // Som.
-        let card = Rect::new(m.x, y, m.w, 176.0 * s);
-        let iy = Self::card(p, s, "ov.snd.cap", "Som", card);
-        p.text(21, "ov.snd.t", "Sistema", Txt::new(15.0 * s, 600, TEXT2), card.x + 20.0 * s, iy);
-        p.text(21, "ov.snd.v", &format!("{}%", (self.sys_vol * 100.0).round()), Txt::new(15.0 * s, 600, TEXT).align(Align::End), card.right() - 20.0 * s, iy);
-        p.slider(21, Rect::new(card.x + 20.0 * s, iy + 24.0 * s, card.w - 40.0 * s, 22.0 * s), self.sys_vol, self.focused(1, ctls));
-        self.reg(p, ctls, Ctl::SysVol);
-        let name = self.outputs.get(self.output).map_or("sem saída", |o| o.1.as_str());
-        let r = Rect::new(card.x + 20.0 * s, iy + 62.0 * s, card.w - 40.0 * s, 48.0 * s);
-        p.pill(21, "ov.snd.out", &format!("Saída · {}", ellipsize(name, 48)), Some(ic::VOLUME), r, false, self.focused(1, ctls), 15.0 * s);
-        self.reg(p, ctls, Ctl::Output);
-        y = card.bottom() + 16.0 * s;
-
         // Conforto.
         // Cresce para o ajuste de calor só quando a luz noturna está ligada.
         let card = Rect::new(m.x, y, m.w, if self.settings.night_light { 224.0 } else { 172.0 } * s);
@@ -2056,36 +2087,20 @@ impl Overlay {
         };
         p.text(21, "ov.cf.s", &format!("Sessão: {sess}"), Txt::new(18.0 * s, 600, TEXT), card.x + 20.0 * s, iy);
         let r = Rect::new(card.right() - 320.0 * s, iy - 8.0 * s, 300.0 * s, 44.0 * s);
-        p.pill(21, "ov.cf.b", &br, Some(ic::CLOCK), r, false, self.focused(1, ctls), 14.0 * s);
+        p.pill(21, "ov.cf.b", &br, Some(ic::CLOCK), r, false, self.on(Ctl::BreakReminder), 14.0 * s);
         self.reg(p, ctls, Ctl::BreakReminder);
         iy += 56.0 * s;
         p.text(21, "ov.nl.t", "Luz noturna", Txt::new(18.0 * s, 600, TEXT), card.x + 20.0 * s, iy);
         p.text(21, "ov.nl.d", "Deixa a tela mais quente à noite", Txt::new(13.0 * s, 500, TEXT2), card.x + 20.0 * s, iy + 28.0 * s);
-        p.switch(21, card.right() - 84.0 * s, iy + 6.0 * s, self.settings.night_light, self.focused(1, ctls));
+        p.switch(21, card.right() - 84.0 * s, iy + 6.0 * s, self.settings.night_light, self.on(Ctl::Night));
         self.reg(p, ctls, Ctl::Night);
         iy += 64.0 * s;
         if self.settings.night_light {
             p.text(21, "ov.nl.w", "Calor", Txt::new(15.0 * s, 600, TEXT2), card.x + 20.0 * s, iy);
-            p.slider(21, Rect::new(card.x + 120.0 * s, iy - 2.0 * s, card.w - 140.0 * s, 22.0 * s), self.settings.night_warmth, self.focused(1, ctls));
+            p.slider(21, Rect::new(card.x + 120.0 * s, iy - 2.0 * s, card.w - 140.0 * s, 22.0 * s), self.settings.night_warmth, self.on(Ctl::Warmth));
             self.reg(p, ctls, Ctl::Warmth);
         }
         y = card.bottom() + 16.0 * s;
-
-        // Conexões (só o que o aparelho tem).
-        let radios = [(Ctl::Wifi, "Wi-Fi", self.radios.wifi), (Ctl::Bluetooth, "Bluetooth", self.radios.bluetooth)];
-        if radios.iter().any(|r| r.2.is_some()) {
-            let card = Rect::new(m.x, y, m.w, 116.0 * s);
-            let iy = Self::card(p, s, "ov.net.cap", "Conexões", card);
-            let cw = (card.w - 40.0 * s) / 2.0;
-            for (i, (c, l, on)) in radios.into_iter().enumerate() {
-                let Some(on) = on else { continue };
-                let x = card.x + 20.0 * s + i as f32 * cw;
-                p.text(21, &format!("ov.net.{i}"), l, Txt::new(18.0 * s, 600, TEXT), x, iy + 8.0 * s);
-                p.switch(21, x + cw - 90.0 * s, iy + 6.0 * s, on, self.focused(1, ctls));
-                self.reg(p, ctls, c);
-            }
-            y = card.bottom() + 16.0 * s;
-        }
 
         // Avisos guardados.
         let card = Rect::new(m.x, y, m.w, (m.bottom() - y).clamp(100.0 * s, 240.0 * s));

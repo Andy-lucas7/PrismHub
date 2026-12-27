@@ -500,3 +500,54 @@ impl Probe {
         s
     }
 }
+
+// ───────────────────────── Microfone, mouse e telas ─────────────────────────
+
+fn mic() -> Option<IAudioEndpointVolume> {
+    unsafe {
+        let dev = enumerator()?.GetDefaultAudioEndpoint(windows::Win32::Media::Audio::eCapture, eConsole).ok()?;
+        dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok()
+    }
+}
+
+/// Microfone padrão mudo? `None` = não há microfone.
+pub fn mic_muted() -> Option<bool> {
+    unsafe { mic()?.GetMute().ok().map(|m| m.as_bool()) }
+}
+
+pub fn set_mic_muted(on: bool) -> bool {
+    mic().is_some_and(|m| unsafe { m.SetMute(on, std::ptr::null()).is_ok() })
+}
+
+fn mouse(flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT_MOUSE, MOUSEINPUT};
+    let i = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, mouseData: data as u32, dwFlags: flags, time: 0, dwExtraInfo: 0 } } };
+    unsafe {
+        SendInput(&[i], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+pub fn mouse_move(dx: i32, dy: i32) {
+    mouse(windows::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_MOVE, dx, dy, 0);
+}
+
+pub fn mouse_button(right: bool, down: bool) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP};
+    let f = match (right, down) {
+        (false, true) => MOUSEEVENTF_LEFTDOWN,
+        (false, false) => MOUSEEVENTF_LEFTUP,
+        (true, true) => MOUSEEVENTF_RIGHTDOWN,
+        (true, false) => MOUSEEVENTF_RIGHTUP,
+    };
+    mouse(f, 0, 0, 0);
+}
+
+/// Roda do mouse; `notches` positivo = para cima.
+pub fn mouse_wheel(notches: i32) {
+    mouse(windows::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_WHEEL, 0, 0, notches * 120);
+}
+
+/// Projeção de tela do Windows (o mesmo que Win+P): `/internal`, `/clone`, `/extend`, `/external`.
+pub fn project(mode: &str) -> bool {
+    std::process::Command::new("DisplaySwitch.exe").arg(mode).spawn().is_ok()
+}

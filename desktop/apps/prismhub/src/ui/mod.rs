@@ -12,6 +12,7 @@ pub mod dialogs;
 pub mod edit;
 pub mod fx;
 pub mod keys;
+pub mod netmenu;
 pub mod paint;
 pub mod procedural;
 pub mod search;
