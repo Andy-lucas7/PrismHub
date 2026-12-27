@@ -42,7 +42,7 @@ const APP_ROWS: usize = 6;
 /// Ids de clique: `HOT` + índice em `ctls`.
 const HOT: usize = 100;
 /// Apps do "Abrir rápido" na aba Início.
-const QUICK_APPS: usize = 4;
+const QUICK_APPS: usize = 3;
 /// Teclado da pesquisa, para quem está só com o controle.
 
 const TABS: [(&str, char); 5] = [("Início", ic::HOME), ("Apps", ic::APP), ("Jogo", ic::GAME), ("Desempenho", ic::SPEED), ("Ajustes", ic::SETTINGS)];
@@ -1516,8 +1516,8 @@ impl Overlay {
         let cw = (m.w - gap * 2.0) / 3.0;
         let col = |i: usize| m.x + i as f32 * (cw + gap);
         self.draw_home_game(p, s, col(0), m.y, cw, ctls);
-        self.draw_home_open(p, s, col(1), m.y, cw, ctls);
-        self.draw_home_sound(p, s, col(2), m.y, cw, ctls);
+        self.draw_home_media(p, s, col(1), m.y, cw, ctls);
+        self.draw_home_system(p, s, col(2), m.y, cw, ctls);
     }
 
     /// Fileira de botões iguais lado a lado.
@@ -1531,13 +1531,14 @@ impl Overlay {
         }
     }
 
-    /// Coluna do jogo: voltar, sair, capturas, teclado, mouse, transmissão e energia.
+    /// Coluna do jogo: voltar, sair, capturas, transmissão e os apps de abrir na hora.
     fn draw_home_game(&mut self, p: &mut Painter, s: f32, x: f32, top: f32, w: f32, ctls: &mut Vec<Ctl>) {
         let can_exit = self.can_exit();
         let casting = self.air.phone.clone();
         let cast = can_exit || casting.is_some();
-        let card = Rect::new(x, top, w, (if cast { 556.0 } else { 492.0 }) * s);
+        let card = Rect::new(x, top, w, (if cast { 324.0 } else { 260.0 }) * s);
         p.glass(20, card, 24.0 * s);
+        let (col, cw, below) = (x, w, card.bottom() + 16.0 * s);
         let (x, iw) = (card.x + 16.0 * s, card.w - 32.0 * s);
         let row = |y: f32, h: f32| Rect::new(x, y, iw, h * s);
         let mut y = card.y + 16.0 * s;
@@ -1558,10 +1559,6 @@ impl Overlay {
         self.button_row(p, s, "ov.shot", row(y, 56.0), &[(Ctl::Shot, "Print", Some(ic::CAMERA)), (Ctl::Clip, "30 s", Some(ic::CLIP)), (Ctl::Record, "Gravar", Some(ic::RECORD))], None, ctls);
         y += 80.0 * s;
 
-        p.cap(21, "ov.in.c", "Sem largar o controle", x + 4.0 * s, y - 14.0 * s);
-        y += 8.0 * s;
-        self.button_row(p, s, "ov.in", row(y, 56.0), &[(Ctl::Keyboard, "Teclado", Some(ic::KEYBOARD)), (Ctl::Mouse, "Modo mouse", Some('\u{E962}'))], None, ctls);
-        y += 64.0 * s;
         if cast {
             let label = match &casting {
                 Some(n) => format!("Parar · {}", ellipsize(n, 20)),
@@ -1569,26 +1566,19 @@ impl Overlay {
             };
             p.pill(22, "ov.cast", &label, Some(ic::CAST), row(y, 56.0), casting.is_some(), self.on(Ctl::Cast), 15.0 * s);
             self.reg(p, ctls, Ctl::Cast);
-            y += 64.0 * s;
         }
-        y += 16.0 * s;
-
-        p.cap(21, "ov.pwr.c", "Energia do PC", x + 4.0 * s, y - 14.0 * s);
-        y += 8.0 * s;
-        let restart = if self.confirm == Some(Ctl::Restart) { "Confirmar" } else { "Reiniciar" };
-        let off = if self.confirm == Some(Ctl::Shutdown) { "Confirmar" } else { "Desligar" };
-        self.button_row(p, s, "ov.pwr", row(y, 52.0), &[(Ctl::Suspend, "Suspender", None), (Ctl::Restart, restart, None), (Ctl::Shutdown, off, None)], None, ctls);
+        self.draw_home_quick(p, s, col, below, cw, ctls);
     }
 
-    /// Coluna do meio: apps para abrir na hora, mídia, microfone e tela.
-    fn draw_home_open(&mut self, p: &mut Painter, s: f32, x: f32, top: f32, w: f32, ctls: &mut Vec<Ctl>) {
+    /// Apps para abrir na hora: os usados por aqui e os de sempre.
+    fn draw_home_quick(&mut self, p: &mut Painter, s: f32, x: f32, top: f32, w: f32, ctls: &mut Vec<Ctl>) {
         self.quick = apps::suggestions(&self.apps, &self.settings.recent_apps, QUICK_APPS);
         let rows = self.quick.len().max(1) as f32;
         let card = Rect::new(x, top, w, (46.0 + rows * 58.0 + 68.0) * s);
         let mut y = Self::card(p, s, "ov.q.cap", "Abrir rápido", card);
         let (bx, iw) = (card.x + 16.0 * s, card.w - 32.0 * s);
         if self.quick.is_empty() {
-            p.text(21, "ov.q.none", "Procurando os apps…", Txt::new(15.0 * s, 500, TEXT2), bx + 4.0 * s, y + 14.0 * s);
+            p.text(21, "ov.q.none", if self.apps.is_empty() { "Procurando os apps…" } else { "Os apps que você abrir aparecem aqui." }, Txt::new(15.0 * s, 500, TEXT2), bx + 4.0 * s, y + 14.0 * s);
             y += 58.0 * s;
         }
         for (i, n) in self.quick.clone().into_iter().enumerate() {
@@ -1613,9 +1603,27 @@ impl Overlay {
         }
         p.pill(22, "ov.q.all", "Todos os apps e janelas abertas", Some(ic::SEARCH), Rect::new(bx, y, iw, 52.0 * s), false, self.on(Ctl::AllApps), 15.0 * s);
         self.reg(p, ctls, Ctl::AllApps);
+    }
 
-        let card = Rect::new(x, card.bottom() + 16.0 * s, w, 260.0 * s);
-        let mut y = Self::card(p, s, "ov.md.cap", "Música e tela", card);
+    /// Coluna do meio: tudo de som num cartão, tudo de tela no outro.
+    fn draw_home_media(&mut self, p: &mut Painter, s: f32, x: f32, top: f32, w: f32, ctls: &mut Vec<Ctl>) {
+        // Volume do jogo só com um jogo na frente (ou outro app tocando som).
+        let mut sliders = vec![(Ctl::GameVol, "Volume do jogo", self.game_vol, "ov.vol"), (Ctl::SysVol, "Volume do PC", Some(self.sys_vol), "ov.sys")];
+        if !self.playing() && self.game_vol.is_none() {
+            sliders.remove(0);
+        }
+        let card = Rect::new(x, top, w, (46.0 + sliders.len() as f32 * 68.0 + 56.0 + 64.0 + 52.0 + 16.0) * s);
+        let mut y = Self::card(p, s, "ov.snd.cap", "Som e música", card);
+        let (bx, iw) = (card.x + 20.0 * s, card.w - 40.0 * s);
+        for (c, label, v, slot) in sliders {
+            self.home_slider(p, s, slot, label, c, v, [bx, y, iw], ctls);
+            y += 68.0 * s;
+        }
+        let name = self.outputs.get(self.output).map_or("sem saída", |o| o.1.as_str());
+        let chars = ((iw - 90.0 * s) / (8.5 * s)).max(8.0) as usize;
+        p.pill(22, "ov.snd.out", &ellipsize(name, chars), Some(ic::VOLUME), Rect::new(bx, y, iw, 48.0 * s), false, self.on(Ctl::Output), 14.0 * s);
+        self.reg(p, ctls, Ctl::Output);
+        y += 56.0 * s;
         let row = |y: f32, h: f32| Rect::new(bx, y, iw, h * s);
         self.button_row(p, s, "ov.md", row(y, 56.0), &[(Ctl::Media(-1), "", Some('\u{E892}')), (Ctl::Media(0), "", Some('\u{E768}')), (Ctl::Media(1), "", Some('\u{E893}'))], None, ctls);
         y += 64.0 * s;
@@ -1627,37 +1635,31 @@ impl Overlay {
         };
         p.pill(22, "ov.mic", mic, Some('\u{E720}'), row(y, 52.0), muted, self.on(Ctl::Mic), 15.0 * s);
         self.reg(p, ctls, Ctl::Mic);
-        y += 74.0 * s;
-        p.cap(21, "ov.pj.c", "Projetar (Win+P)", bx + 4.0 * s, y - 14.0 * s);
+
+        let card = Rect::new(x, card.bottom() + 16.0 * s, w, 202.0 * s);
+        let mut y = Self::card(p, s, "ov.scr.cap", "Tela", card);
+        self.home_slider(p, s, "ov.bri", "Brilho", Ctl::Brightness, Some(self.settings.brightness), [bx, y, iw], ctls);
+        y += 82.0 * s;
+        let row = |y: f32, h: f32| Rect::new(bx, y, iw, h * s);
+        p.cap(21, "ov.pj.c", "Projetar (Win+P)", bx, y - 14.0 * s);
         y += 8.0 * s;
         let items: Vec<(Ctl, &str, Option<char>)> = PROJECTIONS.iter().enumerate().map(|(i, p)| (Ctl::Project(i), p.0, None)).collect();
         self.button_row(p, s, "ov.pj", row(y, 48.0), &items, None, ctls);
     }
 
-    /// Coluna da direita: sons, brilho, conexões e os números do PC.
-    fn draw_home_sound(&mut self, p: &mut Painter, s: f32, x: f32, top: f32, w: f32, ctls: &mut Vec<Ctl>) {
-        // Volume do jogo só com um jogo na frente (ou outro app tocando som).
-        let mut sliders = vec![(Ctl::GameVol, "Volume do jogo", self.game_vol, "ov.vol"), (Ctl::SysVol, "Volume do PC", Some(self.sys_vol), "ov.sys"), (Ctl::Brightness, "Brilho", Some(self.settings.brightness), "ov.bri")];
-        if !self.playing() && self.game_vol.is_none() {
-            sliders.remove(0);
-        }
-        let card = Rect::new(x, top, w, (46.0 + sliders.len() as f32 * 68.0 + 64.0) * s);
-        let mut y = Self::card(p, s, "ov.snd.cap", "Som e brilho", card);
-        let (bx, iw) = (card.x + 20.0 * s, card.w - 40.0 * s);
-        for (c, label, v, slot) in sliders {
-            p.text(21, &format!("{slot}.t"), label, Txt::new(14.0 * s, 600, TEXT2), bx, y);
-            let val = v.map_or("sem som".to_string(), |v| format!("{}%", (v * 100.0).round()));
-            p.text(21, &format!("{slot}.v"), &val, Txt::new(14.0 * s, 600, TEXT).align(Align::End), bx + iw, y);
-            p.slider(21, Rect::new(bx, y + 24.0 * s, iw, 32.0 * s), v.unwrap_or(0.0), self.on(c));
-            self.reg(p, ctls, c);
-            y += 68.0 * s;
-        }
-        let name = self.outputs.get(self.output).map_or("sem saída", |o| o.1.as_str());
-        let chars = ((iw - 90.0 * s) / (8.5 * s)).max(8.0) as usize;
-        p.pill(22, "ov.snd.out", &ellipsize(name, chars), Some(ic::VOLUME), Rect::new(bx, y, iw, 48.0 * s), false, self.on(Ctl::Output), 14.0 * s);
-        self.reg(p, ctls, Ctl::Output);
-        let mut top = card.bottom() + 16.0 * s;
+    /// Rótulo, valor e deslizador de uma linha.
+    #[allow(clippy::too_many_arguments)]
+    fn home_slider(&self, p: &mut Painter, s: f32, slot: &str, label: &str, c: Ctl, v: Option<f32>, [x, y, w]: [f32; 3], ctls: &mut Vec<Ctl>) {
+        p.text(21, &format!("{slot}.t"), label, Txt::new(14.0 * s, 600, TEXT2), x, y);
+        let val = v.map_or("sem som".to_string(), |v| format!("{}%", (v * 100.0).round()));
+        p.text(21, &format!("{slot}.v"), &val, Txt::new(14.0 * s, 600, TEXT).align(Align::End), x + w, y);
+        p.slider(21, Rect::new(x, y + 24.0 * s, w, 32.0 * s), v.unwrap_or(0.0), self.on(c));
+        self.reg(p, ctls, c);
+    }
 
+    /// Coluna da direita: conexões, controle, energia e os números do PC.
+    fn draw_home_system(&mut self, p: &mut Painter, s: f32, x: f32, mut top: f32, w: f32, ctls: &mut Vec<Ctl>) {
+        let (bx, iw) = (x + 20.0 * s, w - 40.0 * s);
         // Conexões (só o que o aparelho tem): o botão liga e desliga, a seta abre a lista.
         let radios = [(Ctl::Wifi, RadioWhich::Wifi, "Wi-Fi", self.radios.wifi, '\u{E701}'), (Ctl::Bluetooth, RadioWhich::Bluetooth, "Bluetooth", self.radios.bluetooth, '\u{E702}')];
         let n = radios.iter().filter(|r| r.3.is_some()).count();
@@ -1691,6 +1693,19 @@ impl Overlay {
             }
             top = card.bottom() + 16.0 * s;
         }
+
+        let row = |y: f32, h: f32| Rect::new(bx, y, iw, h * s);
+        let card = Rect::new(x, top, w, 118.0 * s);
+        let y = Self::card(p, s, "ov.in.c", "Sem largar o controle", card);
+        self.button_row(p, s, "ov.in", row(y, 56.0), &[(Ctl::Keyboard, "Teclado", Some(ic::KEYBOARD)), (Ctl::Mouse, "Modo mouse", Some('\u{E962}'))], None, ctls);
+        top = card.bottom() + 16.0 * s;
+
+        let card = Rect::new(x, top, w, 114.0 * s);
+        let y = Self::card(p, s, "ov.pwr.c", "Energia do PC", card);
+        let restart = if self.confirm == Some(Ctl::Restart) { "Confirmar" } else { "Reiniciar" };
+        let off = if self.confirm == Some(Ctl::Shutdown) { "Confirmar" } else { "Desligar" };
+        self.button_row(p, s, "ov.pwr", row(y, 52.0), &[(Ctl::Suspend, "Suspender", None), (Ctl::Restart, restart, None), (Ctl::Shutdown, off, None)], None, ctls);
+        top = card.bottom() + 16.0 * s;
 
         let card = Rect::new(x, top, w, 100.0 * s);
         p.glass(20, card, 24.0 * s);

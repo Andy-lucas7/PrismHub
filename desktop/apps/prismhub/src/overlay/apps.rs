@@ -24,9 +24,9 @@ pub struct App {
 }
 
 /// Apps sugeridos antes de digitar, quando ainda não há histórico.
-const SUGGESTED: [&str; 12] = [
+const SUGGESTED: [&str; 11] = [
     "steam", "discord", "google chrome", "opera", "firefox", "microsoft edge", "spotify", "obs studio", "whatsapp",
-    "explorador de arquivos", "epic games", "configurações",
+    "explorador de arquivos", "epic games",
 ];
 
 impl App {
@@ -138,12 +138,12 @@ fn suggestion_rank(a: &App) -> Option<usize> {
 }
 
 /// O que aparece antes de digitar: os últimos abertos por aqui, depois os mais comuns que o PC
-/// tem; se ainda faltar, os primeiros em ordem alfabética.
+/// tem. Não completa com o resto da lista: app qualquer só atrapalha.
 pub fn suggestions(apps: &[App], recent: &[String], max: usize) -> Vec<usize> {
     let mut out: Vec<usize> = recent.iter().filter_map(|id| apps.iter().position(|a| &a.id == id)).collect();
     let mut common: Vec<(usize, usize)> = apps.iter().enumerate().filter_map(|(i, a)| suggestion_rank(a).map(|r| (r, i))).collect();
     common.sort();
-    for i in common.into_iter().map(|c| c.1).chain(0..apps.len()) {
+    for i in common.into_iter().map(|c| c.1) {
         if out.len() >= max {
             break;
         }
