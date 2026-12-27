@@ -633,10 +633,10 @@ impl App {
     /// Com um jogo na frente, o hub não reage ao controle (o A do jogo não pode abrir outro
     /// jogo): só o Guide passa, e abre a sobreposição.
     pub fn poll_gamepads(&mut self) -> bool {
-        let cast = self.sync_cast();
-        let pads = self.poll_pads();
-        let keys = self.sync_text();
-        self.sleep_when_idle();
+        let cast = prof::span("transmissao", || self.sync_cast());
+        let pads = prof::span("controles", || self.poll_pads());
+        let keys = prof::span("teclado", || self.sync_text());
+        prof::span("dormir", || self.sleep_when_idle());
         if pads {
             self.touch();
         }

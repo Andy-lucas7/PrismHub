@@ -299,7 +299,7 @@ pub fn run() -> Result<(), WindowError> {
                     break 'pump;
                 }
                 let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+                crate::prof::span(format_args!("mensagem 0x{:04X}", msg.message), || DispatchMessageW(&msg));
                 n += 1;
             }
             let ov = HWND(crate::overlay::win::HWND_OVERLAY.load(std::sync::atomic::Ordering::Relaxed) as _);
@@ -313,7 +313,7 @@ pub fn run() -> Result<(), WindowError> {
                 n += 1;
             }
             if n == 0 && !GetUpdateRect(hwnd, None, false).as_bool() && (ov.0.is_null() || !GetUpdateRect(ov, None, false).as_bool()) {
-                let _ = WaitMessage();
+                let _ = crate::prof::span("espera", || WaitMessage());
             }
         }
         // A superfície precisa cair antes da janela sumir de vez (já destruída aqui, mas o
