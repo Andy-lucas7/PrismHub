@@ -624,7 +624,9 @@ impl App {
         let pads = self.poll_pads();
         let keys = self.sync_text();
         self.sleep_when_idle();
-        cast | pads | keys
+        // A onda da pílula de bateria, no ritmo dela e só com o hub na frente.
+        let wave = self.we_are_foreground() && crate::screens::battery::take_frame_due();
+        cast | pads | keys | wave
     }
 
     /// O último comando veio de um controle, e não do mouse ou do teclado.
