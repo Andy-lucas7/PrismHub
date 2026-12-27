@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, KillTimer,
-    RegisterClassExW, SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, BringWindowToTop, SWP_NOZORDER, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    RegisterClassExW, SetForegroundWindow, LoadCursorW, IDC_ARROW, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, BringWindowToTop, SWP_NOZORDER, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     GWL_EXSTYLE, HMENU, HWND_TOPMOST, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, WINDOW_EX_STYLE,
     WM_CHAR, WM_CLOSE, WM_MOUSEWHEEL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_MOUSEACTIVATE, WM_PAINT, WM_SIZE, WM_SYSKEYDOWN,
     WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -33,6 +33,8 @@ pub fn create(hinstance: HINSTANCE) -> Option<HWND> {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
             hInstance: hinstance,
+            // Sem cursor na classe, o Windows deixava o de "carregando" para sempre sobre ela.
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpszClassName: CLASS,
             ..Default::default()
         };

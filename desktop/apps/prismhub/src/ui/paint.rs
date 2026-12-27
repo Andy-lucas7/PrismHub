@@ -414,8 +414,9 @@ impl Painter<'_> {
         let mut buf = [0u8; 4];
         let s = glyph.encode_utf8(&mut buf);
         let st = Txt::icon(size, color).align(Align::Center);
-        // A caixa da fonte de ícones é quadrada: centraliza na vertical pelo tamanho.
-        self.text(z, slot, s, st, cx, cy - size * 0.5);
+        // O desenho é quadrado, mas a caixa do texto é a altura da linha: centraliza por ela.
+        let h = self.measure(slot, s, st).1;
+        self.text(z, slot, s, st, cx, cy - h * 0.5);
     }
 
     /// Rótulo de seção do canvas ("cap"): 12px, 600, maiúsculas, espaçado, cinza.

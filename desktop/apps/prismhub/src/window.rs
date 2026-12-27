@@ -27,6 +27,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT};
 
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::Threading::{CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE};
+use windows::Win32::UI::WindowsAndMessaging::{MsgWaitForMultipleObjectsEx, MWMO_INPUTAVAILABLE, QS_ALLINPUT};
+
 use crate::app::App;
 use nivra::gpu::NativeHandles;
 
@@ -289,6 +293,7 @@ pub fn run() -> Result<(), WindowError> {
         // (1000 Hz), `GetMessageW` só o entregava quando a fila esvaziava, e o fade ficava parado
         // até o mouse parar. Aqui a fila é esvaziada (com teto) e o quadro é desenhado na hora
         // com `UpdateWindow`, seguindo o ritmo do vsync; sem nada pedindo quadro, dorme.
+        let mouse_clock = Clock::new();
         'pump: loop {
             let mut n = 0;
             // Sem o WM_PAINT aqui: durante uma animação ele nunca acaba, e o relógio que lê o controle, de
@@ -313,7 +318,24 @@ pub fn run() -> Result<(), WindowError> {
                 n += 1;
             }
             if n == 0 && !GetUpdateRect(hwnd, None, false).as_bool() && (ov.0.is_null() || !GetUpdateRect(ov, None, false).as_bool()) {
-                let _ = WaitMessage();
+                let mut mouse = false;
+                with_app(|a| mouse = a.mouse_active());
+                match mouse_clock.as_ref().filter(|_| mouse) {
+                    // Modo mouse: o `WM_TIMER` vem atrasado e irregular (é a última mensagem da fila, e o
+                    // Windows alonga o de quem está escondido); o cursor anda por um relógio de 8 ms.
+                    Some(clock) => {
+                        if clock.wait() {
+                            let mut again = false;
+                            with_app(|a| again = a.poll_gamepads());
+                            if again {
+                                invalidate_all(hwnd);
+                            }
+                        }
+                    }
+                    None => {
+                        let _ = WaitMessage();
+                    }
+                }
             }
         }
         // A superfície precisa cair antes da janela sumir de vez (já destruída aqui, mas o
@@ -321,6 +343,38 @@ pub fn run() -> Result<(), WindowError> {
         APP.with(|cell| cell.borrow_mut().take());
     }
     Ok(())
+}
+
+/// Relógio de alta resolução do modo mouse.
+struct Clock(HANDLE);
+
+impl Clock {
+    const STEP_MS: i64 = 8;
+
+    fn new() -> Option<Self> {
+        // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION e TIMER_ALL_ACCESS.
+        unsafe { CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, 0x001F_0003).ok().map(Self) }
+    }
+
+    /// Dorme até o próximo passo ou até chegar mensagem. `true` = foi o passo.
+    fn wait(&self) -> bool {
+        unsafe {
+            let due = -Self::STEP_MS * 10_000;
+            if SetWaitableTimer(self.0, &due, 0, None, None, false).is_err() {
+                let _ = WaitMessage();
+                return false;
+            }
+            MsgWaitForMultipleObjectsEx(Some(&[self.0]), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_OBJECT_0
+        }
+    }
+}
+
+impl Drop for Clock {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
 }
 
 fn native_handles(hwnd: HWND, hinstance: HINSTANCE) -> Result<NativeHandles, WindowError> {

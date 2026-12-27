@@ -561,6 +561,19 @@ pub fn set_mic_muted(on: bool, levels: &mut std::collections::HashMap<String, f3
     done
 }
 
+/// `set_mic_muted` numa thread; o canal recebe uma vez.
+pub fn mute_mics(on: bool, mut levels: std::collections::HashMap<String, f32>) -> std::sync::mpsc::Receiver<super::MicDone> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().name("prismhub-mic".into()).spawn(move || {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let ok = set_mic_muted(on, &mut levels);
+        let _ = tx.send(super::MicDone { muted: mic_muted(), levels, ok });
+    });
+    rx
+}
+
 fn mouse(flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) {
     use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT_MOUSE, MOUSEINPUT};
     let i = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, mouseData: data as u32, dwFlags: flags, time: 0, dwExtraInfo: 0 } } };
@@ -590,6 +603,25 @@ pub fn mouse_wheel(notches: i32) {
 }
 
 /// Projeção de tela do Windows (o mesmo que Win+P): `/internal`, `/clone`, `/extend`, `/external`.
+/// A imagem vai para além da tela do PC (duplicada, estendida ou só na outra).
+pub fn projecting() -> bool {
+    use windows::Win32::Devices::Display::{
+        GetDisplayConfigBufferSizes, QueryDisplayConfig, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
+        DISPLAYCONFIG_TOPOLOGY_ID, DISPLAYCONFIG_TOPOLOGY_INTERNAL, QDC_DATABASE_CURRENT,
+    };
+    unsafe {
+        let (mut np, mut nm) = (0u32, 0u32);
+        if GetDisplayConfigBufferSizes(QDC_DATABASE_CURRENT, &mut np, &mut nm).0 != 0 {
+            return false;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
+        let mut topology = DISPLAYCONFIG_TOPOLOGY_ID::default();
+        let rc = QueryDisplayConfig(QDC_DATABASE_CURRENT, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), Some(&mut topology));
+        rc.0 == 0 && topology != DISPLAYCONFIG_TOPOLOGY_INTERNAL
+    }
+}
+
 pub fn project(mode: &str) -> bool {
     std::process::Command::new("DisplaySwitch.exe").arg(mode).spawn().is_ok()
 }

@@ -441,12 +441,13 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     y += f.s(52.0 + 14.0);
 
     // Volume e brilho: o `ValueSlider` do Android (barra grossa que enche até o dedo).
+    let mut bars = [Rect::new(0.0, 0.0, 0.0, 0.0); 2];
     for item in items.iter().filter(|x| x.is_slider()) {
         let (label, v) = match item {
             QuickItem::Volume => ("Volume", hh.volume.unwrap_or(0.0)),
             _ => ("Brilho", hh.brightness.unwrap_or(0) as f32 / 100.0),
         };
-        let row = Rect::new(x0, y, inner_w, f.s(64.0));
+        let row = Rect::new(x0, y, inner_w, f.s(76.0));
         let lf = Font::new(BODY, f.s(15.0), 500);
         p.text(zi, &format!("hh.q.{label}"), label, lf, [row.x, row.y], alpha(SOFT, op));
         let pct = format!("{}%", (v * 100.0).round() as i32);
@@ -454,17 +455,16 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
         let l = p.measure(&format!("hh.q.{label}.v"), &pct, vf, 0.0);
         p.text(zi, &format!("hh.q.{label}.v"), &pct, vf, [row.right() - l.width, row.y - f.s(1.0)], alpha(WHITE, op));
 
-        let bar = Rect::new(row.x, row.y + f.s(28.0), row.w, f.s(36.0));
+        let bar = Rect::new(row.x, row.y + f.s(28.0), row.w, f.s(48.0));
         let h = bar.h;
         // O valor nasce no centro da ponta arredondada: por isso a área útil desconta a altura.
         p.hit(zi, Rect::new(bar.x, row.y, bar.w, row.h), Hit::QuickSlider(*item, bar.x + h * 0.5, bar.w - h));
-        let end = h + (bar.w - h) * hh.slider_fill(*item, v);
-        let grip = crate::ui::fx::on(("hh.q.grip", label), hh.dragged_slider() == Some(*item));
-        p.rect(zi, bar, h * 0.5, [1.0, 1.0, 1.0, 0.12 * op]);
-        p.rect(zi, Rect::new(bar.x, bar.y, end, h), h * 0.5, alpha(WHITE, op));
-        let (gw, gh) = (f.s(3.0), h * (0.36 + 0.14 * grip));
-        p.rect(zi + 1, Rect::new(bar.x + end - h * 0.5 - gw * 0.5, bar.y + (h - gh) * 0.5, gw, gh), gw * 0.5, [0.0, 0.0, 0.0, 0.55 * op]);
-
+        // Mouse exatamente em cima da barra (ou arrastando): o ícone cresce e a roda vale.
+        let over = hh.hover.is_some_and(|[x, y]| x >= bar.x && x <= bar.right() && y >= bar.y && y <= bar.y + bar.h) || hh.dragged_slider() == Some(*item);
+        let volume = *item == QuickItem::Volume;
+        bars[usize::from(!volume)] = bar;
+        let icon = if volume { crate::ui::knob::Icon::Sound } else { crate::ui::knob::Icon::Sun };
+        crate::ui::knob::slider(p, zi, &format!("hh.q.{label}"), bar, hh.slider_fill(*item, v), over, icon, op);
         let on = focus == Some(*item);
         let ring = crate::ui::fx::on(("hh.q.sl", label), on);
         if on {
@@ -472,10 +472,11 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
         }
         if ring > 0.0 {
             let gap = f.s(3.0);
-            p.stroke(zi + 2, bar.outset(gap), h * 0.5 + gap, f.s(1.5), alpha(WHITE, op * ring));
+            p.stroke(zi + 4, bar.outset(gap), h * 0.5 + gap, f.s(1.5), alpha(WHITE, op * ring));
         }
-        y += f.s(76.0);
+        y += f.s(88.0);
     }
+    hh.quick_bars.set(bars);
 
     // Conexão (dados reais no lugar da lista de aparelhos do canvas).
     p.text(zi, "hh.q.conn", "CONEXÃO", Font::new(BODY, f.s(11.0), 600).caps(0.14), [x0, y + f.s(6.0)], [0.604, 0.604, 0.635, op]);

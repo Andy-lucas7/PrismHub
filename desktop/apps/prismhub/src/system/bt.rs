@@ -6,7 +6,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use windows::core::{Interface, GUID, HSTRING};
-use windows::Devices::Bluetooth::{BluetoothDevice, BluetoothLEDevice, BluetoothMajorClass};
+use windows::Devices::Bluetooth::{BluetoothDevice, BluetoothLEDevice};
 use windows::Devices::Enumeration::{
     DeviceInformation, DeviceInformationCustomPairing, DeviceInformationKind, DevicePairingKinds,
     DevicePairingRequestedEventArgs, DevicePairingResultStatus,
@@ -53,47 +53,48 @@ fn connected(info: &DeviceInformation) -> bool {
         .unwrap_or(false)
 }
 
-fn classic_kind(id: &HSTRING) -> Kind {
-    let read = || -> windows::core::Result<Kind> {
-        let d = BluetoothDevice::FromIdAsync(id)?.get()?;
-        let c = d.ClassOfDevice()?;
-        let major = c.MajorClass()?;
-        let minor = c.MinorClass()?.0;
-        Ok(match major {
-            BluetoothMajorClass::AudioVideo => Kind::Audio,
-            BluetoothMajorClass::Phone => Kind::Phone,
-            BluetoothMajorClass::Computer => Kind::Computer,
-            // Periférico: bits 4-5 = teclado/mouse; o resto do menor = controle.
-            BluetoothMajorClass::Peripheral => match (minor >> 4) & 0x3 {
-                1 => Kind::Keyboard,
-                2 => Kind::Mouse,
-                _ => Kind::Controller,
-            },
-            _ => Kind::Other,
-        })
-    };
-    read().unwrap_or(Kind::Other)
+const COD_MAJOR: &str = "System.Devices.Aep.Bluetooth.Cod.Major";
+const COD_MINOR: &str = "System.Devices.Aep.Bluetooth.Cod.Minor";
+const LE_CATEGORY: &str = "System.Devices.Aep.Bluetooth.Le.Appearance.Category";
+const LE_SUBCATEGORY: &str = "System.Devices.Aep.Bluetooth.Le.Appearance.Subcategory";
+
+fn number(info: &DeviceInformation, key: &str) -> Option<u32> {
+    let v = info.Properties().and_then(|p| p.Lookup(&HSTRING::from(key))).and_then(|v| v.cast::<IPropertyValue>()).ok()?;
+    v.GetUInt16().map(u32::from).or_else(|_| v.GetUInt32()).ok()
 }
 
-fn le_kind(id: &HSTRING) -> Kind {
-    let read = || -> windows::core::Result<Kind> {
-        let a = BluetoothLEDevice::FromIdAsync(id)?.get()?.Appearance()?;
+/// O tipo sai das propriedades que a própria listagem já traz: abrir cada aparelho para perguntar
+/// fazia o Windows chamar os desligados, e a lista levava quase 40 s na primeira vez.
+fn kind_of(info: &DeviceInformation, low_energy: bool) -> Kind {
+    if low_energy {
         // Categoria 0x0F = HID; subcategoria 1 teclado, 2 mouse, 3 joystick, 4 gamepad.
-        Ok(match (a.Category()?, a.SubCategory()?) {
-            (0x0F, 1) => Kind::Keyboard,
-            (0x0F, 2) => Kind::Mouse,
-            (0x0F, _) => Kind::Controller,
-            (0x01, _) => Kind::Phone,
-            (0x02, _) => Kind::Computer,
-            (0x21..=0x25, _) => Kind::Audio,
+        return match (number(info, LE_CATEGORY), number(info, LE_SUBCATEGORY)) {
+            (Some(0x0F), Some(1)) => Kind::Keyboard,
+            (Some(0x0F), Some(2)) => Kind::Mouse,
+            (Some(0x0F), _) => Kind::Controller,
+            (Some(0x01), _) => Kind::Phone,
+            (Some(0x02), _) => Kind::Computer,
+            (Some(0x21..=0x25), _) => Kind::Audio,
             _ => Kind::Other,
-        })
-    };
-    read().unwrap_or(Kind::Other)
+        };
+    }
+    match number(info, COD_MAJOR) {
+        Some(4) => Kind::Audio,
+        Some(2) => Kind::Phone,
+        Some(1) => Kind::Computer,
+        // Periférico: bits 4-5 = teclado/mouse; o resto do menor = controle.
+        Some(5) => match (number(info, COD_MINOR).unwrap_or(0) >> 4) & 0x3 {
+            1 => Kind::Keyboard,
+            2 => Kind::Mouse,
+            _ => Kind::Controller,
+        },
+        _ => Kind::Other,
+    }
 }
 
 fn find(selector: HSTRING, paired: bool, low_energy: bool, out: &mut Vec<Device>) -> windows::core::Result<()> {
-    let props: IIterable<HSTRING> = vec![HSTRING::from(IS_CONNECTED)].try_into()?;
+    let keys: &[&str] = if low_energy { &[IS_CONNECTED, LE_CATEGORY, LE_SUBCATEGORY] } else { &[IS_CONNECTED, COD_MAJOR, COD_MINOR] };
+    let props: IIterable<HSTRING> = keys.iter().map(|k| HSTRING::from(*k)).collect::<Vec<_>>().try_into()?;
     let list = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(&selector, &props, DeviceInformationKind::AssociationEndpoint)?.get()?;
     for info in list {
         let name = info.Name()?.to_string();
@@ -107,22 +108,31 @@ fn find(selector: HSTRING, paired: bool, low_energy: bool, out: &mut Vec<Device>
             d.connected |= connected;
             continue;
         }
-        let kind = if low_energy { le_kind(&id) } else { classic_kind(&id) };
+        let kind = kind_of(&info, low_energy);
         out.push(Device { id: id.to_string(), name, kind, paired, connected, low_energy });
     }
     Ok(())
 }
 
-fn list_blocking(discover: bool) -> windows::core::Result<Vec<Device>> {
+fn sorted(list: &[Device]) -> Vec<Device> {
+    let mut out = list.to_vec();
+    out.sort_by(|a, b| (b.paired, b.connected).cmp(&(a.paired, a.connected)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    out
+}
+
+/// Manda os pareados assim que saem e, procurando, de novo a cada leva de aparelhos novos.
+fn list_blocking(discover: bool, tx: &mpsc::Sender<Vec<Device>>) -> windows::core::Result<()> {
     let mut out = Vec::new();
     find(BluetoothDevice::GetDeviceSelectorFromPairingState(true)?, true, false, &mut out)?;
     find(BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)?, true, true, &mut out)?;
+    let _ = tx.send(sorted(&out));
     if discover {
         find(BluetoothDevice::GetDeviceSelectorFromPairingState(false)?, false, false, &mut out)?;
+        let _ = tx.send(sorted(&out));
         find(BluetoothLEDevice::GetDeviceSelectorFromPairingState(false)?, false, true, &mut out)?;
+        let _ = tx.send(sorted(&out));
     }
-    out.sort_by(|a, b| (b.paired, b.connected).cmp(&(a.paired, a.connected)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-    Ok(out)
+    Ok(())
 }
 
 fn address(d: &Device) -> windows::core::Result<u64> {
@@ -251,9 +261,19 @@ fn worker<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> mpsc::
     rx
 }
 
-/// `discover` procura também os que ainda não foram pareados (leva uns segundos).
+/// `discover` procura também os que ainda não foram pareados (leva uns segundos). O canal recebe
+/// mais de uma vez e fecha no fim.
 pub fn list(discover: bool) -> mpsc::Receiver<Vec<Device>> {
-    worker(move || list_blocking(discover).unwrap_or_default())
+    let (tx, rx) = mpsc::channel();
+    let _ = std::thread::Builder::new().name("prismhub-bt".into()).spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        if list_blocking(discover, &tx).is_err() {
+            let _ = tx.send(Vec::new());
+        }
+    });
+    rx
 }
 
 pub fn connect(d: Device) -> mpsc::Receiver<Result<(), String>> {

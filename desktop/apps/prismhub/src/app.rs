@@ -204,6 +204,10 @@ pub struct App {
     dismissed: u32,
     /// Um campo do hub já estava em foco no quadro anterior.
     had_text: bool,
+    had_search: bool,
+    /// A sobreposição acabou de fechar: o campo que já estava em foco no programa não chama o
+    /// teclado de tela.
+    overlay_left: Option<Instant>,
     /// Relógio do Windows no último uso do controle (0 = nunca).
     pad_tick: u32,
     /// Captura contínua atrás da sobreposição ou do teclado.
@@ -329,6 +333,8 @@ impl App {
             field: 0,
             dismissed: 0,
             had_text: false,
+            had_search: false,
+            overlay_left: None,
             pad_tick: 0,
             ov_live: None,
             keys_rect: Default::default(),
@@ -720,6 +726,11 @@ impl App {
         let inside = ours && (self.overlay.wants_text() || (!self.overlay.open && self.wants_text() && !self.stream.popup_open()));
         self.cast.text_focus(phone && (inside || field.is_some()));
 
+        if let (Some(f), Some(t), false) = (&field, self.overlay_left, shown) {
+            if t.elapsed() < Duration::from_millis(2500) {
+                self.dismissed = f.id;
+            }
+        }
         let want = field.filter(|f| (pad || shown) && !phone && f.id != self.dismissed);
         match want {
             Some(f) => {
@@ -953,6 +964,10 @@ impl App {
         self.had_text = auto;
         // A pesquisa da sobreposição abre o teclado pelo botão, com controle ou mouse.
         let searching = self.overlay.searching();
+        if searching && !self.had_search && pad {
+            self.keys.show();
+        }
+        self.had_search = searching;
         let any = auto || searching || (!self.overlay.open && (self.setup.wants_text() || self.stream.wants_keyboard()));
         if self.keys.open && (!any || (!pad && !searching)) {
             self.keys.hide();
@@ -1120,17 +1135,22 @@ impl App {
 
     /// Modo mouse: analógico esquerdo move, A clica, X botão direito, analógico direito rola,
     /// Y abre o teclado, B ou Guide saem.
+    /// O controle está movendo o cursor agora (o laço da janela acelera o relógio).
+    pub fn mouse_active(&self) -> bool {
+        self.mouse.is_some() && !self.overlay.open && !self.ov.as_ref().is_some_and(|o| o.shown == Shown::Keys)
+    }
+
     fn drive_mouse(&mut self) -> bool {
         use overlay::sys::{mouse_button, mouse_move, mouse_wheel};
         let Some(mut m) = self.mouse.take() else { return false };
         let mut acts = std::mem::take(&mut self.actions);
-        self.input.poll(0.016, &mut acts);
-        let guide = acts.contains(&NavAction::Home);
-        acts.clear();
-        self.actions = acts;
         let now = Instant::now();
         let dt = now.duration_since(m.last).as_secs_f32().min(0.05);
         m.last = now;
+        self.input.poll(dt, &mut acts);
+        let guide = acts.contains(&NavAction::Home);
+        acts.clear();
+        self.actions = acts;
         let (mut presses, mut held) = (Vec::new(), [false; 2]);
         if let Some(p) = &mut self.pads {
             presses = p.take_presses();
@@ -1565,6 +1585,8 @@ impl App {
         }
         self.ov_closing = false;
         self.overlay.give_back();
+        self.overlay.pointer = None;
+        self.overlay_left = Some(Instant::now());
         // O hub não desenha enquanto está coberto: atualiza o que ficou para trás.
         overlay::win::invalidate(HWND(self.hwnd as _));
         let Some(ov) = &mut self.ov else { return };
@@ -1645,9 +1667,16 @@ impl App {
     }
 
     pub fn overlay_wheel(&mut self, rows: isize) {
+        let under = self.overlay.pointer.and_then(|(x, y)| {
+            self.ov_hot
+                .iter()
+                .filter(|(_, r, _)| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)
+                .max_by_key(|(z, _, _)| *z)
+                .map(|(_, _, id)| *id)
+        });
         if self.net.is_open() {
             self.net.wheel(rows.signum());
-        } else {
+        } else if !under.is_some_and(|id| self.overlay.wheel_slider(id, rows)) {
             self.overlay.wheel(rows);
         }
     }
@@ -1690,6 +1719,7 @@ impl App {
 
     /// Mouse/toque na janela da sobreposição. `down` = botão apertado; `act` = clique/arrasto.
     pub fn overlay_pointer(&mut self, x: f32, y: f32, down: bool, drag: bool) -> bool {
+        self.overlay.pointer = Some((x, y));
         let hit = self
             .ov_hot
             .iter()
@@ -1867,7 +1897,19 @@ impl App {
                 self.overlay.draw(&mut p);
                 moving |= self.overlay.take_dirty() | self.keys.step(dt);
                 self.net.draw(&mut p, 60);
-                self.keys.draw_docked(&mut p, 80, self.scale);
+                if self.overlay.searching() {
+                    // Na pesquisa o teclado mora logo abaixo do cartão, não no pé da tela.
+                    if self.keys.visible() {
+                        let (kw, kh) = Keys::size(self.scale);
+                        let card = self.overlay.search_card;
+                        let y = (card.y + card.h + 14.0 * self.scale).min(p.h() - kh - 8.0 * self.scale);
+                        // Alinhado pela direita com o cartão da pesquisa.
+                        let r = nivra::Rect::new((card.x + card.w - kw).max(8.0 * self.scale), y, kw, kh);
+                        self.keys.draw_panel(&mut p, 80, self.scale, r, 24.0 * self.scale);
+                    }
+                } else {
+                    self.keys.draw_docked(&mut p, 80, self.scale);
+                }
                 moving |= p.ring_end();
                 p.set_opacity(1.0);
                 self.ov_hot = std::mem::take(&mut p.hot);

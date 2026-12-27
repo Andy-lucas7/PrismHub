@@ -104,6 +104,11 @@ pub fn mix(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
 
+/// Há uma animação própria andando neste quadro (pede o próximo).
+pub fn mark_busy() {
+    with(CUR.with(|c| c.get()), |c| c.busy = true);
+}
+
 /// Alguma troca ainda andando neste quadro?
 pub fn busy(ch: usize) -> bool {
     with(ch, |c| c.busy)

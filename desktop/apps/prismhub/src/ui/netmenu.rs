@@ -1,7 +1,7 @@
 //! Menu rápido de Wi-Fi e de Bluetooth: lista de redes ou de aparelhos, conectar, desconectar,
 //! parear e esquecer, tudo pelo controle. É um só, desenhado por cima do hub ou da sobreposição.
 
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use prism_ui::input::NavAction;
@@ -53,6 +53,7 @@ struct Password {
 enum Focus {
     Switch,
     Refresh,
+    Close,
     Row(usize),
     Settings,
 }
@@ -156,6 +157,7 @@ impl NetMenu {
             Focus::Switch => 1,
             Focus::Refresh => 2,
             Focus::Settings => 3,
+            Focus::Close => 4,
             Focus::Row(i) => 10 + i,
         };
         (f + self.pass.as_ref().map_or(0, |p| 1000 * (p.focus + 1)) + self.pin.as_ref().map_or(0, |p| 10_000 * (p.focus + 1))) as u64
@@ -191,25 +193,42 @@ impl NetMenu {
             }
             again = true;
         }
-        if let Some(r) = self.pending.wifi.as_ref().and_then(|c| c.try_recv().ok()) {
-            self.pending.wifi = None;
-            self.loaded = true;
-            self.needs_location = matches!(r, Err(ScanError::NeedsLocation));
-            let keep = self.focused_name();
-            self.items = match r {
-                Ok(v) => v.into_iter().map(Item::Net).collect(),
-                Err(_) => Vec::new(),
-            };
-            self.keep_focus(keep);
-            again = true;
+        // As listas chegam em etapas: o canal só sai quando a thread termina.
+        while let Some(c) = &self.pending.wifi {
+            match c.try_recv() {
+                Ok(r) => {
+                    self.loaded = true;
+                    self.needs_location = matches!(r, Err(ScanError::NeedsLocation));
+                    let keep = self.focused_name();
+                    self.items = match r {
+                        Ok(v) => v.into_iter().map(Item::Net).collect(),
+                        Err(_) => Vec::new(),
+                    };
+                    self.keep_focus(keep);
+                    again = true;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.pending.wifi = None;
+                    again = true;
+                }
+            }
         }
-        if let Some(v) = self.pending.bt.as_ref().and_then(|c| c.try_recv().ok()) {
-            self.pending.bt = None;
-            self.loaded = true;
-            let keep = self.focused_name();
-            self.items = v.into_iter().map(Item::Dev).collect();
-            self.keep_focus(keep);
-            again = true;
+        while let Some(c) = &self.pending.bt {
+            match c.try_recv() {
+                Ok(v) => {
+                    self.loaded = true;
+                    let keep = self.focused_name();
+                    self.items = v.into_iter().map(Item::Dev).collect();
+                    self.keep_focus(keep);
+                    again = true;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.pending.bt = None;
+                    again = true;
+                }
+            }
         }
         if let Some(c) = self.pending.code.as_ref().and_then(|c| c.try_recv().ok()) {
             let (text, ask) = c;
@@ -428,15 +447,17 @@ impl NetMenu {
             }
             NavAction::Move(Direction::Down) => {
                 self.focus = match self.focus {
-                    Focus::Switch | Focus::Refresh if n > 0 => Focus::Row(0),
-                    Focus::Switch | Focus::Refresh => Focus::Settings,
+                    Focus::Switch | Focus::Refresh | Focus::Close if n > 0 => Focus::Row(0),
+                    Focus::Switch | Focus::Refresh | Focus::Close => Focus::Settings,
                     Focus::Row(i) if i + 1 < n => Focus::Row(i + 1),
                     Focus::Row(_) => Focus::Settings,
                     f => f,
                 }
             }
-            NavAction::Move(Direction::Left) if self.focus == Focus::Switch => self.focus = Focus::Refresh,
-            NavAction::Move(Direction::Right) if self.focus == Focus::Refresh => self.focus = Focus::Switch,
+            NavAction::Move(Direction::Right) if self.focus == Focus::Switch => self.focus = Focus::Refresh,
+            NavAction::Move(Direction::Right) if self.focus == Focus::Refresh => self.focus = Focus::Close,
+            NavAction::Move(Direction::Left) if self.focus == Focus::Close => self.focus = Focus::Refresh,
+            NavAction::Move(Direction::Left) if self.focus == Focus::Refresh => self.focus = Focus::Switch,
             NavAction::PagePrev => self.scroll(-(self.visible_rows as isize)),
             NavAction::PageNext => self.scroll(self.visible_rows as isize),
             NavAction::Favorite => self.reload(true),
@@ -448,6 +469,7 @@ impl NetMenu {
             NavAction::Confirm => match self.focus {
                 Focus::Switch => self.toggle_radio(),
                 Focus::Refresh => self.reload(true),
+                Focus::Close => self.close(),
                 Focus::Row(i) => self.primary(i),
                 Focus::Settings => {
                     self.open_settings();
@@ -515,6 +537,9 @@ impl NetMenu {
             return true;
         }
         self.bin = (id >= HOT_FORGET && !act).then(|| (id - HOT_FORGET) as usize);
+        if id == HOT_CLOSE {
+            self.focus = Focus::Close;
+        }
         if id >= HOT_FORGET {
             let i = (id - HOT_FORGET) as usize;
             self.focus = Focus::Row(i);
@@ -540,6 +565,7 @@ impl NetMenu {
                 HOT_SWITCH => self.focus = Focus::Switch,
                 HOT_REFRESH => self.focus = Focus::Refresh,
                 HOT_SETTINGS => self.focus = Focus::Settings,
+                HOT_CLOSE => self.focus = Focus::Close,
                 _ => {}
             }
             if act {
@@ -583,7 +609,7 @@ impl NetMenu {
         let wifi = self.shown == RadioWhich::Wifi;
         p.text(z + 2, "nm.title", if wifi { "Wi-Fi" } else { "Bluetooth" }, Txt::new(30.0 * s, 700, TEXT), x, r.y + 24.0 * s);
         let close = Rect::new(r.right() - 72.0 * s, r.y + 22.0 * s, 44.0 * s, 44.0 * s);
-        self.round(p, z + 2, "nm.close", ic::CLOSE, close, false, s);
+        self.round(p, z + 2, "nm.close", ic::CLOSE, close, self.focus == Focus::Close, s);
         p.hot(z + 3, close, HOT_CLOSE);
         if self.pass.is_some() {
             self.draw_password(p, z + 2, s, r);
@@ -706,7 +732,7 @@ impl NetMenu {
                 if h > 0.0 {
                     p.rect(z + 4, b, 18.0 * s, white(h));
                 }
-                p.icon(z + 5, &format!("nm.{slot}.x"), '\u{E74D}', 16.0 * s, super::fx::mix(fg, BLACK, h), b.x + b.w * 0.5, b.y + b.h * 0.5 - 2.5 * s);
+                p.icon(z + 5, &format!("nm.{slot}.x"), '\u{E74D}', 16.0 * s, super::fx::mix(fg, BLACK, h), b.x + b.w * 0.5, b.y + b.h * 0.5);
                 p.hot(z + 5, b, HOT_FORGET + i as u32);
             }
         }

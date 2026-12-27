@@ -169,6 +169,8 @@ pub struct Handheld {
     foot: std::cell::Cell<[paint::Rect; 2]>,
     /// Área do menu de energia somada ao botão de desligar, e se o mouse já entrou nela.
     power_zone: std::cell::Cell<paint::Rect>,
+    /// Barras de volume e de brilho do painel rápido no último quadro.
+    quick_bars: std::cell::Cell<[paint::Rect; 2]>,
     power_seen: bool,
     /// Altura do mouse ao entrar no botão de desligar: subir dali abre o menu.
     power_enter_y: Option<f32>,
@@ -322,6 +324,7 @@ impl Handheld {
             pwr_t: Spring::expand(0.0),
             foot: std::cell::Cell::new([paint::Rect::default(); 2]),
             power_zone: std::cell::Cell::new(paint::Rect::default()),
+            quick_bars: std::cell::Cell::new([paint::Rect::default(); 2]),
             power_seen: false,
             power_enter_y: None,
             settings: None,
@@ -914,6 +917,10 @@ impl Handheld {
         let cur = items.get(self.quick_focus).copied().unwrap_or(QuickItem::Wifi);
         match a {
             NavAction::Options => return net_of(cur).map(Command::NetMenu),
+            // Gatilhos: só com o foco numa barra.
+            NavAction::PagePrev | NavAction::PageNext if cur.is_slider() => {
+                self.nudge_slider(cur, if a == NavAction::PageNext { 0.05 } else { -0.05 });
+            }
             NavAction::Back if self.power_open => self.set_power(false),
             NavAction::Back | NavAction::Home => self.set_quick(false),
             NavAction::Move(dir) => {
@@ -1250,8 +1257,10 @@ impl Handheld {
                 self.focus_item(QuickItem::Restart);
                 return None;
             }
-            if let Some(item) = item.filter(|i| i.is_slider()) {
-                self.nudge_slider(item, if down { -0.05 } else { 0.05 });
+            // A roda só mexe no valor com o mouse exatamente em cima da barra.
+            let bar = self.hover.and_then(|[x, y]| self.quick_bars.get().iter().position(|b| x >= b.x && x <= b.right() && y >= b.y && y <= b.y + b.h));
+            if let Some(i) = bar {
+                self.nudge_slider([QuickItem::Volume, QuickItem::Brightness][i], if down { -0.05 } else { 0.05 });
             }
             return None;
         }

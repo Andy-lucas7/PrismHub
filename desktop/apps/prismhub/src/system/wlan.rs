@@ -241,16 +241,27 @@ fn worker<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> mpsc::
     rx
 }
 
-/// Lista as redes; `fresh` pede uma varredura antes (leva uns segundos).
+/// Lista as redes; `fresh` manda o que já há e de novo depois de uma varredura (leva uns
+/// segundos). O canal fecha no fim.
 pub fn list(fresh: bool) -> mpsc::Receiver<Result<Vec<Network>, ScanError>> {
-    worker(move || {
-        let c = Client::open().ok_or(ScanError::NoAdapter)?;
+    let (tx, rx) = mpsc::channel();
+    let _ = std::thread::Builder::new().name("prismhub-wlan".into()).spawn(move || {
+        let Some(c) = Client::open() else {
+            let _ = tx.send(Err(ScanError::NoAdapter));
+            return;
+        };
         if fresh {
+            if let Ok(known) = c.list() {
+                if !known.is_empty() {
+                    let _ = tx.send(Ok(known));
+                }
+            }
             c.scan();
             std::thread::sleep(Duration::from_millis(3500));
         }
-        c.list()
-    })
+        let _ = tx.send(c.list());
+    });
+    rx
 }
 
 pub fn connect(net: Network, password: Option<String>) -> mpsc::Receiver<Result<(), String>> {

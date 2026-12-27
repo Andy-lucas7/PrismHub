@@ -12,6 +12,7 @@
 //! ao controle mais perto naquele lado da tela.
 
 pub mod apps;
+mod monitors;
 pub mod fps;
 pub mod nav;
 pub mod settings;
@@ -33,6 +34,7 @@ use crate::cast::{Air, Target};
 use crate::ui::code::{self, CodeBox};
 use crate::ui::paint::*;
 use crate::system::radios::{self, RadioWhich, Radios};
+use crate::ui::knob;
 use crate::ui::{TextField, Toast};
 use settings::{emu_keys, EmuKeys, Hud, OverlaySettings, Power, Shortcut, MAX_SHORTCUTS, SHORTCUT_KEYS};
 use sys::{Foreground, Frame, Probe, Stats};
@@ -72,6 +74,8 @@ enum Ctl {
     Media(i8),
     Mic,
     Project(usize),
+    /// Levar a janela da frente para esta tela.
+    MoveTo(usize),
     /// App do "Abrir rápido".
     Quick(usize),
     AllApps,
@@ -146,6 +150,13 @@ pub struct Backdrop {
     pub strong: Option<TextureId>,
 }
 
+/// Resultado do mudo feito fora da thread da tela.
+pub struct MicDone {
+    pub muted: Option<bool>,
+    pub levels: std::collections::HashMap<String, f32>,
+    pub ok: bool,
+}
+
 pub struct Overlay {
     pub open: bool,
     /// Fechou e a janela ainda some aos poucos (o app só a esconde depois).
@@ -167,6 +178,8 @@ pub struct Overlay {
     /// Ação que pede um segundo A (sair, desligar, reiniciar, desligar o Wi-Fi).
     confirm: Option<Ctl>,
     mic: Option<bool>,
+    /// Mudo em andamento: há microfone que leva 2 s para responder.
+    mic_set: Option<std::sync::mpsc::Receiver<MicDone>>,
     /// Apps do "Abrir rápido" (índices em `apps`), do último desenho.
     quick: Vec<usize>,
     settings: OverlaySettings,
@@ -198,6 +211,15 @@ pub struct Overlay {
     /// Teclado da pesquisa à mostra (aberto pelo controle ou pelo botão).
     /// O teclado virtual está aberto (o app avisa): acende o botão dele.
     pub keys_open: bool,
+    /// Ponteiro sobre a sobreposição (o app avisa).
+    pub pointer: Option<(f32, f32)>,
+    /// A tela está duplicada, estendida ou só na TV.
+    projecting: bool,
+    /// Telas ligadas (lidas junto com `projecting`).
+    screens: Vec<monitors::Screen>,
+    projecting_read: Instant,
+    /// Cartão da pesquisa de apps no último quadro: o teclado virtual vai logo abaixo.
+    pub search_card: Rect,
     /// A última entrada foi de um controle (o app avisa).
     pub pad: bool,
     tasks: Vec<tasks::Task>,
@@ -222,6 +244,8 @@ pub struct Overlay {
     radios: Radios,
     radios_read: Option<std::sync::mpsc::Receiver<Radios>>,
     radios_set: Option<std::sync::mpsc::Receiver<(Radios, bool)>>,
+    /// Rádio que está ligando ou desligando.
+    radios_want: Option<RadioWhich>,
     notes: TextField,
     editing_notes: bool,
     toast: Toast,
@@ -259,6 +283,7 @@ impl Overlay {
             ctls: Vec::new(),
             confirm: None,
             mic: None,
+            mic_set: None,
             quick: Vec::new(),
             settings,
             probe: Probe::new(),
@@ -283,6 +308,11 @@ impl Overlay {
             hits: Vec::new(),
             app_sel: 0,
             keys_open: false,
+            pointer: None,
+            projecting: false,
+            screens: Vec::new(),
+            projecting_read: Instant::now(),
+            search_card: Rect::new(0.0, 0.0, 0.0, 0.0),
             pad: false,
             tasks: Vec::new(),
             task_sel: 0,
@@ -301,6 +331,7 @@ impl Overlay {
             radios: Radios::default(),
             radios_read: None,
             radios_set: None,
+            radios_want: None,
             notes: TextField::new(2000),
             editing_notes: false,
             toast: Toast::default(),
@@ -408,6 +439,9 @@ impl Overlay {
         self.fg = fg;
         self.game_vol = self.fg.as_ref().and_then(|f| sys::app_volume(f.pid));
         self.sys_vol = sys::system_volume().unwrap_or(0.5);
+        self.projecting = sys::projecting();
+        self.screens = monitors::list();
+        self.projecting_read = Instant::now();
         self.open = true;
         self.closing = false;
         self.refocus = None;
@@ -418,7 +452,9 @@ impl Overlay {
         self.capture = None;
         self.cast_open = false;
         self.query = TextField::new(60);
-        self.mic = sys::mic_muted();
+        if self.mic_set.is_none() {
+            self.mic = sys::mic_muted();
+        }
         self.drop_thumbs();
         self.closing_tasks.clear();
         self.tasks = self.other_tasks();
@@ -533,14 +569,35 @@ impl Overlay {
             self.fps.stop();
             self.frames = None;
         }
+        if self.open && self.projecting_read.elapsed() >= Duration::from_secs(1) {
+            self.projecting_read = Instant::now();
+            let now = sys::projecting();
+            let screens = monitors::list();
+            again |= now != self.projecting || screens.len() != self.screens.len();
+            self.projecting = now;
+            self.screens = screens;
+        }
         if self.closing {
             again |= self.appear.step(dt);
             if self.appear.value < 0.02 {
                 self.closing = false;
             }
         }
+        if let Some(done) = self.mic_set.as_ref().and_then(|c| c.try_recv().ok()) {
+            self.mic_set = None;
+            self.mic = done.muted;
+            self.settings.mic_levels = done.levels;
+            self.settings.save();
+            if !done.ok {
+                self.say("Um microfone não aceitou o comando");
+            }
+            again = true;
+        }
         if let Some(r) = self.radios_read.as_ref().and_then(|c| c.try_recv().ok()) {
-            self.radios = r;
+            // Durante a troca a leitura ainda traz o estado antigo.
+            if self.radios_set.is_none() {
+                self.radios = r;
+            }
             self.radios_read = None;
             again = true;
         }
@@ -572,6 +629,7 @@ impl Overlay {
         // Ícones carregam fora da thread da tela: mais quadros só até os visíveis aparecerem.
         // Um ícone que não abre não pode redesenhar para sempre: a espera vale alguns segundos.
         let waiting = self.turned.elapsed() < Duration::from_secs(3);
+        again |= self.open && (self.mic_set.is_some() || self.radios_set.is_some());
         again |= self.open && ((self.icons_pending && waiting) || (self.tab == APPS && self.apps_read.is_some()));
         if self.capture.as_ref().is_some_and(|c| c.0.elapsed() > Duration::from_secs(6)) {
             self.capture = None;
@@ -796,6 +854,21 @@ impl Overlay {
     }
 
     /// Roda do mouse (`rows` positivo = descer).
+    fn under(&self, r: Rect) -> bool {
+        self.pointer.is_some_and(|(x, y)| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)
+    }
+
+    /// Roda do mouse exatamente sobre um deslizador: muda o valor dele.
+    pub fn wheel_slider(&mut self, id: u32, rows: isize) -> bool {
+        let Some(&c) = (id as usize).checked_sub(HOT).and_then(|i| self.ctls.get(i)) else { return false };
+        if !c.is_slider() {
+            return false;
+        }
+        self.focus_on(c);
+        self.adjust(c, if rows < 0 { 0.05 } else { -0.05 });
+        true
+    }
+
     pub fn wheel(&mut self, rows: isize) -> bool {
         if !self.open || self.cast_open {
             return false;
@@ -1023,6 +1096,12 @@ impl Overlay {
                     self.close();
                 }
             }
+            // Gatilhos: só com o foco num deslizador.
+            NavAction::PagePrev | NavAction::PageNext => {
+                if let Some(c) = self.focus.filter(|c| c.is_slider()) {
+                    self.adjust(c, if a == NavAction::PageNext { 0.05 } else { -0.05 });
+                }
+            }
             NavAction::TabPrev => self.set_tab((self.tab + TABS.len() - 1) % TABS.len()),
             NavAction::TabNext => self.set_tab((self.tab + 1) % TABS.len()),
             NavAction::Move(Direction::Right) if matches!(self.focus, Some(Ctl::Wifi | Ctl::NetList(RadioWhich::Wifi))) => return Out::NetMenu(RadioWhich::Wifi),
@@ -1150,18 +1229,26 @@ impl Overlay {
                 _ => 0xB0,
             }),
             Ctl::Mic => match self.mic {
-                Some(on) => {
-                    let ok = sys::set_mic_muted(!on, &mut self.settings.mic_levels);
-                    self.settings.save();
-                    self.mic = sys::mic_muted();
-                    if !ok {
-                        self.say("Um microfone não aceitou o comando");
+                Some(on) if self.mic_set.is_none() => {
+                    self.mic = Some(!on);
+                    self.mic_set = Some(sys::mute_mics(!on, self.settings.mic_levels.clone()));
+                }
+                Some(_) => {}
+                None => self.say("Nenhum microfone para silenciar"),
+            },
+            Ctl::MoveTo(i) => {
+                if let (Some(to), Some(f)) = (self.screens.get(i), self.fg.as_ref()) {
+                    if !monitors::move_window(f.hwnd, to) {
+                        self.say("O Windows não deixou mover esta janela");
                     }
                 }
-                _ => self.say("Nenhum microfone para silenciar"),
-            },
+            }
             Ctl::Project(i) => {
-                if !sys::project(PROJECTIONS[i].1) {
+                if sys::project(PROJECTIONS[i].1) {
+                    if i == 0 {
+                        self.focus = Some(Ctl::Project(1));
+                    }
+                } else {
                     self.say("O Windows não deixou trocar a tela");
                 }
             }
@@ -1316,6 +1403,12 @@ impl Overlay {
                         return Out::None;
                     }
                     self.radios_set = Some(radios::set(which, !on));
+                    // Responde na hora: o Windows leva segundos para trocar o rádio.
+                    self.radios_want = Some(which);
+                    match which {
+                        RadioWhich::Wifi => self.radios.wifi = Some(!on),
+                        RadioWhich::Bluetooth => self.radios.bluetooth = Some(!on),
+                    }
                 }
             }
             Ctl::ShortcutKey(i) => self.cycle_key(i, 1),
@@ -1505,7 +1598,7 @@ impl Overlay {
         let extra = match self.focus {
             Some(Ctl::Wifi | Ctl::Bluetooth | Ctl::NetList(_)) => format!("    → ou {} ver a lista", hint(NavAction::Options)),
             Some(Ctl::Task(_) | Ctl::TaskClose(_)) => format!("    {} fechar o app", hint(NavAction::Options)),
-            Some(Ctl::GameVol | Ctl::SysVol | Ctl::Brightness | Ctl::Warmth) => "    ← → ajustar".into(),
+            Some(Ctl::GameVol | Ctl::SysVol | Ctl::Brightness | Ctl::Warmth) => format!("    ← → ou {} {} ajustar", hint(NavAction::PagePrev), hint(NavAction::PageNext)),
             Some(Ctl::App(_) | Ctl::AppsKeyboard) => format!("    {} apagar    {} espaço", hint(NavAction::Options), hint(NavAction::Favorite)),
             _ => String::new(),
         };
@@ -1543,7 +1636,7 @@ impl Overlay {
         let can_exit = self.can_exit();
         let casting = self.air.phone.clone();
         let cast = can_exit || casting.is_some();
-        let card = Rect::new(x, top, w, (if cast { 324.0 } else { 260.0 }) * s);
+        let card = Rect::new(x, top, w, (if cast { 340.0 } else { 260.0 }) * s);
         p.glass(20, card, 24.0 * s);
         let (col, cw, below) = (x, w, card.bottom() + 16.0 * s);
         let (x, iw) = (card.x + 16.0 * s, card.w - 32.0 * s);
@@ -1619,12 +1712,12 @@ impl Overlay {
         if !self.playing() && self.game_vol.is_none() {
             sliders.remove(0);
         }
-        let card = Rect::new(x, top, w, (46.0 + sliders.len() as f32 * 68.0 + 56.0 + 64.0 + 52.0 + 16.0) * s);
+        let card = Rect::new(x, top, w, (46.0 + sliders.len() as f32 * 80.0 + 56.0 + 64.0 + 52.0 + 16.0) * s);
         let mut y = Self::card(p, s, "ov.snd.cap", "Som e música", card);
         let (bx, iw) = (card.x + 20.0 * s, card.w - 40.0 * s);
         for (c, label, v, slot) in sliders {
             self.home_slider(p, s, slot, label, c, v, [bx, y, iw], ctls);
-            y += 68.0 * s;
+            y += 80.0 * s;
         }
         let name = self.outputs.get(self.output).map_or("sem saída", |o| o.1.as_str());
         let chars = ((iw - 90.0 * s) / (8.5 * s)).max(8.0) as usize;
@@ -1644,15 +1737,83 @@ impl Overlay {
         p.pill(22, "ov.mic", mic, Some(glyph), row(y, 52.0), muted, self.on(Ctl::Mic), 15.0 * s);
         self.reg(p, ctls, Ctl::Mic);
 
-        let card = Rect::new(x, card.bottom() + 16.0 * s, w, 202.0 * s);
+        // A linha de levar o jogo só existe com a tela estendida e uma janela na frente.
+        let movable = self.screens.len() > 1 && self.fg.is_some();
+        let k = crate::ui::fx::on("ov.mv.on", movable);
+        let card = Rect::new(x, card.bottom() + 16.0 * s, w, (214.0 + 76.0 * k) * s);
         let mut y = Self::card(p, s, "ov.scr.cap", "Tela", card);
         self.home_slider(p, s, "ov.bri", "Brilho", Ctl::Brightness, Some(self.settings.brightness), [bx, y, iw], ctls);
-        y += 82.0 * s;
+        y += 94.0 * s;
         let row = |y: f32, h: f32| Rect::new(bx, y, iw, h * s);
         p.cap(21, "ov.pj.c", "Projetar (Win+P)", bx, y - 14.0 * s);
         y += 8.0 * s;
-        let items: Vec<(Ctl, &str, Option<char>)> = PROJECTIONS.iter().enumerate().map(|(i, p)| (Ctl::Project(i), p.0, None)).collect();
-        self.button_row(p, s, "ov.pj", row(y, 48.0), &items, None, ctls);
+        self.projection_row(p, s, row(y, 48.0), ctls);
+        if k > 0.01 {
+            y += 76.0 * s * k;
+            self.move_row(p, s, Rect::new(bx, y, iw, 48.0 * s), k, movable, ctls);
+        }
+    }
+
+    /// Um botão por tela, com a atual marcada, para levar a janela da frente.
+    fn move_row(&self, p: &mut Painter, s: f32, r: Rect, k: f32, live: bool, ctls: &mut Vec<Ctl>) {
+        let Some(hwnd) = self.fg.as_ref().map(|f| f.hwnd) else { return };
+        let here = monitors::of_window(hwnd);
+        let what = if self.playing() { "Levar o jogo para" } else { "Levar a janela para" };
+        let base = p.opacity;
+        p.set_opacity(base * k);
+        p.cap(21, "ov.mv.c", what, r.x, r.y - 22.0 * s);
+        let gap = 8.0 * s;
+        let n = self.screens.len().min(4);
+        let bw = (r.w - gap * (n as f32 - 1.0)) / n as f32;
+        for (i, screen) in self.screens.iter().take(n).enumerate() {
+            let b = Rect::new(r.x + i as f32 * (bw + gap), r.y, bw, r.h);
+            p.pill(22, &format!("ov.mv.{i}"), &screen.label, None, b, screen.handle == here, self.on(Ctl::MoveTo(i)), 14.0 * s);
+            if live {
+                self.reg(p, ctls, Ctl::MoveTo(i));
+            }
+        }
+        p.set_opacity(base);
+    }
+
+    /// Duplicar, Estender e Só TV. Projetando, abrem espaço para o botão de parar, que mostra o
+    /// nome quando está sob o mouse ou o foco.
+    fn projection_row(&mut self, p: &mut Painter, s: f32, r: Rect, ctls: &mut Vec<Ctl>) {
+        let gap = 8.0 * s;
+        let on = self.projecting;
+        let k = crate::ui::fx::on("ov.pj.on", on);
+        let open = crate::ui::fx::on("ov.pj.name", on && (self.on(Ctl::Project(0)) || self.under(Rect::new(r.x, r.y, r.h, r.h))));
+        let label = "Parar projeção";
+        let st = Txt::new(14.0 * s, 700, TEXT);
+        let (tw, th) = p.measure("ov.pj.t", label, st);
+        let stop = (r.h + open * (tw + 14.0 * s)) * k;
+        if k > 0.01 {
+            let b = Rect::new(r.x, r.y, stop.max(1.0), r.h);
+            let lit = crate::ui::fx::on("ov.pj.f", on && self.on(Ctl::Project(0)));
+            let fade = |c: [f32; 4]| [c[0], c[1], c[2], c[3] * k];
+            p.panel(22, b, r.h * 0.5, fade(crate::ui::fx::mix(white(0.09), white(1.0), lit)), 1.0 * s, white(0.14 * k));
+            let ink = crate::ui::fx::mix(TEXT, BLACK, lit);
+            p.icon(23, "ov.pj.x", ic::CLOSE, 16.0 * s, fade(ink), b.x + (r.h * k).min(b.w) * 0.5, b.y + b.h * 0.5);
+            // O nome entra quando o botão já tem largura para ele.
+            let room = ((b.w - r.h) / (tw + 14.0 * s)).clamp(0.0, 1.0);
+            if open > 0.01 && room > 0.4 {
+                let a = (room - 0.4) / 0.6;
+                p.text(23, "ov.pj.t", label, Txt::new(14.0 * s, 700, [ink[0], ink[1], ink[2], ink[3] * a * k]), b.x + r.h - 4.0 * s, b.y + (b.h - th) * 0.5);
+            }
+            if on {
+                if self.on(Ctl::Project(0)) {
+                    crate::ui::fx::mark_focus(b);
+                }
+                p.last = Some(b);
+                self.reg(p, ctls, Ctl::Project(0));
+            }
+        }
+        let left = stop + gap * k;
+        let bw = (r.w - left - gap * 2.0) / 3.0;
+        for (i, (name, _)) in PROJECTIONS.iter().enumerate().skip(1) {
+            let b = Rect::new(r.x + left + (i - 1) as f32 * (bw + gap), r.y, bw, r.h);
+            p.pill(22, &format!("ov.pj.{i}"), name, None, b, false, self.on(Ctl::Project(i)), 14.0 * s);
+            self.reg(p, ctls, Ctl::Project(i));
+        }
     }
 
     /// Rótulo, valor e deslizador de uma linha.
@@ -1661,7 +1822,13 @@ impl Overlay {
         p.text(21, &format!("{slot}.t"), label, Txt::new(14.0 * s, 600, TEXT2), x, y);
         let val = v.map_or("sem som".to_string(), |v| format!("{}%", (v * 100.0).round()));
         p.text(21, &format!("{slot}.v"), &val, Txt::new(14.0 * s, 600, TEXT).align(Align::End), x + w, y);
-        p.slider(21, Rect::new(x, y + 24.0 * s, w, 32.0 * s), v.unwrap_or(0.0), self.on(c));
+        let bar = Rect::new(x, y + 24.0 * s, w, 44.0 * s);
+        let icon = if c == Ctl::Brightness { knob::Icon::Sun } else { knob::Icon::Sound };
+        knob::slider(p, 21, slot, bar, v.unwrap_or(0.0), self.under(bar), icon, 1.0);
+        if self.on(c) {
+            p.focus_ring(24, bar, bar.h * 0.5);
+        }
+        p.last = Some(bar);
         self.reg(p, ctls, c);
     }
 
@@ -1678,6 +1845,8 @@ impl Overlay {
                 let Some(on) = on else { continue };
                 let state = if c == Ctl::Wifi && self.confirm == Some(c) {
                     "Desligar mesmo?".to_string()
+                } else if self.radios_set.is_some() && self.radios_want == Some(which) {
+                    format!("{label} · {}", if on { "ligando…" } else { "desligando…" })
                 } else {
                     format!("{label} · {}", if on { "ligado" } else { "desligado" })
                 };
@@ -1694,7 +1863,7 @@ impl Overlay {
                     let d = 42.0 * s;
                     p.rect(24, Rect::new(mid.0 - d * 0.5, mid.1 - d * 0.5, d, d), d * 0.5, [chip[0], chip[1], chip[2], h]);
                 }
-                p.icon(25, &format!("ov.net.{i}.m"), '\u{E76C}', 16.0 * s, crate::ui::fx::mix(rest, over, h), mid.0, mid.1 - 2.5 * s);
+                p.icon(25, &format!("ov.net.{i}.m"), '\u{E76C}', 16.0 * s, crate::ui::fx::mix(rest, over, h), mid.0, mid.1);
                 p.last = Some(more);
                 self.reg(p, ctls, Ctl::NetList(which));
                 y += 66.0 * s;
@@ -1800,6 +1969,7 @@ impl Overlay {
         let w = m.w;
         let results = self.hits.len().max(1) as f32 * rh;
         let card = Rect::new(m.x, m.y, w, 118.0 * s + results);
+        self.search_card = card;
         p.glass(20, card, 28.0 * s);
 
         let kb = 56.0 * s;
