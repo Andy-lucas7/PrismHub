@@ -344,26 +344,9 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     // Cabeçalho.
     cat_mark(p, zi, [x0 + f.s(17.0), y + f.s(17.0)], f.s(34.0), WHITE);
     p.text(zi, "hh.q.title", "PrismHub", Font::new(DISPLAY, f.s(22.0), 700), [x0 + f.s(46.0), y + f.s(3.0)], WHITE);
-    let mut right = panel.right() - pad;
     if let Some(mode) = hh.dev.power_mode {
-        let r = Rect::new(right - f.s(40.0), y - f.s(3.0), f.s(40.0), f.s(40.0));
+        let r = Rect::new(panel.right() - pad - f.s(40.0), y - f.s(3.0), f.s(40.0), f.s(40.0));
         power_button(hh, p, f, r, mode, zi, op);
-        right = r.x - f.s(10.0);
-    }
-    if let Some(b) = hh.dev.battery {
-        let txt = if b.charging {
-            format!("{}% · carregando", b.percent)
-        } else if b.plugged {
-            format!("{}% · na tomada", b.percent)
-        } else {
-            match b.minutes_left {
-                Some(m) => format!("{}% · {} h {:02} min", b.percent, m / 60, m % 60),
-                None => format!("{}%", b.percent),
-            }
-        };
-        let bf = Font::new(BODY, f.s(14.0), 500);
-        let l = p.measure("hh.q.batt", &txt, bf, 0.0);
-        p.text(zi, "hh.q.batt", &txt, bf, [right - l.width, y + f.s(9.0)], MUTED);
     }
     y += f.s(34.0 + 18.0);
 

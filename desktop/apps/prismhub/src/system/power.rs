@@ -14,8 +14,6 @@ pub struct Battery {
     pub plugged: bool,
     /// Economia de bateria do Windows ligada.
     pub saver: bool,
-    /// Tempo restante em minutos, quando o Windows sabe (só na bateria).
-    pub minutes_left: Option<u32>,
 }
 
 /// Bateria do aparelho, ou `None` se não houver (desktop) ou o estado for desconhecido.
@@ -32,7 +30,6 @@ pub fn battery() -> Option<Battery> {
         charging: s.BatteryFlag & 8 != 0,
         plugged,
         saver: s.SystemStatusFlag == 1,
-        minutes_left: (!plugged && s.BatteryLifeTime != u32::MAX).then_some(s.BatteryLifeTime / 60),
     })
 }
 
