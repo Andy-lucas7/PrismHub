@@ -59,6 +59,7 @@ use paint::Painter;
 pub use prefs::{LibraryStyle, Prefs};
 pub(crate) use library::logo_overlay;
 use settings::Settings;
+mod tour;
 
 /// Pedidos que o app resolve (o modo portátil não abre processos de jogo sozinho).
 #[derive(Clone, Debug, PartialEq, Eq)]

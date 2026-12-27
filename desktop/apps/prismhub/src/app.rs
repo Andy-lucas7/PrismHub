@@ -10,6 +10,9 @@
 //!
 //! A sobreposição (por cima do jogo) tem janela e superfície próprias, pré-criadas e escondidas.
 
+#[path = "app/tour.rs"]
+mod tour;
+
 use crate::ui::fx;
 use crate::ui::keys::{Keys, Press as KeyPress, COMBOS};
 use prism_stream::live::Frost;
@@ -36,7 +39,7 @@ use crate::prof;
 use crate::screens::cat::{CatLayer, CatOut};
 use crate::screens::handheld::paint::{Painter as HhPainter, Rect as HitRect, FRONT_Z};
 use crate::screens::handheld::{Command, Handheld, Hit};
-use crate::screens::tv::paint::Painter as TvPainter;
+use crate::screens::tv::paint::{Painter as TvPainter, R as TvRect};
 use crate::screens::tv::{TvRequest, TvScreen};
 use crate::system::StatusMonitor;
 use crate::ui::add_menu::{self, AddMenuView};
@@ -139,6 +142,10 @@ pub struct App {
     // Ordem de queda: recursos da GPU antes do contexto.
     /// Áreas clicáveis do modo portátil no último quadro.
     hits: Vec<(u32, HitRect, Hit)>,
+    /// Passo do tutorial em andamento.
+    tour: Option<tour::TourMemo>,
+    /// O toque atual é a ação que o tutorial pediu (chega ao hub até o soltar).
+    tour_touch: bool,
     /// Áreas clicáveis das telas por cima (adicionar, busca, editar, primeira abertura).
     ui_hot: Vec<(u32, crate::ui::paint::Rect, u32)>,
     /// Áreas clicáveis da sobreposição aberta.
@@ -278,6 +285,8 @@ impl App {
 
         let mut app = Self {
             hits: Vec::new(),
+            tour: None,
+            tour_touch: false,
             ui_hot: Vec::new(),
             ov_hot: Vec::new(),
             pending: None,
@@ -570,7 +579,7 @@ impl App {
             match vk {
                 0x2D => return self.add.open(&self.svc), // Insert
                 0x72 => return self.search.open(),       // F3
-                0x70 => return self.cat.open_tutorial(), // F1
+                0x70 => return self.cat.open_tutorial(self.tour_have()), // F1
                 _ => {}
             }
             // Esc abre o painel PrismHub quando não há nada por cima (em qualquer estilo).
@@ -1229,12 +1238,13 @@ impl App {
         if self.resume.pointer_down(x, y) {
             return true;
         }
-        if self.cat.intro_active() || self.cat.tutorial_active() {
+        self.tour_touch = !self.cat.intro_active() && self.tour_passes(x, y);
+        if (self.cat.intro_active() || self.cat.tutorial_active()) && !self.tour_touch {
             if self.cat.tutorial_active() {
                 sfx::intent(prism_cat::sound::Sfx::Select);
             }
             let k = self.design_k();
-            return self.cat.click(x / k, y / k, self.size.0 as f32 / k);
+            return self.cat.click(x / k, y / k);
         }
         self.down_at = (x, y);
         let target = self.key_at(x, y);
@@ -1398,7 +1408,7 @@ impl App {
             return true;
         }
         if let Some(d) = self.tv_drag.take() {
-            if self.handheld_pointer() || self.covered_by_views() {
+            if self.handheld_pointer() || (self.covered_by_views() && !self.tour_touch) {
                 return false;
             }
             let k = self.tv_k();
@@ -1414,7 +1424,7 @@ impl App {
             }
             return true;
         }
-        if !self.handheld_pointer() || self.covered_by_views() {
+        if !self.handheld_pointer() || (self.covered_by_views() && !self.tour_touch) {
             return false;
         }
         if let Some(c) = self.handheld.pointer_up(x, y, &self.games) {
@@ -1429,6 +1439,8 @@ impl App {
             self.net.wheel(if notches > 0.0 { -1 } else { 1 });
             return true;
         }
+        // No passo dos jogos do tutorial a roda é a própria ação.
+        let blocked = self.covered_by_views() && self.cat.tutorial_step() != Some(prism_cat::tutorial::Step::Games);
         if self.any_view_open() && !self.overlay.open {
             let a = NavAction::Move(if notches > 0.0 { Direction::Up } else { Direction::Down });
             for _ in 0..(notches.abs().ceil() as usize).clamp(1, 4) {
@@ -1436,18 +1448,18 @@ impl App {
             }
             return true;
         }
-        if self.handheld_pointer() && !self.covered_by_views() {
+        if self.handheld_pointer() && !blocked {
             if let Some(c) = self.handheld.wheel(notches, &self.games) {
                 self.run_command(c);
             }
             return true;
         }
-        if !horizontal && self.tv.row_scrolls() && !self.covered_by_views() {
+        if !horizontal && self.tv.row_scrolls() && !blocked {
             // Destaque: a roda passa os jogos um por um, mesmo com o mouse sobre um botão.
             self.tv.wheel_row(notches);
             return true;
         }
-        if !horizontal && self.tv.grid_scrolls() && !self.covered_by_views() {
+        if !horizontal && self.tv.grid_scrolls() && !blocked {
             // Grade: a roda rola as linhas visíveis; quem seleciona é o mouse (hover).
             self.tv.wheel(notches);
             return true;
@@ -1982,7 +1994,11 @@ impl App {
         }
         let free = !self.any_view_open() && !self.handheld.settings_open();
         crate::ui::mark::home(free);
-        self.cat.maybe_start_tutorial(free);
+        // Espera a biblioteca: sem os jogos na tela os passos deles ficariam de fora.
+        if free && (!self.games.is_empty() || !self.scanning) {
+            self.cat.maybe_start_tutorial(self.tour_have());
+        }
+        self.tour_tick(dt);
         self.cat.set_badge(self.setup.badge().is_some());
         if let Some(s) = &self.saber {
             let (gain, vowel, pitch) = if self.cat.intro_active() { (0.0, 0.0, 0.0) } else { self.tv.saber() };
@@ -2230,7 +2246,7 @@ impl App {
                 self.handle_overlay_out(out);
                 continue;
             }
-            if self.cat.action(a).0 {
+            if self.tour_action(a) || self.cat.action(a) {
                 continue;
             }
             if self.nav_views(a) {
@@ -2268,7 +2284,9 @@ impl App {
         if self.handheld.is_active() {
             return false;
         }
-        let tv_in: &[NavAction] = if self.covered() { &[] } else { &tv_actions };
+        // Com o tutorial aberto só chega aqui o que o passo ensina.
+        let blocked = self.any_view_open() || self.portal.is_some() || self.cat.intro_active() || self.handheld.settings_open() || self.handheld.quick_open();
+        let tv_in: &[NavAction] = if blocked { &[] } else { &tv_actions };
         self.tv.sync_favs(&self.handheld.prefs.favorites);
         let moving = self.tv.update(dt, tv_in, &self.input);
         for req in self.tv.take_requests() {
@@ -2472,8 +2490,12 @@ impl App {
         {
             let scene_id = self.gfx.scene_texture();
             let splash = if self.handheld.is_active() { 0.0 } else { self.tv.splash_alpha() };
-            let mut p = TvPainter::new(self.gfx.front(tv_scale(size)));
-            self.cat.draw(&mut p, scene_id, splash);
+            let anchor = self.tour_anchor();
+            let hints = self.tour_hints();
+            let k = tv_scale(size);
+            let anchor = anchor.map(|r| TvRect::new(r.x / k, r.y / k, r.w / k, r.h / k));
+            let mut p = TvPainter::new(self.gfx.front(k));
+            self.cat.draw(&mut p, scene_id, splash, anchor, hints);
         }
 
         // Botão apertado: encolhe o que está dentro dele, em qualquer tela.

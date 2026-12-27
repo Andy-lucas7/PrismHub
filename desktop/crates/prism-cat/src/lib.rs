@@ -39,4 +39,4 @@ pub mod tutorial;
 pub use intro::{title_font_px, HeroFrame, HeroIntro, HERO_SECS};
 pub use pose::{Cat, CatMode, CatPose, HeroDrive};
 pub use render::{draw_loading_grid, CatAssets, CatPlacement};
-pub use tutorial::{Tutorial, TutorialTarget};
+pub use tutorial::Tutorial;
