@@ -1150,7 +1150,14 @@ impl Overlay {
                 _ => 0xB0,
             }),
             Ctl::Mic => match self.mic {
-                Some(on) if sys::set_mic_muted(!on) => self.mic = Some(!on),
+                Some(on) => {
+                    let ok = sys::set_mic_muted(!on, &mut self.settings.mic_levels);
+                    self.settings.save();
+                    self.mic = sys::mic_muted();
+                    if !ok {
+                        self.say("Um microfone não aceitou o comando");
+                    }
+                }
                 _ => self.say("Nenhum microfone para silenciar"),
             },
             Ctl::Project(i) => {
@@ -1629,11 +1636,12 @@ impl Overlay {
         y += 64.0 * s;
         let muted = self.mic == Some(true);
         let mic = match self.mic {
-            Some(true) => "Microfone mudo",
-            Some(false) => "Microfone ligado",
+            Some(true) => "Microfone do PC mudo",
+            Some(false) => "Microfone do PC ligado",
             None => "Sem microfone",
         };
-        p.pill(22, "ov.mic", mic, Some('\u{E720}'), row(y, 52.0), muted, self.on(Ctl::Mic), 15.0 * s);
+        let glyph = if muted { '\u{EC54}' } else { '\u{E720}' };
+        p.pill(22, "ov.mic", mic, Some(glyph), row(y, 52.0), muted, self.on(Ctl::Mic), 15.0 * s);
         self.reg(p, ctls, Ctl::Mic);
 
         let card = Rect::new(x, card.bottom() + 16.0 * s, w, 202.0 * s);

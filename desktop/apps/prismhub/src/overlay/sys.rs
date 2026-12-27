@@ -503,20 +503,62 @@ impl Probe {
 
 // ───────────────────────── Microfone, mouse e telas ─────────────────────────
 
-fn mic() -> Option<IAudioEndpointVolume> {
+/// Todos os microfones ligados ao PC (id e volume): o Discord ou o jogo pode estar usando outro
+/// que não o padrão.
+fn mics() -> Vec<(String, IAudioEndpointVolume)> {
+    let mut out = Vec::new();
     unsafe {
-        let dev = enumerator()?.GetDefaultAudioEndpoint(windows::Win32::Media::Audio::eCapture, eConsole).ok()?;
-        dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok()
+        let Some(en) = enumerator() else { return out };
+        let Ok(list) = en.EnumAudioEndpoints(windows::Win32::Media::Audio::eCapture, DEVICE_STATE_ACTIVE) else { return out };
+        for i in 0..list.GetCount().unwrap_or(0) {
+            let Ok(dev) = list.Item(i) else { continue };
+            let Ok(vol) = dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) else { continue };
+            let id = dev.GetId().ok().and_then(|p| {
+                let s = p.to_string().ok();
+                windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+                s
+            });
+            out.push((id.unwrap_or_default(), vol));
+        }
     }
+    out
 }
 
-/// Microfone padrão mudo? `None` = não há microfone.
+fn silent(m: &IAudioEndpointVolume) -> bool {
+    unsafe { m.GetMute().is_ok_and(|v| v.as_bool()) || m.GetMasterVolumeLevelScalar().is_ok_and(|v| v <= 0.001) }
+}
+
+/// Mudo só quando todos estão. `None` = não há microfone.
 pub fn mic_muted() -> Option<bool> {
-    unsafe { mic()?.GetMute().ok().map(|m| m.as_bool()) }
+    let all = mics();
+    (!all.is_empty()).then(|| all.iter().all(|(_, m)| silent(m)))
 }
 
-pub fn set_mic_muted(on: bool) -> bool {
-    mic().is_some_and(|m| unsafe { m.SetMute(on, std::ptr::null()).is_ok() })
+/// Silencia (ou religa) todos os microfones. Há microfone USB que recusa o mudo do Windows
+/// ("parâmetro incorreto"): nesse o volume vai a zero, e `levels` guarda o de antes.
+/// `false` = algum não obedeceu, ou não há nenhum.
+pub fn set_mic_muted(on: bool, levels: &mut std::collections::HashMap<String, f32>) -> bool {
+    let all = mics();
+    let mut done = !all.is_empty();
+    for (id, m) in &all {
+        unsafe {
+            let muted = m.SetMute(on, std::ptr::null()).is_ok();
+            if on && !muted {
+                if let Ok(v) = m.GetMasterVolumeLevelScalar() {
+                    if v > 0.001 {
+                        levels.insert(id.clone(), v);
+                    }
+                }
+                let _ = m.SetMasterVolumeLevelScalar(0.0, std::ptr::null());
+            } else if !on {
+                if let Some(v) = levels.remove(id) {
+                    let _ = m.SetMasterVolumeLevelScalar(v, std::ptr::null());
+                }
+            }
+        }
+        done &= silent(m) == on;
+    }
+    done
 }
 
 fn mouse(flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) {
@@ -550,4 +592,36 @@ pub fn mouse_wheel(notches: i32) {
 /// Projeção de tela do Windows (o mesmo que Win+P): `/internal`, `/clone`, `/extend`, `/external`.
 pub fn project(mode: &str) -> bool {
     std::process::Command::new("DisplaySwitch.exe").arg(mode).spawn().is_ok()
+}
+
+#[cfg(test)]
+mod mic_tests {
+    /// `cargo test -- --ignored mutes`: silencia todos os microfones, confere e devolve como estava.
+    #[test]
+    #[ignore]
+    fn mutes_every_mic_and_restores() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let state = || {
+            super::mics().iter().map(|(_, m)| unsafe { (m.GetMute().unwrap().as_bool(), m.GetMasterVolumeLevelScalar().unwrap()) }).collect::<Vec<_>>()
+        };
+        let before = state();
+        let mut levels = Default::default();
+        let ok = super::set_mic_muted(true, &mut levels);
+        let muted = state();
+        let back = super::set_mic_muted(false, &mut levels);
+        let unmuted = state();
+        for ((_, m), (mute, vol)) in super::mics().iter().zip(&before) {
+            unsafe {
+                let _ = m.SetMasterVolumeLevelScalar(*vol, std::ptr::null());
+                let _ = m.SetMute(*mute, std::ptr::null());
+            }
+            let (mut min, mut max, mut step) = (0.0, 0.0, 0.0);
+            unsafe { m.GetVolumeRange(&mut min, &mut max, &mut step) }.unwrap();
+            println!("faixa {min} a {max} dB");
+        }
+        println!("antes {before:?}\nmudo {ok} {muted:?}\nreligado {back} {unmuted:?}\nfim {:?}", state());
+        assert!(ok && back);
+    }
 }

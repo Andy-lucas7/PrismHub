@@ -96,6 +96,9 @@ pub struct OverlaySettings {
     /// Últimos jogos abertos pelo hub, mais recente primeiro.
     #[serde(default)]
     pub recent: Vec<String>,
+    /// Volume dos microfones que só silenciam zerando, para religar como estavam.
+    #[serde(default)]
+    pub mic_levels: std::collections::HashMap<String, f32>,
     /// Apps abertos pela pesquisa, mais recente primeiro.
     #[serde(default)]
     pub recent_apps: Vec<String>,
@@ -118,6 +121,7 @@ impl Default for OverlaySettings {
             games: HashMap::new(),
             recent: Vec::new(),
             shortcuts: Vec::new(),
+            mic_levels: Default::default(),
             recent_apps: Vec::new(),
         }
     }
