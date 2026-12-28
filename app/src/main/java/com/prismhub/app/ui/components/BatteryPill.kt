@@ -32,7 +32,9 @@ import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -100,9 +102,13 @@ fun BatteryPill(modifier: Modifier = Modifier) {
         if (reducedMotion) return@LaunchedEffect
         val speed = if (reading.charging) 3.2f else 1.6f // rad/s
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var last = SystemClock.uptimeMillis()
             while (true) {
-                phase.floatValue = ((SystemClock.uptimeMillis() % 3_600_000L) / 1000f * speed) % (TwoPi * 8f)
                 delay(33L)
+                val now = SystemClock.uptimeMillis()
+                // Ten turns: the one period all three speeds below (1, 1.3 and 0.9) share, so it never jumps
+                phase.floatValue = (phase.floatValue + (now - last) / 1000f * speed) % (TwoPi * 10f)
+                last = now
             }
         }
     }
@@ -134,8 +140,16 @@ fun BatteryPill(modifier: Modifier = Modifier) {
         label = "BatteryGlow"
     )
 
+    val haloPaint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
+    val haloBlur = with(LocalDensity.current) { 5.dp.toPx() }
+    remember(haloBlur) {
+        haloPaint.also { it.maskFilter = android.graphics.BlurMaskFilter(haloBlur, android.graphics.BlurMaskFilter.Blur.NORMAL) }
+    }
+
     Canvas(
         modifier = modifier
+            // A layer of its own: the wave redraws these few pixels, never the display list of the whole hub
+            .graphicsLayer()
             .size(width = 40.dp, height = 20.dp)
             .drawBehind {
                 if (glow.alpha <= 0.01f) return@drawBehind
@@ -145,13 +159,9 @@ fun BatteryPill(modifier: Modifier = Modifier) {
                 val grow = 2.dp.toPx()
                 val radius = size.height / 2f + grow
                 drawIntoCanvas { canvas ->
-                    val paint = androidx.compose.ui.graphics.Paint().asFrameworkPaint().apply {
-                        isAntiAlias = true
-                        color = glow.copy(alpha = glow.alpha * pulse).toArgb()
-                        maskFilter = android.graphics.BlurMaskFilter(5.dp.toPx(), android.graphics.BlurMaskFilter.Blur.NORMAL)
-                    }
+                    haloPaint.color = glow.copy(alpha = glow.alpha * pulse).toArgb()
                     canvas.nativeCanvas.drawRoundRect(
-                        -grow, -grow, size.width + grow, size.height + grow, radius, radius, paint
+                        -grow, -grow, size.width + grow, size.height + grow, radius, radius, haloPaint
                     )
                 }
             }

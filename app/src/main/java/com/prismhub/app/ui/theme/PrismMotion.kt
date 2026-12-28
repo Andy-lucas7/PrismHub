@@ -2,6 +2,7 @@ package com.prismhub.app.ui.theme
 
 import android.content.Context
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.SpringSpec
@@ -108,10 +109,18 @@ object PrismMotion {
         Settings.Global.getFloat(ctx.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
     }.getOrDefault(false)
 
+    @Volatile private var reducedAt = 0L
+    @Volatile private var reducedLast = false
+
+    /** Asks the system at most once a second: every card that scrolls in wants to know. */
     fun isPowerSaveOrReducedMotion(ctx: Context): Boolean {
-        if (isReducedMotionEnabled(ctx)) return true
-        return runCatching {
+        val now = SystemClock.elapsedRealtime()
+        if (reducedAt != 0L && now - reducedAt < 1000L) return reducedLast
+        val reduced = isReducedMotionEnabled(ctx) || runCatching {
             ctx.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true
         }.getOrDefault(false)
+        reducedLast = reduced
+        reducedAt = now
+        return reduced
     }
 }

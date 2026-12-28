@@ -79,6 +79,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.prismhub.app.input.ControllerAction
 import com.prismhub.app.input.InputMode
 import com.prismhub.app.model.HubLayoutMode
@@ -576,10 +579,14 @@ fun HubTopBar(
 
 @Composable
 private fun StatusCluster(connectedController: String?) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val time by produceState(initialValue = nowLabel()) {
-        while (true) {
-            value = nowLabel()
-            delay(15_000L)
+        // Turns with the minute, and only while the hub is on screen
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                value = nowLabel()
+                delay(60_000L - System.currentTimeMillis() % 60_000L + 20L)
+            }
         }
     }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -590,7 +597,9 @@ private fun StatusCluster(connectedController: String?) {
     }
 }
 
-private fun nowLabel(): String = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))
+private val ClockFormat = DateTimeFormatter.ofPattern("HH:mm")
+
+private fun nowLabel(): String = LocalTime.now().format(ClockFormat)
 
 @Composable
 fun HubSearchField(

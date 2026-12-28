@@ -45,21 +45,16 @@ fun Modifier.prismShimmer(
 ): Modifier = if (!active) this else composed {
     val ctx = LocalContext.current
     val reduced = remember(ctx) { PrismMotion.isPowerSaveOrReducedMotion(ctx) }
-    val progress = if (reduced) {
-        0.5f
-    } else {
-        val t = rememberInfiniteTransition(label = "PrismShimmer")
-        val p by t.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(durationMs, delayMillis = 250, easing = LinearEasing)),
-            label = "PrismShimmerProgress"
-        )
-        p
-    }
-    drawWithContent {
+    val progress = if (reduced) null else rememberInfiniteTransition(label = "PrismShimmer").animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(durationMs, delayMillis = 250, easing = LinearEasing)),
+        label = "PrismShimmerProgress"
+    )
+    // The clock is read while drawing, in a layer of its own: each frame redraws the sheen, not the card
+    graphicsLayer().drawWithContent {
         drawContent()
-        drawSheen(progress, highlight)
+        drawSheen(progress?.value ?: 0.5f, highlight)
     }
 }
 
@@ -109,14 +104,14 @@ fun PrismSparkles(
         return
     }
     val t = rememberInfiniteTransition(label = "PrismSparkles")
-    val phase by t.animateFloat(
+    val phase = t.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(1300, easing = LinearEasing), RepeatMode.Restart),
         label = "PrismSparklesPhase"
     )
-    val wave = sin(phase * 2f * PI).toFloat() // -1..1
-    Box(modifier.size(size * 1.5f), contentAlignment = Alignment.Center) {
+    val glint = remember { Path() }
+    Box(modifier.size(size * 1.5f).graphicsLayer(), contentAlignment = Alignment.Center) {
         Icon(
             Icons.Rounded.AutoAwesome,
             null,
@@ -124,6 +119,7 @@ fun PrismSparkles(
             modifier = Modifier
                 .size(size)
                 .graphicsLayer {
+                    val wave = sin(phase.value * 2f * PI).toFloat() // -1..1
                     val s = 1f + 0.12f * wave
                     scaleX = s
                     scaleY = s
@@ -131,23 +127,24 @@ fun PrismSparkles(
                 }
         )
         Canvas(Modifier.size(size * 1.5f)) {
-            fun glint(cx: Float, cy: Float, p: Float) {
+            fun twinkle(cx: Float, cy: Float, p: Float) {
                 // 0 → 1 → 0 over the cycle, sharp in the middle (a twinkle, not a pulse)
-                val k = sin(((phase + p) % 1f) * PI).toFloat()
+                val k = sin(((phase.value + p) % 1f) * PI).toFloat()
                 val r = this.size.minDimension * 0.11f * k * k
                 if (r < 0.5f) return
-                val path = Path().apply {
+                glint.apply {
+                    reset()
                     moveTo(cx, cy - r * 2f)
-                    quadraticBezierTo(cx, cy, cx + r * 2f, cy)
-                    quadraticBezierTo(cx, cy, cx, cy + r * 2f)
-                    quadraticBezierTo(cx, cy, cx - r * 2f, cy)
-                    quadraticBezierTo(cx, cy, cx, cy - r * 2f)
+                    quadraticTo(cx, cy, cx + r * 2f, cy)
+                    quadraticTo(cx, cy, cx, cy + r * 2f)
+                    quadraticTo(cx, cy, cx - r * 2f, cy)
+                    quadraticTo(cx, cy, cx, cy - r * 2f)
                     close()
                 }
-                drawPath(path, tint.copy(alpha = 0.35f + 0.65f * k))
+                drawPath(glint, tint.copy(alpha = 0.35f + 0.65f * k))
             }
-            glint(this.size.width * 0.86f, this.size.height * 0.16f, 0f)
-            glint(this.size.width * 0.12f, this.size.height * 0.84f, 0.5f)
+            twinkle(this.size.width * 0.86f, this.size.height * 0.16f, 0f)
+            twinkle(this.size.width * 0.12f, this.size.height * 0.84f, 0.5f)
         }
     }
 }
