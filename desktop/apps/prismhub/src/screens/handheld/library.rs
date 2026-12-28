@@ -5,8 +5,10 @@
 use nivra::compositor::GradientKind;
 use nivra::Need;
 use prism_library::Game;
+use prism_ui::motion::Ease;
 
 use super::paint::{basis, lerp, Font, GlassLook, Painter, Rect, DISPLAY};
+use crate::ui::shimmer;
 use super::{case, cover_art, wide_art, Handheld, Hit, LibraryStyle};
 
 /// Mapeamento do canvas (1280×800) para a janela: escala uniforme e centro.
@@ -97,12 +99,29 @@ pub(super) fn draw(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], scann
         }
         hh.style_warm = all;
     }
+    // Outra aba: o conteúdo entra em fade e a Galeria repete a entrada das capas (o `AnimatedContent`
+    // e o `staggeredEnter` do Android).
+    if hh.entered.0 != hh.tab {
+        let now = (!crate::ui::fx::still()).then(std::time::Instant::now);
+        hh.entered = (hh.tab, now);
+        hh.cascade = now;
+    }
+    let from = p.canvas.len();
     match hh.style() {
         LibraryStyle::Shelf => shelf(hh, p, games, &f),
         LibraryStyle::Orbit => orbit(hh, p, games, &f),
         LibraryStyle::Row => spotlight(hh, p, games, &f),
         LibraryStyle::Gallery => grid(hh, p, games, &f),
         _ => carousel(hh, p, games, &f),
+    }
+    if let Some(t) = hh.entered.1 {
+        let x = t.elapsed().as_secs_f32() / 0.28;
+        if x < 1.0 {
+            p.canvas.fade_from(from, Ease::Decelerate.curve().ease(x));
+            crate::ui::fx::mark_busy();
+        } else {
+            hh.entered.1 = None;
+        }
     }
 }
 
@@ -146,6 +165,17 @@ pub(super) fn placeholder(p: &mut Painter<'_>, z: u32, slot: &str, title: &str, 
     let local = [-half[0] + 20.0 * u + l.quad_width * 0.5, half[1] - 24.0 * u - l.height + l.quad_height * 0.5];
     let c = [center[0] + xf[0] * local[0] + xf[2] * local[1], center[1] + xf[1] * local[0] + xf[3] * local[1]];
     p.text_xf(z, slot, title, font, max_w, c, xf, [op, op, op, op]);
+}
+
+/// Capa ainda sendo baixada: o card avisa por cima do que já mostra, com fade ao entrar e sair.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn fetching(p: &mut Painter<'_>, z: u32, k: usize, g: &Game, center: [f32; 2], half: [f32; 2], xf: [f32; 4], radius: f32, op: f32, u: f32, compact: bool) {
+    let wait = g.art.cover.is_none() && shimmer::is_fetching(&g.id);
+    let level = crate::ui::fx::on(("capa", &g.id), wait);
+    if level > 0.01 {
+        let card = shimmer::Card { center, half, xf, radius, opacity: op * level, u, compact };
+        shimmer::cover(p, z + 1, &format!("hh.busca.{k}"), &card);
+    }
 }
 
 /// A logo (ou o nome) vai por cima da imagem do card? Como no Android (`!hasLogo`, marcador gravado
@@ -228,6 +258,7 @@ fn spotlight(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         } else {
             card_label(p, z, &format!("hh.l.{k}"), g, center, half, xf, r, dim, f.u * 0.7);
         }
+        fetching(p, z, k, g, center, half, xf, r, op, f.u, true);
         if focus > 0.01 {
             p.stroke_xf(z, center, half, xf, r + f.s(6.0), f.s(3.0), f.s(6.0), [1.0, 1.0, 1.0, focus]);
         }
@@ -268,18 +299,32 @@ fn grid(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     let mut pick = None;
     hh.grid_f.go(hh.index);
     let fades = hh.grid_f.parts();
+    // Entrada: cada capa sobe 12 px, cresce de 0,96 e acende 35 ms depois da anterior (até a sétima).
+    let entering = hh.cascade.map(|t| t.elapsed().as_secs_f32());
+    if entering.is_some_and(|t| t > 6.0 * 0.035 + 0.28) || crate::ui::fx::still() {
+        hh.cascade = None;
+    } else if entering.is_some() {
+        crate::ui::fx::mark_busy();
+    }
+    let top = (hh.grid_top as usize) * GRID_COLS;
+    let opacity = p.opacity;
     for i in first..last {
+        let enter = match hh.cascade.and(entering) {
+            Some(t) => Ease::Decelerate.curve().ease(((t - i.saturating_sub(top).min(6) as f32 * 0.035) / 0.28).clamp(0.0, 1.0)),
+            None => 1.0,
+        };
+        p.opacity = opacity * enter;
         let g = &games[hh.list[i]];
         let (r, c) = ((i / GRID_COLS) as f32, (i % GRID_COLS) as f32);
         let focus = fades.iter().filter(|(k, _)| *k == i).map(|(_, a)| *a).fold(0.0_f32, f32::max);
         let cx = x0 + c * (cw + gap) + cw * 0.5;
-        let cy = 96.0 + ch * 0.5 + (r - hh.grid_row) * row_h + 18.0;
+        let cy = 96.0 + ch * 0.5 + (r - hh.grid_row) * row_h + 18.0 + (1.0 - enter) * 12.0;
         if cy < -ch || cy > 900.0 {
             continue;
         }
         let edge = ((cy - 60.0) / 60.0).clamp(0.0, 1.0).min(((690.0 - cy) / 100.0).clamp(0.0, 1.0));
         let press = if i == hh.index { hh.press.value } else { 1.0 };
-        let sc = (1.0 + 0.06 * focus) * press;
+        let sc = (1.0 + 0.06 * focus) * press * lerp(0.96, 1.0, enter);
         let center = [f.x(cx), f.y(cy)];
         let half = [f.s(cw * 0.5) * sc, f.s(ch * 0.5) * sc];
         let xf = [1.0, 0.0, 0.0, 1.0];
@@ -293,6 +338,7 @@ fn grid(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         } else {
             card_label(p, z, &format!("hh.l.{i}"), g, center, half, xf, rr, dim, f.u * 0.55);
         }
+        fetching(p, z, i, g, center, half, xf, rr, edge, f.u, true);
         if focus > 0.01 {
             p.stroke_xf(z, center, half, xf, rr + f.s(5.0), f.s(3.0), f.s(5.0), [1.0, 1.0, 1.0, focus * edge]);
         }
@@ -306,6 +352,7 @@ fn grid(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             }
         }
     }
+    p.opacity = opacity;
     if let Some(i) = pick {
         hh.index = i;
         hh.grid_seen = i;
@@ -348,6 +395,7 @@ fn carousel(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         } else {
             card_label(p, z, &format!("hh.l.{k}"), g, center, half, xf, r, op, f.u);
         }
+        fetching(p, z, k, g, center, half, xf, r, op, f.u, false);
         if focus > 0.01 {
             p.stroke_xf(z, center, half, xf, r * sc + f.s(6.5), f.s(3.0), f.s(5.0 + 1.5), [1.0, 1.0, 1.0, focus]);
         }
@@ -481,6 +529,7 @@ fn orbit(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             let c = [center[0] + xf[0] * local[0] + xf[2] * local[1], center[1] + xf[1] * local[0] + xf[3] * local[1]];
             p.text_xf(z + 1, &slot, &g.title, font, max_w, c, xf, [op, op, op, op]);
         }
+        fetching(p, z, k, g, center, half, xf, r, op, f.u, false);
         p.stroke_xf(z, center, half, xf, r * sc, f.s(1.75), 0.0, [1.0, 1.0, 1.0, 0.28 * op]);
         if focus > 0.01 {
             p.stroke_xf(z, center, half, xf, r * sc + f.s(6.5), f.s(3.0), f.s(6.5), [1.0, 1.0, 1.0, focus]);

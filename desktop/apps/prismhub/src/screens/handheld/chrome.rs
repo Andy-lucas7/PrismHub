@@ -147,18 +147,30 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
     }
 
 
-    // Esquerda: nome e a etiqueta de plataforma · loja.
-    let name_x = bar.x + f.s(26.0);
+    // Esquerda: nome e a etiqueta de plataforma · loja, com fade ao trocar de jogo.
+    let left = [bar.x + f.s(26.0), fav.x - f.s(24.0)];
+    for part in hh.title.show(&g.id) {
+        if let Some(g) = games.iter().find(|g| g.id == part.id) {
+            let opacity = std::mem::replace(&mut p.opacity, part.a);
+            game_name(p, z, part.side, g, left, cy, f);
+            p.opacity = opacity;
+        }
+    }
+}
+
+/// Nome do jogo e, à direita dele, o logo do console ou a etiqueta da loja, no espaço dado.
+fn game_name(p: &mut Painter<'_>, z: u32, side: usize, g: &Game, [name_x, end]: [f32; 2], cy: f32, f: &Frame) {
+    let (name, chip_slot) = (format!("hh.name.{side}"), format!("hh.chip.{side}"));
     let chip_text = if g.platform.key() == "pc" { g.source.label().to_string() } else { g.platform.label().to_string() }.to_uppercase();
     let chip_font = Font::new(BODY, f.s(11.0), 600).caps(0.14);
-    let cl = p.measure("hh.chip", &chip_text, chip_font, 0.0);
+    let cl = p.measure(&chip_slot, &chip_text, chip_font, 0.0);
     let console_logo = if g.platform.key() == "pc" { None } else { crate::ui::consoles::logo(g.platform.key()) };
     let win_logo = console_logo.is_none() && crate::ui::consoles::is_native_unknown(g);
     let badge_w = if console_logo.is_some() { f.s(64.0) } else if win_logo { f.s(30.0) } else { cl.width + f.s(14.0) };
-    let max_name = (fav.x - name_x - f.s(24.0) - badge_w - f.s(14.0 + 12.0)).max(f.s(80.0));
+    let max_name = (end - name_x - badge_w - f.s(14.0 + 12.0)).max(f.s(80.0));
     let nf = Font::new(DISPLAY, f.s(24.0), 700);
-    let nl = p.measure("hh.name", &g.title, nf, 0.0);
-    let (nw, nh) = p.text_ellipsis(z, "hh.name", &g.title, nf, max_name, [name_x, cy - nl.height * 0.5], WHITE);
+    let nl = p.measure(&name, &g.title, nf, 0.0);
+    let (nw, nh) = p.text_ellipsis(z, &name, &g.title, nf, max_name, [name_x, cy - nl.height * 0.5], WHITE);
     let _ = nh;
     let bx = name_x + nw.min(max_name) + f.s(12.0);
     if let Some(l) = console_logo {
@@ -178,7 +190,7 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
     } else {
         let chip = Rect::new(bx, cy - cl.height * 0.5 - f.s(4.0), cl.width + f.s(14.0), cl.height + f.s(8.0));
         p.stroke(z, chip, f.s(6.0), f.s(1.0), [1.0, 1.0, 1.0, 0.3]);
-        p.text(z + 1, "hh.chip", &chip_text, chip_font, [chip.x + f.s(7.0), chip.y + f.s(4.0)], [0.77, 0.77, 0.8, 1.0]);
+        p.text(z + 1, &chip_slot, &chip_text, chip_font, [chip.x + f.s(7.0), chip.y + f.s(4.0)], [0.77, 0.77, 0.8, 1.0]);
     }
 }
 

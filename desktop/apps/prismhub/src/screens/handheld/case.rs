@@ -345,6 +345,7 @@ fn front(p: &mut Painter<'_>, z: u32, slot: usize, g: &Game, f: &Face, cover: Op
     } else {
         card_label(p, z, &format!("hh.l.{slot}"), g, f.pivot, f.half, f.b, r, 1.0, u * 0.8);
     }
+    super::library::fetching(p, z, slot, g, f.pivot, f.half, f.b, r, 1.0, u, false);
     f.shade(p, z + 1, r, 0.0);
     // Fio claro na borda.
     p.stroke_xf(z + 1, f.pivot, f.half, f.b, r, 1.5 * u, 0.0, [1.0, 1.0, 1.0, 0.4]);

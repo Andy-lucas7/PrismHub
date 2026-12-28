@@ -401,6 +401,7 @@ impl App {
         // Compositor novo, mesma ordem: as texturas voltam com os mesmos ids guardados em `OnceLock`.
         crate::ui::star::init(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
         crate::ui::star::init_pencil(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
+        crate::ui::star::init_sparkles(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
         let assets = prism_cat::CatAssets::new(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
         if assets.is_none() {
             eprintln!("[prismhub] texturas do gato recusadas pela GPU");
@@ -2139,6 +2140,9 @@ impl App {
                     self.stream.set_games(&self.games, self.cast.playing());
                 }
             }
+            if let Reply::Fetching(ids) = &r {
+                crate::ui::shimmer::set_fetching(ids.clone());
+            }
             if let Reply::Done(m) = &r {
                 if !self.any_view_open() {
                     self.toast.show(m.clone());
@@ -2502,6 +2506,7 @@ impl App {
 
     fn build_frame(&mut self) -> bool {
         fx::frame(0);
+        fx::set_still(self.handheld.prefs.reduced_motion);
         let mut rings_busy = false;
         let size = self.size;
         let (w, h) = (size.0 as f32, size.1 as f32);

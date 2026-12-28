@@ -19,6 +19,7 @@ pub mod procedural;
 pub mod search;
 pub mod service;
 pub mod setup;
+pub mod shimmer;
 pub mod stream;
 
 use std::time::{Duration, Instant};
@@ -106,11 +107,16 @@ pub fn focus_hash(parts: &[usize]) -> u64 {
 pub struct Toast {
     text: String,
     until: Option<Instant>,
+    since: Option<Instant>,
 }
 
 impl Toast {
     pub fn show(&mut self, text: impl Into<String>) {
         self.text = text.into();
+        // Trocar o texto de um aviso que já está à mostra não o apaga.
+        if !self.active() {
+            self.since = Some(Instant::now());
+        }
         self.until = Some(Instant::now() + Duration::from_millis(2600));
     }
     /// Texto e opacidade (0..1) para desenhar agora.
@@ -120,7 +126,8 @@ impl Toast {
         if left <= 0.0 {
             return None;
         }
-        Some((&self.text, (left / 0.35).min(1.0)))
+        let shown = self.since.map_or(1.0, |t| t.elapsed().as_secs_f32() / 0.16);
+        Some((&self.text, (left / 0.35).min(shown).min(1.0)))
     }
     pub fn active(&self) -> bool {
         self.current().is_some()

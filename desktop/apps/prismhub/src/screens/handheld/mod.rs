@@ -121,6 +121,13 @@ pub struct Handheld {
     flip_on: bool,
     flip_k: usize,
 
+    /// Nome do jogo em foco na barra de ações, com troca suave.
+    title: fx::Swap,
+    /// Entrada do conteúdo: a aba já desenhada e quando a de agora começou a entrar.
+    entered: (usize, Option<Instant>),
+    /// Entrada em cascata das capas da Galeria.
+    cascade: Option<Instant>,
+
     // Fundo: arte do jogo em foco, com troca suave.
     bg_cur: Option<PathBuf>,
     bg_prev: Option<PathBuf>,
@@ -302,6 +309,9 @@ impl Handheld {
             flip: Spring::expand(0.0),
             flip_on: false,
             flip_k: 0,
+            title: fx::Swap::default(),
+            entered: (0, None),
+            cascade: None,
             bg_cur: None,
             bg_prev: None,
             bg_t: Spring::expand(1.0),
@@ -396,6 +406,7 @@ impl Handheld {
                 self.style_wait += dt;
                 if self.style_warm || self.style_wait > 1.0 || !want.is_handheld() || !cur.is_handheld() {
                     self.shown = Some(want);
+                    self.cascade = Some(Instant::now());
                     self.style_warm = false;
                     self.style_wait = 0.0;
                 }
