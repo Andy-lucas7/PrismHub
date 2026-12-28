@@ -12,9 +12,10 @@
 //! ao controle mais perto naquele lado da tela.
 
 pub mod apps;
-mod monitors;
+pub mod monitors;
 pub mod fps;
 pub mod nav;
+mod sensor;
 pub mod settings;
 pub mod sys;
 pub mod tasks;
@@ -37,8 +38,9 @@ use crate::system::controls;
 use crate::system::radios::{self, RadioWhich, Radios};
 use crate::ui::knob;
 use crate::ui::{TextField, Toast};
+use sensor::{Ask, Reading, Sensor};
 use settings::{emu_keys, EmuKeys, Hud, OverlaySettings, Power, Shortcut, MAX_SHORTCUTS, SHORTCUT_KEYS};
-use sys::{Foreground, Frame, Probe, Stats};
+use sys::{Foreground, Frame, Stats};
 
 /// Linhas de resultado na pesquisa de apps.
 const APP_ROWS: usize = 6;
@@ -183,7 +185,7 @@ pub struct Overlay {
     /// Apps do "Abrir rápido" (índices em `apps`), do último desenho.
     quick: Vec<usize>,
     settings: OverlaySettings,
-    probe: Probe,
+    sensor: Sensor,
     stats: Stats,
     fps: fps::Fps,
     frames: Option<fps::FrameStats>,
@@ -290,7 +292,12 @@ impl Overlay {
             mic_set: None,
             quick: Vec::new(),
             settings,
-            probe: Probe::new(),
+            sensor: {
+                // As telas ligadas já ficam sabidas antes da primeira abertura.
+                let mut s = Sensor::default();
+                s.ask(Ask::Screens);
+                s
+            },
             stats: Stats::default(),
             fps: fps::Fps::default(),
             frames: None,
@@ -446,8 +453,8 @@ impl Overlay {
         self.fg = fg;
         self.game_vol = self.fg.as_ref().and_then(|f| sys::app_volume(f.pid));
         self.sys_vol = sys::system_volume().unwrap_or(0.5);
-        self.projecting = sys::projecting();
-        self.screens = monitors::list();
+        // As da última vez já servem; a leitura nova chega nos primeiros quadros.
+        self.sensor.ask(Ask::Screens);
         self.projecting_read = Instant::now();
         self.open = true;
         self.closing = false;
@@ -464,7 +471,8 @@ impl Overlay {
         }
         self.drop_thumbs();
         self.closing_tasks.clear();
-        self.tasks = self.other_tasks();
+        // Guarda o nome de cada programa antes de a aba Apps precisar deles.
+        self.sensor.ask(Ask::Tasks);
         (self.outputs, self.output) = sys::audio_outputs();
         self.radios_read = Some(radios::read());
         self.read_brightness();
@@ -563,7 +571,7 @@ impl Overlay {
         let mut again = false;
         let wanted = self.open || self.hud() != Hud::Off;
         if self.sampled.elapsed() >= Duration::from_millis(500) && wanted {
-            self.stats = self.probe.sample();
+            self.sensor.ask(Ask::Stats);
             // FPS por ETW só enquanto alguém mostra (sessão parada não custa nada).
             if let Some(pid) = self.fg.as_ref().map(|f| f.pid) {
                 if self.fps.error.is_none() && self.fps.start().is_ok() {
@@ -579,11 +587,15 @@ impl Overlay {
         }
         if self.open && self.projecting_read.elapsed() >= Duration::from_secs(1) {
             self.projecting_read = Instant::now();
-            let now = sys::projecting();
-            let screens = monitors::list();
-            again |= now != self.projecting || screens.len() != self.screens.len();
-            self.projecting = now;
-            self.screens = screens;
+            self.sensor.ask(Ask::Screens);
+        }
+        while let Some(r) = self.sensor.take() {
+            match r {
+                Reading::Stats(s) => self.stats = s,
+                Reading::Screens { projecting, screens } => (self.projecting, self.screens) = (projecting, screens),
+                Reading::Tasks(all) => self.sync_tasks(all),
+            }
+            again = true;
         }
         if self.closing {
             again |= self.appear.step(dt);
@@ -662,8 +674,7 @@ impl Overlay {
     }
 
     /// Os apps abertos, sem o jogo quando ele está na frente.
-    fn other_tasks(&self) -> Vec<tasks::Task> {
-        let mut all = tasks::list();
+    fn other_tasks(&self, mut all: Vec<tasks::Task>) -> Vec<tasks::Task> {
         if let Some(f) = self.fg.as_ref().filter(|_| self.playing()) {
             // Apps da Store dividem um processo: aí só a janela do jogo sai.
             let shared = tasks::Task::is_uwp(f.exe.as_deref());
@@ -675,6 +686,37 @@ impl Overlay {
     fn read_shots(&mut self) {
         self.shots = Some(tasks::shots(&self.tasks));
         self.shots_read = Instant::now();
+    }
+
+    /// Os apps abertos mudaram? Os que continuam ficam onde estão; os novos entram no fim.
+    fn sync_tasks(&mut self, all: Vec<tasks::Task>) {
+        if !self.open || self.tab != APPS {
+            return;
+        }
+        let now = self.other_tasks(all);
+        let alive = |h: isize| now.iter().any(|t| t.hwnd == h);
+        self.closing_tasks.retain(|c| alive(c.0));
+        if let Some(i) = self.closing_tasks.iter().position(|c| c.1.elapsed() > Duration::from_secs(3)) {
+            let (h, _) = self.closing_tasks.remove(i);
+            if let Some(t) = now.iter().find(|t| t.hwnd == h) {
+                let name = t.name.clone();
+                self.say(format!("{name} não fechou. Abra para ver o que ele pede."));
+            }
+        }
+        let mut next: Vec<tasks::Task> = self.tasks.iter().filter_map(|t| now.iter().find(|n| n.hwnd == t.hwnd).cloned()).collect();
+        next.extend(now.iter().filter(|n| !self.tasks.iter().any(|t| t.hwnd == n.hwnd)).cloned());
+        if next != self.tasks {
+            let added = next.iter().any(|n| !self.tasks.iter().any(|t| t.hwnd == n.hwnd));
+            let gone: Vec<isize> = self.thumbs.keys().copied().filter(|h| !next.iter().any(|t| t.hwnd == *h)).collect();
+            for h in gone {
+                self.dead_thumbs.extend(self.thumbs.remove(&h).map(|t| t.0));
+            }
+            self.tasks = next;
+            self.task_sel = self.task_sel.min(self.tasks.len().saturating_sub(1));
+            if added {
+                self.shots = None;
+            }
+        }
     }
 
     /// Mantém a lista e as miniaturas em dia enquanto ela está à mostra. `true` = redesenhar.
@@ -701,33 +743,7 @@ impl Overlay {
         let wait = if self.closing_tasks.is_empty() { 1000 } else { 200 };
         if self.tasks_read.elapsed() >= Duration::from_millis(wait) {
             self.tasks_read = Instant::now();
-            let now = self.other_tasks();
-            let alive = |h: isize| now.iter().any(|t| t.hwnd == h);
-            self.closing_tasks.retain(|c| alive(c.0));
-            if let Some(i) = self.closing_tasks.iter().position(|c| c.1.elapsed() > Duration::from_secs(3)) {
-                let (h, _) = self.closing_tasks.remove(i);
-                if let Some(t) = now.iter().find(|t| t.hwnd == h) {
-                    let name = t.name.clone();
-                    self.say(format!("{name} não fechou. Abra para ver o que ele pede."));
-                    again = true;
-                }
-            }
-            // Os que continuam ficam onde estão; os novos entram no fim.
-            let mut next: Vec<tasks::Task> = self.tasks.iter().filter_map(|t| now.iter().find(|n| n.hwnd == t.hwnd).cloned()).collect();
-            next.extend(now.iter().filter(|n| !self.tasks.iter().any(|t| t.hwnd == n.hwnd)).cloned());
-            if next != self.tasks {
-                let added = next.iter().any(|n| !self.tasks.iter().any(|t| t.hwnd == n.hwnd));
-                let gone: Vec<isize> = self.thumbs.keys().copied().filter(|h| !next.iter().any(|t| t.hwnd == *h)).collect();
-                for h in gone {
-                    self.dead_thumbs.extend(self.thumbs.remove(&h).map(|t| t.0));
-                }
-                self.tasks = next;
-                self.task_sel = self.task_sel.min(self.tasks.len().saturating_sub(1));
-                if added {
-                    self.shots = None;
-                }
-                again = true;
-            }
+            self.sensor.ask(Ask::Tasks);
         }
         if self.shots.is_none() && self.shots_read.elapsed() >= Duration::from_secs(2) {
             self.read_shots();
@@ -940,7 +956,7 @@ impl Overlay {
             self.filter_apps();
             self.task_sel = 0;
             self.task_scroll.snap(0.0);
-            self.tasks = self.other_tasks();
+            self.tasks = self.other_tasks(tasks::list());
             self.tasks_read = Instant::now();
             self.read_shots();
         }
