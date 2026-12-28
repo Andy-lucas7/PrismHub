@@ -262,13 +262,15 @@ fn strips(edges: &[Edge], side: usize) -> impl Iterator<Item = (&Face, [f32; 2])
 /// véu por cima somaria duas vezes nas emendas.
 #[allow(clippy::too_many_arguments)]
 fn blurred_strip(p: &mut Painter<'_>, z: u32, f: &Face, art: Option<&std::path::Path>, base: [f32; 3], y: [f32; 2], height: f32, light: f32) {
-    p.rect_xf(z, f.pivot, f.half, f.b, 0.0, [base[0] * light, base[1] * light, base[2] * light, 1.0]);
-    if let Some(img) = art.and_then(|a| p.image(a)) {
-        let uv = cover_uv((img.w as f32, img.h as f32), (f.half[0] * 2.0, height), (0.5, 0.5));
-        let along = |y: f32| uv[1] + (uv[3] - uv[1]) * (0.5 + y / height);
-        let q = QuadInstance::new(f.pivot, f.half, f.b, 1.0).kind(QuadKind::Texture).uv([uv[0], along(y[0]), uv[2], along(y[1])]).color([light, light, light, 1.0]);
-        p.push(z, img.id, q);
-    }
+    // A cor só sem arte: por baixo dela vazaria no antialias de cada emenda.
+    let Some(img) = art.and_then(|a| p.image(a)) else {
+        p.rect_xf(z, f.pivot, f.half, f.b, 0.0, [base[0] * light, base[1] * light, base[2] * light, 1.0]);
+        return;
+    };
+    let uv = cover_uv((img.w as f32, img.h as f32), (f.half[0] * 2.0, height), (0.5, 0.5));
+    let along = |y: f32| uv[1] + (uv[3] - uv[1]) * (0.5 + y / height);
+    let q = QuadInstance::new(f.pivot, f.half, f.b, 1.0).kind(QuadKind::Texture).uv([uv[0], along(y[0]), uv[2], along(y[1])]).color([light, light, light, 1.0]);
+    p.push(z, img.id, q);
 }
 
 /// Sombra em três camadas: a de ambiente (larga e fraca), a projetada e a de contato com a
@@ -353,8 +355,7 @@ fn front(p: &mut Painter<'_>, z: u32, slot: usize, g: &Game, f: &Face, cover: Op
 /// fatia correspondente da arte larga deitada e o volume, já escurecidos por `light`.
 #[allow(clippy::too_many_arguments)]
 fn spine_skin(p: &mut Painter<'_>, z: u32, f: &Face, art: Option<&std::path::Path>, base: [f32; 3], y: [f32; 2], height: f32, light: f32) {
-    let k = 0.7 * light;
-    p.rect_xf(z, f.pivot, f.half, f.b, 0.0, [base[0] * k, base[1] * k, base[2] * k, 1.0]);
+    // A cor só sem arte: por baixo dela vazaria no antialias de cada emenda.
     if let Some(img) = art.and_then(|a| p.image(a)) {
         // Base girada -90°: o x do desenho sobe pela lombada.
         let turned = [-f.b[2], -f.b[3], f.b[0], f.b[1]];
@@ -362,6 +363,9 @@ fn spine_skin(p: &mut Painter<'_>, z: u32, f: &Face, art: Option<&std::path::Pat
         let along = |y: f32| uv[0] + (uv[2] - uv[0]) * (0.5 - y / height);
         let q = QuadInstance::new(f.pivot, [f.half[1], f.half[0]], turned, 1.0).kind(QuadKind::Texture).uv([along(y[1]), uv[1], along(y[0]), uv[3]]).color([light, light, light, 1.0]);
         p.push(z, img.id, q);
+    } else {
+        let k = 0.7 * light;
+        p.rect_xf(z, f.pivot, f.half, f.b, 0.0, [base[0] * k, base[1] * k, base[2] * k, 1.0]);
     }
     p.gradient_xf(z, f.pivot, f.half, f.b, 0.0, GradientKind::Linear, [light, light, light, 0.14], [0.0, 0.0, 0.0, 0.5], [1.0, 0.0]);
 }
