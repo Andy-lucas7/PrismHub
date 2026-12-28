@@ -84,7 +84,6 @@ pub struct PerGame {
 pub struct OverlaySettings {
     pub hud: Hud,
     pub power: Power,
-    pub brightness: f32,
     pub night_light: bool,
     pub night_warmth: f32,
     pub vibration: bool,
@@ -112,7 +111,6 @@ impl Default for OverlaySettings {
         Self {
             hud: Hud::Off,
             power: Power::Balanced,
-            brightness: 1.0,
             night_light: false,
             night_warmth: 0.6,
             vibration: true,

@@ -71,7 +71,8 @@ fn wave(t: f32, i: usize) -> f32 {
 /// Ícone da fonte do Windows centrado em `at`.
 fn glyph(p: &mut Painter, z: u32, slot: &str, g: char, size: f32, color: [f32; 4], (cx, cy): (f32, f32)) {
     let mut buf = [0u8; 4];
-    p.text_centered(z, slot, g.encode_utf8(&mut buf), Font::new(icon_font(), size, 400), [cx, cy], color);
+    let pad = super::paint::nivra_text_pad(size);
+    p.text_centered(z, slot, g.encode_utf8(&mut buf), Font::new(icon_font(), size, 400), [cx - pad, cy - pad], color);
 }
 
 fn sun(p: &mut Painter, z: u32, (cx, cy): (f32, f32), d: f32, t: Option<f32>, color: [f32; 4]) {
@@ -120,9 +121,10 @@ pub fn slider(p: &mut Painter, z: u32, slot: &str, r: Rect, value: f32, hover: b
         super::fx::mark_busy();
     }
     // Em passos de meio px: o ícone é rasterizado por tamanho.
-    let size = (r.h * 0.52 * (1.0 + 0.24 * grow) * 2.0).round() / 2.0;
+    let size = (r.h * 0.45 * (1.0 + 0.24 * grow) * 2.0).round() / 2.0;
     let at = (r.x + end - r.h * 0.5, r.y + r.h * 0.5);
-    let ink = [0.0, 0.0, 0.0, 0.82 * opacity];
+    // Cinza cheio, não preto translúcido: as ondas do som são desenhadas umas sobre as outras.
+    let ink = [0.29, 0.29, 0.30, opacity];
     match icon {
         Icon::Sun => sun(p, z + 2, at, size * 1.15, t, ink),
         Icon::Sound => sound(p, z + 2, slot, at, size, v, t, ink),

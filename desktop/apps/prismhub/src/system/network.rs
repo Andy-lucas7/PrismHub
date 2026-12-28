@@ -10,8 +10,8 @@ use windows::Win32::NetworkManagement::IpHelper::{
 };
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::NetworkManagement::WiFi::{
-    wlan_interface_state_connected, wlan_intf_opcode_current_connection, WlanCloseHandle, WlanEnumInterfaces,
-    WlanFreeMemory, WlanOpenHandle, WlanQueryInterface, WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO_LIST,
+    wlan_interface_state_connected, wlan_intf_opcode_rssi, WlanCloseHandle, WlanEnumInterfaces,
+    WlanFreeMemory, WlanOpenHandle, WlanQueryInterface, WLAN_INTERFACE_INFO_LIST,
 };
 use windows::Win32::Networking::NetworkListManager::{
     INetworkListManager, NetworkListManager, NLM_CONNECTIVITY_IPV4_INTERNET, NLM_CONNECTIVITY_IPV6_INTERNET,
@@ -139,6 +139,9 @@ fn is_hardware(a: &IP_ADAPTER_ADDRESSES_LH) -> bool {
 }
 
 /// Sinal (0..=100) e nome da rede do primeiro adaptador Wi-Fi conectado.
+///
+/// Roda a cada poucos segundos, então não pode pedir a conexão atual do Wlan: o Windows 11 conta
+/// isso como acesso à localização. O sinal vem em dBm e o nome, do gerenciador de redes.
 fn wifi_link() -> Option<(u8, Option<String>)> {
     unsafe {
         let mut version = 0u32;
@@ -151,30 +154,44 @@ fn wifi_link() -> Option<(u8, Option<String>)> {
         if WlanEnumInterfaces(handle, None, &mut list) == 0 && !list.is_null() {
             let count = (*list).dwNumberOfItems as usize;
             let items = std::slice::from_raw_parts((*list).InterfaceInfo.as_ptr(), count);
-            for info in items {
-                if info.isState != wlan_interface_state_connected {
-                    continue;
-                }
+            if let Some(info) = items.iter().find(|i| i.isState == wlan_interface_state_connected) {
                 let guid: GUID = info.InterfaceGuid;
                 let mut size = 0u32;
                 let mut data: *mut c_void = std::ptr::null_mut();
-                if WlanQueryInterface(handle, &guid, wlan_intf_opcode_current_connection, None, &mut size, &mut data, None) == 0
-                    && !data.is_null()
-                {
-                    let attrs = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
-                    let assoc = &attrs.wlanAssociationAttributes;
-                    let signal = assoc.wlanSignalQuality.min(100) as u8;
-                    let len = (assoc.dot11Ssid.uSSIDLength as usize).min(assoc.dot11Ssid.ucSSID.len());
-                    let ssid = String::from_utf8_lossy(&assoc.dot11Ssid.ucSSID[..len]).trim().to_string();
-                    result = Some((signal, (!ssid.is_empty()).then_some(ssid)));
+                let mut signal = 0;
+                if WlanQueryInterface(handle, &guid, wlan_intf_opcode_rssi, None, &mut size, &mut data, None) == 0 && !data.is_null() {
+                    signal = quality(*(data as *const i32));
                     WlanFreeMemory(data);
-                    break;
                 }
+                result = Some((signal, network_name(&guid)));
             }
             WlanFreeMemory(list as *const c_void);
         }
         WlanCloseHandle(handle, None);
         result
+    }
+}
+
+/// dBm para 0..=100, a mesma escala do Wlan: -100 dBm é zero e -50 dBm é cheio.
+fn quality(dbm: i32) -> u8 {
+    ((dbm + 100) * 2).clamp(0, 100) as u8
+}
+
+/// Nome da rede ligada ao adaptador, como o Windows mostra.
+fn network_name(adapter: &GUID) -> Option<String> {
+    unsafe {
+        let nlm = CoCreateInstance::<_, INetworkListManager>(&NetworkListManager, None, CLSCTX_ALL).ok()?;
+        let all = nlm.GetNetworkConnections().ok()?;
+        loop {
+            let mut one = [None];
+            let mut got = 0;
+            all.Next(&mut one, Some(&mut got)).ok()?;
+            let c = one[0].take()?;
+            if c.GetAdapterId().is_ok_and(|id| id == *adapter) {
+                let name = c.GetNetwork().ok()?.GetName().ok()?.to_string();
+                return (!name.trim().is_empty()).then_some(name);
+            }
+        }
     }
 }
 

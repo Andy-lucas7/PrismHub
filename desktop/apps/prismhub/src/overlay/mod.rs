@@ -33,6 +33,7 @@ use prism_ui::Direction;
 use crate::cast::{Air, Target};
 use crate::ui::code::{self, CodeBox};
 use crate::ui::paint::*;
+use crate::system::controls;
 use crate::system::radios::{self, RadioWhich, Radios};
 use crate::ui::knob;
 use crate::ui::{TextField, Toast};
@@ -243,6 +244,10 @@ pub struct Overlay {
     dirty: bool,
     radios: Radios,
     radios_read: Option<std::sync::mpsc::Receiver<Radios>>,
+    /// Brilho do monitor (0..1), o mesmo que o painel rápido mexe; `None` = nada respondeu.
+    brightness: Option<f32>,
+    brightness_read: Option<std::sync::mpsc::Receiver<Option<u8>>>,
+    brightness_ctl: Option<controls::Brightness>,
     radios_set: Option<std::sync::mpsc::Receiver<(Radios, bool)>>,
     /// Rádio que está ligando ou desligando.
     radios_want: Option<RadioWhich>,
@@ -330,6 +335,9 @@ impl Overlay {
             dirty: false,
             radios: Radios::default(),
             radios_read: None,
+            brightness: None,
+            brightness_read: None,
+            brightness_ctl: None,
             radios_set: None,
             radios_want: None,
             notes: TextField::new(2000),
@@ -460,6 +468,7 @@ impl Overlay {
         self.tasks = self.other_tasks();
         (self.outputs, self.output) = sys::audio_outputs();
         self.radios_read = Some(radios::read());
+        self.read_brightness();
         self.appear.snap(0.0);
         self.appear.set_target(1.0);
         (self.turn_key, self.turn) = ((0, false), Spring::expand(1.0));
@@ -591,6 +600,11 @@ impl Overlay {
             if !done.ok {
                 self.say("Um microfone não aceitou o comando");
             }
+            again = true;
+        }
+        if let Some(b) = self.brightness_read.as_ref().and_then(|c| c.try_recv().ok()) {
+            self.brightness = b.map(|b| b as f32 / 100.0);
+            self.brightness_read = None;
             again = true;
         }
         if let Some(r) = self.radios_read.as_ref().and_then(|c| c.try_recv().ok()) {
@@ -985,9 +999,13 @@ impl Overlay {
                 sys::set_system_volume(self.sys_vol);
             }
             Ctl::Brightness => {
-                self.settings.brightness = (self.settings.brightness + d).clamp(0.3, 1.0);
-                self.apply_gamma();
-                self.settings.save();
+                if let Some(v) = self.brightness {
+                    let v = (v + d).clamp(0.0, 1.0);
+                    self.brightness = Some(v);
+                    // Uma leitura ainda no ar traria o valor antigo.
+                    self.brightness_read = None;
+                    self.brightness_ctl.get_or_insert_with(controls::Brightness::start).set((v * 100.0).round() as u8);
+                }
             }
             Ctl::Warmth => {
                 self.settings.night_warmth = (self.settings.night_warmth + d).clamp(0.1, 1.0);
@@ -1051,14 +1069,26 @@ impl Overlay {
 
     fn apply_gamma(&mut self) {
         let w = if self.settings.night_light { self.settings.night_warmth } else { 0.0 };
-        if !sys::set_gamma(self.settings.brightness, w) {
-            self.say("Este monitor não aceita ajuste de brilho pelo Windows");
+        // Só a luz noturna usa a rampa de gama; o brilho é o do monitor.
+        if !sys::set_gamma(1.0, w) {
+            self.say("Este monitor não aceita a luz noturna pelo Windows");
         }
     }
 
-    /// Reaplica brilho e luz noturna salvos (ao abrir o hub).
+    fn read_brightness(&mut self) {
+        if self.brightness_read.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = std::thread::Builder::new().name("prismhub-read-brightness".into()).spawn(move || {
+            let _ = tx.send(controls::read_brightness());
+        });
+        self.brightness_read = Some(rx);
+    }
+
+    /// Reaplica a luz noturna salva (ao abrir o hub).
     pub fn restore_gamma(&mut self) {
-        if self.settings.brightness < 0.999 || self.settings.night_light {
+        if self.settings.night_light {
             self.apply_gamma();
         }
     }
@@ -1742,7 +1772,7 @@ impl Overlay {
         let k = crate::ui::fx::on("ov.mv.on", movable);
         let card = Rect::new(x, card.bottom() + 16.0 * s, w, (214.0 + 76.0 * k) * s);
         let mut y = Self::card(p, s, "ov.scr.cap", "Tela", card);
-        self.home_slider(p, s, "ov.bri", "Brilho", Ctl::Brightness, Some(self.settings.brightness), [bx, y, iw], ctls);
+        self.home_slider(p, s, "ov.bri", "Brilho", Ctl::Brightness, self.brightness, [bx, y, iw], ctls);
         y += 94.0 * s;
         let row = |y: f32, h: f32| Rect::new(bx, y, iw, h * s);
         p.cap(21, "ov.pj.c", "Projetar (Win+P)", bx, y - 14.0 * s);
@@ -1820,7 +1850,8 @@ impl Overlay {
     #[allow(clippy::too_many_arguments)]
     fn home_slider(&self, p: &mut Painter, s: f32, slot: &str, label: &str, c: Ctl, v: Option<f32>, [x, y, w]: [f32; 3], ctls: &mut Vec<Ctl>) {
         p.text(21, &format!("{slot}.t"), label, Txt::new(14.0 * s, 600, TEXT2), x, y);
-        let val = v.map_or("sem som".to_string(), |v| format!("{}%", (v * 100.0).round()));
+        let none = if c == Ctl::Brightness { "indisponível" } else { "sem som" };
+        let val = v.map_or(none.to_string(), |v| format!("{}%", (v * 100.0).round()));
         p.text(21, &format!("{slot}.v"), &val, Txt::new(14.0 * s, 600, TEXT).align(Align::End), x + w, y);
         let bar = Rect::new(x, y + 24.0 * s, w, 44.0 * s);
         let icon = if c == Ctl::Brightness { knob::Icon::Sun } else { knob::Icon::Sound };
@@ -1933,7 +1964,7 @@ impl Overlay {
             let cur = match c {
                 Ctl::GameVol => self.game_vol.unwrap_or(1.0),
                 Ctl::SysVol => self.sys_vol,
-                Ctl::Brightness => self.settings.brightness,
+                Ctl::Brightness => self.brightness.unwrap_or(0.0),
                 _ => self.settings.night_warmth,
             };
             self.adjust(c, v - cur);

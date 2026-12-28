@@ -308,6 +308,8 @@ pub fn run() -> Result<(), WindowError> {
                 n += 1;
             }
             let ov = HWND(crate::overlay::win::HWND_OVERLAY.load(std::sync::atomic::Ordering::Relaxed) as _);
+            // Escondida, ela não pode segurar o laço: a área inválida que sobra pedia quadro sem parar.
+            let ov = if !ov.0.is_null() && windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(ov).as_bool() { ov } else { HWND::default() };
             let _ = UpdateWindow(hwnd);
             if !ov.0.is_null() {
                 let _ = UpdateWindow(ov);

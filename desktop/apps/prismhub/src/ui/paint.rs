@@ -29,6 +29,12 @@ pub const TEXT2: [f32; 4] = [0.706, 0.706, 0.737, 1.0];
 pub const TEXT3: [f32; 4] = [0.557, 0.557, 0.588, 1.0];
 pub const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
+/// Folga que o `text`/`text_centered` da Nivra deixa à esquerda e acima das letras (ela desenha o
+/// texto deslocado disso). Quem centra ícone por lá desconta.
+pub fn nivra_text_pad(size: f32) -> f32 {
+    (size * 0.08).ceil().max(2.0)
+}
+
 /// Fonte de ícones do Windows 11 (cai para a do Windows 10).
 pub fn icon_font() -> &'static str {
     static F: OnceLock<&'static str> = OnceLock::new();
@@ -351,7 +357,7 @@ impl Painter<'_> {
         }
         // Só blur, saturação 1,5 e o recorte arredondado: sem refração, brilho ou borda especular
         // (nada de "luz de canto" imitando vidro).
-        let look = GlassLook { blur: PANEL_BLUR * self.s * self.opacity, saturation: 1.5, ..GlassLook::default() };
+        let look = GlassLook { blur: PANEL_BLUR * self.s * self.opacity, saturation: 1.5, opacity: self.opacity, ..GlassLook::default() };
         self.glass_plate(z, r, radius, look);
         // Sobreposição: o recorte do fundo ao vivo, desfocado forte, faz o vidro; o véu escurece de leve.
         let alpha = match self.frost {
@@ -404,7 +410,10 @@ impl Painter<'_> {
             Align::Center => x - layout.width * 0.5,
             Align::End => x - layout.width,
         };
-        let center = [x0 + layout.quad_width * 0.5, y + layout.quad_height * 0.5];
+        // A textura tem uma folga em volta das letras: sem descontar, texto e ícones saíam
+        // deslocados dela para baixo e para a direita.
+        let pad = (layout.quad_height - layout.height.ceil()).max(0.0) * 0.5;
+        let center = [x0 - pad + layout.quad_width * 0.5, y - pad + layout.quad_height * 0.5];
         self.text_quad(z, slot, &layout, center, nivra::geom::IDENTITY, st.color);
         (layout.width, layout.height)
     }

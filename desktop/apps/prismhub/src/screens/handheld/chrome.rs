@@ -559,7 +559,8 @@ fn ink(lit: f32, a: f32) -> [f32; 4] {
 }
 
 fn icon(p: &mut Painter<'_>, z: u32, slot: &str, glyph: &str, size: f32, center: [f32; 2], color: [f32; 4]) {
-    p.text_centered(z, slot, glyph, Font::new(crate::ui::paint::icon_font(), size, 400), center, color);
+    let pad = crate::ui::paint::nivra_text_pad(size);
+    p.text_centered(z, slot, glyph, Font::new(crate::ui::paint::icon_font(), size, 400), [center[0] - pad, center[1] - pad], color);
 }
 
 /// Rodapé: botão redondo de fechar o hub e o de desligar (ambos esticam ao passar o mouse),

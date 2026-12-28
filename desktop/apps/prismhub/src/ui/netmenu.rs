@@ -251,9 +251,10 @@ impl NetMenu {
             self.reload(false);
             again = true;
         }
-        // Mantém a lista em dia enquanto aberta.
+        // Mantém os aparelhos em dia enquanto aberta. As redes não: cada leitura conta como acesso
+        // à localização no Windows, então só ao abrir, ao atualizar e depois de conectar.
         let idle = self.pending.wifi.is_none() && self.pending.bt.is_none() && self.pending.op.is_none();
-        if self.is_open() && idle && self.pass.is_none() && self.refreshed.elapsed() > Duration::from_secs(6) {
+        if self.is_open() && self.shown == RadioWhich::Bluetooth && idle && self.pass.is_none() && self.refreshed.elapsed() > Duration::from_secs(6) {
             self.reload(false);
         }
         // Enquanto há algo no ar, o quadro continua (os resultados chegam por canal).
