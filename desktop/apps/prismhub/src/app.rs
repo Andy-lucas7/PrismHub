@@ -751,7 +751,7 @@ impl App {
             return false;
         }
         // Com o teclado à vista a procura continua, mesmo com o controle parado.
-        w.arm(!ours && (pad || phone || shown) && !self.front.1 && !self.cast.is_game(fg));
+        w.arm(!ours && !crate::system::test_copy() && (pad || phone || shown) && !self.front.1 && !self.cast.is_game(fg));
         let field = w.field().filter(|_| !ours);
         let inside = ours && (self.overlay.wants_text() || (!self.overlay.open && self.wants_text() && !self.stream.popup_open()));
         self.cast.text_focus(phone && (inside || field.is_some()));
@@ -2051,7 +2051,7 @@ impl App {
         // saltava 100 ms e a animação começava com um tranco.
         let dt = if self.idle { 1.0 / 60.0 } else { now.duration_since(self.last_frame).as_secs_f32().min(0.1) };
         self.last_frame = now;
-        prof::frame_start(now);
+        prof::frame_start(now, self.idle);
 
         self.poll_library();
         let mut moving = false;

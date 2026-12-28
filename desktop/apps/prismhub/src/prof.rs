@@ -32,7 +32,8 @@ thread_local! {
     });
 }
 
-pub fn frame_start(now: Instant) {
+/// `rested`: o quadro anterior não pediu outro, então o intervalo até este é descanso, não atraso.
+pub fn frame_start(now: Instant, rested: bool) {
     P.with(|p| {
         let mut p = p.borrow_mut();
         if !p.on {
@@ -40,8 +41,7 @@ pub fn frame_start(now: Instant) {
         }
         if let Some(l) = p.last {
             let g = now.duration_since(l).as_secs_f32() * 1000.0;
-            // Pausas longas (nada animando) não contam como quadro lento.
-            if g < 250.0 {
+            if !rested {
                 p.gap_sum += g;
                 p.gap_max = p.gap_max.max(g);
                 if g > 25.0 {
