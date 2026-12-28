@@ -89,7 +89,9 @@ internal class CaseFaces(
     val flat: Array<FaceQuad?>,
     /** Lombada: a parte plana e as tiras das duas curvas. */
     val spine: List<FaceQuad>,
-    val right: List<FaceQuad>
+    val right: List<FaceQuad>,
+    /** Saiu da prateleira: os lados aparecem inclinados. */
+    val tilted: Boolean = false
 )
 
 /** Posição da caixa neste quadro, em px do item. */
@@ -195,7 +197,7 @@ internal fun projectCase(p: CasePose): CaseFaces {
         }
     }
 
-    return CaseFaces(flat, around(CaseSide.SPINE, -1f), around(CaseSide.RIGHT, 1f))
+    return CaseFaces(flat, around(CaseSide.SPINE, -1f), around(CaseSide.RIGHT, 1f), tilted = p.open > 0.001f)
 }
 
 /**
@@ -208,45 +210,93 @@ internal fun Modifier.caseFace(quad: () -> FaceQuad?, dim: Float = 0f): Modifier
     return drawWithContent { quad()?.let { face.draw(this, it, dim) } }
 }
 
-/** Como [caseFace], para um lado que dá a volta nos cantos: o conteúdo é repartido pelas tiras. */
+/**
+ * Como [caseFace], para um lado que dá a volta nos cantos: o conteúdo é repartido pelas tiras.
+ * Inclinado, o lado inteiro é desenhado numa camada e recortado de uma vez pelo contorno, com borda
+ * suave; de frente (as lombadas paradas na prateleira) os cortes são retos e não custam camada.
+ */
 @Composable
-internal fun Modifier.caseSide(quads: () -> List<FaceQuad>, dim: Float = 0f): Modifier {
+internal fun Modifier.caseSide(side: CaseSide, faces: () -> CaseFaces, dim: Float = 0f): Modifier {
     val face = remember { FaceMatrix() }
+    val outline = remember { SideOutline() }
     return drawWithContent {
-        val all = quads()
-        for (i in all.indices) face.draw(this, all[i], dim)
+        val all = faces()
+        val strips = if (side == CaseSide.SPINE) all.spine else all.right
+        if (!all.tilted || strips.isEmpty()) {
+            for (i in strips.indices) face.draw(this, strips[i], dim)
+        } else {
+            val path = outline.of(side, all, strips)
+            val top = strips.minOf { it.from }
+            val bottom = strips.maxOf { it.to }
+            drawIntoCanvas { canvas ->
+                val native = canvas.nativeCanvas
+                native.save()
+                native.clipPath(path)
+                native.saveLayer(null, null)
+                for (i in strips.indices) face.draw(this, strips[i], dim, slanted = true, first = strips[i].from == top, last = strips[i].to == bottom)
+                native.restore()
+                native.restore()
+            }
+        }
+    }
+}
+
+/** Contorno de um lado: as tiras visíveis, de cima para baixo por uma borda e de volta pela outra. */
+private class SideOutline {
+    private val path = Path()
+
+    fun of(side: CaseSide, all: CaseFaces, strips: List<FaceQuad>): Path {
+        // Onde outra face visível encosta, o contorno passa um pouco por baixo dela: sem fresta.
+        fun under(face: CaseSide) = if (all.flat[face.ordinal] != null) 1.5f else 0f
+        val left = -under(if (side == CaseSide.SPINE) CaseSide.BACK else CaseSide.FRONT)
+        val right = under(if (side == CaseSide.SPINE) CaseSide.FRONT else CaseSide.BACK)
+        val up = -under(CaseSide.TOP)
+        val down = under(CaseSide.BOTTOM)
+        val sorted = strips.sortedBy { it.from }
+        val first = sorted.first().points
+        val last = sorted.last().points
+        path.rewind()
+        path.moveTo(first[0] + left, first[1] + up)
+        path.lineTo(first[2] + right, first[3] + up)
+        for (i in 1 until sorted.size) sorted[i].points.let { path.lineTo(it[2] + right, it[3]) }
+        path.lineTo(last[4] + right, last[5] + down)
+        path.lineTo(last[6] + left, last[7] + down)
+        for (i in sorted.lastIndex downTo 1) sorted[i].points.let { path.lineTo(it[0] + left, it[1]) }
+        path.close()
+        return path
     }
 }
 
 private class FaceMatrix {
     private val matrix = Matrix()
     private val src = FloatArray(8)
-    private val edges = Path()
 
-    fun draw(scope: ContentDrawScope, q: FaceQuad, dim: Float) = with(scope) {
+    /**
+     * [slanted]: tira de um lado já recortado pelo contorno. Só o corte contra as vizinhas é duro
+     * (emenda sem fresta); [first] e [last] são as pontas, que ficam com o contorno.
+     */
+    fun draw(scope: ContentDrawScope, q: FaceQuad, dim: Float, slanted: Boolean = false, first: Boolean = false, last: Boolean = false) = with(scope) {
         val top = size.height * q.from
         val bottom = size.height * q.to
+        // O conteúdo passa um pixel do contorno, para a borda suave cortar cor cheia
+        val bleed = if (slanted) 1f else 0f
+        src[0] = bleed
         src[1] = top
-        src[2] = size.width
+        src[2] = size.width - bleed
         src[3] = top
-        src[4] = size.width
+        src[4] = size.width - bleed
         src[5] = bottom
+        src[6] = bleed
         src[7] = bottom
         if (!matrix.setPolyToPoly(src, 0, q.points, 0, 4)) return@with
         drawIntoCanvas { canvas ->
             canvas.nativeCanvas.save()
             canvas.nativeCanvas.concat(matrix)
-            // A whole face is already cut by its own shape, with smooth edges. A strip is cut hard only
-            // against its neighbours (no seam); its slanted outer edges get a smooth cut.
-            if (q.from > 0f || q.to < 1f) {
-                canvas.nativeCanvas.clipRect(-size.width, top, size.width * 2f, bottom)
-                if (q.points[0] != q.points[6] || q.points[2] != q.points[4]) {
-                    edges.rewind()
-                    edges.addRect(0f, top - size.height, size.width, bottom + size.height, Path.Direction.CW)
-                    canvas.nativeCanvas.clipPath(edges)
-                } else {
-                    canvas.nativeCanvas.clipRect(0f, top, size.width, bottom)
-                }
+            // Uma face inteira já vem cortada pela própria forma, com borda suave
+            if (slanted) {
+                canvas.nativeCanvas.clipRect(0f, if (first) top - 3f else top, size.width, if (last) bottom + 3f else bottom)
+            } else if (q.from > 0f || q.to < 1f) {
+                canvas.nativeCanvas.clipRect(0f, top, size.width, bottom)
             }
             drawContent()
             // Escurecida pelo ângulo (a luz vem de quem olha).

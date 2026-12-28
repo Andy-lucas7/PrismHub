@@ -381,7 +381,7 @@ private fun Cartridge(
         val frontH = height - depthY
         CaseBlur(art, primary, natural(faceW, spineW).caseFace(quad(CaseSide.TOP), 0.3f))
         CaseBlur(art, primary, natural(faceW, spineW).caseFace(quad(CaseSide.BOTTOM), 0.3f))
-        CaseBlur(art, primary, natural(spineW, frontH).caseSide({ quads(itemSize).right }, 0.3f))
+        CaseBlur(art, primary, natural(spineW, frontH).caseSide(CaseSide.RIGHT, { quads(itemSize) }, 0.3f))
         // Seen edge-on from the shelf the back is just the blur; the info only when it turns
         if (turning) {
             CaseBack(entry, art, primary, frontH, natural(faceW, frontH).caseFace(quad(CaseSide.BACK)))
@@ -393,7 +393,7 @@ private fun Cartridge(
             art = art,
             base = primary,
             spineW = spineW,
-            modifier = natural(spineW, height * heightFactor).caseSide({ quads(itemSize).spine })
+            modifier = natural(spineW, height * heightFactor).caseSide(CaseSide.SPINE, { quads(itemSize) })
         )
         if (showsFront) {
             CartridgeFront(
