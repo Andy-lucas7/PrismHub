@@ -4,6 +4,7 @@
 //! O estado vive aqui; `library.rs` desenha os três estilos, `chrome.rs` o topo, a barra, a folha,
 //! o painel e o splash, e `settings.rs` as configurações (que o modo tela também abre).
 
+mod case;
 mod chrome;
 mod library;
 pub mod paint;
@@ -114,6 +115,10 @@ pub struct Handheld {
     fav_show: f32,
     press: Spring,
     fav_pop: Spring,
+    /// Estante: caixa virada para a contracapa (0 = capa, 1 = atrás), e de qual jogo ela é.
+    flip: Spring,
+    flip_on: bool,
+    flip_k: usize,
 
     // Fundo: arte do jogo em foco, com troca suave.
     bg_cur: Option<PathBuf>,
@@ -269,6 +274,8 @@ struct Drag {
     hit: Option<Hit>,
     moved: bool,
     pos0: f32,
+    /// Arrasto vertical na caixa em foco da Estante: o giro de onde partiu (0 ou 1).
+    turn: Option<f32>,
 }
 
 impl Handheld {
@@ -290,6 +297,9 @@ impl Handheld {
             fav_show: 1.0,
             press: Spring::tactile(1.0),
             fav_pop: Spring::tactile(1.0),
+            flip: Spring::expand(0.0),
+            flip_on: false,
+            flip_k: 0,
             bg_cur: None,
             bg_prev: None,
             bg_t: Spring::expand(1.0),
@@ -498,6 +508,8 @@ impl Handheld {
             .collect();
         self.index = self.index.min(self.list.len().saturating_sub(1));
         self.pos.snap(self.index as f32);
+        self.flip_on = false;
+        self.flip.snap(0.0);
     }
 
     pub fn focused<'g>(&self, games: &'g [Game]) -> Option<&'g Game> {
@@ -518,7 +530,7 @@ impl Handheld {
 
     /// Biblioteca portátil sem nada por cima: é onde o Esc abre o painel.
     pub fn at_root(&self) -> bool {
-        self.settings.is_none() && !self.quick && !self.sheet && self.launching.is_none() && self.hf.is_none() && self.bar.is_none()
+        self.settings.is_none() && !self.quick && !self.sheet && self.launching.is_none() && self.hf.is_none() && self.bar.is_none() && !self.flip_on
     }
 
     /// Teclas cruas: H abre o painel PrismHub, C as configurações.
@@ -619,6 +631,11 @@ impl Handheld {
                 _ => {}
             }
         }
+        // Estante: R (RS no controle) vira a caixa em foco; Voltar desvira.
+        if self.style() == prefs::LibraryStyle::Shelf && !self.list.is_empty() && (a == NavAction::Resume || (a == NavAction::Back && self.flip_on)) {
+            self.set_flip(!self.flip_on);
+            return None;
+        }
         if !self.list.is_empty() {
             match a {
                 NavAction::Move(Direction::Up) => {
@@ -658,6 +675,19 @@ impl Handheld {
             _ => {}
         }
         None
+    }
+
+    fn set_flip(&mut self, on: bool) {
+        self.flip_on = on;
+        if on {
+            self.flip_k = self.index;
+        }
+        self.flip.set_target(if on { 1.0 } else { 0.0 });
+    }
+
+    /// Quanto a caixa do jogo `k` da fileira está virada.
+    fn flip_of(&self, k: usize) -> f32 {
+        if k == self.flip_k { self.flip.value.clamp(0.0, 1.0) } else { 0.0 }
     }
 
     fn set_header_focus(&mut self, f: Option<usize>) {
@@ -1117,7 +1147,7 @@ impl Handheld {
     /// Botão do mouse (ou dedo) desceu em (x, y), px da janela.
     pub fn pointer_down(&mut self, x: f32, y: f32, hits: &[(u32, paint::Rect, Hit)], games: &[Game]) -> Option<Command> {
         let hit = Self::topmost(hits, x, y);
-        self.drag = Some(Drag { start: [x, y], last_x: x, last_t: Instant::now(), vel: 0.0, hit, moved: false, pos0: self.pos.value });
+        self.drag = Some(Drag { start: [x, y], last_x: x, last_t: Instant::now(), vel: 0.0, hit, moved: false, pos0: self.pos.value, turn: None });
         // Sliders respondem já no toque e seguem o dedo.
         match hit {
             Some(Hit::QuickSlider(item, tx, tw)) => self.set_slider(item, (x - tx) / tw.max(1.0)),
@@ -1131,6 +1161,10 @@ impl Handheld {
     /// para que mover o mouse sem botão não arraste a fileira.
     pub fn cancel_drag(&mut self) {
         if let Some(d) = self.drag.take() {
+            if d.turn.is_some() {
+                self.set_flip(self.flip_on);
+                return;
+            }
             if d.moved && !self.list.is_empty() {
                 let max = (self.list.len() - 1) as f32;
                 let target = self.pos.value.round().clamp(0.0, max);
@@ -1170,6 +1204,7 @@ impl Handheld {
         }
         let modal = self.settings.is_some() || self.quick || self.sheet;
         let step = self.drag_step.max(1.0);
+        let shelf = self.style() == prefs::LibraryStyle::Shelf;
         let Some(d) = &mut self.drag else { return None };
         let now = Instant::now();
         let dt = now.duration_since(d.last_t).as_secs_f32().max(1e-3);
@@ -1179,6 +1214,17 @@ impl Handheld {
         let (dx, dy) = (x - d.start[0], y - d.start[1]);
         if !d.moved && dx.hypot(dy) > 10.0 {
             d.moved = true;
+            // Para cima ou para baixo na caixa em foco da Estante: ela gira junto com o dedo.
+            if !modal && shelf && dy.abs() > dx.abs() && d.hit == Some(Hit::Card(self.index)) {
+                let from = if self.flip_on && self.flip_k == self.index { 1.0 } else { 0.0 };
+                d.turn = Some(from);
+                self.flip_k = self.index;
+            }
+        }
+        if let Some(from) = d.turn {
+            let t = dy.abs() / (step * 3.0);
+            self.flip.snap(if from < 0.5 { t } else { 1.0 - t }.clamp(0.0, 1.0));
+            return None;
         }
         match d.hit {
             Some(Hit::QuickSlider(item, tx, tw)) => {
@@ -1205,6 +1251,11 @@ impl Handheld {
 
     pub fn pointer_up(&mut self, x: f32, _y: f32, games: &[Game]) -> Option<Command> {
         let d = self.drag.take()?;
+        if let Some(from) = d.turn {
+            // Um quarto do caminho já basta para completar o giro; menos que isso, volta.
+            self.set_flip(if from < 0.5 { self.flip.value > 0.25 } else { self.flip.value > 0.75 });
+            return None;
+        }
         if d.moved {
             let modal = self.settings.is_some() || self.quick || self.sheet;
             if matches!(d.hit, Some(Hit::Card(_)) | None) && !modal && !self.list.is_empty() {
@@ -1370,7 +1421,10 @@ impl Handheld {
                 None
             }
             Hit::Card(k) => {
-                if k == self.index {
+                if k == self.index && self.flip_on {
+                    // Lendo a contracapa, o toque só desvira: não abre o jogo sem querer.
+                    self.set_flip(false);
+                } else if k == self.index {
                     return Some(Command::Launch(usize::MAX));
                 } else {
                     self.index = k.min(self.list.len().saturating_sub(1));
@@ -1572,12 +1626,17 @@ impl Handheld {
         }
         let rm = self.prefs.reduced_motion;
         moving |= self.step_sliders(dt, rm);
+        // Mudou o jogo em foco ou o estilo: a caixa volta a mostrar a capa.
+        if self.flip_on && (self.index != self.flip_k || self.style() != prefs::LibraryStyle::Shelf) {
+            self.set_flip(false);
+        }
         for s in [
             &mut self.pos,
             &mut self.tab_x.t,
             &mut self.grid_f.t,
             &mut self.press,
             &mut self.fav_pop,
+            &mut self.flip,
             &mut self.bg_t,
             &mut self.sheet_t,
             &mut self.quick_t,

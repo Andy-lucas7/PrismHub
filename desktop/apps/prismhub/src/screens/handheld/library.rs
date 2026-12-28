@@ -5,8 +5,8 @@
 use nivra::compositor::GradientKind;
 use prism_library::Game;
 
-use super::paint::{alpha, basis, lerp, Font, GlassLook, Painter, Rect, DISPLAY, IDENTITY};
-use super::{cover_art, wide_art, Handheld, Hit, LibraryStyle};
+use super::paint::{basis, lerp, Font, GlassLook, Painter, Rect, DISPLAY};
+use super::{case, cover_art, wide_art, Handheld, Hit, LibraryStyle};
 
 /// Mapeamento do canvas (1280×800) para a janela: escala uniforme e centro.
 /// Escala escolhida nas configurações (bits de f32; 1,0 = normal).
@@ -73,7 +73,7 @@ pub(super) fn draw(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], scann
 
     // Quantos px de arrasto valem um jogo (o espaçamento de cada estilo).
     hh.drag_step = f.s(match hh.style() {
-        LibraryStyle::Shelf => 84.0,
+        LibraryStyle::Shelf => SPINE_W + SPINE_GAP,
         LibraryStyle::Orbit => 260.0,
         _ => 230.0,
     });
@@ -128,7 +128,7 @@ fn z_for(a: f32) -> u32 {
 }
 
 /// Card sem arte: o nome sobre um gradiente.
-fn placeholder(p: &mut Painter<'_>, z: u32, slot: &str, title: &str, center: [f32; 2], half: [f32; 2], xf: [f32; 4], radius: f32, op: f32, u: f32) {
+pub(super) fn placeholder(p: &mut Painter<'_>, z: u32, slot: &str, title: &str, center: [f32; 2], half: [f32; 2], xf: [f32; 4], radius: f32, op: f32, u: f32) {
     use nivra::compositor::{QuadInstance, TextureId};
     let q = QuadInstance::new(center, half, xf, 1.0)
         .radius(radius)
@@ -161,7 +161,7 @@ pub(crate) fn logo_overlay(g: &Game) -> bool {
 
 /// Como no Android: escurecido embaixo e, sobre ele, a logo do jogo (ou o nome, sem logo).
 #[allow(clippy::too_many_arguments)]
-fn card_label(p: &mut Painter<'_>, z: u32, slot: &str, g: &Game, center: [f32; 2], half: [f32; 2], xf: [f32; 4], radius: f32, op: f32, u: f32) {
+pub(super) fn card_label(p: &mut Painter<'_>, z: u32, slot: &str, g: &Game, center: [f32; 2], half: [f32; 2], xf: [f32; 4], radius: f32, op: f32, u: f32) {
     if !logo_overlay(g) {
         return;
     }
@@ -344,148 +344,71 @@ fn carousel(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
 
 /// Alturas das lombadas (o canvas repete este padrão a cada 10 jogos).
 const SPINE_H: [f32; 10] = [0.86, 0.82, 0.9, 0.84, 0.88, 0.81, 0.89, 0.83, 0.87, 0.85];
+/// Medidas do canvas: espessura da caixa, vão da estante, lugar da caixa em foco e a altura dela.
+const SPINE_W: f32 = 64.0;
+const SPINE_GAP: f32 = 18.0;
+const FOCUS_W: f32 = 417.0;
+const FOCUS_H: f32 = 540.0;
 
 fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     let pos = hh.pos.value;
     let weight = |k: usize| (1.0 - (k as f32 - pos).abs()).max(0.0);
-    let width = |k: usize| 64.0 + 353.0 * weight(k);
-    let row_x = 640.0 - 208.0 - 82.0 * pos;
+    let width = |k: usize| SPINE_W + (FOCUS_W - SPINE_W) * weight(k);
+    let row_x = 640.0 - 208.0 - (SPINE_W + SPINE_GAP) * pos;
     let floor = 84.0 + 586.0;
-    // Prateleira.
 
-    // Só a faixa que cabe na janela: as lombadas têm 74 px, então ±(meia tela / 74) + margem.
-    let reach = (f.w / f.u * 0.5) / 82.0 + 3.0;
+    // Só a faixa que cabe na janela: ±(meia tela / passo) + margem.
+    let reach = (f.w / f.u * 0.5) / (SPINE_W + SPINE_GAP) + 3.0;
     let range = visible(hh, reach);
     let mut x = 0.0;
     for k in 0..range.start {
-        x += width(k) + 18.0;
+        x += width(k) + SPINE_GAP;
     }
+    let mut boxes = Vec::with_capacity(range.len());
     for k in range {
-        let g = &games[hh.list[k]];
         let w = weight(k);
         let bw = width(k);
-        let bh = lerp(560.0 * SPINE_H[k % 10], 560.0, w);
         let left = row_x + x;
-        x += bw + 18.0;
-        let rect = f.rect(left, floor - bh, bw, bh);
-        if rect.right() < -f.s(50.0) || rect.x > f.w + f.s(50.0) {
-            continue;
+        x += bw + SPINE_GAP;
+        let rect = f.rect(left, floor, bw, 0.0);
+        if rect.right() >= -f.s(80.0) && rect.x <= f.w + f.s(80.0) {
+            boxes.push((k, w, rect.center()[0]));
         }
-        let z = 60;
-        p.hit(z, rect, Hit::Card(k));
-        // Lombada: a arte larga deitada, brilho à esquerda e sombra à direita, nome na vertical.
-        let spine_op = 1.0 - w;
-        if spine_op > 0.01 {
-            let c = rect.center();
-            p.rect(z, rect, f.s(6.0), [0.05, 0.05, 0.06, spine_op]);
-            if let Some(path) = wide_art(g) {
-                p.image_cover_xf(z, &path, c, [rect.h * 0.5, rect.w * 0.5], basis(1.0, 1.0, -std::f32::consts::FRAC_PI_2), f.s(6.0), [1.0, 1.0, 1.0, spine_op]);
-            }
-            p.gradient(z, rect, f.s(6.0), [1.0, 1.0, 1.0, 0.18 * spine_op], [0.0, 0.0, 0.0, 0.45 * spine_op], [1.0, 0.0]);
-            let max_len = rect.h - f.s(32.0);
-            if let Some(l) = g.art.logo.as_deref().filter(|l| super::is_image(l)) {
-                // Logo deitada à esquerda, como o nome (lê de baixo para cima).
-                let cy = rect.bottom() - f.s(16.0) - max_len * 0.5;
-                p.image_contain_xf(z, l, [c[0], cy], [max_len * 0.5, (rect.w - f.s(14.0)).max(8.0) * 0.5], basis(1.0, 1.0, -std::f32::consts::FRAC_PI_2), [1.0, 1.0, 1.0, spine_op]);
-            } else {
-                let font = Font::new(DISPLAY, f.s(15.0), 800).caps(0.06);
-                let slot = format!("hh.s.{k}");
-                let l = p.measure(&slot, &g.title, font, 0.0);
-                if l.width > 0.0 {
-                    let k_fit = (max_len / l.width).min(1.0);
-                    let cy = rect.bottom() - f.s(16.0) - l.width * k_fit * 0.5;
-                    p.text_xf(z, &slot, &g.title, font, 0.0, [c[0], cy], basis(k_fit, k_fit, -std::f32::consts::FRAC_PI_2), [1.0, 1.0, 1.0, spine_op]);
-                }
-            }
-        }
-        // Jogo em foco: uma caixa de jogo em 3D, virada de leve (frente para a direita e para cima,
-        // o fundo puxado para a esquerda e para baixo): a frente lisa e, ao lado, a lombada.
+    }
+    // Do mais distante do meio para o mais próximo (quem está no meio fica na frente), e a caixa
+    // que sai da prateleira por último.
+    let mid = f.w * 0.5;
+    boxes.sort_by(|a, b| a.1.total_cmp(&b.1).then((b.2 - mid).abs().total_cmp(&(a.2 - mid).abs())));
+
+    for (rank, &(k, w, cx)) in boxes.iter().enumerate() {
+        let g = &games[hh.list[k]];
+        // Sai da estante: a caixa se aproxima (cresce um pouco, sobe) enquanto gira.
+        let swing = (std::f32::consts::PI * w.clamp(0.0, 1.0)).sin();
+        let flip = hh.flip_of(k);
+        let lift = swing + (std::f32::consts::PI * flip.clamp(0.0, 1.0)).sin();
+        let press = if w > 0.5 { hh.press.value } else { 1.0 };
+        let grow = (1.0 + 0.06 * lift) * press;
+        let height = lerp(560.0 * SPINE_H[k % 10], FOCUS_H - case::DEPTH_Y, w);
+        let size = [f.s((FOCUS_H - case::DEPTH_Y) * (2.0 / 3.0)) * grow, f.s(height) * grow, f.s(SPINE_W) * grow];
+        let bottom = f.y(floor) - f.s(12.0) * lift;
+        let z = 60 + 2 * rank as u32;
+        // Em foco, o conjunto frente + lombada fica centrado no lugar.
+        let (dx, dy) = (f.s(case::DEPTH_X) * w, f.s(case::DEPTH_Y) * w);
+        let pose = case::Pose {
+            center: [cx + dx * 0.5, bottom - dy - size[1] * 0.5],
+            size,
+            open: w,
+            flip,
+            vanish: [mid, f.y(floor - FOCUS_H * 0.5)],
+            u: f.u,
+        };
         if w > 0.01 {
-            let rect = rect.scaled(hh.press.value);
-            // Sai da estante: na passagem para o foco a caixa se aproxima (cresce um pouco, sobe e
-            // projeta mais sombra) e assenta no tamanho de sempre ao chegar.
-            let swing = (std::f32::consts::PI * w.clamp(0.0, 1.0)).sin();
-            let grow = 1.0 + 0.07 * swing;
-            let rect = Rect::new(
-                rect.center()[0] - rect.w * grow * 0.5,
-                rect.bottom() - rect.h * grow - f.s(12.0) * swing,
-                rect.w * grow,
-                rect.h * grow,
-            );
-            // Projeção oblíqua: a frente (lisa, retangular) sobe e vai para a direita; o fundo fica
-            // à esquerda e embaixo. A lombada é o paralelogramo que liga os dois.
-            let depth = f.s(64.0);
-            let dx = (f.s(58.0) * w).min(rect.w * 0.5);
-            let dy = f.s(22.0) * w;
-            let fh = rect.h - dy;
-            // A frente tem o formato da capa de grade (2:3), e a lombada acompanha a altura dela.
-            let fw = (fh * (2.0 / 3.0)).min(rect.w - dx);
-            p.shadow(z, Rect::new(rect.x, rect.y + f.s(30.0) * swing, rect.w, rect.h), f.s(8.0), f.s(35.0 + 25.0 * swing), f.s(30.0 + 20.0 * swing), [0.0, 0.0, 0.0, (0.55 + 0.15 * swing) * w]);
-
-            // Cor base do jogo (da capa): o corpo da caixa entre a lombada e a capa.
-            let base = super::cover_art(g).and_then(|c| prism_library::art::base_color(&c)).unwrap_or([0.12, 0.12, 0.16]);
-            let shade = |k: f32| alpha([base[0] * k, base[1] * k, base[2] * k, 1.0], w);
-            let f_left = rect.right() - fw;
-            // Fundo (face de trás), por baixo de tudo.
-            p.rect(z, Rect::new(f_left - dx, rect.y + dy, fw, fh), f.s(6.0), shade(0.8));
-            // Face de baixo: liga a base da frente à base do fundo.
-            p.rect_xf(z, [f_left + fw * 0.5 - dx * 0.5, rect.y + fh + dy * 0.5], [fw * 0.5, dy * 0.5], [1.0, 0.0, -dx / dy.max(0.01), 1.0], 0.0, shade(0.9));
-            let (sa, sb) = (dx / depth, -dy / depth);
-            let s_center = [rect.right() - fw - dx * 0.5, rect.y + fh * 0.5 + dy * 0.5];
-            let s_half = [depth * 0.5, fh * 0.5];
-            let s_xf = [sa, sb, 0.0, 1.0];
-            let rr = f.s(8.0);
-            p.rect_xf(z, s_center, s_half, s_xf, rr, shade(0.7));
-            let rot_xf = [0.0, -1.0, sa, sb];
-            if let Some(path) = wide_art(g) {
-                p.image_cover_xf(z, &path, s_center, [fh * 0.5, depth * 0.5], rot_xf, rr, [1.0, 1.0, 1.0, w]);
-            }
-            p.gradient_xf(z, s_center, s_half, s_xf, rr, GradientKind::Linear, [0.0, 0.0, 0.0, 0.55 * w], [0.0, 0.0, 0.0, 0.15 * w], [1.0, 0.0]);
-            // Ícone do console no alto (nada para jogo do Windows, loja ou o que for).
-            let mut top = fh * 0.5;
-            if g.platform.key() != "pc" {
-                if let Some(ic) = crate::ui::consoles::logo(g.platform.key()) {
-                    let ih = f.s(22.0);
-                    let at = [s_center[0], s_center[1] - fh * 0.5 + f.s(16.0) + ih * 0.5];
-                    p.image_contain_xf(z + 1, &ic, at, [depth * 0.4, ih * 0.5], s_xf, [1.0, 1.0, 1.0, w]);
-                    top = fh * 0.5 - f.s(16.0) - ih - f.s(8.0);
-                }
-            }
-            // Nome ou logo deitado, lendo de baixo para cima, no espaço que sobra.
-            let bottom = fh * 0.5 - f.s(16.0);
-            let max_len = (top + bottom).max(10.0) - f.s(16.0);
-            let mid = (top - bottom) * 0.5;
-            let l_center = [s_center[0], s_center[1] + mid];
-            if let Some(l) = g.art.logo.as_deref().filter(|l| super::is_image(l)) {
-                p.image_contain_xf(z + 1, l, l_center, [max_len * 0.5, (depth - f.s(14.0)).max(8.0) * 0.5], rot_xf, [1.0, 1.0, 1.0, w]);
-            } else {
-                let font = Font::new(DISPLAY, f.s(22.0), 800).caps(0.04);
-                let slot = format!("hh.s.{k}");
-                let l = p.measure(&slot, &g.title, font, 0.0);
-                if l.width > 0.0 {
-                    let kf = (max_len / l.width).min(1.0);
-                    p.text_xf(z + 1, &slot, &g.title, font, 0.0, l_center, [rot_xf[0] * kf, rot_xf[1] * kf, rot_xf[2] * kf, rot_xf[3] * kf], [1.0, 1.0, 1.0, w]);
-                }
-            }
-
-            // Frente: lisa e quadrada, bordas de leve arredondadas.
-            let f_center = [rect.right() - fw * 0.5, rect.y + fh * 0.5];
-            let f_half = [fw * 0.5, fh * 0.5];
-            let f_xf = IDENTITY;
-            let fr = f.s(5.0);
-            // A capa gira para a frente: começa de lado (borda direita mais longe) e abre até ficar reta.
-            p.begin_card(f_center, f_xf, 1.0, 0.85 * (1.0 - w).clamp(0.0, 1.0), f.s(1100.0));
-            p.rect_xf(z, f_center, f_half, f_xf, fr, alpha([0.09, 0.09, 0.11, 1.0], w));
-            let drawn = super::cover_art(g).is_some_and(|path| p.image_cover_xf(z, &path, f_center, f_half, f_xf, fr, [1.0, 1.0, 1.0, w]));
-            if !drawn {
-                placeholder(p, z, &format!("hh.c.{k}"), &g.title, f_center, f_half, f_xf, fr, w, f.u);
-            } else {
-                card_label(p, z, &format!("hh.l.{k}"), g, f_center, f_half, f_xf, fr, w, f.u * 0.8);
-            }
-            // Fio claro no topo e à direita da frente (no lugar do anel, que escondia a lombada).
-            p.stroke_xf(z + 1, f_center, f_half, f_xf, fr, f.s(1.5), 0.0, [1.0, 1.0, 1.0, 0.5 * w]);
-            p.end_card();
+            let half = (size[0] * w + size[2] * (1.0 - w) + dx) * 0.5;
+            let under = Rect::new(cx - half, bottom - size[1] - dy, half * 2.0, size[1] + dy);
+            p.shadow(z, under, f.s(8.0), f.s(35.0 + 20.0 * lift), f.s(30.0 + 16.0 * lift), [0.0, 0.0, 0.0, 0.6 * w]);
         }
+        let area = case::draw(p, z, k, g, &pose);
+        p.hit(z, area, Hit::Card(k));
     }
 }
 
