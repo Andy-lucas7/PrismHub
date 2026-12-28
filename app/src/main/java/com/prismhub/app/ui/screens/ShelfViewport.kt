@@ -1,6 +1,25 @@
 package com.prismhub.app.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.toSize
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.launch
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateDpAsState
@@ -12,12 +31,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -34,7 +49,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -58,11 +72,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
@@ -74,6 +86,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.prismhub.app.data.GameInfoStore
 import com.prismhub.app.data.EntryArtworkBundle
 import com.prismhub.app.data.rememberGridCover
 import com.prismhub.app.input.ControllerAction
@@ -90,13 +103,13 @@ import com.prismhub.app.ui.components.verticalSpine
 import com.prismhub.app.ui.theme.PrismColors
 import com.prismhub.app.ui.theme.PrismFonts
 import com.prismhub.app.ui.theme.PrismMotion
+import kotlin.math.sin
 
-private val SpineShape = RoundedCornerShape(5.dp)
-private val CartShape = RoundedCornerShape(10.dp)
+private val CartShape = RoundedCornerShape(5.dp)
 
 /**
- * "Estante": every game is a cartridge on a shelf. Unfocused games show their spine (logo or
- * name in the game's own colours); the focused one turns to show its front label.
+ * "Estante": every game is a 3D case on a shelf. Unfocused games show their spine; the focused one
+ * turns to show its cover, and swiping it up or down turns it to the back cover with the game info.
  */
 @Composable
 fun ShelfViewport(
@@ -114,6 +127,10 @@ fun ShelfViewport(
     val safeIndex = selectedIndex.coerceIn(0, items.lastIndex)
     val selected = items[safeIndex]
     val hPad = if (isLandscape) 8.dp else 16.dp
+    // Changing games (or leaving the shelf) puts the case back on its front
+    LaunchedEffect(selected.id) { if (ShelfFlip.flippedId != selected.id) ShelfFlip.flippedId = null }
+    DisposableEffect(Unit) { onDispose { ShelfFlip.flippedId = null } }
+    BackHandler(enabled = ShelfFlip.flippedId == selected.id) { ShelfFlip.flippedId = null }
 
     Column(modifier = Modifier.fillMaxSize().padding(bottom = 6.dp)) {
         BoxWithConstraints(
@@ -125,7 +142,7 @@ fun ShelfViewport(
             val shelfH = (maxHeight - 8.dp).coerceAtLeast(140.dp)
             val faceW = (shelfH * 0.72f).coerceAtMost(maxWidth * 0.62f)
             val spineW = (shelfH * 0.15f).coerceIn(30.dp, 64.dp)
-            val focusedW = faceW + 16.dp
+            val focusedW = faceW + spineW * CASE_DEPTH_X
             val sidePad = ((maxWidth - focusedW) / 2).coerceAtLeast(0.dp)
             val rowState = rememberLazyListState(initialFirstVisibleItemIndex = safeIndex)
             val currentIndex by rememberUpdatedState(safeIndex)
@@ -133,7 +150,7 @@ fun ShelfViewport(
             LaunchedEffect(safeIndex) { rowState.animateScrollToItem(safeIndex) }
             // Finger drag: every spine-width the finger travels moves the selection one volume
             // (a quick flick moves several), so the volume in the middle is always the selected one.
-            val density = androidx.compose.ui.platform.LocalDensity.current
+            val density = LocalDensity.current
             val stepPx = with(density) { (spineW + 6.dp).toPx() }
             val count = items.size
             val dragModifier = Modifier.pointerInput(count, stepPx) {
@@ -168,6 +185,15 @@ fun ShelfViewport(
                 modifier = Modifier.fillMaxSize().then(dragModifier)
             ) {
                 itemsIndexed(items, key = { _, it -> it.id }) { idx, item ->
+                    // Distance from the middle of the screen, read while drawing: the vanishing point
+                    val fromCenter = remember(idx, rowState) {
+                        {
+                            val info = rowState.layoutInfo
+                            info.visibleItemsInfo.firstOrNull { it.index == idx }?.let {
+                                it.offset + it.size / 2f - (info.viewportStartOffset + info.viewportEndOffset) / 2f
+                            } ?: 0f
+                        }
+                    }
                     Cartridge(
                         entry = item,
                         art = artworks[item.id],
@@ -175,8 +201,18 @@ fun ShelfViewport(
                         height = shelfH,
                         spineW = spineW,
                         faceW = faceW,
+                        fromCenter = fromCenter,
                         cardBounds = cardBounds,
-                        onClick = { if (idx == safeIndex) onLaunch(item) else onSelectIndex(idx) },
+                        // The closer to the focused one, the more in front
+                        modifier = Modifier.zIndex(-kotlin.math.abs(idx - safeIndex).toFloat()),
+                        onClick = {
+                            when {
+                                idx != safeIndex -> onSelectIndex(idx)
+                                // Reading the back cover: a tap only turns it around, never launches
+                                ShelfFlip.flippedId == item.id -> ShelfFlip.flippedId = null
+                                else -> onLaunch(item)
+                            }
+                        },
                         onLongClick = {
                             onSelectIndex(idx)
                             onEditArtwork(item)
@@ -207,116 +243,184 @@ private fun Cartridge(
     height: Dp,
     spineW: Dp,
     faceW: Dp,
+    fromCenter: () -> Float,
     cardBounds: MutableMap<String, Rect>,
+    modifier: Modifier,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
-    val sideW = 14.dp
-    val focusedW = faceW + sideW + 2.dp
+    val depthX = spineW * CASE_DEPTH_X
+    val depthY = spineW * CASE_DEPTH_Y
+    val focusedW = faceW + depthX
     val w by animateDpAsState(if (focused) focusedW else spineW, PrismMotion.TactileDpSpring, label = "CartW")
     val progress = ((w - spineW) / (focusedW - spineW)).coerceIn(0f, 1f)
     val primary = gamePrimaryColor(entry, art)
     // Volumes on a real shelf are never all the same height
     val seed = entry.id.hashCode()
     val heightFactor = 0.8f + ((seed ushr 3) and 0xF) / 15f * 0.1f
+    val itemH = height * androidx.compose.ui.util.lerp(heightFactor, 1f, progress)
+    val open by rememberUpdatedState(progress)
+
+    val flipped = focused && ShelfFlip.flippedId == entry.id
+    val flip = remember(entry.id) { Animatable(if (flipped) 1f else 0f) }
+    val reducedMotion = LocalContext.current.let { ctx -> remember(ctx) { PrismMotion.isPowerSaveOrReducedMotion(ctx) } }
+    LaunchedEffect(flipped) {
+        val to = if (flipped) 1f else 0f
+        if (reducedMotion) flip.snapTo(to) else flip.animateTo(to, PrismMotion.ExpandFloatSpring)
+    }
+    val turning by remember(flip) { derivedStateOf { flip.value > 0.01f } }
+
+    // Swiping the focused case up or down turns it along with the finger
+    val scope = rememberCoroutineScope()
+    var dragged by remember { mutableFloatStateOf(0f) }
+    var dragFrom by remember { mutableStateOf(false) }
+    val travel = with(LocalDensity.current) { (height * 0.45f).toPx() }
+    val swipe = rememberDraggableState { delta ->
+        dragged += delta
+        val t = (kotlin.math.abs(dragged) / travel).coerceIn(0f, 1f)
+        scope.launch { flip.snapTo(if (dragFrom) 1f - t else t) }
+    }
+
+    val density = LocalDensity.current
+    val context = LocalContext.current
+    LaunchedEffect(focused, entry.id, entry.title) { if (focused) GameInfoStore.request(context, entry) }
+
+    val geometry = remember { CaseGeometry() }
+    // All faces read the same projection, computed once per frame while drawing
+    fun quads(size: androidx.compose.ui.geometry.Size): CaseFaces = with(density) {
+        val p = open
+        val h = size.height - depthY.toPx() * p
+        geometry.faces(
+            faceW.toPx(), h, spineW.toPx(), p, flip.value.coerceIn(0f, 1f),
+            centerX = size.width / 2f + depthX.toPx() * p / 2f,
+            centerY = h / 2f,
+            vanishX = size.width / 2f - fromCenter(),
+            vanishY = size.height - height.toPx() / 2f,
+            camera = height.toPx() * 11f,
+            radius = 5.dp.toPx()
+        )
+    }
+    var itemSize by remember { mutableStateOf(androidx.compose.ui.geometry.Size.Zero) }
+    fun quad(side: CaseSide): () -> FaceQuad? = { quads(itemSize).flat[side.ordinal] }
+    val shadow = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .width(w)
-            .height(height * androidx.compose.ui.util.lerp(heightFactor, 1f, progress))
+            .height(itemH)
+            .onSizeChanged { itemSize = it.toSize() }
+            .then(
+                if (focused) Modifier.onGloballyPositioned { c ->
+                    // The front cover, where the launch animation starts from
+                    val r = c.boundsInRoot()
+                    val front = with(density) { Rect(r.left + depthX.toPx(), r.top, r.right, r.bottom - depthY.toPx()) }
+                    if (front.width > 12f && front.height > 12f) cardBounds[entry.id] = front
+                } else Modifier
+            )
             .combinedClickable(
                 interactionSource = remember(entry.id) { MutableInteractionSource() },
                 indication = null,
                 onClick = onClick,
                 onLongClick = onLongClick
             )
+            .draggable(
+                state = swipe,
+                orientation = Orientation.Vertical,
+                enabled = focused,
+                onDragStarted = { dragged = 0f; dragFrom = ShelfFlip.flippedId == entry.id },
+                onDragStopped = {
+                    // A quarter of the way completes the turn; less than that goes back
+                    val done = kotlin.math.abs(dragged) / travel > 0.25f
+                    val on = if (done) !dragFrom else dragFrom
+                    ShelfFlip.flippedId = if (on) entry.id else null
+                    flip.animateTo(if (on) 1f else 0f, PrismMotion.ExpandFloatSpring)
+                }
+            )
+            .drawBehind {
+                // Three layers, as on the PC: wide ambient, projected, and a thin contact line
+                val p = open
+                val u = height.toPx() / 540f
+                val lift = sin(Math.PI * flip.value.coerceIn(0f, 1f)).toFloat()
+                drawIntoCanvas {
+                    fun layer(slot: Int, left: Float, top: Float, right: Float, bottom: Float, round: Float, blur: Float, alpha: Float) {
+                        shadow.color = android.graphics.Color.argb((255 * alpha).toInt(), 0, 0, 0)
+                        shadow.maskFilter = geometry.blur(slot, blur * 0.8f)
+                        it.nativeCanvas.drawRoundRect(left, top, right, bottom, round, round, shadow)
+                    }
+                    var dy = (18f + 22f * p + 10f * lift) * u
+                    layer(0, 4f * u, 8f * u + dy, size.width - 4f * u, size.height - 2f * u + dy, 12f * u, (34f + 38f * p) * u, 0.34f + 0.12f * p)
+                    dy = (8f + 6f * p) * u
+                    layer(1, 4f * u, 8f * u + dy, size.width - 4f * u, size.height - 2f * u + dy, 10f * u, (12f + 8f * p) * u, 0.38f)
+                    layer(2, -2f * u, size.height - 5f * u, size.width + 2f * u, size.height + 5f * u, 5f * u, 9f * u, 0.6f * (1f - 0.45f * lift))
+                }
+            }
     ) {
-        if (progress < 0.98f) {
-            VolumeSpine(
+        // Each face keeps its natural size; the projection puts it in place
+        fun natural(width: Dp, h: Dp) = Modifier
+            .wrapContentSize(Alignment.TopStart, unbounded = true)
+            .size(width, h)
+        val frontH = height - depthY
+        CaseBlur(art, primary, natural(faceW, spineW).caseFace(quad(CaseSide.TOP), 0.3f))
+        CaseBlur(art, primary, natural(faceW, spineW).caseFace(quad(CaseSide.BOTTOM), 0.3f))
+        CaseBlur(art, primary, natural(spineW, frontH).caseSide({ quads(itemSize).right }, 0.3f))
+        // Seen edge-on from the shelf the back is just the blur; the info only when it turns
+        if (turning) {
+            CaseBack(entry, art, primary, frontH, natural(faceW, frontH).caseFace(quad(CaseSide.BACK)))
+        } else {
+            CaseBlur(art, primary, natural(faceW, frontH).caseFace(quad(CaseSide.BACK), 0.3f).clip(FaceShape))
+        }
+        VolumeSpine(
+            entry = entry,
+            art = art,
+            base = primary,
+            spineW = spineW,
+            modifier = natural(spineW, height * heightFactor).caseSide({ quads(itemSize).spine })
+        )
+        if (progress > 0.02f) {
+            CartridgeFront(
                 entry = entry,
                 art = art,
-                base = primary,
-                spineW = spineW,
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .width(spineW)
-                    .graphicsLayer { alpha = 1f - progress }
+                grid = rememberGridCover(entry, enabled = focused).value,
+                shell = primary,
+                modifier = natural(faceW, frontH).caseFace(quad(CaseSide.FRONT))
             )
+        } else {
+            CaseBlur(art, primary, natural(faceW, frontH).caseFace(quad(CaseSide.FRONT)).clip(FaceShape))
         }
-        if (progress > 0.02f) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { alpha = progress }
-            ) {
-                CartridgeFront(
-                    entry = entry,
-                    art = art,
-                    grid = rememberGridCover(entry, enabled = focused).value,
-                    shell = primary,
-                    modifier = Modifier
-                        .width(faceW)
-                        .fillMaxHeight()
-                        .then(
-                            if (focused) Modifier.onGloballyPositioned { c ->
-                                val r = c.boundsInRoot()
-                                if (r.width > 12f && r.height > 12f) cardBounds[entry.id] = r
-                            } else Modifier
-                        )
-                )
-                // The volume's side in perspective: you see its thickness, like a book turned to you
-                VolumeSide(
-                    base = primary,
-                    art = art,
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .width(sideW + 2.dp)
-                        .fillMaxHeight()
-                )
-            }
+    }
+}
+
+/** The projection of one case, cached so the six faces share one computation per frame. */
+private class CaseGeometry {
+    private var key = FloatArray(0)
+    private var faces = CaseFaces(emptyArray(), emptyList(), emptyList())
+    private val radii = FloatArray(3)
+    private val filters = arrayOfNulls<android.graphics.BlurMaskFilter>(3)
+
+    fun faces(
+        width: Float, height: Float, depth: Float, open: Float, flip: Float,
+        centerX: Float, centerY: Float, vanishX: Float, vanishY: Float, camera: Float, radius: Float
+    ): CaseFaces {
+        // flip and vanishX are always read by the caller, so drawing stays subscribed to them
+        val next = floatArrayOf(width, height, depth, open, flip, centerX, centerY, vanishX, vanishY, camera, radius)
+        if (!next.contentEquals(key)) {
+            key = next
+            faces = projectCase(CasePose(width, height, depth, open, flip, centerX, centerY, vanishX, vanishY, camera, radius))
         }
+        return faces
+    }
+
+    /** One cached filter per shadow layer: the radius only changes while the case opens. */
+    fun blur(slot: Int, r: Float): android.graphics.BlurMaskFilter {
+        filters[slot]?.let { if (radii[slot] == r) return it }
+        radii[slot] = r
+        return android.graphics.BlurMaskFilter(r, android.graphics.BlurMaskFilter.Blur.NORMAL).also { filters[slot] = it }
     }
 }
 
 /** The case art for spines and sides: the hero banner, or the blurred cover, or nothing (matte). */
 private fun caseArt(art: EntryArtworkBundle?): androidx.compose.ui.graphics.ImageBitmap? =
     art?.heroBitmap?.takeIf { art.hasRealHeroArt } ?: art?.ambientBitmap
-
-/**
- * Perspective side of the focused case: a trapezoid receding to the right, printed with the
- * game's hero art like the spine (cropped to a vertical strip), shaded as it turns away.
- */
-@Composable
-private fun VolumeSide(base: Color, art: EntryArtworkBundle?, modifier: Modifier) {
-    val img = caseArt(art)
-    Spacer(
-        modifier = modifier.drawWithCache {
-            val w = size.width
-            val h = size.height
-            val inset = h * 0.025f
-            val path = Path().apply {
-                moveTo(0f, 6f)
-                lineTo(w, inset + 6f)
-                lineTo(w, h - inset - 6f)
-                lineTo(0f, h - 6f)
-                close()
-            }
-            val shade = Brush.horizontalGradient(listOf(Color.Black.copy(alpha = 0.35f), Color.Black.copy(alpha = 0.7f)))
-            val matte = lerp(base, Color.Black, 0.55f)
-            onDrawBehind {
-                clipPath(path) {
-                    if (img != null) {
-                        drawRotatedCover(img)
-                    } else {
-                        drawRect(matte)
-                    }
-                    drawRect(shade)
-                }
-                drawLine(Color(0x40FFFFFF), Offset(0.5f, 6f), Offset(0.5f, h - 6f), strokeWidth = 1f)
-            }
-        }
-    )
-}
 
 /**
  * The spine of a game case: the game's hero art (character art on a dark background) cropped
@@ -334,8 +438,6 @@ private fun VolumeSpine(
     val img = caseArt(art)
     Box(
         modifier = modifier
-            .shadow(8.dp, SpineShape, spotColor = Color.Black)
-            .clip(SpineShape)
             .background(lerp(base, Color.Black, 0.6f))
     ) {
         if (img != null) {
@@ -452,7 +554,6 @@ private fun CartridgeFront(
 ) {
     Box(
         modifier = modifier
-            .shadow(22.dp, CartShape, spotColor = Color.Black)
             .clip(CartShape)
             .background(PrismColors.SurfaceElevated)
     ) {

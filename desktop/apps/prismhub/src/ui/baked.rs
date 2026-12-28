@@ -11,12 +11,18 @@ const SHADERS: &str = include_str!("baked.wgsl");
 
 pub fn register(images: &mut ImageCache) {
     images.register_recipe("fade", Box::new(Fade(None)));
+    images.register_recipe("blur", Box::new(Blur));
     images.register_recipe("console", Box::new(Console(None)));
 }
 
 /// Sombra borrada de uma capa da Espiral.
 pub fn fade_path(art: &Path) -> PathBuf {
     baked_path("fade", &art.display().to_string())
+}
+
+/// Arte desfocada (contracapa e lados da caixa da Estante).
+pub fn blur_path(art: &Path) -> PathBuf {
+    baked_path("blur", &art.display().to_string())
 }
 
 /// Arte de um console sem capa: duas cores (0xRRGGBB), tamanho e o arquivo do logo.
@@ -43,6 +49,22 @@ impl Recipe for Fade {
         let heavy = run.blur(&small, 26.0, half);
         let fx = self.0.get_or_insert_with(|| run.effect(SHADERS, "fs_fade"));
         Some((run.apply(fx, &mid, &heavy, Params::default(), full), full))
+    }
+}
+
+struct Blur;
+
+impl Recipe for Blur {
+    fn source(&self, args: &str) -> Option<RecipeSource> {
+        Some(RecipeSource { path: PathBuf::from(args), required: true })
+    }
+
+    fn draw(&mut self, run: &mut BakeRun<'_>, _args: &str, source: Option<&SourceImage>) -> Option<(wgpu::TextureView, (u32, u32))> {
+        let src = source?;
+        // Pequena: o desfoque fica barato e a ampliação linear não mostra pixel.
+        let size = (192, (192 * src.height / src.width.max(1)).clamp(64, 384));
+        let small = run.copy(&src.view, [0.0, 0.0, 1.0, 1.0], 0.85, size);
+        Some((run.blur(&small, 7.0, size), size))
     }
 }
 

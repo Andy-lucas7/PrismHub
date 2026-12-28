@@ -48,7 +48,7 @@ object OnlineArtworkFetcher {
 
     private const val DESKTOP_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-    private const val API_UA = "PrismHub/1.0 (https://github.com/Andy-lucas7/PrismHub)"
+    internal const val API_UA = "PrismHub/1.0 (https://github.com/Andy-lucas7/PrismHub)"
     private const val STEAM_ASSET_BASE = "https://shared.akamai.steamstatic.com/store_item_assets/"
     private const val STEAM_LEGACY_BASE = "https://cdn.cloudflare.steamstatic.com/steam/apps/"
 
@@ -385,7 +385,7 @@ object OnlineArtworkFetcher {
         if (saved) out.absolutePath else null
     }
 
-    private fun buildTitleQueries(rawTitle: String): List<String> {
+    internal fun buildTitleQueries(rawTitle: String): List<String> {
         val clean = rawTitle
             .replace(Regex("[:\\-–—]+"), " ")
             .replace(Regex("\\s+"), " ")
@@ -429,7 +429,7 @@ object OnlineArtworkFetcher {
     private fun normalizeAlphaNum(text: String): String =
         text.lowercase().replace(Regex("[^a-z0-9]"), "")
 
-    private fun findSteamAppId(query: String): Int? {
+    internal fun findSteamAppId(query: String): Int? {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val body = httpGetString(
             "https://store.steampowered.com/api/storesearch/?term=$encoded&l=english&cc=US",
@@ -841,7 +841,7 @@ object OnlineArtworkFetcher {
         httpGetString("$SGDB_API/search/autocomplete/minecraft", API_UA, bearer = key.trim()) != null
     }
 
-    private fun httpGetString(
+    internal fun httpGetString(
         urlStr: String,
         userAgent: String,
         bearer: String? = null,
