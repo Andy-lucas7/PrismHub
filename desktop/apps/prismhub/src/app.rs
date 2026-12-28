@@ -716,7 +716,7 @@ impl App {
             self.touch();
         }
         // O que anda devagar (a onda da bateria), no ritmo dele e só com o hub na frente.
-        let slow = self.we_are_foreground() && fx::take_slow_frame();
+        let slow = fx::take_due_frame() | (self.we_are_foreground() && fx::take_slow_frame());
         cast | pads | keys | slow
     }
 
@@ -2077,7 +2077,7 @@ impl App {
                 self.toast.show(news);
             }
         }
-        let views = self.add.step(dt) | self.search.animating(dt) | self.step_portal(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.stream.animating(dt) | (!keys_window && self.keys.step(dt)) | self.toast.active();
+        let views = self.add.step(dt) | self.search.animating(dt) | self.step_portal(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.stream.animating(dt) | (!keys_window && self.keys.step(dt)) | self.toast.moving();
         moving |= views | self.handheld.step(dt) | self.handheld.tick_style(dt);
         if !self.overlay.open {
             moving |= self.step_net(dt);

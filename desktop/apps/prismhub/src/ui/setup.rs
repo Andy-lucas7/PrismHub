@@ -246,7 +246,7 @@ impl SetupView {
             return self.out.step(dt);
         }
         self.t += dt;
-        self.appear.step(dt) | self.toast.active() | (self.t < 2.2) | (self.mode == Mode::FirstRun) | (self.scanning && self.step() == Some(Step::Scan))
+        self.appear.step(dt) | self.toast.moving() | (self.t < 2.2) | (self.mode == Mode::FirstRun) | (self.scanning && self.step() == Some(Step::Scan))
     }
 
     /// Mouse/toque: `100 + índice` é um controle da tela; `act` = clique (executa).

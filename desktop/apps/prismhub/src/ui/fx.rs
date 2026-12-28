@@ -65,6 +65,26 @@ pub fn slow_frame() {
     SLOW.with(|s| s.set(Some(Instant::now())));
 }
 
+thread_local! {
+    static DUE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Pede um quadro só em `at`, com o hub na frente ou não: para o que fica parado até a hora de sair.
+pub fn frame_at(at: Instant) {
+    DUE.with(|d| d.set(Some(d.get().map_or(at, |old| old.min(at)))));
+}
+
+/// Está na hora do quadro pedido em `frame_at`?
+pub fn take_due_frame() -> bool {
+    DUE.with(|d| {
+        let due = d.get().is_some_and(|t| Instant::now() >= t);
+        if due {
+            d.set(None);
+        }
+        due
+    })
+}
+
 /// Está na hora do quadro pedido em `slow_frame`?
 pub fn take_slow_frame() -> bool {
     SLOW.with(|s| {

@@ -1696,7 +1696,7 @@ impl Handheld {
         if let Some((_, t)) = &self.toast {
             // Só a entrada e a saída mudam; no meio basta notar a hora de sumir.
             if (chrome::TOAST_IN..chrome::TOAST_OUT).contains(&t.elapsed().as_secs_f32()) {
-                fx::slow_frame();
+                fx::frame_at(*t + Duration::from_secs_f32(chrome::TOAST_OUT));
             } else {
                 moving = true;
             }

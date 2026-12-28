@@ -163,7 +163,7 @@ impl AddMenuView {
     /// Animação em curso (pede outro quadro).
     pub fn step(&mut self, dt: f32) -> bool {
         if self.open {
-            self.appear.step(dt) | self.toast.active()
+            self.appear.step(dt) | self.toast.moving()
         } else {
             self.out.step(dt)
         }
