@@ -7,7 +7,7 @@ use std::path::Path;
 use nivra::compositor::{QuadKind, TextureId};
 use nivra::geom::cover_uv;
 use nivra::text::{TextAlignment, TextLayout};
-use nivra::{Font, GlassLook};
+use nivra::{Font, GlassLook, Need};
 pub use nivra::Rect as R;
 
 /// Fontes do canvas, embutidas no executável (ver `app::register_fonts`).
@@ -64,7 +64,8 @@ impl<'a> Painter<'a> {
     /// Imagem cobrindo `r` (`object-fit: cover`, `object-position` = `focus`). `false` se ainda não carregou.
     #[allow(clippy::too_many_arguments)]
     pub fn image_cover(&mut self, z: u32, path: &Path, r: R, radius: f32, opacity: f32, focus: (f32, f32), clip: Option<(R, f32)>) -> bool {
-        let Some(img) = self.image(path) else { return false };
+        let size = Need::Cover(r.w * self.k, r.h * self.k);
+        let Some(img) = self.image_for(path, size) else { return false };
         let tint = [1.0, 1.0, 1.0, opacity];
         // Fundo de tela cheia com arte pequena ou vertical (só o ícone do exe): o fundo é a própria
         // arte desfocada e a imagem nítida fica num cartão à direita, sem esticar nem pixelar.

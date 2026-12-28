@@ -19,7 +19,7 @@ glyphon = "0.8"
 cosmic-text = "0.12"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 windows = "0.58"
-nivra = { git = "https://github.com/Andy-lucas7/nivra", rev = "fc3b5b7995cda067fdb858c7a2f6b76cbc6b1126" }
+nivra = { git = "https://github.com/Andy-lucas7/nivra", rev = "2018636" }
 
 # Dependências pesadas (wgpu, glyphon, cosmic-text) otimizadas mesmo em dev.
 [profile.dev]

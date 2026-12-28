@@ -250,13 +250,14 @@ fn unpair_blocking(d: &Device) -> Result<(), String> {
     Ok(())
 }
 
-fn worker<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> mpsc::Receiver<T> {
+/// Faz uma mudança numa thread; o canal recebe o resultado uma vez.
+fn worker(job: impl FnOnce() -> Result<(), String> + Send + 'static) -> mpsc::Receiver<Result<(), String>> {
     let (tx, rx) = mpsc::channel();
     let _ = std::thread::Builder::new().name("prismhub-bt".into()).spawn(move || {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
-        let _ = tx.send(job());
+        let _ = tx.send(if super::test_copy() { Err("Cópia de teste".into()) } else { job() });
     });
     rx
 }

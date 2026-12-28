@@ -56,6 +56,7 @@ use prism_ui::Direction;
 use crate::system::controls;
 use crate::system::radios::{self, RadioWhich, Radios};
 use crate::system::{DeviceStatus, StatusMonitor};
+use crate::ui::fx;
 use paint::Painter;
 pub use prefs::{LibraryStyle, Prefs};
 pub(crate) use library::logo_overlay;
@@ -96,7 +97,7 @@ const VK_C: u32 = 0x43;
 /// Seções da folha do jogo (o canvas).
 pub struct Handheld {
     pub prefs: Prefs,
-    status: StatusMonitor,
+    pub status: StatusMonitor,
     pub(crate) dev: DeviceStatus,
     /// Celular que recebe a transmissão agora (o app atualiza).
     pub(crate) casting: Option<String>,
@@ -189,7 +190,8 @@ pub struct Handheld {
     // Splash de abertura do jogo.
     launching: Option<(String, Instant)>,
     splash_t: Spring,
-    clock: f32,
+    /// Relógio das animações contínuas (a seta que pisca, os pontos da abertura).
+    clock: Instant,
     /// Duração do último quadro (s), para o que anda durante o desenho.
     pub(crate) dt: f32,
 
@@ -342,7 +344,7 @@ impl Handheld {
             settings_t: Spring::expand(0.0),
             launching: None,
             splash_t: Spring::expand(0.0),
-            clock: 0.0,
+            clock: Instant::now(),
             dt: 0.016,
             toast: None,
             radios: Radios::default(),
@@ -1576,7 +1578,6 @@ impl Handheld {
 
     /// Avança molas e relógios. `true` = ainda animando (pedir outro quadro).
     pub fn step(&mut self, dt: f32) -> bool {
-        self.clock += dt;
         self.dt = dt;
         let new_dev = self.status.get();
         let mut moving = new_dev != self.dev;
@@ -1586,14 +1587,14 @@ impl Handheld {
             moving = true;
         }
         if let Some(rx) = &self.radios_rx {
-            moving = true;
+            fx::slow_frame();
             if let Ok(r) = rx.try_recv() {
                 self.radios = r;
                 self.radios_rx = None;
             }
         }
         if let Some(rx) = &self.radio_set_rx {
-            moving = true;
+            fx::slow_frame();
             if let Ok((r, ok)) = rx.try_recv() {
                 self.radios = r;
                 self.radio_set_rx = None;
@@ -1603,6 +1604,7 @@ impl Handheld {
             }
         }
         if let Some(rx) = &self.pending_brightness {
+            fx::slow_frame();
             if let Ok(b) = rx.try_recv() {
                 self.brightness = b;
                 self.pending_brightness = None;
@@ -1619,7 +1621,7 @@ impl Handheld {
             let (c, w) = (free && (over(cr) || focus == Some(QuickItem::Close)), free && (over(pr) || focus == Some(QuickItem::Shutdown)));
             self.close_t.set_target(if c { 1.0 } else { 0.0 });
             self.pwr_t.set_target(if w { 1.0 } else { 0.0 });
-            moving = true;
+            fx::slow_frame();
         } else {
             self.close_t.set_target(0.0);
             self.pwr_t.set_target(0.0);
@@ -1667,7 +1669,12 @@ impl Handheld {
             }
         }
         if let Some((_, t)) = &self.toast {
-            moving = true;
+            // Só a entrada e a saída mudam; no meio basta notar a hora de sumir.
+            if (chrome::TOAST_IN..chrome::TOAST_OUT).contains(&t.elapsed().as_secs_f32()) {
+                fx::slow_frame();
+            } else {
+                moving = true;
+            }
             if t.elapsed() > Duration::from_millis(2600) {
                 self.toast = None;
             }

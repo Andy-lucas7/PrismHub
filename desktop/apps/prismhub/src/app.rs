@@ -137,6 +137,8 @@ impl<T> std::ops::DerefMut for Awake<T> {
 const SLEEP_AFTER: Duration = Duration::from_secs(10);
 /// Quanto tempo continuar a 60 fps depois do último comando. Custa bateria só nesse intervalo.
 const HOT: Duration = Duration::from_secs(3);
+/// Espera antes de recriar a GPU perdida.
+const GPU_RETRY: Duration = Duration::from_secs(3);
 
 pub struct App {
     // Ordem de queda: recursos da GPU antes do contexto.
@@ -238,6 +240,8 @@ pub struct App {
     idle: bool,
     /// Até quando continuar desenhando depois de um comando (ver `HOT`).
     hot_until: Instant,
+    /// Quando a GPU foi perdida pela última vez neste processo.
+    gpu_lost: Option<Instant>,
 }
 
 impl App {
@@ -278,7 +282,7 @@ impl App {
         setup.open_first_run_if_needed();
 
         let mut input = InputRouter::new();
-        let pads = prism_ui::sdl::SdlGamepads::new()
+        let pads = if crate::system::test_copy() { Err("cópia de teste".into()) } else { prism_ui::sdl::SdlGamepads::new() }
             .map_err(|e| eprintln!("[prismhub] controles indisponíveis: {e}"))
             .ok();
         if let Some(p) = &pads {
@@ -353,6 +357,7 @@ impl App {
             last_frame: Instant::now(),
             idle: true,
             hot_until: Instant::now(),
+            gpu_lost: None,
         };
         if !asleep {
             app.wake()?;
@@ -374,7 +379,7 @@ impl App {
         let mut gfx = Renderer::new(gpu, surface.format());
         crate::ui::baked::register(&mut gfx.images);
         for data in FONTS {
-            gfx.text.register_font_data(data.to_vec());
+            gfx.text.register_font_static(data);
         }
         self.ov = self.ov_handles.and_then(|(h, nh)| {
             let (w, hgt) = (640, 360);
@@ -413,6 +418,8 @@ impl App {
             self._sfx = sfx::Engine::new(a).map_err(|e| eprintln!("[prismhub] sons da interface: {e}")).ok();
         }
         self.last_frame = Instant::now();
+        self.handheld.status.rest(false);
+        crate::window::input_pace(self.hwnd, false);
         eprintln!("[prismhub] acordou em {} ms", t.elapsed().as_millis());
         Ok(())
     }
@@ -446,18 +453,40 @@ impl App {
             return;
         }
         self.idle_since = None;
-        self.end_frost();
+        self.drop_gpu();
         self.saber = None;
         self._sfx = None;
-        // Superfícies antes do device.
-        self.ov = None;
-        self.surface = Awake(None);
-        self.gfx = Awake(None);
+        self.handheld.status.rest(true);
+        crate::window::input_pace(self.hwnd, true);
         unsafe {
             use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
             let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
         }
         eprintln!("[prismhub] dormindo");
+    }
+
+    /// Superfícies antes do device.
+    fn drop_gpu(&mut self) {
+        self.end_frost();
+        self.ov = None;
+        self.surface = Awake(None);
+        self.gfx = Awake(None);
+    }
+
+    /// Driver reiniciado ou GPU trocada. O processo novo assume; se ele não pode abrir (acabou de
+    /// acontecer), solta tudo e tenta criar a GPU de novo aqui, sem insistir a cada quadro.
+    fn gpu_lost(&mut self) {
+        eprintln!("[prismhub] GPU perdida");
+        crate::window::restart_after_gpu_loss(self.hwnd);
+        if let Some(ov) = &self.ov {
+            overlay::win::hide(HWND(ov.hwnd as _));
+        }
+        self.ov_closing = false;
+        self.overlay.open = false;
+        self.overlay.give_back();
+        self.keys.open = false;
+        self.drop_gpu();
+        self.gpu_lost = Some(Instant::now());
     }
 
     /// A janela do hub está à vista: nem escondida, nem minimizada, nem, durante uma transmissão, atrás de
@@ -678,16 +707,16 @@ impl App {
     /// Com um jogo na frente, o hub não reage ao controle (o A do jogo não pode abrir outro
     /// jogo): só o Guide passa, e abre a sobreposição.
     pub fn poll_gamepads(&mut self) -> bool {
-        let cast = self.sync_cast();
-        let pads = self.poll_pads();
-        let keys = self.sync_text();
-        self.sleep_when_idle();
+        let cast = prof::span("transmissao", || self.sync_cast());
+        let pads = prof::span("controles", || self.poll_pads());
+        let keys = prof::span("teclado", || self.sync_text());
+        prof::span("dormir", || self.sleep_when_idle());
         if pads {
             self.touch();
         }
-        // A onda da pílula de bateria, no ritmo dela e só com o hub na frente.
-        let wave = self.we_are_foreground() && crate::screens::battery::take_frame_due();
-        cast | pads | keys | wave
+        // O que anda devagar (a onda da bateria), no ritmo dele e só com o hub na frente.
+        let slow = self.we_are_foreground() && fx::take_slow_frame();
+        cast | pads | keys | slow
     }
 
     /// O último comando veio de um controle, e não do mouse ou do teclado.
@@ -1931,8 +1960,11 @@ impl App {
             }
         }
         let status = self.gfx.present_canvas(&mut ovw.canvas, &mut ovw.surface, [0.0, 0.0, 0.0, 1.0]);
-        let open = full;
-        (open && (moving || self.input.wants_tick() || self.gfx.images.take_completed())) || status == FrameStatus::Retry
+        if status == FrameStatus::DeviceLost {
+            self.gpu_lost();
+            return false;
+        }
+        (full && (moving || self.input.wants_tick() || self.gfx.images.take_completed())) || status == FrameStatus::Retry
     }
 
     /// Quadro do teclado sobre outro programa.
@@ -1965,6 +1997,10 @@ impl App {
             self.ov_hot = std::mem::take(&mut p.hot);
         }
         let status = self.gfx.present_canvas(&mut ovw.canvas, &mut ovw.surface, [0.0, 0.0, 0.0, 1.0]);
+        if status == FrameStatus::DeviceLost {
+            self.gpu_lost();
+            return false;
+        }
         moving || status == FrameStatus::Retry
     }
 
@@ -1994,7 +2030,7 @@ impl App {
             return false; // minimizada
         }
         if self.gfx.0.is_none() {
-            if !self.on_screen() || !self.wake_or_log() {
+            if self.gpu_lost.is_some_and(|t| t.elapsed() < GPU_RETRY) || !self.on_screen() || !self.wake_or_log() {
                 return false;
             }
         }
@@ -2064,6 +2100,11 @@ impl App {
             s.update(gain, vowel, pitch);
         }
 
+        // Logo depois de um comando os quadros continuam saindo: uma GPU integrada baixa o clock
+        // assim que o hub para, e o toque seguinte pagava a subida. Por isso a cena é redesenhada
+        // mesmo parada.
+        let hot = now < self.hot_until && self.we_are_foreground();
+        self.gfx.keep_busy = hot && !moving;
         moving |= self.build_frame();
         // A borda pulsa só com o hub na frente: com o jogo na tela, nada é desenhado à toa.
         moving |= self.resume.visible() && self.we_are_foreground();
@@ -2073,20 +2114,15 @@ impl App {
         let retry = match status {
             FrameStatus::Presented => false,
             FrameStatus::Retry => true,
-            // Driver reiniciado ou GPU trocada: nada mais desenha neste processo.
             FrameStatus::DeviceLost => {
-                eprintln!("[prismhub] GPU perdida");
-                crate::window::restart_after_gpu_loss(self.hwnd);
-                false
+                self.gpu_lost();
+                return false;
             }
             FrameStatus::Unavailable => {
                 eprintln!("[prismhub] superfície indisponível: {status:?}");
                 false
             }
         };
-        // Logo depois de um comando os quadros continuam saindo: uma GPU integrada baixa o clock
-        // assim que o hub para, e o toque seguinte pagava a subida.
-        let hot = now < self.hot_until && self.we_are_foreground();
         let again = retry || moving || self.input.wants_tick() || self.gfx.images.take_completed() || hot;
         self.idle = !again;
         again

@@ -2,6 +2,7 @@
 //! em vidro, folha do jogo, painel rápido, splash de abertura e avisos curtos.
 
 use nivra::compositor::{QuadInstance, QuadKind};
+use nivra::Need;
 use prism_library::Game;
 
 use super::library::Frame;
@@ -162,8 +163,8 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
     let bx = name_x + nw.min(max_name) + f.s(12.0);
     if let Some(l) = console_logo {
         // Emulado: só o logo do console, uma vez.
-        if let Some(img) = p.image(&l) {
-            let box_h = f.s(26.0);
+        let box_h = f.s(26.0);
+        if let Some(img) = p.image_for(&l, Need::Contain(badge_w, box_h)) {
             let ar = img.w as f32 / (img.h as f32).max(1.0);
             let (w, h) = ((box_h * ar).min(badge_w), box_h.min(badge_w / ar));
             p.image_cover(z, &l, Rect::new(bx, cy - h * 0.5, w, h), 0.0, 1.0);
@@ -202,7 +203,8 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     }
     let hero = Rect::new(r.x, r.y, r.w, f.s(440.0).min(r.h));
     if let Some(path) = wide_art(g) {
-        let small = p.image(&path).is_some_and(|i| i.w < 800 || (i.w as f32 / i.h.max(1) as f32) < 1.3);
+        // Carrega já no tamanho da folha aberta: ela não perde nitidez enquanto cresce.
+        let small = p.image_for(&path, Need::Cover(to.w, f.s(440.0))).is_some_and(|i| i.w < 800 || (i.w as f32 / i.h.max(1) as f32) < 1.3);
         if small {
             // Só o ícone do exe: base escura com o ícone em tamanho moderado, sem esticar.
             p.rect(z, hero, radius, alpha([0.035, 0.035, 0.045, 1.0], op));
@@ -624,7 +626,7 @@ fn footer(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame, panel: Rect, zi: u3
     }
     // Seta '^' piscando em fade (some quando o botão abre).
     if open < 0.99 {
-        let pulse = 0.5 + 0.5 * (hh.clock * 2.6).sin();
+        let pulse = 0.5 + 0.5 * (hh.clock.elapsed().as_secs_f64() * 2.6).sin() as f32;
         let a = op * (1.0 - open) * (0.22 + 0.78 * pulse);
         if !hh.power_open {
             p.hit(zi, Rect::new(pwr_r.x, by - f.s(34.0), bh, f.s(32.0)), Hit::PowerExpand);
@@ -721,8 +723,9 @@ fn splash(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     const PHASE: [f32; 9] = [0.0, 1.35, 0.54, 1.89, 1.08, 2.16, 0.27, 1.62, 0.81];
     let cell = f.s(44.0) / 100.0;
     let origin = [c[0] - f.s(22.0), c[1] + f.s(10.0)];
+    let clock = (hh.clock.elapsed().as_secs_f64() % 2.43) as f32;
     for (i, ph) in PHASE.iter().enumerate() {
-        let k = ((hh.clock + ph) % 2.43) / 2.43;
+        let k = ((clock + ph) % 2.43) / 2.43;
         let a = if k < 0.4 { lerp(0.1, 1.0, k / 0.4) } else { lerp(1.0, 0.1, (k - 0.4) / 0.6) };
         let (cx, cy) = ((i % 3) as f32, (i / 3) as f32);
         let r = Rect::new(origin[0] + (11.0 + cx * 30.0) * cell, origin[1] + (11.0 + cy * 30.0) * cell, 18.0 * cell, 18.0 * cell);
@@ -734,10 +737,14 @@ fn splash(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     }
 }
 
+/// Segundos do aviso: até quando ele surge e a partir de quando some.
+pub(super) const TOAST_IN: f32 = 0.18;
+pub(super) const TOAST_OUT: f32 = 2.3;
+
 fn toast(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     let Some((text, at)) = &hh.toast else { return };
     let age = at.elapsed().as_secs_f32();
-    let a = (age / 0.18).min(1.0) * ((2.6 - age) / 0.3).clamp(0.0, 1.0);
+    let a = (age / TOAST_IN).min(1.0) * ((2.6 - age) / (2.6 - TOAST_OUT)).clamp(0.0, 1.0);
     let font = Font::new(BODY, f.s(15.0), 500);
     let text = text.clone();
     let l = p.measure("hh.toast", &text, font, 0.0);

@@ -663,14 +663,14 @@ impl Settings {
     pub fn step(&mut self, dt: f32, reduced: bool, prefs: &mut Prefs) -> bool {
         let mut moving = false;
         if let Some(rx) = &self.radios_rx {
-            moving = true;
+            fx::slow_frame();
             if let Ok(r) = rx.try_recv() {
                 self.radios = r;
                 self.radios_rx = None;
             }
         }
         if let Some(rx) = &self.radio_set_rx {
-            moving = true;
+            fx::slow_frame();
             if let Ok((r, _ok)) = rx.try_recv() {
                 self.radios = r;
                 self.radio_set_rx = None;
@@ -693,6 +693,7 @@ impl Settings {
             }
         }
         if let Some(rx) = &self.brightness_rx {
+            fx::slow_frame();
             if let Ok(b) = rx.try_recv() {
                 self.brightness = b;
                 self.brightness_rx = None;

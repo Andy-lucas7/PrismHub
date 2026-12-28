@@ -10,6 +10,7 @@ mod tour;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use nivra::Need;
 use prism_library::{Game, GameId, Launch, SourceKind};
 use prism_ui::input::{InputRouter, NavAction};
 use prism_ui::motion::{CubicBezier, Ease, Spring};
@@ -1312,7 +1313,12 @@ impl TvScreen {
                 p.shadow(30, R::new(r.x, r.y + 18.0, r.w, r.h), radius, 44.0, 0.0, white(0.16 * fc));
             }
             let g = &self.games[k];
-            let drew = tile_path(g).map(|t| p.image_cover(31, &t, r, radius, op, (0.5, 0.18), None)).unwrap_or(false);
+            let drew = tile_path(g).map(|t| {
+                // No tamanho do tile em foco, para não borrar enquanto ele cresce.
+                let side = 168.0 * p.k;
+                p.image_for(&t, Need::Cover(side, side));
+                p.image_cover(31, &t, r, radius, op, (0.5, 0.18), None)
+            }).unwrap_or(false);
             if !drew {
                 p.gradient(31, r, radius, [0.16 * op, 0.17 * op, 0.23 * op, 1.0], [0.07, 0.07, 0.10, 1.0], [0.6, 0.8]);
                 let initials = initials(&g.title);
@@ -1434,6 +1440,9 @@ impl TvScreen {
         p.rect(z + 1, r, rad, [0.0196, 0.0196, 0.0235, op]);
         let hero_h = 600.0_f32.min(r.h);
         if let Some(hero) = hero_path(g) {
+            // No tamanho da página aberta, para não borrar enquanto ela cresce.
+            let full = Need::Cover(to.w * p.k, 600.0 * p.k);
+            p.image_for(&hero, full);
             p.image_cover(z + 2, &hero, R::new(r.x, r.y, r.w, hero_h), 0.0, op, (0.5, 0.3), Some((r, rad)));
         }
         let base = [0.0196, 0.0196, 0.0235];

@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use prism_ui::motion::{Ease, Spring};
 use nivra::Rect;
@@ -49,6 +49,31 @@ thread_local! {
 
 fn with<T>(ch: usize, f: impl FnOnce(&mut Channel) -> T) -> T {
     CH.with(|c| f(&mut c.borrow_mut()[ch.min(1)]))
+}
+
+/// Um tique do temporizador de entrada (~15,6 ms) a menos que dois: sai ~30 fps, como no Android.
+const SLOW_FRAME: Duration = Duration::from_millis(30);
+
+thread_local! {
+    /// Quando o último `slow_frame` foi pedido, se ninguém o atendeu ainda.
+    static SLOW: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Pede um quadro daqui a ~30 ms, e não já: para o que anda devagar (onda da bateria, seta que pisca)
+/// ou só espera uma resposta do Windows. Vale uma vez: quem sai da tela para de pedir.
+pub fn slow_frame() {
+    SLOW.with(|s| s.set(Some(Instant::now())));
+}
+
+/// Está na hora do quadro pedido em `slow_frame`?
+pub fn take_slow_frame() -> bool {
+    SLOW.with(|s| {
+        let due = s.get().is_some_and(|t| t.elapsed() >= SLOW_FRAME);
+        if due {
+            s.set(None);
+        }
+        due
+    })
 }
 
 pub fn key(v: impl Hash) -> u64 {

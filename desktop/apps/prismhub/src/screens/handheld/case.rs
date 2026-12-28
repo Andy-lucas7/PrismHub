@@ -9,6 +9,7 @@
 
 use nivra::compositor::{GradientKind, QuadInstance, QuadKind};
 use nivra::geom::cover_uv;
+use nivra::Need;
 use prism_library::Game;
 
 use super::library::{card_label, placeholder};
@@ -356,7 +357,7 @@ fn front(p: &mut Painter<'_>, z: u32, slot: usize, g: &Game, f: &Face, cover: Op
 #[allow(clippy::too_many_arguments)]
 fn spine_skin(p: &mut Painter<'_>, z: u32, f: &Face, art: Option<&std::path::Path>, base: [f32; 3], y: [f32; 2], height: f32, light: f32) {
     // A cor só sem arte: por baixo dela vazaria no antialias de cada emenda.
-    if let Some(img) = art.and_then(|a| p.image(a)) {
+    if let Some(img) = art.and_then(|a| p.image_for(a, Need::Cover(height, f.half[0] * 2.0))) {
         // Base girada -90°: o x do desenho sobe pela lombada.
         let turned = [-f.b[2], -f.b[3], f.b[0], f.b[1]];
         let uv = cover_uv((img.w as f32, img.h as f32), (height, f.half[0] * 2.0), (0.5, 0.5));

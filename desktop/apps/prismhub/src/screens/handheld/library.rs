@@ -3,6 +3,7 @@
 //! foco anda suave entre os estados do canvas em vez de pular.
 
 use nivra::compositor::GradientKind;
+use nivra::Need;
 use prism_library::Game;
 
 use super::paint::{basis, lerp, Font, GlassLook, Painter, Rect, DISPLAY};
@@ -83,12 +84,15 @@ pub(super) fn draw(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], scann
         let mut all = true;
         for k in visible(hh, 3.5) {
             let g = &games[hh.list[k]];
-            let path = match want {
-                LibraryStyle::Orbit | LibraryStyle::Shelf => wide_art(g),
-                _ => cover_art(g),
+            let (path, (w, h)) = match want {
+                LibraryStyle::Orbit => (wide_art(g), ORBIT_CARD),
+                LibraryStyle::Shelf => (wide_art(g), (FOCUS_H, SPINE_W)),
+                LibraryStyle::Row => (cover_art(g), ROW_FOCUS),
+                LibraryStyle::Gallery => (cover_art(g), GRID_CARD),
+                _ => (cover_art(g), CAROUSEL_CARD),
             };
             if let Some(path) = path {
-                all &= p.image(&path).is_some();
+                all &= p.image_for(&path, Need::Cover(f.s(w), f.s(h))).is_some();
             }
         }
         hh.style_warm = all;
@@ -181,6 +185,20 @@ pub(super) fn card_label(p: &mut Painter<'_>, z: u32, slot: &str, g: &Game, cent
     }
 }
 
+/// A arte de um card que cresce ao ganhar o foco, carregada já no tamanho `full` (do canvas) que ela
+/// tem em foco: não fica borrada por um instante no meio da animação.
+#[allow(clippy::too_many_arguments)]
+fn card_art(p: &mut Painter<'_>, z: u32, art: &std::path::Path, f: &Frame, full: (f32, f32), center: [f32; 2], half: [f32; 2], xf: [f32; 4], radius: f32, tint: [f32; 4]) -> bool {
+    p.image_for(art, Need::Cover(f.s(full.0), f.s(full.1)));
+    p.image_cover_xf(z, art, center, half, xf, radius, tint)
+}
+
+/// Tamanho do card de cada estilo em foco, no canvas.
+const ROW_FOCUS: (f32, f32) = (214.0, 321.0);
+const GRID_CARD: (f32, f32) = (160.0, 240.0);
+const CAROUSEL_CARD: (f32, f32) = (380.0, 540.0);
+const ORBIT_CARD: (f32, f32) = (520.0, 394.0);
+
 // ───────────────────────── Destaque ─────────────────────────
 
 /// Fileira de capas planas: a em foco cresce e sobe, as outras ficam menores ao lado.
@@ -190,7 +208,7 @@ fn spotlight(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         let d = k as f32 - hh.pos.value;
         let a = d.abs();
         let focus = (1.0 - a).clamp(0.0, 1.0);
-        let w = lerp(150.0, 214.0, focus);
+        let w = lerp(150.0, ROW_FOCUS.0, focus);
         let h = w * 1.5;
         let press = if a < 0.5 { hh.press.value } else { 1.0 };
         let cx = 150.0 + d * 176.0 + d.clamp(-1.0, 1.0) * 46.0;
@@ -206,7 +224,7 @@ fn spotlight(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         let r = f.s(16.0);
         let dim = lerp(0.62, 1.0, focus) * op;
         p.shadow_xf(z, [center[0], center[1] + f.s(lerp(10.0, 30.0, focus))], half, xf, r, f.s(lerp(14.0, 40.0, focus)), [0.0, 0.0, 0.0, 0.55 * dim]);
-        let drawn = cover_art(g).is_some_and(|path| p.image_cover_xf(z, &path, center, half, xf, r, [dim, dim, dim, op]));
+        let drawn = cover_art(g).is_some_and(|path| card_art(p, z, &path, f, ROW_FOCUS, center, half, xf, r, [dim, dim, dim, op]));
         if !drawn {
             placeholder(p, z, &format!("hh.c.{k}"), &g.title, center, half, xf, r, dim, f.u * 0.7);
         } else {
@@ -227,7 +245,7 @@ pub(super) const GRID_ROWS_VISIBLE: usize = 2;
 
 /// Grade de capas; rola por linha, com o foco sempre à vista.
 fn grid(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
-    let (cw, ch, gap) = (160.0, 240.0, 22.0);
+    let ((cw, ch), gap) = (GRID_CARD, 22.0);
     let row_h = ch + gap;
     // Teclado/controle (o jogo em foco mudou por outro caminho) soltam a grade; roda e hover a prendem.
     if hh.index != hh.grid_seen {
@@ -303,7 +321,7 @@ fn grid(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
 // ───────────────────────── Carrossel ─────────────────────────
 
 fn carousel(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
-    let (cw, ch) = (380.0, 540.0);
+    let (cw, ch) = CAROUSEL_CARD;
     for k in visible(hh, 4.5) {
         let g = &games[hh.list[k]];
         let d = k as f32 - hh.pos.value;
@@ -326,7 +344,7 @@ fn carousel(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         let focus = (1.0 - a * 2.0).clamp(0.0, 1.0);
         let r = f.s(24.0);
         p.shadow_xf(z, [center[0], center[1] + f.s(lerp(20.0, 40.0, focus))], half, xf, r, f.s(lerp(20.0, 45.0, focus)), [0.0, 0.0, 0.0, lerp(0.5, 0.6, focus) * op]);
-        let drawn = cover_art(g).is_some_and(|path| p.image_cover_xf(z, &path, center, half, xf, r, solid(op)));
+        let drawn = cover_art(g).is_some_and(|path| card_art(p, z, &path, f, CAROUSEL_CARD, center, half, xf, r, solid(op)));
         if !drawn {
             placeholder(p, z, &format!("hh.c.{k}"), &g.title, center, half, xf, r, op, f.u);
         } else {
@@ -416,7 +434,7 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
 fn orbit(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     // Halo de luz atrás do card em foco.
     p.radial(30, f.rect(290.0, 80.0 + 150.0, 700.0, 420.0), f.s(210.0), [1.0, 1.0, 1.0, 0.14], [1.0, 1.0, 1.0, 0.0]);
-    let (cw, ch) = (520.0, 394.0);
+    let (cw, ch) = ORBIT_CARD;
     // Espiral como no Android (OrbitViewport): o raio fecha e a fila sobe conforme as capas dão a
     // volta; o lado direito vem de cima e o esquerdo desce, as de trás ficam menores e mais claras.
     let rise = ch * 0.2;
@@ -444,7 +462,7 @@ fn orbit(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         if focus > 0.01 {
             p.shadow_xf(z, [center[0], center[1] + f.s(40.0)], half, xf, r, f.s(45.0), [0.0, 0.0, 0.0, 0.6 * focus]);
         }
-        let drawn = wide_art(g).is_some_and(|path| p.image_cover_xf(z, &path, center, half, xf, r, solid(op)));
+        let drawn = wide_art(g).is_some_and(|path| card_art(p, z, &path, f, ORBIT_CARD, center, half, xf, r, solid(op)));
         if !drawn {
             placeholder(p, z, &format!("hh.c.{k}"), &g.title, center, half, xf, r, op, f.u);
         }
