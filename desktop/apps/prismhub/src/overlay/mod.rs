@@ -181,6 +181,8 @@ pub struct Overlay {
     mic: Option<bool>,
     /// Mudo em andamento: há microfone que leva 2 s para responder.
     mic_set: Option<std::sync::mpsc::Receiver<MicDone>>,
+    /// Captura de tela sendo gravada.
+    saving: Option<std::sync::mpsc::Receiver<bool>>,
     /// Apps do "Abrir rápido" (índices em `apps`), do último desenho.
     quick: Vec<usize>,
     settings: OverlaySettings,
@@ -288,6 +290,7 @@ impl Overlay {
             confirm: None,
             mic: None,
             mic_set: None,
+            saving: None,
             quick: Vec::new(),
             settings,
             sensor: {
@@ -599,6 +602,11 @@ impl Overlay {
                 self.closing = false;
             }
         }
+        if let Some(ok) = self.saving.as_ref().and_then(|c| c.try_recv().ok()) {
+            self.saving = None;
+            self.say(if ok { "Captura salva em Imagens\\PrismHub" } else { "Não deu para gravar a captura" });
+            again = true;
+        }
         if let Some(done) = self.mic_set.as_ref().and_then(|c| c.try_recv().ok()) {
             self.mic_set = None;
             self.mic = done.muted;
@@ -650,7 +658,7 @@ impl Overlay {
         // Ícones carregam fora da thread da tela: mais quadros só até os visíveis aparecerem.
         // Um ícone que não abre não pode redesenhar para sempre: a espera vale alguns segundos.
         let waiting = self.turned.elapsed() < Duration::from_secs(3);
-        again |= self.open && (self.mic_set.is_some() || self.radios_set.is_some());
+        again |= self.open && (self.mic_set.is_some() || self.radios_set.is_some() || self.saving.is_some());
         again |= self.open && ((self.icons_pending && waiting) || (self.tab == APPS && self.apps_read.is_some()));
         if self.capture.as_ref().is_some_and(|c| c.0.elapsed() > Duration::from_secs(6)) {
             self.capture = None;
@@ -1227,8 +1235,8 @@ impl Overlay {
                 let name = format!("{}_{}.png", self.game.as_ref().map_or("tela".to_string(), |g| safe_name(&g.title)), stamp());
                 let path = sys::screenshots_dir().join(name);
                 match &self.shot {
-                    Some(f) if f.save_png(&path) => self.say("Captura salva em Imagens\\PrismHub"),
-                    _ => self.say("Não deu para capturar esta tela"),
+                    Some(f) => self.saving = Some(f.save_png(path)),
+                    None => self.say("Não deu para capturar esta tela"),
                 }
             }
             Ctl::Clip | Ctl::Record => {

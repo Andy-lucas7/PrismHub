@@ -3,7 +3,7 @@
 //! emuladores), volume por processo (WASAPI), plano de energia, brilho e luz noturna (rampa de
 //! gama) e números do sistema (CPU, RAM, GPU).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use windows::core::{Interface, GUID, PCWSTR, PWSTR};
@@ -179,19 +179,33 @@ pub fn capture(r: RECT) -> Option<Frame> {
 }
 
 impl Frame {
-    pub fn save_png(&self, path: &Path) -> bool {
-        if let Some(d) = path.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        image::RgbaImage::from_raw(self.w, self.h, self.rgba.clone()).is_some_and(|img| img.save(path).is_ok())
+    /// Grava em outra thread (comprimir uma tela cheia leva centenas de ms) e avisa se deu certo.
+    pub fn save_png(&self, path: PathBuf) -> std::sync::mpsc::Receiver<bool> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (w, h, rgba) = (self.w, self.h, self.rgba.clone());
+        std::thread::spawn(move || {
+            if let Some(d) = path.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            let _ = tx.send(image::save_buffer(&path, &rgba, w, h, image::ExtendedColorType::Rgba8).is_ok());
+        });
+        rx
     }
 }
 
-
-/// Pasta das capturas: Imagens\PrismHub.
+/// Pasta das capturas: Imagens\PrismHub, onde quer que o Windows (ou o OneDrive) guarde a Imagens.
 pub fn screenshots_dir() -> PathBuf {
-    let base = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
-    base.join("Pictures").join("PrismHub")
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Pictures, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    let known = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None).ok().and_then(|p| {
+            let path = p.to_string().ok().map(PathBuf::from);
+            CoTaskMemFree(Some(p.0.cast()));
+            path
+        })
+    };
+    let base = known.unwrap_or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("Pictures"));
+    base.join("PrismHub")
 }
 
 // ───────────────────────── Teclas ─────────────────────────
