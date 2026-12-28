@@ -60,10 +60,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
-import com.prismhub.app.data.EntryArtworkBundle
+import com.prismhub.app.data.ArtworkTable
 import com.prismhub.app.model.HubEntry
 import com.prismhub.app.model.HubLayoutMode
-import com.prismhub.app.model.SourceOrigin
 import com.prismhub.app.input.ControllerAction
 import com.prismhub.app.ui.components.GlassIconButton
 import com.prismhub.app.ui.components.PrimaryPillButton
@@ -76,6 +75,7 @@ import com.prismhub.app.ui.theme.pressScale
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
+import kotlin.math.floor
 
 /**
  * Prism carousel (same physics/vocabulary as the PrismLock Hub):
@@ -89,7 +89,7 @@ fun CarouselViewport(
     items: List<HubEntry>,
     selectedIndex: Int,
     isLandscape: Boolean,
-    artworks: Map<String, EntryArtworkBundle>,
+    artworks: ArtworkTable,
     cardBounds: MutableMap<String, Rect>,
     onSelectIndex: (Int) -> Unit,
     onLaunch: (HubEntry) -> Unit,
@@ -187,7 +187,7 @@ private fun CarouselPager(
     cardH: androidx.compose.ui.unit.Dp,
     dragThresholdPx: Float,
     reducedMotion: Boolean,
-    artworks: Map<String, EntryArtworkBundle>,
+    artworks: ArtworkTable,
     cardBounds: MutableMap<String, Rect>,
     onSelectIndex: (Int) -> Unit,
     onLaunch: (HubEntry) -> Unit,
@@ -218,10 +218,17 @@ private fun CarouselPager(
 
         // Signed distance from the centre: <0 left, >0 right
         val signed = { (page - pagerState.currentPage) - pagerState.currentPageOffsetFraction }
+        // The stacking order only changes every half page, so scrolling does not recompose the cards
+        val depth by remember(page) {
+            derivedStateOf {
+                val pos = pagerState.currentPage + pagerState.currentPageOffsetFraction
+                (page - (floor(pos * 2f) + 0.5f) / 2f).absoluteValue
+            }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .zIndex(-signed().absoluteValue)
+                .zIndex(-depth)
                 .graphicsLayer {
                     val o = signed().coerceIn(-3f, 3f)
                     val a = o.absoluteValue
@@ -350,14 +357,3 @@ fun entryOriginLabel(entry: HubEntry): String = entryOriginTags(entry).joinToStr
  */
 fun entryOriginTags(entry: HubEntry): List<String> =
     if (entry.consolePlatform == null && entry.showPortTag) listOf("PORT", "APK") else emptyList()
-
-@Suppress("unused")
-private fun entryOriginLabelSingle(entry: HubEntry): String = when {
-    entry.consolePlatform != null && entry.section != com.prismhub.app.model.HubSection.GAMES ->
-        entry.consolePlatform.shortCode
-    entry.sourceOrigin == SourceOrigin.OFFICIAL_STORE -> "LOJA"
-    entry.sourceOrigin == SourceOrigin.RECOMP_PORT_APK -> "PORT"
-    entry.sourceOrigin == SourceOrigin.CONSOLE_GAME -> entry.consolePlatform?.shortCode ?: "CONSOLE"
-    else -> entry.section.label.uppercase()
-}
-

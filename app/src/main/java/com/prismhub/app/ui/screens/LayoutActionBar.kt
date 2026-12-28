@@ -25,7 +25,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.prismhub.app.data.EntryArtworkBundle
+import com.prismhub.app.data.ArtworkTable
 import com.prismhub.app.input.ControllerAction
 import com.prismhub.app.model.HubEntry
 import com.prismhub.app.ui.components.GlassIconButton
@@ -46,7 +46,7 @@ val LayoutActionBarHeight: Dp = 56.dp
 @Composable
 fun LayoutActionBar(
     entry: HubEntry,
-    artworks: Map<String, EntryArtworkBundle>,
+    artworks: ArtworkTable,
     onLaunch: (HubEntry) -> Unit,
     onEditArtwork: (HubEntry) -> Unit,
     onToggleFavorite: ((HubEntry) -> Unit)?,

@@ -1,6 +1,7 @@
 package com.prismhub.app.ui.screens
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandHorizontally
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.draw.shadow
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -51,7 +53,7 @@ import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,13 +67,17 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrain
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.prismhub.app.data.ArtworkTable
 import com.prismhub.app.data.EntryArtworkBundle
 import com.prismhub.app.input.ControllerAction
 import com.prismhub.app.input.InputMode
@@ -81,6 +87,7 @@ import com.prismhub.app.ui.components.GlassPillButton
 import com.prismhub.app.ui.components.KeyHint
 import com.prismhub.app.ui.components.LocalInputMode
 import com.prismhub.app.ui.components.PrimaryPillButton
+import com.prismhub.app.ui.components.RequestArtwork
 import com.prismhub.app.ui.components.ProceduralConsoleBackdrop
 import com.prismhub.app.ui.theme.BlurRevealText
 import com.prismhub.app.ui.theme.PrismColors
@@ -92,18 +99,20 @@ import com.prismhub.app.ui.theme.PrismShapes
  * Full-bleed key art of the focused game, drawn behind the whole hub (rail and top bar
  * included) with optical vignettes so text and controls stay readable.
  */
+@OptIn(ExperimentalAnimationApi::class)
 @Composable
 fun FeaturedBackdrop(
     entry: HubEntry?,
-    artworks: Map<String, EntryArtworkBundle>,
+    artworks: ArtworkTable,
     modifier: Modifier = Modifier
 ) {
     Box(modifier = modifier.fillMaxSize().background(PrismColors.MatteCarbon)) {
-        Crossfade(
-            targetState = entry,
+        // By game: favoriting or playing it changes the entry, not the picture, and must not blink it
+        updateTransition(entry, label = "FeaturedBackdrop").Crossfade(
             animationSpec = tween(durationMillis = PrismMotion.Duration.SLOW, easing = PrismMotion.Easing.Decelerate),
-            label = "FeaturedBackdrop"
+            contentKey = { it?.id }
         ) { item ->
+            if (item != null) RequestArtwork(item, loaded = artworks[item.id] != null)
             val art = item?.let { artworks[it.id] }
             when {
                 art?.hasRealHeroArt == true && art.heroBitmap != null -> Image(
@@ -171,7 +180,7 @@ fun Ps5Viewport(
     items: List<HubEntry>,
     selectedIndex: Int,
     isLandscape: Boolean,
-    artworks: Map<String, EntryArtworkBundle>,
+    artworks: ArtworkTable,
     cardBounds: MutableMap<String, Rect>,
     onSelectIndex: (Int) -> Unit,
     onLaunch: (HubEntry) -> Unit,
@@ -306,7 +315,7 @@ private fun IconRow(
     items: List<HubEntry>,
     safeIndex: Int,
     tile: Dp,
-    artworks: Map<String, EntryArtworkBundle>,
+    artworks: ArtworkTable,
     cardBounds: MutableMap<String, Rect>,
     onSelectIndex: (Int) -> Unit,
     onLaunch: (HubEntry) -> Unit,
@@ -328,14 +337,14 @@ private fun IconRow(
         ) {
             itemsIndexed(items, key = { _, it -> it.id }) { idx, item ->
                 val focused = idx == safeIndex
-                val size by animateDpAsState(if (focused) big else tile, PrismMotion.TactileDpSpring, label = "IconTile")
+                val size = animateDpAsState(if (focused) big else tile, PrismMotion.TactileDpSpring, label = "IconTile")
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     IconTile(
                         entry = item,
                         art = artworks[item.id],
                         focused = focused,
                         modifier = Modifier
-                            .size(size)
+                            .animatedSquare(size)
                             .then(
                                 if (focused) Modifier.onGloballyPositioned { c ->
                                     val r = c.boundsInRoot()
@@ -374,6 +383,13 @@ private fun IconRow(
     }
 }
 
+/** A square that grows and shrinks at layout time: the tile is not recomposed on every frame. */
+private fun Modifier.animatedSquare(side: State<Dp>): Modifier = layout { measurable, constraints ->
+    val px = side.value.roundToPx()
+    val placeable = measurable.measure(constraints.constrain(Constraints.fixed(px, px)))
+    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+}
+
 @Composable
 private fun IconTile(entry: HubEntry, art: EntryArtworkBundle?, focused: Boolean, modifier: Modifier = Modifier) {
     Box(
@@ -386,6 +402,7 @@ private fun IconTile(entry: HubEntry, art: EntryArtworkBundle?, focused: Boolean
                 PrismShapes.Control
             )
     ) {
+        RequestArtwork(entry, loaded = art != null)
         when {
             art?.iconBitmap != null -> Image(
                 bitmap = art.iconBitmap,

@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.prismhub.app.data.ArtworkStorage
+import com.prismhub.app.data.ArtworkTable
 import com.prismhub.app.data.EntryArtworkBundle
 import com.prismhub.app.data.HubRepository
 import com.prismhub.app.data.OnlineArtworkFetcher
@@ -77,8 +78,23 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedIndex = MutableStateFlow(0)
     val selectedIndex: StateFlow<Int> = _selectedIndex.asStateFlow()
 
-    private val _artworks = MutableStateFlow<Map<String, EntryArtworkBundle>>(emptyMap())
-    val artworks: StateFlow<Map<String, EntryArtworkBundle>> = _artworks.asStateFlow()
+    /** Decoded art of what is (or was just) on screen; see [PrismArtworkCache] for how much of it stays. */
+    val artworks = ArtworkTable()
+
+    /** Shows [bundle], and lets go of the art that had to leave memory to make room for it. */
+    private fun publish(id: String, bundle: EntryArtworkBundle) {
+        if (artworks[id] !== bundle) artworks[id] = bundle
+        dropEvicted()
+    }
+
+    private fun dropEvicted() = PrismArtworkCache.drainEvicted().forEach { artworks[it] = null }
+
+    /** The app left the screen and the system wants memory: only the art in view stays decoded. */
+    fun trimArtwork() {
+        PrismArtworkCache.trimToScreen()
+        com.prismhub.app.data.GridCoverCache.clear()
+        dropEvicted()
+    }
 
     /** Entry ids whose online artwork search is running (cards show a loading state instead of a bare title). */
     private val _artworkFetching = MutableStateFlow<Set<String>>(emptySet())
@@ -169,6 +185,7 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         com.prismhub.app.audio.PrismSounds.init(appCtx)
+        PrismArtworkCache.init(appCtx)
         // The saved theme straight from DataStore (soundTheme's first value is only the default,
         // and the intro waits for the real one before playing its sound)
         viewModelScope.launch { HubRepository.soundThemeFlow(appCtx).collect { com.prismhub.app.audio.PrismSounds.setTheme(it) } }
@@ -217,14 +234,11 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
      * it is missing or stale; already-current bundles come straight back from the memory cache.
      */
     fun ensureArtwork(entry: HubEntry) {
-        val current = _artworks.value[entry.id]
-        if (current != null && current.signature == PrismArtworkCache.signatureFor(entry)) return
         if (!artworkLoadsInFlight.add(entry.id)) return
         viewModelScope.launch {
             try {
                 artworkLoadPermits.withPermit {
-                    val bundle = PrismArtworkCache.loadOrGenerate(appCtx, entry)
-                    if (bundle !== current) _artworks.update { it + (entry.id to bundle) }
+                    publish(entry.id, PrismArtworkCache.loadOrGenerate(appCtx, entry))
                 }
             } finally {
                 artworkLoadsInFlight.remove(entry.id)
@@ -234,19 +248,25 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun preloadArtworks(items: List<HubEntry>) {
         // Decode in parallel (bounded) and publish progressively so visible cards get art quickly.
-        val ids = items.mapTo(HashSet(items.size)) { it.id }
-        _artworks.value = _artworks.value.filterKeys { it in ids }
+        // First in the library's order until the memory budget is full; the rest loads as it scrolls in.
+        artworks.retain(items.mapTo(HashSet(items.size)) { it.id })
         val sem = Semaphore(4)
         coroutineScope {
-            items.map { item ->
+            items.filterNot { it.isHidden }.map { item ->
                 async {
                     sem.withPermit {
-                        val bundle = PrismArtworkCache.loadOrGenerate(appCtx, item)
-                        _artworks.update { it + (item.id to bundle) }
+                        if (PrismArtworkCache.hasRoom()) publish(item.id, PrismArtworkCache.loadOrGenerate(appCtx, item))
                     }
                 }
             }.awaitAll()
         }
+    }
+
+    /** Nothing to compose a wide picture from; judged by its sources when its art is not decoded now. */
+    private fun hasNoPicture(entry: HubEntry): Boolean {
+        val art = artworks[entry.id]
+        return if (art != null) !art.hasRealHeroArt
+        else entry.customBackgroundPath.isNullOrBlank() && entry.customIconPath.isNullOrBlank() && entry.packageName.isNullOrBlank()
     }
 
     /** The card's "tentar de novo": downloads this one entry's art again without cancelling the batch. */
@@ -313,8 +333,7 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
                                 if (newBg != current.customBackgroundPath) replacedFiles += current.customBackgroundPath
                                 if (newLogo != current.customLogoPath) replacedFiles += current.customLogoPath
                             }
-                            val bundle = PrismArtworkCache.loadOrGenerate(appCtx, updated)
-                            _artworks.value = _artworks.value + (updated.id to bundle)
+                            publish(updated.id, PrismArtworkCache.loadOrGenerate(appCtx, updated))
                         }
                         } finally {
                             _artworkFetching.update { it - item.id }
@@ -325,14 +344,13 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
 
             // Games still without wide art: their vertical cover becomes the picture
             _entries.value.filter {
-                !it.isHidden && it.section == HubSection.GAMES && _artworks.value[it.id]?.hasRealHeroArt != true
+                !it.isHidden && it.section == HubSection.GAMES && hasNoPicture(it)
             }.map { item ->
                 async {
                     sem.withPermit {
                         val grid = OnlineArtworkFetcher.fetchGridCover(appCtx, item, sgdbKey) ?: return@withPermit
                         if (grid.isNotEmpty()) {
-                            val bundle = PrismArtworkCache.loadOrGenerate(appCtx, item)
-                            _artworks.value = _artworks.value + (item.id to bundle)
+                            publish(item.id, PrismArtworkCache.loadOrGenerate(appCtx, item))
                         }
                     }
                 }
@@ -419,8 +437,7 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
                 if (old.customLogoPath != saved.customLogoPath) ArtworkStorage.deleteFileIfInternal(appCtx, old.customLogoPath)
                 if (old.customIconPath != saved.customIconPath) ArtworkStorage.deleteFileIfInternal(appCtx, old.customIconPath)
             }
-            val bundle = PrismArtworkCache.loadOrGenerate(appCtx, saved)
-            _artworks.value = _artworks.value + (saved.id to bundle)
+            publish(saved.id, PrismArtworkCache.loadOrGenerate(appCtx, saved))
             if (message != null) toast(message)
         }
     }

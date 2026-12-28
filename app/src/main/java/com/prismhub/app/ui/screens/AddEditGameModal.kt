@@ -71,6 +71,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -775,8 +776,9 @@ private fun PreviewRail(
     modifier: Modifier = Modifier
 ) {
     // The preview decodes its own draft art; it must not push draft bitmaps into the hub's shared cache.
-    val previewHooks = remember(entry.id, fetchingArt) {
-        ArtworkHooks(request = {}, fetchingIds = if (fetchingArt) setOf(entry.id) else emptySet())
+    val previewFetching = rememberUpdatedState(if (fetchingArt) setOf(entry.id) else emptySet())
+    val previewHooks = remember {
+        ArtworkHooks(request = {}, visible = { _, _ -> }, fetching = previewFetching, failed = mutableStateOf(emptySet()), retry = {})
     }
     Column(
         modifier = modifier,

@@ -20,7 +20,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
-import com.prismhub.app.data.EntryArtworkBundle
+import com.prismhub.app.data.ArtworkTable
 import com.prismhub.app.model.HubEntry
 import com.prismhub.app.model.HubLayoutMode
 import com.prismhub.app.ui.components.PrismGameCard
@@ -42,7 +42,7 @@ fun GridViewport(
     selectedIndex: Int,
     isLandscape: Boolean,
     controllerActive: Boolean,
-    artworks: Map<String, EntryArtworkBundle>,
+    artworks: ArtworkTable,
     cardBounds: MutableMap<String, Rect>,
     onSelectIndex: (Int) -> Unit,
     onLaunch: (HubEntry) -> Unit,

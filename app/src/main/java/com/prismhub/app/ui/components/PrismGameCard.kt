@@ -23,6 +23,9 @@ import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,10 +82,12 @@ fun PrismGameCard(
     val iconBmp: ImageBitmap? = artwork?.iconBitmap
     val hasRealHero = artwork?.hasRealHeroArt == true
     val hooks = LocalArtworkHooks.current
+    val fetching by remember(hooks, entry.id) { derivedStateOf { hooks != null && entry.id in hooks.fetching.value } }
+    val failed by remember(hooks, entry.id) { derivedStateOf { hooks != null && entry.id in hooks.failed.value } }
     // Downloading wins even when a composed (blurred) picture is showing: that picture is not the real cover
     val coverState = when {
-        hooks != null && entry.id in hooks.fetchingIds -> CoverState.LOADING
-        hooks != null && entry.id in hooks.failedIds && entry.customBackgroundPath.isNullOrBlank() -> CoverState.FAILED
+        fetching -> CoverState.LOADING
+        failed && entry.customBackgroundPath.isNullOrBlank() -> CoverState.FAILED
         entry.section == HubSection.GAMES && !entry.isDemoSeed && entry.customBackgroundPath.isNullOrBlank() && artwork != null -> CoverState.MISSING
         else -> CoverState.OK
     }
@@ -99,12 +104,13 @@ fun PrismGameCard(
             .prismFocusBorder(focused = isFocused, shape = shape)
     ) {
         // 1. Background Layer
+        val late = lateArtFade(present = heroBmp != null)
         if (heroBmp != null) {
             Image(
                 bitmap = heroBmp,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize().then(late)
             )
         } else if (entry.consolePlatform != null) {
             ProceduralConsoleBackdrop(platform = entry.consolePlatform)

@@ -55,7 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.prismhub.app.data.EntryArtworkBundle
+import com.prismhub.app.data.ArtworkTable
 import com.prismhub.app.model.ConsolePlatform
 import com.prismhub.app.model.HubEntry
 import com.prismhub.app.model.HubLayoutMode
@@ -105,7 +105,7 @@ fun ConsolesScreenSection(
     layoutMode: HubLayoutMode,
     isLandscape: Boolean,
     controllerActive: Boolean,
-    artworks: Map<String, EntryArtworkBundle>,
+    artworks: ArtworkTable,
     cardBounds: MutableMap<String, Rect>,
     onSelectConsole: (ConsolePlatform?) -> Unit,
     onSelectIndex: (Int) -> Unit,
@@ -522,7 +522,7 @@ fun ConsolesScreenSection(
 @Composable
 private fun EmulatorStack(
     emulators: List<HubEntry>,
-    artworks: Map<String, EntryArtworkBundle>,
+    artworks: ArtworkTable,
     accent: Color
 ) {
     if (emulators.isEmpty()) {

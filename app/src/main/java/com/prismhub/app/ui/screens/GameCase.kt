@@ -1,6 +1,7 @@
 package com.prismhub.app.ui.screens
 
 import android.graphics.Matrix
+import android.graphics.Path
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -220,6 +221,7 @@ internal fun Modifier.caseSide(quads: () -> List<FaceQuad>, dim: Float = 0f): Mo
 private class FaceMatrix {
     private val matrix = Matrix()
     private val src = FloatArray(8)
+    private val edges = Path()
 
     fun draw(scope: ContentDrawScope, q: FaceQuad, dim: Float) = with(scope) {
         val top = size.height * q.from
@@ -234,7 +236,18 @@ private class FaceMatrix {
         drawIntoCanvas { canvas ->
             canvas.nativeCanvas.save()
             canvas.nativeCanvas.concat(matrix)
-            canvas.nativeCanvas.clipRect(0f, top, size.width, bottom)
+            // A whole face is already cut by its own shape, with smooth edges. A strip is cut hard only
+            // against its neighbours (no seam); its slanted outer edges get a smooth cut.
+            if (q.from > 0f || q.to < 1f) {
+                canvas.nativeCanvas.clipRect(-size.width, top, size.width * 2f, bottom)
+                if (q.points[0] != q.points[6] || q.points[2] != q.points[4]) {
+                    edges.rewind()
+                    edges.addRect(0f, top - size.height, size.width, bottom + size.height, Path.Direction.CW)
+                    canvas.nativeCanvas.clipPath(edges)
+                } else {
+                    canvas.nativeCanvas.clipRect(0f, top, size.width, bottom)
+                }
+            }
             drawContent()
             // Escurecida pelo ângulo (a luz vem de quem olha).
             val shade = (0.45f * (1f - q.facing) + dim).coerceIn(0f, 0.85f)

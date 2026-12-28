@@ -66,14 +66,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.prismhub.app.data.ArtworkTable
 import com.prismhub.app.data.EntryArtworkBundle
 import com.prismhub.app.input.ControllerAction
 import com.prismhub.app.model.HubEntry
 import com.prismhub.app.ui.components.GlassIconButton
 import com.prismhub.app.ui.components.PrimaryPillButton
 import com.prismhub.app.ui.components.ProceduralConsoleBackdrop
+import com.prismhub.app.ui.components.RequestArtwork
 import com.prismhub.app.ui.components.gamePrimaryColor
 import com.prismhub.app.ui.components.labelAccent
+import com.prismhub.app.ui.components.lateArtFade
 import com.prismhub.app.ui.theme.PrismColors
 import com.prismhub.app.ui.theme.PrismFonts
 import com.prismhub.app.ui.theme.PrismMotion
@@ -95,7 +98,7 @@ fun OrbitViewport(
     items: List<HubEntry>,
     selectedIndex: Int,
     isLandscape: Boolean,
-    artworks: Map<String, EntryArtworkBundle>,
+    artworks: ArtworkTable,
     cardBounds: MutableMap<String, Rect>,
     onSelectIndex: (Int) -> Unit,
     onLaunch: (HubEntry) -> Unit,
@@ -131,15 +134,17 @@ fun OrbitViewport(
                 .weight(1f)
                 .pointerInput(items.size) {
                     val stepPx = size.width * 0.16f
+                    val settle = {
+                        dragging = false
+                        val target = pos.value.roundToInt().coerceIn(0, lastIndex)
+                        scope.launch { pos.animateTo(target.toFloat(), spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessLow)) }
+                        currentOnSelect(target)
+                    }
                     detectHorizontalDragGestures(
                         onDragStart = { dragging = true },
-                        onDragEnd = {
-                            dragging = false
-                            val target = pos.value.roundToInt().coerceIn(0, lastIndex)
-                            scope.launch { pos.animateTo(target.toFloat(), spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessLow)) }
-                            currentOnSelect(target)
-                        },
-                        onDragCancel = { dragging = false },
+                        onDragEnd = settle,
+                        // A cancelled drag also lands on a card, never between two
+                        onDragCancel = settle,
                         onHorizontalDrag = { change, dx ->
                             change.consume()
                             scope.launch {
@@ -247,6 +252,7 @@ private fun OrbitCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
+    RequestArtwork(entry, loaded = art != null)
     val accent = gamePrimaryColor(entry, art)
     val density = LocalDensity.current
     val fadeBlur = remember(density) {
@@ -254,6 +260,7 @@ private fun OrbitCard(
         BlurEffect(px, px, TileMode.Clamp)
     }
     val hero = art?.heroBitmap?.takeIf { art.hasRealHeroArt }
+    val artFade = lateArtFade(hero != null)
     Box(
         modifier = modifier
             .shadow(14.dp, CardShape, spotColor = accent)
@@ -288,7 +295,7 @@ private fun OrbitCard(
                     bitmap = hero,
                     contentDescription = entry.title,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize().then(artFade)
                 )
                 entry.consolePlatform != null -> ProceduralConsoleBackdrop(platform = entry.consolePlatform)
                 art?.iconBitmap != null -> Image(

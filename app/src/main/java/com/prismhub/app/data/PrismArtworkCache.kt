@@ -1,5 +1,6 @@
 package com.prismhub.app.data
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -9,11 +10,12 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Shader
-import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.prismhub.app.model.HubEntry
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
@@ -31,32 +33,52 @@ data class EntryArtworkBundle(
 
 object PrismArtworkCache {
 
-    private data class CachedSlot(
-        val signature: String,
-        val bundle: EntryArtworkBundle,
-        val byteCostKb: Int
-    )
-
     /**
-     * Bounded by decoded size (KB). Hardware bitmaps live in graphics memory, so the budget is sized for
-     * the cards that can be on screen at once (carousel strip / PS5 row / a few grid rows) plus headroom.
+     * Bounded by decoded size, in step with the device's memory. Hardware bitmaps live in graphics
+     * memory; the smallest budget still holds every card that fits on a screen plus headroom.
      */
-    private val memoryCache = object : LruCache<String, CachedSlot>(CACHE_BUDGET_KB) {
-        override fun sizeOf(key: String, value: CachedSlot): Int = value.byteCostKb.coerceAtLeast(1)
-    }
+    private val memory = ArtworkBudget<EntryArtworkBundle>(MIN_BUDGET_KB)
 
-    private const val CACHE_BUDGET_KB = 128 * 1024
+    private const val MIN_BUDGET_KB = 48 * 1024
+    private const val MAX_BUDGET_KB = 256 * 1024
+
+    /** Longest side of the wide art: what a card or the full-screen stage of this display can show. */
+    @Volatile private var heroEdge = HERO_EDGE
+    /** Tallest a logo is ever drawn (104 dp at 1.5x), in this display's pixels. */
+    @Volatile private var logoHeight = LOGO_EDGE
+
+    private const val HERO_EDGE = 1280
+    private const val LOGO_EDGE = 900
+
+    /** The same entry asked for by the preload and by its card is decoded once. */
+    private val decoding = Array(16) { Mutex() }
+
+    fun init(context: Context) {
+        val am = context.getSystemService(ActivityManager::class.java)
+        val total = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }.totalMem
+        memory.limitKb = if (am.isLowRamDevice) MIN_BUDGET_KB
+        else (total / 1024 / 24).coerceIn(MIN_BUDGET_KB.toLong(), MAX_BUDGET_KB.toLong()).toInt()
+        val dm = context.resources.displayMetrics
+        heroEdge = maxOf(dm.widthPixels, dm.heightPixels).coerceIn(640, HERO_EDGE)
+        logoHeight = (156 * dm.density).toInt().coerceIn(128, LOGO_EDGE)
+    }
 
     /** Drops every decoded bundle (the hub closed). */
-    fun clear() {
-        memoryCache.evictAll()
-    }
+    fun clear() = memory.clear()
 
-    /** Current cached bundles by entry id (what the UI may draw without decoding). */
-    fun snapshot(): Map<String, EntryArtworkBundle> =
-        memoryCache.snapshot().mapValues { it.value.bundle }
+    /** Marks an entry's art as on screen (or not any more): it is never evicted while it is. */
+    fun onScreen(id: String, visible: Boolean) = if (visible) memory.show(id) else memory.hide(id)
 
-    fun signatureFor(entry: HubEntry): String {
+    /** Frees the art of everything that is not on screen. */
+    fun trimToScreen() = memory.trimToScreen()
+
+    fun hasRoom(): Boolean = memory.hasRoom()
+
+    /** Entries whose art left memory since the last call: the UI must let go of it too. */
+    fun drainEvicted(): List<String> = memory.drainEvicted()
+
+    /** Stats the art files: not for the main thread. */
+    private fun signatureFor(entry: HubEntry): String {
         val bgStamp = entry.customBackgroundPath?.let { File(it).lastModified() } ?: 0L
         val logoStamp = entry.customLogoPath?.let { File(it).lastModified() } ?: 0L
         val iconStamp = entry.customIconPath?.let { File(it).lastModified() } ?: 0L
@@ -67,71 +89,84 @@ object PrismArtworkCache {
 
     suspend fun loadOrGenerate(context: Context, entry: HubEntry): EntryArtworkBundle =
         withContext(Dispatchers.IO) {
-            gridFiles[entry.id] = OnlineArtworkFetcher.gridCoverFile(context, entry.id)
-            val sig = signatureFor(entry)
-            memoryCache.get(entry.id)?.let { existing ->
-                if (existing.signature == sig) return@withContext existing.bundle
-            }
-
-            // 1. Resolve icon bitmap (custom -> installed package -> null)
-            val iconBmp = loadCustomBitmap(entry.customIconPath, maxEdge = 320)
-                ?: loadPackageIconBitmap(context, entry.packageName)
-
-            // 2. Extract rich palette from icon or console platform
-            val (c1, c2) = when {
-                iconBmp != null -> extractColors(iconBmp)
-                entry.consolePlatform != null ->
-                    (entry.consolePlatform.accentPrimary.toInt() to entry.consolePlatform.accentSecondary.toInt())
-                else -> (0xFF3A3A44.toInt() to 0xFF23232E.toInt())
-            }
-
-            // 3. Resolve Hero Background: custom/auto hero -> Android TV banner -> clean dark matte fallback
-            // An automatic background that came out almost black gives way to the game's own
-            // vertical cover when there is one (a dark auto match reads as an empty card)
-            val gridBmp = loadCustomBitmap(gridFiles[entry.id]?.takeIf { it.exists() }?.absolutePath, maxEdge = 900)
-            val customBg = loadCustomBitmap(entry.customBackgroundPath, maxEdge = 1280)
-                ?.takeUnless { entry.customBackgroundPath.orEmpty().contains("auto_") && gridBmp != null && looksEmpty(it) }
-            val tvBanner = if (customBg == null) loadPackageBannerBitmap(context, entry.packageName) else null
-            // No wide art: compose one from the game's vertical cover, else from its icon,
-            // so no style is ever left empty; the plain matte only when there is no image at all
-            val composed = if (customBg == null && tvBanner == null) {
-                gridBmp?.let { composeWideFrom(it, featureScale = 1f) }
-                    ?: iconBmp?.let { composeWideFrom(it, featureScale = 0.55f) }
-            } else null
-            val realHero = customBg ?: tvBanner ?: composed
-            val rawHero = realHero ?: bakeCleanMatteHero(c1, c2)
-
-            // 4. Resolve custom/auto transparent logo (Steam-style)
-            val rawLogo = loadCustomBitmap(entry.customLogoPath, maxEdge = 900)
-
-            // 5. Bake low-res separable-blurred ambient bitmap (zero live GPU blur cost on swipe)
-            val tinyAmbient = bakeTinyAmbientBitmap(rawHero, outW = 64, outH = 36)
-
-            val hwHero = rawHero.toGpuBitmap()
-            val hwLogo = rawLogo?.toGpuBitmap()
-            val hwIcon = iconBmp?.toGpuBitmap()
-            val hwAmbient = tinyAmbient.toGpuBitmap()
-
-            val byteCostKb = ((hwHero.allocationByteCount + (hwLogo?.allocationByteCount ?: 0) + (hwIcon?.allocationByteCount ?: 0) + hwAmbient.allocationByteCount) / 1024)
-                .coerceAtLeast(64)
-
-            val bundle = EntryArtworkBundle(
-                signature = sig,
-                heroBitmap = hwHero.asImageBitmap(),
-                logoBitmap = hwLogo?.asImageBitmap(),
-                iconBitmap = hwIcon?.asImageBitmap(),
-                ambientBitmap = hwAmbient.asImageBitmap(),
-                hasRealHeroArt = realHero != null,
-                extractedPrimary = c1,
-                extractedSecondary = c2
-            )
-
-            memoryCache.put(entry.id, CachedSlot(sig, bundle, byteCostKb))
-            bundle
+            decoding[(entry.id.hashCode() and Int.MAX_VALUE) % decoding.size].withLock { load(context, entry) }
         }
 
-    /** Decodes straight to at most [maxEdge] on the longest side (aspect ratio kept), in software for post-processing. */
-    private fun loadCustomBitmap(path: String?, maxEdge: Int): Bitmap? {
+    private fun load(context: Context, entry: HubEntry): EntryArtworkBundle {
+        gridFiles[entry.id] = OnlineArtworkFetcher.gridCoverFile(context, entry.id)
+        val sig = signatureFor(entry)
+        memory[entry.id]?.let { if (it.signature == sig) return it }
+
+        // 1. Resolve icon bitmap (custom -> installed package -> null)
+        val iconBmp = loadCustomBitmap(entry.customIconPath, maxEdge = 320)
+            ?: loadPackageIconBitmap(context, entry.packageName)
+
+        // 2. Extract rich palette from icon or console platform
+        val (c1, c2) = when {
+            iconBmp != null -> extractColors(iconBmp)
+            entry.consolePlatform != null ->
+                (entry.consolePlatform.accentPrimary.toInt() to entry.consolePlatform.accentSecondary.toInt())
+            else -> (0xFF3A3A44.toInt() to 0xFF23232E.toInt())
+        }
+
+        // 3. Resolve Hero Background: custom/auto hero -> Android TV banner -> clean dark matte fallback
+        // An automatic background that came out almost black gives way to the game's own
+        // vertical cover when there is one (a dark auto match reads as an empty card)
+        // (the cover is only decoded when it is needed)
+        val grid = lazy(LazyThreadSafetyMode.NONE) {
+            loadCustomBitmap(gridFiles[entry.id]?.takeIf { it.exists() }?.absolutePath, maxEdge = 900)
+        }
+        val customBg = loadCustomBitmap(entry.customBackgroundPath, maxEdge = heroEdge)?.let {
+            if (entry.customBackgroundPath.orEmpty().contains("auto_") && looksEmpty(it) && grid.value != null) {
+                it.recycle()
+                null
+            } else it
+        }
+        val tvBanner = if (customBg == null) loadPackageBannerBitmap(context, entry.packageName) else null
+        // No wide art: compose one from the game's vertical cover, else from its icon,
+        // so no style is ever left empty; the plain matte only when there is no image at all
+        val composed = if (customBg == null && tvBanner == null) {
+            // Out of memory here only means the plain matte, never a crash
+            runCatching {
+                grid.value?.let { composeWideFrom(it, featureScale = 1f) }
+                    ?: iconBmp?.let { composeWideFrom(it, featureScale = 0.55f) }
+            }.getOrNull()
+        } else null
+        val realHero = customBg ?: tvBanner ?: composed
+        if (grid.isInitialized()) grid.value?.recycle()
+        val rawHero = realHero ?: bakeCleanMatteHero(c1, c2)
+
+        // 4. Resolve custom/auto transparent logo (Steam-style)
+        val rawLogo = loadCustomBitmap(entry.customLogoPath, maxEdge = LOGO_EDGE, maxHeight = logoHeight)
+
+        // 5. Bake low-res separable-blurred ambient bitmap (zero live GPU blur cost on swipe)
+        val tinyAmbient = bakeTinyAmbientBitmap(rawHero, outW = 64, outH = 36)
+
+        val hwHero = rawHero.toGpuBitmap()
+        val hwLogo = rawLogo?.toGpuBitmap()
+        val hwIcon = iconBmp?.toGpuBitmap()
+        val hwAmbient = tinyAmbient.toGpuBitmap()
+
+        val byteCostKb = ((hwHero.allocationByteCount + (hwLogo?.allocationByteCount ?: 0) + (hwIcon?.allocationByteCount ?: 0) + hwAmbient.allocationByteCount) / 1024)
+            .coerceAtLeast(64)
+
+        val bundle = EntryArtworkBundle(
+            signature = sig,
+            heroBitmap = hwHero.asImageBitmap(),
+            logoBitmap = hwLogo?.asImageBitmap(),
+            iconBitmap = hwIcon?.asImageBitmap(),
+            ambientBitmap = hwAmbient.asImageBitmap(),
+            hasRealHeroArt = realHero != null,
+            extractedPrimary = c1,
+            extractedSecondary = c2
+        )
+
+        memory.put(entry.id, bundle, byteCostKb)
+        return bundle
+    }
+
+    /** Decodes straight to at most [maxEdge] on the longest side and [maxHeight] tall (aspect ratio kept), in software for post-processing. */
+    private fun loadCustomBitmap(path: String?, maxEdge: Int, maxHeight: Int = maxEdge): Bitmap? {
         if (path.isNullOrBlank()) return null
         val file = File(path)
         if (!file.exists() || !file.isFile) return null
@@ -140,9 +175,8 @@ object PrismArtworkCache {
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 val w = info.size.width
                 val h = info.size.height
-                val largest = maxOf(w, h)
-                if (largest > maxEdge) {
-                    val scale = maxEdge.toFloat() / largest
+                val scale = minOf(maxEdge.toFloat() / maxOf(w, h), maxHeight.toFloat() / h)
+                if (scale < 1f) {
                     decoder.setTargetSize((w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1))
                 }
             }
@@ -215,6 +249,7 @@ object PrismArtworkCache {
         canvas.drawBitmap(src, null, dst, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
         if (!tiny.isRecycled) tiny.recycle()
         if (!fill.isRecycled) fill.recycle()
+        out.setHasAlpha(false)
         return out
     }
 

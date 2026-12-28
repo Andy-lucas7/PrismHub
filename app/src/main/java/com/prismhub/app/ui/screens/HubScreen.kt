@@ -63,7 +63,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -94,6 +93,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.prismhub.app.data.PrismArtworkCache
 import com.prismhub.app.input.ControllerAction
 import com.prismhub.app.input.ControllerNavigationMath
 import com.prismhub.app.input.ControllerNavigator
@@ -172,10 +172,11 @@ fun PrismHubAppRoot(
     val layoutMode by viewModel.layoutMode.collectAsStateWithLifecycle()
     val showDemo by viewModel.showDemoEntries.collectAsStateWithLifecycle()
     val visibleItems by viewModel.visibleSectionItems.collectAsStateWithLifecycle()
-    val artworks by viewModel.artworks.collectAsStateWithLifecycle()
+    val artworks = viewModel.artworks
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
-    val artworkFetching by viewModel.artworkFetching.collectAsStateWithLifecycle()
-    val artworkFailed by viewModel.artworkFailed.collectAsStateWithLifecycle()
+    // Read by each card for its own id, never here: a download starting or ending redraws one card
+    val artworkFetching = viewModel.artworkFetching.collectAsStateWithLifecycle()
+    val artworkFailed = viewModel.artworkFailed.collectAsStateWithLifecycle()
     val steamGridDbKey by viewModel.steamGridDbKey.collectAsStateWithLifecycle()
     val soundTheme by viewModel.soundTheme.collectAsStateWithLifecycle()
 
@@ -230,7 +231,8 @@ fun PrismHubAppRoot(
     }
     val backdrop = rememberPrismBackdrop()
 
-    val cardBounds = remember { mutableStateMapOf<String, Rect>() }
+    // Written by every card on every scroll frame and only read at a launch: a plain map, not observable state
+    val cardBounds = remember { HashMap<String, Rect>() }
     val portalController = remember(scope) { LaunchPortalController(scope) }
 
     LaunchedEffect(toastMessage?.id) {
@@ -446,7 +448,7 @@ fun PrismHubAppRoot(
 
     val popupBlur = rememberPrismPopupBlur()
     val artworkHooks = remember(artworkFetching, artworkFailed) {
-        ArtworkHooks(viewModel::ensureArtwork, artworkFetching, artworkFailed, viewModel::retryArtwork)
+        ArtworkHooks(viewModel::ensureArtwork, PrismArtworkCache::onScreen, artworkFetching, artworkFailed, viewModel::retryArtwork)
     }
     CompositionLocalProvider(
         LocalInputMode provides inputMode,
@@ -676,7 +678,9 @@ fun PrismHubAppRoot(
 
             }
 
-            // Toast
+            // Toast (the last text stays while the pill fades out)
+            var toastText by remember { mutableStateOf("") }
+            toastMessage?.let { toastText = it.text }
             AnimatedVisibility(
                 visible = toastMessage != null,
                 enter = fadeIn(PrismMotion.fastTween()),
@@ -692,7 +696,7 @@ fun PrismHubAppRoot(
                         .padding(horizontal = 18.dp, vertical = 10.dp)
                 ) {
                     Text(
-                        text = toastMessage?.text.orEmpty(),
+                        text = toastText,
                         color = PrismColors.PureWhite,
                         fontFamily = PrismFonts.Inter,
                         fontSize = 12.sp,

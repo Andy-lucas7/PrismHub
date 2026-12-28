@@ -16,12 +16,14 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import com.prismhub.app.data.ArtworkTable
 import com.prismhub.app.data.EntryArtworkBundle
 import com.prismhub.app.model.HubEntry
 import com.prismhub.app.ui.theme.PrismColors
@@ -62,10 +64,11 @@ fun labelAccent(color: Color): Color =
 @Composable
 fun AmbientArtBackdrop(
     entry: HubEntry?,
-    artworks: Map<String, EntryArtworkBundle>,
+    artworks: ArtworkTable,
     modifier: Modifier = Modifier
 ) {
     val art = entry?.let { artworks[it.id] }
+    if (entry != null) RequestArtwork(entry, loaded = art != null)
     val primary by animateColorAsState(
         entry?.let { gamePrimaryColor(it, art) } ?: Color(0xFF2A2A33),
         tween(PrismMotion.Duration.SLOW),
@@ -105,7 +108,7 @@ fun AmbientArtBackdrop(
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     alpha = 0.8f,
-                    modifier = Modifier.fillMaxSize().blur(28.dp)
+                    modifier = Modifier.fillMaxSize().quarterSize().blur(7.dp)
                 )
             }
         }
@@ -120,6 +123,23 @@ fun AmbientArtBackdrop(
                     )
                 )
         )
+    }
+}
+
+/**
+ * Lays the content out at a quarter of the size and scales it back up. For what is only ever seen
+ * blurred: a blur of a quarter of the radius over 1/16 of the pixels gives the same picture.
+ */
+private fun Modifier.quarterSize(): Modifier = layout { measurable, constraints ->
+    val width = constraints.maxWidth
+    val height = constraints.maxHeight
+    val placeable = measurable.measure(Constraints.fixed((width + 3) / 4, (height + 3) / 4))
+    layout(width, height) {
+        placeable.placeWithLayer(0, 0) {
+            transformOrigin = TransformOrigin(0f, 0f)
+            scaleX = 4f
+            scaleY = 4f
+        }
     }
 }
 

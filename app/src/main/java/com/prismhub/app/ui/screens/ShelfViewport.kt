@@ -19,6 +19,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.zIndex
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.AnimatedContent
@@ -78,15 +79,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrain
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.prismhub.app.data.GameInfoStore
+import com.prismhub.app.data.ArtworkTable
 import com.prismhub.app.data.EntryArtworkBundle
 import com.prismhub.app.data.rememberGridCover
 import com.prismhub.app.input.ControllerAction
@@ -95,9 +100,11 @@ import com.prismhub.app.ui.components.ConsolePlatformBadge
 import com.prismhub.app.ui.components.GlassIconButton
 import com.prismhub.app.ui.components.PrimaryPillButton
 import com.prismhub.app.ui.components.ProceduralConsoleBackdrop
+import com.prismhub.app.ui.components.RequestArtwork
 import com.prismhub.app.ui.components.gamePrimaryColor
 import com.prismhub.app.ui.components.gameSecondaryColor
 import com.prismhub.app.ui.components.labelAccent
+import com.prismhub.app.ui.components.lateArtFade
 import com.prismhub.app.ui.components.readableOn
 import com.prismhub.app.ui.components.verticalSpine
 import com.prismhub.app.ui.theme.PrismColors
@@ -116,7 +123,7 @@ fun ShelfViewport(
     items: List<HubEntry>,
     selectedIndex: Int,
     isLandscape: Boolean,
-    artworks: Map<String, EntryArtworkBundle>,
+    artworks: ArtworkTable,
     cardBounds: MutableMap<String, Rect>,
     onSelectIndex: (Int) -> Unit,
     onLaunch: (HubEntry) -> Unit,
@@ -252,14 +259,17 @@ private fun Cartridge(
     val depthX = spineW * CASE_DEPTH_X
     val depthY = spineW * CASE_DEPTH_Y
     val focusedW = faceW + depthX
-    val w by animateDpAsState(if (focused) focusedW else spineW, PrismMotion.TactileDpSpring, label = "CartW")
-    val progress = ((w - spineW) / (focusedW - spineW)).coerceIn(0f, 1f)
+    // Read only in the layout and draw phases: opening a case does not recompose it on every frame
+    val w = animateDpAsState(if (focused) focusedW else spineW, PrismMotion.TactileDpSpring, label = "CartW")
+    val openWidth by rememberUpdatedState(focusedW)
+    val closedWidth by rememberUpdatedState(spineW)
+    val open = remember { { ((w.value - closedWidth) / (openWidth - closedWidth)).coerceIn(0f, 1f) } }
+    val showsFront by remember { derivedStateOf { open() > 0.02f } }
+    RequestArtwork(entry, loaded = art != null)
     val primary = gamePrimaryColor(entry, art)
     // Volumes on a real shelf are never all the same height
     val seed = entry.id.hashCode()
     val heightFactor = 0.8f + ((seed ushr 3) and 0xF) / 15f * 0.1f
-    val itemH = height * androidx.compose.ui.util.lerp(heightFactor, 1f, progress)
-    val open by rememberUpdatedState(progress)
 
     val flipped = focused && ShelfFlip.flippedId == entry.id
     val flip = remember(entry.id) { Animatable(if (flipped) 1f else 0f) }
@@ -283,12 +293,16 @@ private fun Cartridge(
 
     val density = LocalDensity.current
     val context = LocalContext.current
-    LaunchedEffect(focused, entry.id, entry.title) { if (focused) GameInfoStore.request(context, entry) }
+    LaunchedEffect(focused, entry.id, entry.title) {
+        if (!focused) return@LaunchedEffect
+        delay(250L) // only for the case the user stopped at, not every one passed on the way
+        GameInfoStore.request(context, entry)
+    }
 
     val geometry = remember { CaseGeometry() }
     // All faces read the same projection, computed once per frame while drawing
     fun quads(size: androidx.compose.ui.geometry.Size): CaseFaces = with(density) {
-        val p = open
+        val p = open()
         val h = size.height - depthY.toPx() * p
         geometry.faces(
             faceW.toPx(), h, spineW.toPx(), p, flip.value.coerceIn(0f, 1f),
@@ -306,8 +320,13 @@ private fun Cartridge(
 
     Box(
         modifier = modifier
-            .width(w)
-            .height(itemH)
+            .layout { measurable, constraints ->
+                val itemH = height * androidx.compose.ui.util.lerp(heightFactor, 1f, open())
+                val placeable = measurable.measure(
+                    constraints.constrain(Constraints.fixed(w.value.roundToPx().coerceAtLeast(0), itemH.roundToPx()))
+                )
+                layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+            }
             .onSizeChanged { itemSize = it.toSize() }
             .then(
                 if (focused) Modifier.onGloballyPositioned { c ->
@@ -338,7 +357,7 @@ private fun Cartridge(
             )
             .drawBehind {
                 // Three layers, as on the PC: wide ambient, projected, and a thin contact line
-                val p = open
+                val p = open()
                 val u = height.toPx() / 540f
                 val lift = sin(Math.PI * flip.value.coerceIn(0f, 1f)).toFloat()
                 drawIntoCanvas {
@@ -376,7 +395,7 @@ private fun Cartridge(
             spineW = spineW,
             modifier = natural(spineW, height * heightFactor).caseSide({ quads(itemSize).spine })
         )
-        if (progress > 0.02f) {
+        if (showsFront) {
             CartridgeFront(
                 entry = entry,
                 art = art,
@@ -436,13 +455,14 @@ private fun VolumeSpine(
     modifier: Modifier
 ) {
     val img = caseArt(art)
+    val artFade = lateArtFade(img != null)
     Box(
         modifier = modifier
             .background(lerp(base, Color.Black, 0.6f))
     ) {
         if (img != null) {
             // The banner lies along the spine (turned 90°), its long side running the full height
-            Spacer(Modifier.fillMaxSize().drawBehind { drawRotatedCover(img) })
+            Spacer(Modifier.fillMaxSize().then(artFade).drawBehind { drawRotatedCover(img) })
         }
         // Plastic case: rounded-edge shading, and darker ends so the icon and logo read
         Box(
