@@ -1334,7 +1334,9 @@ impl TvScreen {
             }
             if fc > 0.02 {
                 let name = crate::ui::paint::ellipsize(&g.title, 26);
-                let (lw, _) = p.text(33, "tv.rowname", &name, HEAD, 24.0, 700, r.x + tile + 20.0, cy - 17.0, Anchor::Start, white(fc), 0.0);
+                // Um slot por card: com um só, o que sai mostrava o nome do que entra.
+                let slot = format!("{}.row", self.tile_slots[k]);
+                let (lw, _) = p.text(33, &slot, &name, HEAD, 24.0, 700, r.x + tile + 20.0, cy - 17.0, Anchor::Start, white(fc), 0.0);
                 self.label_w[k] = lw.min(360.0);
             }
         }

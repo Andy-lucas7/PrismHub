@@ -2507,6 +2507,7 @@ impl App {
     fn build_frame(&mut self) -> bool {
         fx::frame(0);
         fx::set_still(self.handheld.prefs.reduced_motion);
+        self.handheld.intro = self.cat.intro_active();
         let mut rings_busy = false;
         let size = self.size;
         let (w, h) = (size.0 as f32, size.1 as f32);

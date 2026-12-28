@@ -70,7 +70,9 @@ pub(super) fn draw(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], scann
 
     if hh.list.is_empty() {
         let msg = if scanning { "Procurando jogos…" } else { "Nenhum jogo nesta aba" };
-        p.text_centered(60, "hh.empty", msg, Font::new(DISPLAY, f.s(26.0), 600), [f.w * 0.5, f.y(380.0)], [0.9, 0.9, 0.93, 1.0]);
+        // Só depois da abertura: as duas somem e aparecem no mesmo lugar.
+        let a = crate::ui::fx::on("hh.empty", !hh.intro);
+        p.text_centered(60, "hh.empty", msg, Font::new(DISPLAY, f.s(26.0), 600), [f.w * 0.5, f.y(380.0)], [0.9, 0.9, 0.93, a]);
         return;
     }
 
@@ -151,13 +153,21 @@ fn z_for(a: f32) -> u32 {
 }
 
 /// Card sem arte: o nome sobre um gradiente.
-pub(super) fn placeholder(p: &mut Painter<'_>, z: u32, slot: &str, title: &str, center: [f32; 2], half: [f32; 2], xf: [f32; 4], radius: f32, op: f32, u: f32) {
+pub(super) fn placeholder(p: &mut Painter<'_>, z: u32, slot: &str, g: &Game, center: [f32; 2], half: [f32; 2], xf: [f32; 4], radius: f32, op: f32, u: f32) {
     use nivra::compositor::{QuadInstance, TextureId};
     let q = QuadInstance::new(center, half, xf, 1.0)
         .radius(radius)
         .color([0.16 * op, 0.17 * op, 0.23 * op, solid(op)[3]])
         .gradient(GradientKind::Linear, [0.07 * op, 0.07 * op, 0.10 * op, solid(op)[3]], [0.0, 1.0]);
     p.push(z, TextureId::WHITE, q);
+    // Sem arte, o ícone do jogo pequeno no meio, como no Android (esticado no card inteiro ele borra).
+    if let Some(icon) = g.art.icon.as_deref().filter(|i| cover_art(g).is_none() && super::is_image(i)) {
+        let side = (half[0].min(half[1]) * 0.5).min(64.0 * u);
+        let up = 14.0 * u;
+        let c = [center[0] - xf[2] * up, center[1] - xf[3] * up];
+        p.image_cover_xf(z, icon, c, [side, side], xf, side * 0.44, solid(op));
+    }
+    let title = g.title.as_str();
     // O nome no mesmo plano do card: posição local (antes da base) levada pela base `xf`.
     let font = Font::new(DISPLAY, 26.0 * u, 700);
     let max_w = (half[0] * 2.0 - 40.0 * u).max(40.0);
@@ -254,7 +264,7 @@ fn spotlight(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         p.shadow_xf(z, [center[0], center[1] + f.s(lerp(10.0, 30.0, focus))], half, xf, r, f.s(lerp(14.0, 40.0, focus)), [0.0, 0.0, 0.0, 0.55 * dim]);
         let drawn = cover_art(g).is_some_and(|path| card_art(p, z, &path, f, ROW_FOCUS, center, half, xf, r, [dim, dim, dim, op]));
         if !drawn {
-            placeholder(p, z, &format!("hh.c.{k}"), &g.title, center, half, xf, r, dim, f.u * 0.7);
+            placeholder(p, z, &format!("hh.c.{k}"), g, center, half, xf, r, dim, f.u * 0.7);
         } else {
             card_label(p, z, &format!("hh.l.{k}"), g, center, half, xf, r, dim, f.u * 0.7);
         }
@@ -334,7 +344,7 @@ fn grid(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         p.shadow_xf(z, [center[0], center[1] + f.s(12.0)], half, xf, rr, f.s(20.0), [0.0, 0.0, 0.0, 0.45 * dim]);
         let drawn = cover_art(g).is_some_and(|path| p.image_cover_xf(z, &path, center, half, xf, rr, [dim, dim, dim, edge]));
         if !drawn {
-            placeholder(p, z, &format!("hh.c.{i}"), &g.title, center, half, xf, rr, dim, f.u * 0.55);
+            placeholder(p, z, &format!("hh.c.{i}"), g, center, half, xf, rr, dim, f.u * 0.55);
         } else {
             card_label(p, z, &format!("hh.l.{i}"), g, center, half, xf, rr, dim, f.u * 0.55);
         }
@@ -391,7 +401,7 @@ fn carousel(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         p.shadow_xf(z, [center[0], center[1] + f.s(lerp(20.0, 40.0, focus))], half, xf, r, f.s(lerp(20.0, 45.0, focus)), [0.0, 0.0, 0.0, lerp(0.5, 0.6, focus) * op]);
         let drawn = cover_art(g).is_some_and(|path| card_art(p, z, &path, f, CAROUSEL_CARD, center, half, xf, r, solid(op)));
         if !drawn {
-            placeholder(p, z, &format!("hh.c.{k}"), &g.title, center, half, xf, r, op, f.u);
+            placeholder(p, z, &format!("hh.c.{k}"), g, center, half, xf, r, op, f.u);
         } else {
             card_label(p, z, &format!("hh.l.{k}"), g, center, half, xf, r, op, f.u);
         }
@@ -510,7 +520,7 @@ fn orbit(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         }
         let drawn = wide_art(g).is_some_and(|path| card_art(p, z, &path, f, ORBIT_CARD, center, half, xf, r, solid(op)));
         if !drawn {
-            placeholder(p, z, &format!("hh.c.{k}"), &g.title, center, half, xf, r, op, f.u);
+            placeholder(p, z, &format!("hh.c.{k}"), g, center, half, xf, r, op, f.u);
         }
         // Escurecido no canto de baixo à esquerda e borda clara de 1,75 px.
         p.gradient_xf(z, center, half, xf, r, GradientKind::Linear, [0.0, 0.0, 0.0, 0.55 * op], [0.0, 0.0, 0.0, 0.0], [0.34, -0.94]);

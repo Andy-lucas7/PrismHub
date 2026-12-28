@@ -341,7 +341,7 @@ fn front(p: &mut Painter<'_>, z: u32, slot: usize, g: &Game, f: &Face, cover: Op
     p.rect_xf(z, f.pivot, f.half, f.b, r, [0.09, 0.09, 0.11, 1.0]);
     let drawn = cover.is_some_and(|c| p.image_cover_xf(z, c, f.pivot, f.half, f.b, r, [1.0; 4]));
     if !drawn {
-        placeholder(p, z, &format!("hh.c.{slot}"), &g.title, f.pivot, f.half, f.b, r, 1.0, u);
+        placeholder(p, z, &format!("hh.c.{slot}"), g, f.pivot, f.half, f.b, r, 1.0, u);
     } else {
         card_label(p, z, &format!("hh.l.{slot}"), g, f.pivot, f.half, f.b, r, 1.0, u * 0.8);
     }

@@ -101,6 +101,8 @@ pub struct Handheld {
     pub(crate) dev: DeviceStatus,
     /// Celular que recebe a transmissão agora (o app atualiza).
     pub(crate) casting: Option<String>,
+    /// A abertura ainda cobre a tela (o app atualiza).
+    pub(crate) intro: bool,
     pub gpu_name: String,
 
     // Biblioteca.
@@ -309,6 +311,7 @@ impl Handheld {
             dev: status.get(),
             status,
             casting: None,
+            intro: false,
             gpu_name: gpu_name.to_string(),
             tab: 0,
             tabs: vec![("Tudo".into(), None)],
@@ -1923,7 +1926,7 @@ pub(crate) fn is_image(p: &std::path::Path) -> bool {
 /// Capa vertical (ou o que houver) para os cards.
 pub(crate) fn cover_art(g: &Game) -> Option<PathBuf> {
     let a = &g.art;
-    [&a.cover, &a.wide, &a.hero, &a.icon].into_iter().flatten().find(|p| is_image(p)).cloned().or_else(|| crate::ui::procedural::cover(g))
+    [&a.cover, &a.wide, &a.hero].into_iter().flatten().find(|p| is_image(p)).cloned().or_else(|| crate::ui::procedural::cover(g))
 }
 
 /// Arte larga para a Órbita e a folha.
