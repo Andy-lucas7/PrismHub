@@ -6,8 +6,13 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.util.AtomicFile
+import android.util.Log
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.prismhub.app.model.ConsolePlatform
@@ -17,14 +22,33 @@ import com.prismhub.app.model.HubSection
 import com.prismhub.app.model.SourceOrigin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.IOException
 
-private val Context.prismDataStore by preferencesDataStore(name = "prismhub_prefs")
+/** An unreadable preferences file starts over with the defaults instead of crashing the app on every launch. */
+private val Context.prismDataStore by preferencesDataStore(
+    name = "prismhub_prefs",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+)
+
+/** The saved preferences; a failed read (storage full or busy) gives the defaults. */
+private val Context.prefs: Flow<Preferences>
+    get() = prismDataStore.data.catch { if (it is IOException) emit(emptyPreferences()) else throw it }
+
+/** Writes a preference; when storage refuses it, the choice only lasts for this session. */
+private suspend fun Context.savePref(change: (MutablePreferences) -> Unit) {
+    try {
+        prismDataStore.edit { change(it) }
+    } catch (e: IOException) {
+        Log.w("PrismHub", "preferences not saved", e)
+    }
+}
 
 data class LaunchableAppCandidate(
     val packageName: String,
@@ -49,13 +73,13 @@ object HubRepository {
             .thenBy { it.title.lowercase() }
 
     fun layoutModeFlow(context: Context): Flow<HubLayoutMode> =
-        context.prismDataStore.data.map { prefs ->
+        context.prefs.map { prefs ->
             val raw = prefs[KEY_LAYOUT]
             HubLayoutMode.entries.firstOrNull { it.name == raw } ?: HubLayoutMode.PS5
         }
 
     suspend fun setLayoutMode(context: Context, mode: HubLayoutMode) {
-        context.prismDataStore.edit { it[KEY_LAYOUT] = mode.name }
+        context.savePref { it[KEY_LAYOUT] = mode.name }
     }
 
     private val KEY_SOUNDS = booleanPreferencesKey("ui_sounds")
@@ -64,7 +88,7 @@ object HubRepository {
 
     /** Moderno by default; someone who had turned the old sounds off keeps them off. */
     fun soundThemeFlow(context: Context): Flow<com.prismhub.app.audio.SoundTheme> =
-        context.prismDataStore.data.map { prefs ->
+        context.prefs.map { prefs ->
             val raw = prefs[KEY_SOUND_THEME]
             com.prismhub.app.audio.SoundTheme.entries.firstOrNull { it.name == raw }
                 ?: if (prefs[KEY_SOUNDS] == false) com.prismhub.app.audio.SoundTheme.OFF
@@ -72,24 +96,24 @@ object HubRepository {
         }
 
     suspend fun setSoundTheme(context: Context, theme: com.prismhub.app.audio.SoundTheme) {
-        context.prismDataStore.edit { it[KEY_SOUND_THEME] = theme.name }
+        context.savePref { it[KEY_SOUND_THEME] = theme.name }
     }
 
     private val KEY_SGDB = stringPreferencesKey("steamgriddb_api_key")
 
     /** The user's own SteamGridDB API key (stored only in this app's private DataStore). */
     fun steamGridDbKeyFlow(context: Context): Flow<String> =
-        context.prismDataStore.data.map { prefs -> prefs[KEY_SGDB].orEmpty() }
+        context.prefs.map { prefs -> prefs[KEY_SGDB].orEmpty() }
 
     suspend fun setSteamGridDbKey(context: Context, key: String) {
-        context.prismDataStore.edit { if (key.isBlank()) it.remove(KEY_SGDB) else it[KEY_SGDB] = key.trim() }
+        context.savePref { if (key.isBlank()) it.remove(KEY_SGDB) else it[KEY_SGDB] = key.trim() }
     }
 
     fun showDemoFlow(context: Context): Flow<Boolean> =
-        context.prismDataStore.data.map { prefs -> prefs[KEY_SHOW_DEMO] ?: false }
+        context.prefs.map { prefs -> prefs[KEY_SHOW_DEMO] ?: false }
 
     suspend fun setShowDemo(context: Context, show: Boolean) {
-        context.prismDataStore.edit { it[KEY_SHOW_DEMO] = show }
+        context.savePref { it[KEY_SHOW_DEMO] = show }
     }
 
     private fun libraryFile(context: Context): AtomicFile =
@@ -114,12 +138,19 @@ object HubRepository {
     /** Atomic write: readers see either the old or the new file, never a partial one. */
     suspend fun saveLibrary(context: Context, entries: List<HubEntry>) = withContext(Dispatchers.IO) {
         val file = libraryFile(context)
-        val out = file.startWrite()
+        val bytes = json.encodeToString(entries).encodeToByteArray()
+        // Storage full: the previous file stays as it was and the hub goes on with what is in memory
         try {
-            out.write(json.encodeToString(entries).encodeToByteArray())
-            file.finishWrite(out)
-        } catch (t: Throwable) {
-            file.failWrite(out)
+            val out = file.startWrite()
+            try {
+                out.write(bytes)
+                file.finishWrite(out)
+            } catch (e: IOException) {
+                file.failWrite(out)
+                throw e
+            }
+        } catch (e: IOException) {
+            Log.w("PrismHub", "library not saved", e)
         }
     }
 
