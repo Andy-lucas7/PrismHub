@@ -720,6 +720,11 @@ impl App {
         cast | pads | keys | slow
     }
 
+    /// Opacidade da abertura do modo tela. No portátil ela não é desenhada nem anda.
+    fn splash_alpha(&self) -> f32 {
+        if self.handheld.is_active() { 0.0 } else { self.tv.splash_alpha() }
+    }
+
     /// O último comando veio de um controle, e não do mouse ou do teclado.
     fn on_pad(&self) -> bool {
         use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
@@ -2072,7 +2077,7 @@ impl App {
         }
         self.sound_tick();
         // Atrás da abertura o aviso passaria sem ser lido.
-        if !self.cat.intro_active() && self.tv.splash_alpha() <= 0.0 {
+        if !self.cat.intro_active() && self.splash_alpha() <= 0.0 {
             if let Some(news) = crate::update::take_news() {
                 self.toast.show(news);
             }
@@ -2082,7 +2087,7 @@ impl App {
         if !self.overlay.open {
             moving |= self.step_net(dt);
         }
-        let (cat_moving, cat_out) = self.cat.update(dt, if self.handheld.is_active() { 0.0 } else { self.tv.splash_alpha() });
+        let (cat_moving, cat_out) = self.cat.update(dt, self.splash_alpha());
         moving |= cat_moving | crate::ui::mark::animating() | crate::screens::style_icon::name_active();
         if cat_out == CatOut::Entered {
             self.input.reset();
@@ -2589,7 +2594,7 @@ impl App {
         // 4) O gato: entrada, splash e tutorial, acima de tudo.
         {
             let scene_id = self.gfx.scene_texture();
-            let splash = if self.handheld.is_active() { 0.0 } else { self.tv.splash_alpha() };
+            let splash = self.splash_alpha();
             let anchor = self.tour_anchor();
             let hints = self.tour_hints();
             let k = tv_scale(size);
