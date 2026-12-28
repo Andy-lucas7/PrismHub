@@ -35,7 +35,9 @@ enum class ControllerAction {
     OPEN_SETTINGS,
     TOGGLE_FAVORITE,
     OPEN_SEARCH,
-    OPEN_STREAM
+    OPEN_STREAM,
+    /** Estante: turn the focused case to its back cover. */
+    FLIP_BOX
 }
 
 object ControllerNavigationMath {
@@ -123,6 +125,7 @@ class ControllerNavigator(context: Context) {
     }
     private var leftTriggerDown = false
     private var rightTriggerDown = false
+    private var rightStickFlicked = false
 
     private val deviceListener = object : InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) = refreshConnectedControllers()
@@ -255,6 +258,7 @@ class ControllerNavigator(context: Context) {
             KeyEvent.KEYCODE_F -> ControllerAction.TOGGLE_FAVORITE
             KeyEvent.KEYCODE_SLASH -> ControllerAction.OPEN_SEARCH
             KeyEvent.KEYCODE_T -> ControllerAction.OPEN_STREAM
+            KeyEvent.KEYCODE_R -> ControllerAction.FLIP_BOX
             KeyEvent.KEYCODE_M, KeyEvent.KEYCODE_MENU -> ControllerAction.OPEN_SETTINGS
             else -> null
         }
@@ -271,6 +275,11 @@ class ControllerNavigator(context: Context) {
         else if (leftTriggerDown && lt < 0.3f) leftTriggerDown = false
         if (!rightTriggerDown && rt > 0.6f) { rightTriggerDown = true; emit(ControllerAction.CYCLE_LAYOUT) }
         else if (rightTriggerDown && rt < 0.3f) rightTriggerDown = false
+
+        // A flick of the right stick to either side turns the case around
+        val rightX = event.getAxisValue(MotionEvent.AXIS_Z)
+        if (!rightStickFlicked && abs(rightX) > 0.7f) { rightStickFlicked = true; emit(ControllerAction.FLIP_BOX) }
+        else if (rightStickFlicked && abs(rightX) < 0.3f) rightStickFlicked = false
 
         val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
         val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)

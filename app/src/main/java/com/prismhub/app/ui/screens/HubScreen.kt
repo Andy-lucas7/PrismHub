@@ -346,7 +346,12 @@ fun PrismHubAppRoot(
                 ControllerAction.OPEN_SETTINGS -> showSettings = true
                 ControllerAction.OPEN_SEARCH -> searchVisible = true
                 ControllerAction.OPEN_STREAM -> openStreamFromPad(ctx)
+                ControllerAction.FLIP_BOX -> if (!consoleOverview && layoutMode == HubLayoutMode.SHELF) focusedItem?.let {
+                    ShelfFlip.flippedId = if (ShelfFlip.flippedId == it.id) null else it.id
+                    PrismSounds.play(Sfx.MOVE)
+                }
                 ControllerAction.BACK_OR_DISMISS -> when {
+                    ShelfFlip.flippedId != null -> { PrismSounds.play(Sfx.BACK); ShelfFlip.flippedId = null }
                     searchVisible -> { PrismSounds.play(Sfx.BACK); closeSearch() }
                     railFocused || topBarFocused -> focusCards()
                     section == HubSection.CONSOLES && selectedConsole != null -> viewModel.selectConsole(null)
@@ -1168,6 +1173,7 @@ private fun ControlsReference() {
         ControllerAction.ADD_GAME_APK to "Adicionar jogo",
         ControllerAction.OPEN_SEARCH to "Buscar",
         ControllerAction.OPEN_STREAM to "Jogar o que está no PC",
+        ControllerAction.FLIP_BOX to "Virar a caixa (Estante)",
         ControllerAction.CYCLE_LAYOUT_BACK to "Estilo anterior",
         ControllerAction.CYCLE_LAYOUT to "Próximo estilo",
         ControllerAction.OPEN_SETTINGS to "Configurações",

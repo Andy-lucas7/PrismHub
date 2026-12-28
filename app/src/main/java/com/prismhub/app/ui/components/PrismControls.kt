@@ -54,6 +54,7 @@ fun keyHintLabel(action: ControllerAction, mode: InputMode): String? = when (mod
         ControllerAction.TOGGLE_FAVORITE -> "⧉"
         ControllerAction.OPEN_SEARCH -> "L3"
         ControllerAction.OPEN_STREAM -> "R3"
+        ControllerAction.FLIP_BOX -> "RS"
         ControllerAction.MOVE_LEFT, ControllerAction.MOVE_RIGHT,
         ControllerAction.MOVE_UP, ControllerAction.MOVE_DOWN -> "✥"
     }
@@ -70,6 +71,7 @@ fun keyHintLabel(action: ControllerAction, mode: InputMode): String? = when (mod
         ControllerAction.TOGGLE_FAVORITE -> "F"
         ControllerAction.OPEN_SEARCH -> "/"
         ControllerAction.OPEN_STREAM -> "T"
+        ControllerAction.FLIP_BOX -> "R"
         ControllerAction.MOVE_LEFT, ControllerAction.MOVE_RIGHT,
         ControllerAction.MOVE_UP, ControllerAction.MOVE_DOWN -> "←→"
     }
