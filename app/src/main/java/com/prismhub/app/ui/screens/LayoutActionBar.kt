@@ -5,11 +5,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons as MIcons
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -30,8 +28,6 @@ import com.prismhub.app.input.ControllerAction
 import com.prismhub.app.model.HubEntry
 import com.prismhub.app.ui.components.GlassIconButton
 import com.prismhub.app.ui.components.PrimaryPillButton
-import com.prismhub.app.ui.components.gamePrimaryColor
-import com.prismhub.app.ui.components.labelAccent
 import com.prismhub.app.ui.theme.PrismColors
 import com.prismhub.app.ui.theme.PrismFonts
 import com.prismhub.app.ui.theme.PrismMotion

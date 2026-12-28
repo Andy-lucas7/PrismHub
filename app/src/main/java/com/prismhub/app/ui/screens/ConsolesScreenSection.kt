@@ -7,12 +7,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,14 +28,11 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons as MIcons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -50,7 +43,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,7 +62,6 @@ import com.prismhub.app.ui.theme.PrismShapes
 import com.prismhub.app.ui.theme.PrismFonts
 import com.prismhub.app.ui.theme.PrismMotion
 import com.prismhub.app.ui.theme.pressAndFocusScale
-import com.prismhub.app.ui.theme.pressScale
 import com.prismhub.app.ui.theme.prismFocusBorder
 import com.prismhub.app.ui.theme.staggeredEnter
 
@@ -312,7 +303,6 @@ fun ConsolesScreenSection(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             items(consoleEmulators, key = { it.id }) { emu ->
-                                val emuArt = artworks[emu.id]
                                 val emuInter = remember(emu.id) { MutableInteractionSource() }
                                 Row(
                                     modifier = Modifier
@@ -514,64 +504,5 @@ fun ConsolesScreenSection(
                 }
             }
         }
-    }
-}
-
-/** Overlapping app icons of the installed emulators + count pill in the platform colour. */
-@Suppress("unused")
-@Composable
-private fun EmulatorStack(
-    emulators: List<HubEntry>,
-    artworks: ArtworkTable,
-    accent: Color
-) {
-    if (emulators.isEmpty()) {
-        Text(
-            text = "Sem emulador",
-            color = PrismColors.MutedZinc,
-            fontFamily = PrismFonts.Inter,
-            fontWeight = FontWeight.Medium,
-            fontSize = 10.sp,
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(Color(0x66000000))
-                .padding(horizontal = 9.dp, vertical = 4.dp)
-        )
-        return
-    }
-    Row(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(Color(0x8C000000))
-            .border(1.dp, accent.copy(alpha = 0.55f), CircleShape)
-            .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy((-6).dp)
-    ) {
-        emulators.take(3).forEach { emu ->
-            val icon = artworks[emu.id]?.iconBitmap
-            Box(
-                modifier = Modifier
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF1C1D24))
-                    .border(1.5.dp, Color(0xFF0D0D0F), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                if (icon != null) {
-                    Image(bitmap = icon, contentDescription = emu.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                } else {
-                    Icon(MIcons.Rounded.SportsEsports, null, tint = PrismColors.PureWhite, modifier = Modifier.size(12.dp))
-                }
-            }
-        }
-        Text(
-            text = "${emulators.size}",
-            color = PrismColors.PureWhite,
-            fontFamily = PrismFonts.Inter,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 11.sp,
-            modifier = Modifier.padding(start = 12.dp)
-        )
     }
 }

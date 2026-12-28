@@ -120,7 +120,6 @@ import com.prismhub.app.ui.theme.PrismColors
 import com.prismhub.app.ui.theme.PrismFonts
 import com.prismhub.app.ui.theme.PrismGlass
 import com.prismhub.app.ui.theme.PrismShapes
-import com.prismhub.app.ui.theme.frostedChrome
 import com.prismhub.app.ui.theme.prismButton
 import com.prismhub.app.ui.theme.prismGlass
 import kotlinx.coroutines.Dispatchers

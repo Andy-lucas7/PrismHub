@@ -26,7 +26,6 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.dp
 
 /**
  * Real-time backdrop blur ("frosted glass") built on Compose GraphicsLayer + RenderEffect (API 31+, minSdk 33).

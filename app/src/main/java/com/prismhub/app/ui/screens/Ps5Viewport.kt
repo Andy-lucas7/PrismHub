@@ -24,7 +24,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -83,13 +82,11 @@ import com.prismhub.app.input.ControllerAction
 import com.prismhub.app.input.InputMode
 import com.prismhub.app.model.HubEntry
 import com.prismhub.app.ui.components.ConsolePlatformBadge
-import com.prismhub.app.ui.components.GlassPillButton
 import com.prismhub.app.ui.components.KeyHint
 import com.prismhub.app.ui.components.LocalInputMode
 import com.prismhub.app.ui.components.PrimaryPillButton
 import com.prismhub.app.ui.components.RequestArtwork
 import com.prismhub.app.ui.components.ProceduralConsoleBackdrop
-import com.prismhub.app.ui.theme.BlurRevealText
 import com.prismhub.app.ui.theme.PrismColors
 import com.prismhub.app.ui.theme.PrismFonts
 import com.prismhub.app.ui.theme.PrismMotion
