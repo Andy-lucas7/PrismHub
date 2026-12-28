@@ -86,6 +86,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.prismhub.app.data.GameInfoStore
 import com.prismhub.app.data.EntryArtworkBundle
 import com.prismhub.app.data.rememberGridCover
 import com.prismhub.app.input.ControllerAction
@@ -102,9 +103,9 @@ import com.prismhub.app.ui.components.verticalSpine
 import com.prismhub.app.ui.theme.PrismColors
 import com.prismhub.app.ui.theme.PrismFonts
 import com.prismhub.app.ui.theme.PrismMotion
+import kotlin.math.sin
 
-private val SpineShape = RoundedCornerShape(5.dp)
-private val CartShape = RoundedCornerShape(10.dp)
+private val CartShape = RoundedCornerShape(5.dp)
 
 /**
  * "Estante": every game is a 3D case on a shelf. Unfocused games show their spine; the focused one
@@ -281,9 +282,12 @@ private fun Cartridge(
     }
 
     val density = LocalDensity.current
+    val context = LocalContext.current
+    LaunchedEffect(focused, entry.id, entry.title) { if (focused) GameInfoStore.request(context, entry) }
+
     val geometry = remember { CaseGeometry() }
     // All faces read the same projection, computed once per frame while drawing
-    fun quads(size: androidx.compose.ui.geometry.Size): Array<FaceQuad?> = with(density) {
+    fun quads(size: androidx.compose.ui.geometry.Size): CaseFaces = with(density) {
         val p = open
         val h = size.height - depthY.toPx() * p
         geometry.faces(
@@ -292,11 +296,12 @@ private fun Cartridge(
             centerY = h / 2f,
             vanishX = size.width / 2f - fromCenter(),
             vanishY = size.height - height.toPx() / 2f,
-            camera = height.toPx() * 4.8f
+            camera = height.toPx() * 11f,
+            radius = 5.dp.toPx()
         )
     }
     var itemSize by remember { mutableStateOf(androidx.compose.ui.geometry.Size.Zero) }
-    fun quad(side: CaseSide): () -> FaceQuad? = { quads(itemSize)[side.ordinal] }
+    fun quad(side: CaseSide): () -> FaceQuad? = { quads(itemSize).flat[side.ordinal] }
     val shadow = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
 
     Box(
@@ -332,12 +337,21 @@ private fun Cartridge(
                 }
             )
             .drawBehind {
+                // Three layers, as on the PC: wide ambient, projected, and a thin contact line
                 val p = open
-                if (p < 0.01f) return@drawBehind
-                shadow.color = android.graphics.Color.argb((150 * p).toInt(), 0, 0, 0)
-                shadow.maskFilter = geometry.blur(24.dp.toPx())
+                val u = height.toPx() / 540f
+                val lift = sin(Math.PI * flip.value.coerceIn(0f, 1f)).toFloat()
                 drawIntoCanvas {
-                    it.nativeCanvas.drawRoundRect(0f, 16.dp.toPx(), size.width, size.height, 10.dp.toPx(), 10.dp.toPx(), shadow)
+                    fun layer(slot: Int, left: Float, top: Float, right: Float, bottom: Float, round: Float, blur: Float, alpha: Float) {
+                        shadow.color = android.graphics.Color.argb((255 * alpha).toInt(), 0, 0, 0)
+                        shadow.maskFilter = geometry.blur(slot, blur * 0.8f)
+                        it.nativeCanvas.drawRoundRect(left, top, right, bottom, round, round, shadow)
+                    }
+                    var dy = (18f + 22f * p + 10f * lift) * u
+                    layer(0, 4f * u, 8f * u + dy, size.width - 4f * u, size.height - 2f * u + dy, 12f * u, (34f + 38f * p) * u, 0.34f + 0.12f * p)
+                    dy = (8f + 6f * p) * u
+                    layer(1, 4f * u, 8f * u + dy, size.width - 4f * u, size.height - 2f * u + dy, 10f * u, (12f + 8f * p) * u, 0.38f)
+                    layer(2, -2f * u, size.height - 5f * u, size.width + 2f * u, size.height + 5f * u, 5f * u, 9f * u, 0.6f * (1f - 0.45f * lift))
                 }
             }
     ) {
@@ -348,19 +362,19 @@ private fun Cartridge(
         val frontH = height - depthY
         CaseBlur(art, primary, natural(faceW, spineW).caseFace(quad(CaseSide.TOP), 0.3f))
         CaseBlur(art, primary, natural(faceW, spineW).caseFace(quad(CaseSide.BOTTOM), 0.3f))
-        CaseBlur(art, primary, natural(spineW, frontH).caseFace(quad(CaseSide.RIGHT), 0.3f))
+        CaseBlur(art, primary, natural(spineW, frontH).caseSide({ quads(itemSize).right }, 0.3f))
         // Seen edge-on from the shelf the back is just the blur; the info only when it turns
         if (turning) {
             CaseBack(entry, art, primary, frontH, natural(faceW, frontH).caseFace(quad(CaseSide.BACK)))
         } else {
-            CaseBlur(art, primary, natural(faceW, frontH).caseFace(quad(CaseSide.BACK), 0.3f))
+            CaseBlur(art, primary, natural(faceW, frontH).caseFace(quad(CaseSide.BACK), 0.3f).clip(FaceShape))
         }
         VolumeSpine(
             entry = entry,
             art = art,
             base = primary,
             spineW = spineW,
-            modifier = natural(spineW, height * heightFactor).caseFace(quad(CaseSide.SPINE))
+            modifier = natural(spineW, height * heightFactor).caseSide({ quads(itemSize).spine })
         )
         if (progress > 0.02f) {
             CartridgeFront(
@@ -371,7 +385,7 @@ private fun Cartridge(
                 modifier = natural(faceW, frontH).caseFace(quad(CaseSide.FRONT))
             )
         } else {
-            CaseBlur(art, primary, natural(faceW, frontH).caseFace(quad(CaseSide.FRONT)))
+            CaseBlur(art, primary, natural(faceW, frontH).caseFace(quad(CaseSide.FRONT)).clip(FaceShape))
         }
     }
 }
@@ -379,27 +393,28 @@ private fun Cartridge(
 /** The projection of one case, cached so the six faces share one computation per frame. */
 private class CaseGeometry {
     private var key = FloatArray(0)
-    private var faces: Array<FaceQuad?> = emptyArray()
-    private var radius = 0f
-    private var filter: android.graphics.BlurMaskFilter? = null
+    private var faces = CaseFaces(emptyArray(), emptyList(), emptyList())
+    private val radii = FloatArray(3)
+    private val filters = arrayOfNulls<android.graphics.BlurMaskFilter>(3)
 
     fun faces(
         width: Float, height: Float, depth: Float, open: Float, flip: Float,
-        centerX: Float, centerY: Float, vanishX: Float, vanishY: Float, camera: Float
-    ): Array<FaceQuad?> {
+        centerX: Float, centerY: Float, vanishX: Float, vanishY: Float, camera: Float, radius: Float
+    ): CaseFaces {
         // flip and vanishX are always read by the caller, so drawing stays subscribed to them
-        val next = floatArrayOf(width, height, depth, open, flip, centerX, centerY, vanishX, vanishY, camera)
+        val next = floatArrayOf(width, height, depth, open, flip, centerX, centerY, vanishX, vanishY, camera, radius)
         if (!next.contentEquals(key)) {
             key = next
-            faces = projectCase(CasePose(width, height, depth, open, flip, centerX, centerY, vanishX, vanishY, camera))
+            faces = projectCase(CasePose(width, height, depth, open, flip, centerX, centerY, vanishX, vanishY, camera, radius))
         }
         return faces
     }
 
-    fun blur(r: Float): android.graphics.BlurMaskFilter {
-        filter?.let { if (radius == r) return it }
-        radius = r
-        return android.graphics.BlurMaskFilter(r, android.graphics.BlurMaskFilter.Blur.NORMAL).also { filter = it }
+    /** One cached filter per shadow layer: the radius only changes while the case opens. */
+    fun blur(slot: Int, r: Float): android.graphics.BlurMaskFilter {
+        filters[slot]?.let { if (radii[slot] == r) return it }
+        radii[slot] = r
+        return android.graphics.BlurMaskFilter(r, android.graphics.BlurMaskFilter.Blur.NORMAL).also { filters[slot] = it }
     }
 }
 
@@ -423,7 +438,6 @@ private fun VolumeSpine(
     val img = caseArt(art)
     Box(
         modifier = modifier
-            .clip(SpineShape)
             .background(lerp(base, Color.Black, 0.6f))
     ) {
         if (img != null) {

@@ -402,10 +402,9 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             vanish: [mid, f.y(floor - FOCUS_H * 0.5)],
             u: f.u,
         };
-        if w > 0.01 {
-            let half = (size[0] * w + size[2] * (1.0 - w) + dx) * 0.5;
-            let under = Rect::new(cx - half, bottom - size[1] - dy, half * 2.0, size[1] + dy);
-            p.shadow(z, under, f.s(8.0), f.s(35.0 + 20.0 * lift), f.s(30.0 + 16.0 * lift), [0.0, 0.0, 0.0, 0.6 * w]);
+        if k == hh.index {
+            // A ficha (sinopse) chega antes de a caixa ser virada.
+            let _ = prism_library::info::get(g, true);
         }
         let area = case::draw(p, z, k, g, &pose);
         p.hit(z, area, Hit::Card(k));
