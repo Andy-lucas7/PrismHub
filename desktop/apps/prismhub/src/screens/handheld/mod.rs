@@ -10,6 +10,7 @@ mod library;
 pub mod paint;
 pub mod prefs;
 pub mod settings;
+mod tour;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -17,6 +18,16 @@ use std::time::{Duration, Instant};
 use prism_library::{Game, Platform};
 use prism_ui::input::NavAction;
 use prism_ui::motion::Spring;
+use prism_ui::Direction;
+
+use crate::system::controls;
+use crate::system::radios::{self, RadioWhich, Radios};
+use crate::system::{DeviceStatus, StatusMonitor};
+use crate::ui::fx;
+use paint::Painter;
+pub use prefs::{LibraryStyle, Prefs};
+pub(crate) use library::logo_overlay;
+use settings::Settings;
 
 /// Rótulo da aba de favoritos.
 pub(crate) const FAV_TAB: &str = "Favoritos";
@@ -51,17 +62,6 @@ impl PillFade {
         [(self.prev, 1.0 - a), (self.cur, a)]
     }
 }
-use prism_ui::Direction;
-
-use crate::system::controls;
-use crate::system::radios::{self, RadioWhich, Radios};
-use crate::system::{DeviceStatus, StatusMonitor};
-use crate::ui::fx;
-use paint::Painter;
-pub use prefs::{LibraryStyle, Prefs};
-pub(crate) use library::logo_overlay;
-use settings::Settings;
-mod tour;
 
 /// Pedidos que o app resolve (o modo portátil não abre processos de jogo sozinho).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,7 +94,7 @@ pub enum Command {
 const VK_H: u32 = 0x48;
 const VK_C: u32 = 0x43;
 
-/// Seções da folha do jogo (o canvas).
+/// Estado do modo portátil: biblioteca, folha do jogo, painel rápido e configurações.
 pub struct Handheld {
     pub prefs: Prefs,
     pub status: StatusMonitor,
@@ -271,6 +271,20 @@ pub enum Hit {
     Menu,
     /// Slider das configurações: linha, x e largura da trilha.
     SetSlider(usize, f32, f32),
+}
+
+impl Hit {
+    /// Identidade do botão de um quadro para o outro (a posição da trilha de um slider não conta).
+    pub fn key(self) -> u64 {
+        let which = match self {
+            Self::Card(i) | Self::Tab(i) | Self::Panel(i) | Self::SetCat(i) | Self::SetRow(i) | Self::SetSlider(i, ..) => (i, 0),
+            Self::SetOption(i, j) | Self::SetStyle(i, j) | Self::SetBind(i, j) => (i, j),
+            Self::Quick(q) | Self::QuickSlider(q, ..) => (q as usize, 0),
+            Self::QuickNet(r) => (r as usize, 0),
+            _ => (0, 0),
+        };
+        fx::key(("hh", std::mem::discriminant(&self), which))
+    }
 }
 
 /// Arrasto em andamento (mouse com botão apertado ou dedo na tela).
@@ -711,12 +725,12 @@ impl Handheld {
         self.cat_focus = f == Some(0);
     }
 
-    /// Setas no topo: gato, abas e botão de estilo.
     /// Foco no cabeçalho? O valor diz se está no último botão dele.
     pub fn header_end(&self) -> Option<bool> {
         self.hf.map(|i| i == self.tabs.len() + 1)
     }
 
+    /// Setas no topo: gato, abas e botão de estilo.
     fn header_action(&mut self, a: NavAction, games: &[Game]) -> Option<Command> {
         let i = self.hf?;
         let last = self.tabs.len() + 1;

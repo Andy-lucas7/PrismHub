@@ -17,6 +17,8 @@ use prism_ui::motion::{CubicBezier, Ease, Spring};
 use prism_ui::tokens::SpringSpec;
 use prism_ui::Direction;
 
+use crate::screens::handheld::short_platform;
+
 use paint::{rgb, white, Anchor, Painter, BODY_FONT as BODY, HEAD_FONT as HEAD, SYMBOL_FONT as SYM, R};
 
 /// O que a tela pede ao app.
@@ -455,7 +457,6 @@ impl TvScreen {
         (layer, h.finish())
     }
 
-    /// O que está sob o mouse (design): muda de valor ao passar de um botão a outro, para o som.
     /// Clicáveis do último quadro, em coordenadas de design: (identidade, camada, retângulo).
     pub fn targets(&self) -> impl Iterator<Item = (u64, u32, R)> + '_ {
         let page = self.expanded();
@@ -466,10 +467,11 @@ impl TvScreen {
                 _ if page => 110,
                 _ => 42,
             };
-            (crate::ui::fx::key(("tv", format!("{h:?}"))), z, *r)
+            (crate::ui::fx::key(("tv", h)), z, *r)
         })
     }
 
+    /// O que está sob o mouse (design): muda de valor ao passar de um botão a outro, para o som.
     pub fn hover_key(&self, x: f32, y: f32) -> Option<u64> {
         use std::hash::{Hash, Hasher};
         let hit = self.hits.iter().rev().find(|(r, _)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h).map(|h| h.1)?;
@@ -1624,8 +1626,6 @@ fn initials(title: &str) -> String {
         [a, b, ..] => format!("{}{}", a.chars().next().unwrap_or('?'), b.chars().next().unwrap_or('?')).to_uppercase(),
     }
 }
-
-use crate::screens::handheld::short_platform;
 
 fn store_name(g: &Game) -> String {
     match g.source {

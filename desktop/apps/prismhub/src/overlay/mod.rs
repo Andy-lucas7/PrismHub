@@ -85,7 +85,6 @@ enum Ctl {
     /// Tecla do código do celular.
     CodeKey(char),
     App(usize),
-    /// Tecla do teclado da pesquisa (`\u{8}` apaga).
     /// Card de um app aberto, e o botão de fechar dele.
     Task(usize),
     TaskClose(usize),
@@ -210,7 +209,6 @@ pub struct Overlay {
     query: TextField,
     hits: Vec<usize>,
     app_sel: usize,
-    /// Teclado da pesquisa à mostra (aberto pelo controle ou pelo botão).
     /// O teclado virtual está aberto (o app avisa): acende o botão dele.
     pub keys_open: bool,
     /// Ponteiro sobre a sobreposição (o app avisa).
@@ -515,10 +513,8 @@ impl Overlay {
     /// Acha o jogo da biblioteca pelo exe em primeiro plano.
     pub fn match_game(&self, f: &Foreground) -> Option<Game> {
         let exe = f.exe.as_ref()?;
-        let norm = |p: &std::path::Path| p.to_string_lossy().to_lowercase().replace('/', "\\");
-        let e = norm(exe);
         let by_exe = self.games.iter().find(|g| match &g.launch {
-            Launch::Exe { path, .. } => norm(path) == e,
+            Launch::Exe { path, .. } => same_path(path, exe),
             _ => false,
         });
         if let Some(g) = by_exe {
@@ -526,7 +522,7 @@ impl Overlay {
         }
         // Emulador: o último jogo aberto por esse emulador.
         let recent_emu = self.settings.recent.iter().filter_map(|id| self.games.iter().find(|g| &g.id == id)).find(|g| match &g.launch {
-            Launch::Emulator { exe: x, .. } => norm(x) == e,
+            Launch::Emulator { exe: x, .. } => same_path(x, exe),
             _ => false,
         });
         if let Some(g) = recent_emu {
@@ -535,7 +531,7 @@ impl Overlay {
         // Loja (Steam, Epic...): exe dentro da pasta de instalação.
         self.games
             .iter()
-            .filter(|g| g.install_dir.as_ref().is_some_and(|d| inside_dir(&e, &norm(d))))
+            .filter(|g| g.install_dir.as_ref().is_some_and(|d| inside_dir(exe, d)))
             .max_by_key(|g| g.install_dir.as_ref().map_or(0, |d| d.as_os_str().len()))
             .cloned()
     }
@@ -882,7 +878,7 @@ impl Overlay {
         self.app_sel = 0;
     }
 
-    /// Roda do mouse (`rows` positivo = descer).
+    /// O ponteiro está em cima de `r`?
     fn under(&self, r: Rect) -> bool {
         self.pointer.is_some_and(|(x, y)| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)
     }
@@ -898,6 +894,7 @@ impl Overlay {
         true
     }
 
+    /// Roda do mouse (`rows` positivo = descer).
     pub fn wheel(&mut self, rows: isize) -> bool {
         if !self.open || self.cast_open {
             return false;
@@ -2435,21 +2432,52 @@ fn safe_name(s: &str) -> String {
     s.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect::<String>().trim().to_string()
 }
 
-/// `exe` está dentro da pasta `dir` (os dois já em minúsculas e com `\`): "Portal" não vale para "Portal 2".
-fn inside_dir(exe: &str, dir: &str) -> bool {
-    let dir = dir.trim_end_matches('\\');
-    !dir.is_empty() && exe.strip_prefix(dir).is_some_and(|rest| rest.starts_with('\\'))
+/// As letras de um caminho, sem diferença de maiúsculas nem de barra. Não aloca: a busca do jogo em
+/// primeiro plano passa por toda a biblioteca duas vezes por segundo.
+fn folded(p: &std::path::Path) -> impl Iterator<Item = char> + Clone + '_ {
+    use std::os::windows::ffi::OsStrExt;
+    char::decode_utf16(p.as_os_str().encode_wide())
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .flat_map(char::to_lowercase)
+        .map(|c| if c == '/' { '\\' } else { c })
+}
+
+fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    folded(a).eq(folded(b))
+}
+
+/// `exe` está dentro da pasta `dir`: "Portal" não vale para "Portal 2".
+fn inside_dir(exe: &std::path::Path, dir: &std::path::Path) -> bool {
+    let (mut e, mut d) = (folded(exe), folded(dir));
+    let mut any = false;
+    loop {
+        // A barra final da pasta é opcional.
+        let end = d.clone().all(|c| c == '\\');
+        if end {
+            return any && e.next() == Some('\\');
+        }
+        if d.next() != e.next() {
+            return false;
+        }
+        any = true;
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::inside_dir;
+    use std::path::Path;
+
+    fn inside_dir(exe: &str, dir: &str) -> bool {
+        super::inside_dir(Path::new(exe), Path::new(dir))
+    }
 
     #[test]
     fn install_dir_matches_whole_folder_only() {
         assert!(inside_dir(r"d:\jogos\portal\hl2.exe", r"d:\jogos\portal"));
-        assert!(inside_dir(r"d:\jogos\portal\bin\hl2.exe", r"d:\jogos\portal\"));
+        assert!(inside_dir(r"D:\Jogos\Portal\bin\hl2.exe", r"d:/jogos/portal\"));
         assert!(!inside_dir(r"d:\jogos\portal 2\portal2.exe", r"d:\jogos\portal"));
+        assert!(!inside_dir(r"d:\jogos", r"d:\jogos\portal"));
         assert!(!inside_dir(r"d:\jogos\x.exe", ""));
+        assert!(super::same_path(Path::new(r"D:\Jogos\X.exe"), Path::new("d:/jogos/x.EXE")));
     }
 }

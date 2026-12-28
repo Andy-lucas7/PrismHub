@@ -1839,7 +1839,7 @@ impl App {
                             | Hit::Quick(Q::Close | Q::Shutdown | Q::Suspend | Q::Hibernate | Q::Lock | Q::Restart)
                     )
                 })
-                .map(|(z, r, h)| (fx::key(("hh", format!("{h:?}"))), *z, *r))
+                .map(|(z, r, h)| (h.key(), *z, *r))
                 .collect();
         }
         let k = self.tv_k();
