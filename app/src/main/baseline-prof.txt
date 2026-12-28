@@ -1,0 +1,9 @@
+# The hub's own code, compiled ahead of time when the app is installed: the first scroll and the
+# first change of layout do not wait for the JIT. (Compose brings the rules for its own classes.)
+Lcom/prismhub/app/**;
+HSPLcom/prismhub/app/MainActivity;->**(**)**
+HSPLcom/prismhub/app/audio/**;->**(**)**
+HSPLcom/prismhub/app/data/**;->**(**)**
+HSPLcom/prismhub/app/input/**;->**(**)**
+HSPLcom/prismhub/app/model/**;->**(**)**
+HSPLcom/prismhub/app/ui/**;->**(**)**

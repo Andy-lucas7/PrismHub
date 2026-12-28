@@ -19,6 +19,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.key
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.graphicsLayer
@@ -37,6 +39,32 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.prismhub.app.ui.theme.LocalPrismBackdrop
+import kotlinx.coroutines.delay
+
+private const val DIALOG_EXIT_MS = 120
+
+private val LocalDialogLeaving = compositionLocalOf { false }
+
+/**
+ * Shows the dialog of [value] while it is not null and, once it is, keeps the last one just long
+ * enough to fade out. A new [opening] starts the dialog from scratch, even while the old one fades.
+ */
+@Composable
+fun <T : Any> DialogPresence(value: T?, opening: Any = Unit, content: @Composable (T) -> Unit) {
+    var last by remember { mutableStateOf(value) }
+    if (value != null) last = value
+    val leaving = value == null
+    LaunchedEffect(leaving) {
+        if (leaving) {
+            delay(DIALOG_EXIT_MS + 40L)
+            last = null
+        }
+    }
+    val shown = value ?: last ?: return
+    CompositionLocalProvider(LocalDialogLeaving provides (leaving || LocalDialogLeaving.current)) {
+        key(opening) { content(shown) }
+    }
+}
 
 /**
  * Full-window PrismHub dialog:
@@ -79,6 +107,14 @@ fun PrismDialog(
             onDispose { }
         }
 
+        // Fading out it is already closed: touches and buttons go to what is behind it
+        val leaving = LocalDialogLeaving.current
+        DisposableEffect(window, leaving) {
+            val passThrough = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            if (leaving) window?.addFlags(passThrough)
+            onDispose { if (leaving) window?.clearFlags(passThrough) }
+        }
+
         val inputModeManager = LocalInputModeManager.current
         LaunchedEffect(controllerActive, initialFocus) {
             if (controllerActive && initialFocus != null) {
@@ -96,7 +132,9 @@ fun PrismDialog(
                 withFrameNanos { }
                 settled = true
             }
-            val shown by animateFloatAsState(if (settled) 1f else 0f, tween(150), label = "PrismDialogIn")
+            val shown by animateFloatAsState(
+                if (settled && !leaving) 1f else 0f, tween(if (leaving) DIALOG_EXIT_MS else 150), label = "PrismDialogIn"
+            )
             Box(
                 modifier = Modifier
                     .fillMaxSize()

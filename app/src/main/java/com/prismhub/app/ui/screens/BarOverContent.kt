@@ -13,32 +13,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.BlurEffect
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asComposeRenderEffect
-import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-
 
 /**
  * The top bar laid over the content. When [underBar] is on (Grade), the content runs beneath
  * the bar to the screen edge and the bar sits on a progressive blur of it: strong at the top,
- * gone just below the buttons. The content is recorded as a display list and blurred at 1/4
- * resolution, so the cost is one small blur, redone only when the content redraws.
+ * gone just below the buttons.
  * Elsewhere the content simply starts below the bar.
  */
 @Composable
@@ -51,25 +36,17 @@ fun BarOverContent(
 ) {
     val density = LocalDensity.current
     var barH by remember { mutableStateOf(0.dp) }
-    // Bumped each time the content redraws, so the blur under the bar redraws with it
-    val blurLayer = rememberGraphicsLayer()
-    val maskLayer = rememberGraphicsLayer()
-    val effect = remember(density) {
-        val px = with(density) { 36.dp.toPx() } // strong blur at the top, applied at full size
-        BlurEffect(px, px, TileMode.Clamp)
-    }
     Box(modifier) {
         Box(
             modifier = contentModifier
                 .fillMaxSize()
                 .padding(top = if (underBar) 0.dp else barH)
                 .then(
-                    if (underBar && barH > 0.dp && android.os.Build.VERSION.SDK_INT >= 33) {
-                        val bandPx = with(density) { (barH * 0.85f).toPx() }
-                        val blurPx = with(density) { 26.dp.toPx() }
-                        Modifier.graphicsLayer {
-                            renderEffect = progressiveTopBlur(bandPx, blurPx)
+                    if (underBar && barH > 0.dp) {
+                        val effect = remember(density, barH) {
+                            with(density) { progressiveTopBlur((barH * 0.85f).toPx(), 26.dp.toPx()) }
                         }
+                        Modifier.graphicsLayer { renderEffect = effect }
                     } else Modifier
                 )
         ) { content(if (underBar) barH else 0.dp) }
@@ -116,7 +93,6 @@ private const val PASS_SHADER = """
  * a separable Gaussian in two AGSL passes (horizontal, then vertical) on the content's layer
  * (Android 13+). Below the band the content passes through untouched.
  */
-@androidx.annotation.RequiresApi(33)
 private fun progressiveTopBlur(bandPx: Float, blurPx: Float): androidx.compose.ui.graphics.RenderEffect {
     fun pass(dx: Float, dy: Float) = android.graphics.RenderEffect.createRuntimeShaderEffect(
         android.graphics.RuntimeShader(PASS_SHADER).apply {

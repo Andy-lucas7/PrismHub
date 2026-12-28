@@ -112,6 +112,7 @@ import com.prismhub.app.model.SourceOrigin
 import com.prismhub.app.ui.components.AppIcon
 import com.prismhub.app.ui.components.ConsolePlatformBadge
 import com.prismhub.app.ui.components.InstalledAppPickerDialog
+import com.prismhub.app.ui.components.DialogPresence
 import com.prismhub.app.ui.components.PrismDialog
 import com.prismhub.app.ui.components.PrismGameCard
 import com.prismhub.app.ui.components.accent
@@ -424,6 +425,8 @@ fun AddEditGameModal(
         if (customBgPath.isNullOrBlank()) fetchOnlineArtworkForDraft()
     }
 
+    // Looked up again only when a download may have changed it
+    val gridHasLogo = remember(draftId, fetchingArt, applying) { OnlineArtworkFetcher.gridHasLogo(ctx, draftId) }
     val tabFocus = remember { FocusRequester() }
     val pickApk = { apkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*")) }
     val pickBg = { bgPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
@@ -541,7 +544,7 @@ fun AddEditGameModal(
                                 applying = applying,
                                 onPick = ::pickMatch,
                                 // Default: off when the grid cover already has the logo printed on it
-                                logoOverCover = gridLogoOverlay ?: !OnlineArtworkFetcher.gridHasLogo(ctx, draftId),
+                                logoOverCover = gridLogoOverlay ?: !gridHasLogo,
                                 onLogoOverCoverChange = { gridLogoOverlay = it }
                             )
                             ModalTab.PLACE -> PlaceTab(
@@ -609,7 +612,7 @@ fun AddEditGameModal(
         }
     }
 
-    if (showInstalledPicker) {
+    DialogPresence(if (showInstalledPicker) Unit else null) {
         InstalledAppPickerDialog(
             candidates = installedCandidates,
             alreadyInLibrary = libraryPackages,

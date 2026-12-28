@@ -145,7 +145,8 @@ fun PrismGameCard(
         )
 
         // Cover state (downloading / failed + retry / no cover): never a silently blurry card
-        ArtworkStateLayer(coverState, compact = compactTile || showIcon, onRetry = { hooks?.retry?.invoke(entry) })
+        val tags = if (compactTile || showIcon || entry.consolePlatform != null) emptyList() else com.prismhub.app.ui.screens.entryOriginTags(entry)
+        ArtworkStateLayer(coverState, compact = compactTile || showIcon, belowTags = tags.isNotEmpty(), onRetry = { hooks?.retry?.invoke(entry) })
 
         // 3. Grade cards show only the logo (or the name): no app icon badge
 
@@ -205,11 +206,8 @@ fun PrismGameCard(
 
         // 5. Status row: source pill (top-start, non-grid) + favorite + platform badge (top-end)
         if (!compactTile) {
-            if (!showIcon && entry.consolePlatform == null) {
-                com.prismhub.app.ui.theme.PrismTagRow(
-                    com.prismhub.app.ui.screens.entryOriginTags(entry),
-                    modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
-                )
+            if (tags.isNotEmpty()) {
+                com.prismhub.app.ui.theme.PrismTagRow(tags, modifier = Modifier.align(Alignment.TopStart).padding(12.dp))
             }
             Row(
                 modifier = Modifier
@@ -247,7 +245,7 @@ private enum class CoverState { OK, LOADING, FAILED, MISSING }
  * - no cover: a quiet "Sem capa" chip (the picture shown is only composed from the icon).
  */
 @Composable
-private fun BoxScope.ArtworkStateLayer(state: CoverState, compact: Boolean, onRetry: () -> Unit) {
+private fun BoxScope.ArtworkStateLayer(state: CoverState, compact: Boolean, belowTags: Boolean, onRetry: () -> Unit) {
     if (state == CoverState.OK) return
     if (state == CoverState.LOADING) {
         Box(
@@ -257,7 +255,8 @@ private fun BoxScope.ArtworkStateLayer(state: CoverState, compact: Boolean, onRe
                 .prismShimmer(highlight = Color(0x3DFFFFFF))
         )
     }
-    val pad = if (compact) 8.dp else 12.dp
+    // On a narrow card the chip and the PORT/APK tags would land on top of each other
+    val pad = if (belowTags) 46.dp else if (compact) 8.dp else 12.dp
     when (state) {
         CoverState.LOADING -> StateChip(Modifier.align(Alignment.TopCenter).padding(top = pad), tint = PrismColors.PureWhite) {
             PrismSparkles(active = true, size = if (compact) 12.dp else 14.dp)

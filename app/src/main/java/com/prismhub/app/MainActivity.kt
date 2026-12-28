@@ -2,6 +2,7 @@ package com.prismhub.app
 
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -100,6 +101,12 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         StreamHub.leave()
         super.onStop()
+    }
+
+    /** In the background the system asks for memory back: only the art on screen stays decoded. */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) viewModel.trimArtwork()
     }
 
     override fun onPause() {

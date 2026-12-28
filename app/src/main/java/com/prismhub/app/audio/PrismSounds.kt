@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.SoundPool
 import android.os.SystemClock
+import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
@@ -38,7 +39,7 @@ object PrismSounds {
     private const val RATE = 44100
     private const val VERSION = "v8" // bump: regenerates the cached WAVs
 
-    private var pool: SoundPool? = null
+    @Volatile private var pool: SoundPool? = null
     private var appContext: Context? = null
     private val ids = java.util.concurrent.ConcurrentHashMap<Pair<SoundTheme, Sfx>, Int>()
     private val loaded = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
@@ -107,9 +108,16 @@ object PrismSounds {
         Thread {
             // The intro plays first on every launch: render and load it before the others
             (listOf(Sfx.INTRO) + Sfx.entries.filter { it != Sfx.INTRO }).forEach { sfx ->
+                if (pool !== p) return@Thread // the hub closed meanwhile
                 val f = File(ctx.cacheDir, "sfx_${VERSION}_${t.name.lowercase()}_${sfx.name.lowercase()}.wav")
-                if (!f.exists() || f.length() < 100) writeWav(f, render(t, sfx))
-                ids[t to sfx] = p.load(f.absolutePath, 1)
+                // Full disk, or the pool released right now: that sound stays mute, the hub goes on
+                runCatching {
+                    if (!f.exists() || f.length() < 100) writeWav(f, render(t, sfx))
+                    ids[t to sfx] = p.load(f.absolutePath, 1)
+                }.onFailure {
+                    f.delete()
+                    Log.w("PrismSounds", "$sfx", it)
+                }
             }
         }.start()
     }

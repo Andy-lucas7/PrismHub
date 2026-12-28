@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.wifi.WifiManager
 import android.util.Log
+import android.util.LruCache
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -43,7 +44,7 @@ data class PcGame(
 /** A paired PC with PrismHub open right now, playing or not. */
 data class PcHost(val pc: String, val name: String, internal val seen: Long)
 
-data class PcTitle(val id: String, val title: String, internal val artHash: String, val art: Bitmap? = null)
+data class PcTitle(val id: String, val title: String, internal val artHash: String, internal val jpeg: ByteArray? = null)
 
 /** The "Jogar no PC" window: the library of one paired PC. */
 data class PcLibrary(
@@ -102,7 +103,20 @@ object StreamHub {
     @Volatile private var want: Want? = null
 
     private val art = ConcurrentHashMap<String, Bitmap>()
-    private val covers = ConcurrentHashMap<String, Bitmap>()
+    /** The covers as they came (some 30 KB each); only the ones on screen are decoded, by [cover]. */
+    private val covers = ConcurrentHashMap<String, ByteArray>()
+    private val decoded = object : LruCache<String, Bitmap>(24 shl 20) {
+        override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    }
+
+    /** The cover of [g] if it is already decoded. */
+    internal fun readyCover(g: PcTitle): Bitmap? = if (g.jpeg == null) null else decoded[g.artHash]
+
+    /** Decodes the cover of [g]; not for the UI thread. */
+    internal fun cover(g: PcTitle): Bitmap? = readyCover(g) ?: g.jpeg?.let { b ->
+        runCatching { BitmapFactory.decodeByteArray(b, 0, b.size) }.getOrNull()?.also { decoded.put(g.artHash, it) }
+    }
+
     private var users = 0
     private var radar: Radar? = null
 
@@ -148,6 +162,7 @@ object StreamHub {
 
     fun closeLibrary() {
         shelf.value = null
+        decoded.evictAll()
         want = null
     }
 
@@ -431,8 +446,8 @@ object StreamHub {
                 while (shelf.value?.pc == pc) {
                     val (kind, body) = Wire.readFrame(input)
                     if (kind == Wire.FRAME_ART) {
-                        keepCover(body)?.let { (hash, pic) ->
-                            show { l -> l.copy(games = l.games?.map { if (it.artHash == hash) it.copy(art = pic) else it }) }
+                        keepCover(body)?.let { (hash, jpeg) ->
+                            show { l -> l.copy(games = l.games?.map { if (it.artHash == hash) it.copy(jpeg = jpeg) else it }) }
                         }
                         continue
                     }
@@ -451,17 +466,17 @@ object StreamHub {
             }
         }
 
-        private fun keepCover(b: ByteArray): Pair<String, Bitmap>? {
+        private fun keepCover(b: ByteArray): Pair<String, ByteArray>? {
             if (b.size < 100) return null
             val hash = b.copyOfRange(0, 8).hex()
-            if (sha256(b.copyOfRange(8, b.size)).copyOf(8).hex() != hash) return null
+            val jpeg = b.copyOfRange(8, b.size)
+            if (sha256(jpeg).copyOf(8).hex() != hash) return null
             val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(b, 8, b.size - 8, o)
+            BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, o)
             if (o.outWidth !in 1..2048 || o.outHeight !in 1..2048) return null
-            val pic = BitmapFactory.decodeByteArray(b, 8, b.size - 8) ?: return null
             if (covers.size > 500) covers.clear()
-            covers[hash] = pic
-            return hash to pic
+            covers[hash] = jpeg
+            return hash to jpeg
         }
 
         private fun start(s: Socket, keys: Keys, pc: String, pcName: String, title: String, game: String?) {

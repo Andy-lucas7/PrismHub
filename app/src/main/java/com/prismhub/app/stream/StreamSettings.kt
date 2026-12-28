@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.prismhub.app.ui.components.DialogPresence
 import com.prismhub.app.ui.components.PrismDialog
 import com.prismhub.app.ui.screens.SettingsSwitchRow
 import com.prismhub.app.ui.theme.PrismColors
@@ -75,7 +76,7 @@ fun StreamSettingsEntry(controllerActive: Boolean) {
             Icon(MIcons.Rounded.ChevronRight, null, tint = PrismColors.MutedZinc, modifier = Modifier.size(18.dp))
         }
     }
-    if (open) StreamSettingsDialog(controllerActive) { open = false }
+    DialogPresence(if (open) Unit else null) { StreamSettingsDialog(controllerActive) { open = false } }
 }
 
 /** Every streaming option; opened from the hub's settings and from the player's menu. */

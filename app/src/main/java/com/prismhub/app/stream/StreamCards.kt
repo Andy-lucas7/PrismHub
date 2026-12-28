@@ -73,6 +73,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -95,7 +96,9 @@ import androidx.compose.ui.unit.sp
 import com.prismhub.app.input.ControllerAction
 import com.prismhub.app.ui.components.GlassPillButton
 import com.prismhub.app.ui.components.KeyHint
+import com.prismhub.app.ui.components.DialogPresence
 import com.prismhub.app.ui.components.PrismDialog
+import com.prismhub.app.ui.components.lateArtFade
 import com.prismhub.app.ui.theme.PrismColors
 import com.prismhub.app.ui.theme.PrismFonts
 import com.prismhub.app.ui.theme.PrismMotion
@@ -103,7 +106,9 @@ import com.prismhub.app.ui.theme.PrismShapes
 import com.prismhub.app.ui.theme.prismPopupPanel
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.Icons as MIcons
 
 /**
@@ -206,19 +211,25 @@ private fun GameCard(
     val turn = if (still) null else rememberInfiniteTransition(label = "StreamCard")
         .animateFloat(0f, 1f, infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Restart), label = "pulse")
     val image = remember(art) { art?.asImageBitmap() }
+    val glow = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
+    val glowRadius = remember { FloatArray(1) }
     val shape = RoundedCornerShape(16.dp)
     val backdrop = LocalPrismBackdrop.current
 
     Box(
         Modifier
             .size(284.dp, 52.dp)
-            // Soft bloom around the shape, brighter while it opens
+            // Soft bloom around the shape, brighter while it opens. A layer of its own: the pulse
+            // redraws only the card, not the hub around it
+            .graphicsLayer()
             .drawBehind {
                 val pulse = turn?.let { 0.5f - 0.5f * cos(it.value * 2 * PI.toFloat()) } ?: 0.5f
                 val burst = 0.45f * (1f - sweep.value)
-                val glow = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.White.copy(alpha = ((0.10f + 0.22f * pulse + burst) * drop.value).coerceIn(0f, 1f)).toArgb()
-                    maskFilter = android.graphics.BlurMaskFilter((10.dp + 8.dp * (1f - sweep.value)).toPx(), android.graphics.BlurMaskFilter.Blur.OUTER)
+                glow.color = Color.White.copy(alpha = ((0.10f + 0.22f * pulse + burst) * drop.value).coerceIn(0f, 1f)).toArgb()
+                val radius = (10.dp + 8.dp * (1f - sweep.value)).toPx()
+                if (radius != glowRadius[0]) {
+                    glowRadius[0] = radius
+                    glow.maskFilter = android.graphics.BlurMaskFilter(radius, android.graphics.BlurMaskFilter.Blur.OUTER)
                 }
                 val box = island(size, drop.value, open.value)
                 drawContext.canvas.nativeCanvas.drawRoundRect(box.left, box.top, box.right, box.bottom, box.height / 2, box.height / 2, glow)
@@ -340,7 +351,11 @@ private fun CardButton(icon: androidx.compose.ui.graphics.vector.ImageVector, la
 @Composable
 fun PcLibraryDialog(controllerActive: Boolean) {
     val library by StreamHub.library.collectAsState()
-    val l = library ?: return
+    DialogPresence(library) { PcLibraryPanel(it, controllerActive) }
+}
+
+@Composable
+private fun PcLibraryPanel(l: PcLibrary, controllerActive: Boolean) {
     val close = remember { FocusRequester() }
     PrismDialog(onDismiss = StreamHub::closeLibrary, controllerActive = controllerActive, initialFocus = close) {
         Column(
@@ -384,7 +399,10 @@ fun PcLibraryDialog(controllerActive: Boolean) {
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     items(games, key = { it.id }) { g ->
-                        val image = remember(g.art) { g.art?.asImageBitmap() }
+                        val image by produceState(StreamHub.readyCover(g)?.asImageBitmap(), g.artHash, g.jpeg != null) {
+                            value = withContext(Dispatchers.IO) { StreamHub.cover(g) }?.asImageBitmap()
+                        }
+                        val fade = lateArtFade(image != null)
                         val source = remember { MutableInteractionSource() }
                         val focused by source.collectIsFocusedAsState()
                         val pressed by source.collectIsPressedAsState()
@@ -407,8 +425,8 @@ fun PcLibraryDialog(controllerActive: Boolean) {
                                     .then(if (focused || l.opening == g.id) Modifier.border(2.dp, Color.White, round) else Modifier),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (image != null) Image(image, g.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                                else Image(painterResource(R.drawable.ic_prism_cat_logo), null, Modifier.size(52.dp), colorFilter = ColorFilter.tint(Color(0x99FFFFFF)))
+                                image?.let { Image(it, g.title, Modifier.fillMaxSize().then(fade), contentScale = ContentScale.Crop) }
+                                    ?: Image(painterResource(R.drawable.ic_prism_cat_logo), null, Modifier.size(52.dp), colorFilter = ColorFilter.tint(Color(0x99FFFFFF)))
                                 if (l.opening == g.id) Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) {
                                     CircularProgressIndicator(Modifier.size(26.dp), color = Color.White, strokeWidth = 2.dp)
                                 }
@@ -430,8 +448,12 @@ fun PcLibraryDialog(controllerActive: Boolean) {
 @Composable
 fun PairCodeDialog(controllerActive: Boolean) {
     val code by StreamHub.code.collectAsState()
+    DialogPresence(code) { PairCodePanel(it, controllerActive) }
+}
+
+@Composable
+private fun PairCodePanel(c: PairCode, controllerActive: Boolean) {
     val pcs by StreamHub.pcs.collectAsState()
-    val c = code ?: return
     val cancel = remember { FocusRequester() }
     PrismDialog(onDismiss = StreamHub::hideCode, controllerActive = controllerActive, initialFocus = cancel) {
         val game = pcs.firstOrNull()

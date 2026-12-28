@@ -105,6 +105,7 @@ import com.prismhub.app.model.HubSection
 import com.prismhub.app.model.SourceOrigin
 import com.prismhub.app.ui.GamesSubFilter
 import com.prismhub.app.ui.HubViewModel
+import com.prismhub.app.ui.components.DialogPresence
 import com.prismhub.app.ui.components.AmbientArtBackdrop
 import com.prismhub.app.ui.components.ArtworkHooks
 import com.prismhub.app.ui.components.LocalArtworkHooks
@@ -189,6 +190,7 @@ fun PrismHubAppRoot(
     var showAllConsoles by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var modalTarget by remember { mutableStateOf<HubEntry?>(null) }
     var showAddModal by remember { mutableStateOf(false) }
+    var modalOpening by remember { mutableIntStateOf(0) }
     var addConsolePreset by remember { mutableStateOf<ConsolePlatform?>(null) }
     var showSettings by remember { mutableStateOf(false) }
     var optionsOpen by remember { mutableStateOf(false) }
@@ -288,12 +290,14 @@ fun PrismHubAppRoot(
     fun openAddModal(consolePreset: ConsolePlatform? = null) {
         modalTarget = null
         addConsolePreset = consolePreset
+        modalOpening++
         showAddModal = true
     }
 
     fun openEditModal(entry: HubEntry) {
         modalTarget = entry
         addConsolePreset = entry.consolePlatform
+        modalOpening++
         showAddModal = true
     }
 
@@ -490,7 +494,8 @@ fun PrismHubAppRoot(
             var gridTopInset by remember { mutableStateOf(0.dp) }
             val mainContent: @Composable () -> Unit = {
                 AnimatedContent(
-                    targetState = section to layoutMode,
+                    // The empty state is a content of its own, so it fades in and out like the others
+                    targetState = Triple(section, layoutMode, section != HubSection.CONSOLES && visibleItems.isEmpty()),
                     transitionSpec = {
                         if (reducedMotion) {
                             fadeIn(PrismMotion.fastTween()) togetherWith fadeOut(PrismMotion.fastTween())
@@ -501,7 +506,7 @@ fun PrismHubAppRoot(
                     },
                     label = "HubSectionLayoutTransition",
                     modifier = Modifier.fillMaxSize()
-                ) { (activeSection, activeLayout) ->
+                ) { (activeSection, activeLayout, empty) ->
                     when {
                         activeSection == HubSection.CONSOLES -> ConsolesScreenSection(
                             allEntries = entries,
@@ -521,7 +526,7 @@ fun PrismHubAppRoot(
                             onToggleFavorite = { viewModel.toggleFavorite(it) },
                             onAddConsoleGame = { plat -> openAddModal(plat) }
                         )
-                        visibleItems.isEmpty() -> EmptyHubState(
+                        empty -> EmptyHubState(
                             section = activeSection,
                             searching = searchQuery.isNotBlank(),
                             onAddClick = { openAddModal(null) }
@@ -705,7 +710,7 @@ fun PrismHubAppRoot(
                 }
             }
 
-            if (showAddModal) {
+            DialogPresence(if (showAddModal) Unit else null, opening = modalOpening) {
                 val installedEmulators = remember(entries) {
                     entries.filter { it.section == HubSection.EMULATORS && !it.isHidden }
                 }
@@ -733,7 +738,7 @@ fun PrismHubAppRoot(
                 )
             }
 
-            if (showSettings) {
+            DialogPresence(if (showSettings) Unit else null) {
                 PrismSettingsDialog(
                     controllerActive = keyNav,
                     showDemo = showDemo,
