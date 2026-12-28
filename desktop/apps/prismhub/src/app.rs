@@ -1367,7 +1367,7 @@ impl App {
         if (want - cur).abs() > 0.001 {
             self.handheld.prefs.ui_scale = want;
             self.handheld.prefs.save();
-            self.toast.show(&format!("Interface em {}%", (want * 100.0).round()));
+            self.toast.show(format!("Interface em {}%", (want * 100.0).round()));
         }
         true
     }
@@ -2029,11 +2029,10 @@ impl App {
         if w == 0 || h == 0 {
             return false; // minimizada
         }
-        if self.gfx.0.is_none() {
-            if self.gpu_lost.is_some_and(|t| t.elapsed() < GPU_RETRY) || !self.on_screen() || !self.wake_or_log() {
+        let waiting = self.gpu_lost.is_some_and(|t| t.elapsed() < GPU_RETRY);
+        if self.gfx.0.is_none() && (waiting || !self.on_screen() || !self.wake_or_log()) {
                 return false;
             }
-        }
         // Coberto pela sobreposição (mesma tela): o Windows segura o `present` de janela encoberta
         // e, na mesma thread, isso engasga a sobreposição.
         if self.hidden_by_overlay() {

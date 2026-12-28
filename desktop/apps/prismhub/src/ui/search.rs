@@ -44,7 +44,7 @@ fn tail(p: &mut Painter, s: &str, st: Txt, max: f32) -> String {
 pub enum Out {
     Stay,
     Closed,
-    Launch(Game),
+    Launch(Box<Game>),
 }
 
 pub struct SearchView {
@@ -187,7 +187,7 @@ impl SearchView {
                 if let Some((g, _)) = self.hits.get(self.cur) {
                     self.open = false;
                     self.out.start();
-                    return Out::Launch(g.clone());
+                    return Out::Launch(Box::new(g.clone()));
                 }
             }
             _ => {}

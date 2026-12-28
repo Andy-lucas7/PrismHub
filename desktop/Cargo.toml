@@ -10,16 +10,19 @@ edition = "2021"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
-# Versões alinhadas ao PrismView (wgpu 24 = glyphon 0.8 + cosmic-text 0.12).
+# A mesma versão de wgpu da Nivra.
 wgpu = "24"
 raw-window-handle = "0.6"
-bytemuck = { version = "1.21", features = ["derive"] }
 pollster = "0.4"
-glyphon = "0.8"
-cosmic-text = "0.12"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 windows = "0.58"
 nivra = { git = "https://github.com/Andy-lucas7/nivra", rev = "2018636" }
+
+# Desenho recebe posição, tamanho, base, cor… e canais carregam tuplas: agrupar só para o lint
+# esconderia o que cada chamada faz.
+[workspace.lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
 
 # Dependências pesadas (wgpu, glyphon, cosmic-text) otimizadas mesmo em dev.
 [profile.dev]

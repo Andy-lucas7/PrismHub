@@ -836,7 +836,7 @@ impl TvScreen {
         let target = self.sec_cache.as_ref().and_then(|(_, v)| v.get(k)).and_then(|p| p.open.clone());
         if let Some(t) = target {
             if let Err(e) = crate::launch::shell_open(&t) {
-                self.say(&format!("Não abriu: {e}"));
+                self.say(format!("Não abriu: {e}"));
             }
         }
     }

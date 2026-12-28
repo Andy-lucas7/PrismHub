@@ -528,7 +528,6 @@ fn power_button(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame, r: Rect, mode
 }
 
 /// Anel de foco que nunca pula: apaga no item atual e acende no próximo.
-#[allow(clippy::too_many_arguments)]
 fn fade_focus(p: &mut Painter<'_>, id: impl std::hash::Hash, z: u32, r: Rect, radius: f32, u: f32, op: f32, on: bool) {
     let k = crate::ui::fx::on(id, on);
     if on {
@@ -567,7 +566,6 @@ fn icon(p: &mut Painter<'_>, z: u32, slot: &str, glyph: &str, size: f32, center:
 
 /// Rodapé: botão redondo de fechar o hub e o de desligar (ambos esticam ao passar o mouse),
 /// a seta '^' que pisca e o menu de energia que cresce para cima.
-#[allow(clippy::too_many_arguments)]
 fn footer(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame, panel: Rect, zi: u32, x0: f32, pad: f32, op: f32, focus: Option<QuickItem>) {
     let bh = f.s(52.0);
     let by = panel.bottom() - pad - bh;

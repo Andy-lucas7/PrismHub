@@ -133,7 +133,7 @@ fn find_version(r: &mut R, base: u64) -> Option<(u32, u32)> {
         for i in 0..n.min(512) {
             let id = u32a(&e, i * 8)?;
             let off = u32a(&e, i * 8 + 4)?;
-            if want.map_or(true, |w| id == w) {
+            if want.is_none_or(|w| id == w) {
                 return Some(off);
             }
         }
@@ -158,7 +158,7 @@ fn find_version(r: &mut R, base: u64) -> Option<(u32, u32)> {
 /// Procura as chaves de StringFileInfo direto nos bytes UTF-16 (mais robusto que andar a árvore,
 /// que muitos exes trazem com tamanhos errados).
 fn parse_version(v: &[u8], info: &mut PeInfo) {
-    let utf16: Vec<u16> = v.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let utf16: Vec<u16> = v.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
     let find = |key: &str| -> Option<String> {
         let k: Vec<u16> = key.encode_utf16().chain(std::iter::once(0)).collect();
         let pos = utf16.windows(k.len()).position(|w| w == k.as_slice())?;

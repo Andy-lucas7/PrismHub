@@ -205,7 +205,7 @@ impl Settings {
                         None => counts.push((k, 1)),
                     }
                 }
-                counts.sort_by(|a, b| b.1.cmp(&a.1));
+                counts.sort_by_key(|c| std::cmp::Reverse(c.1));
                 let sources = if counts.is_empty() {
                     "Nenhuma ainda".to_string()
                 } else {
@@ -1025,7 +1025,6 @@ impl Settings {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn draw_power(&mut self, p: &mut Painter<'_>, zr: u32, idx: usize, r: Rect, sel: usize, note: &str, focused: bool, u: f32, a: f32, ri: usize) {
         let s = |v: f32| v * u;
         if !self.power_init {
@@ -1079,7 +1078,6 @@ impl Settings {
     }
 
     /// Aviso do remapeamento: espera 5 s pela próxima tecla ou botão e volta sozinho.
-    #[allow(clippy::too_many_arguments)]
     fn draw_capture(&mut self, p: &mut Painter<'_>, z: u32, action: NavAction, kind: CaptureKind, left: f32, prefs: &Prefs, u: f32, t: f32) {
         let s = |v: f32| v * u;
         let (w, h) = p.size();
@@ -1224,7 +1222,6 @@ fn style_icon(p: &mut Painter<'_>, z: u32, style: LibraryStyle, img: Rect, u: f3
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn row_text(p: &mut Painter<'_>, z: u32, idx: usize, r: Rect, title: &str, desc: &str, u: f32, a: f32) {
     let s = |v: f32| v * u;
     let tf = Font::new(DISPLAY, s(22.0), 600);

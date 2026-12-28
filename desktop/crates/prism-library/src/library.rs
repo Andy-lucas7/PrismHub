@@ -236,7 +236,7 @@ impl Library {
                 }
             }
         }
-        self.view.sort_by(|a, b| crate::text::fold(&a.title).cmp(&crate::text::fold(&b.title)));
+        self.view.sort_by_key(|a| crate::text::fold(&a.title));
         self.idx = self.view.iter().map(search::index).collect();
     }
 
@@ -331,7 +331,7 @@ impl Library {
     pub fn add_rom(&mut self, rom: &Path, emulator: Option<&str>) -> Option<Game> {
         let ext = fsx::ext_lower(rom);
         let inst = crate::emu::installed(&self.snap.config);
-        let (p, exe) = inst.into_iter().find(|(p, _)| emulator.map_or_else(|| (!p.switch2_only || ext == "nup") && p.ext.iter().any(|e| *e == ext), |id| p.id == id))?;
+        let (p, exe) = inst.into_iter().find(|(p, _)| emulator.map_or_else(|| (!p.switch2_only || ext == "nup") && p.ext.contains(&ext), |id| p.id == id))?;
         let mut platform = p.platforms().first().cloned().unwrap_or(Platform::Other(p.name.clone()));
         let mut title = crate::text::clean_title(&fsx::stem(rom));
         if platform == Platform::Switch {
@@ -554,7 +554,7 @@ impl Library {
             return 0;
         }
         let ids: Vec<GameId> = self.art_missing().into_iter().take(budget).collect();
-        let jobs: Vec<(Game, crate::art::Need)> = ids.iter().filter_map(|id| self.game(id).map(|g| (g.clone(), crate::art::Need::of_game(&g)))).collect();
+        let jobs: Vec<(Game, crate::art::Need)> = ids.iter().filter_map(|id| self.game(id).map(|g| (g.clone(), crate::art::Need::of_game(g)))).collect();
         if jobs.is_empty() {
             return 0;
         }
@@ -737,8 +737,8 @@ fn merge(all: &mut Vec<Game>) -> Vec<Game> {
             let my = rank(g.source);
             let covered = owned.iter().position(|(o, r)| {
                 *r < my
-                    && (dir.as_ref().map_or(false, |d| d == o || d.starts_with(&(o.clone() + "/")) || o.starts_with(&(d.clone() + "/")))
-                        || exe.as_ref().map_or(false, |e| e.starts_with(&(o.clone() + "/"))))
+                    && (dir.as_ref().is_some_and(|d| d == o || d.starts_with(&(o.clone() + "/")) || o.starts_with(&(d.clone() + "/")))
+                        || exe.as_ref().is_some_and(|e| e.starts_with(&(o.clone() + "/"))))
             });
             if let Some(i) = covered {
                 if std::env::var_os("PRISM_TRACE").is_some() {

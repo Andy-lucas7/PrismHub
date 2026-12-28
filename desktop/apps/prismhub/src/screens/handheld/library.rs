@@ -164,7 +164,6 @@ pub(crate) fn logo_overlay(g: &Game) -> bool {
 }
 
 /// Como no Android: escurecido embaixo e, sobre ele, a logo do jogo (ou o nome, sem logo).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn card_label(p: &mut Painter<'_>, z: u32, slot: &str, g: &Game, center: [f32; 2], half: [f32; 2], xf: [f32; 4], radius: f32, op: f32, u: f32) {
     if !logo_overlay(g) {
         return;
@@ -187,7 +186,6 @@ pub(super) fn card_label(p: &mut Painter<'_>, z: u32, slot: &str, g: &Game, cent
 
 /// A arte de um card que cresce ao ganhar o foco, carregada já no tamanho `full` (do canvas) que ela
 /// tem em foco: não fica borrada por um instante no meio da animação.
-#[allow(clippy::too_many_arguments)]
 fn card_art(p: &mut Painter<'_>, z: u32, art: &std::path::Path, f: &Frame, full: (f32, f32), center: [f32; 2], half: [f32; 2], xf: [f32; 4], radius: f32, tint: [f32; 4]) -> bool {
     p.image_for(art, Need::Cover(f.s(full.0), f.s(full.1)));
     p.image_cover_xf(z, art, center, half, xf, radius, tint)

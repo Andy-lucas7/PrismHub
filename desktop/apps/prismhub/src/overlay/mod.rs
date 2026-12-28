@@ -46,7 +46,6 @@ const APP_ROWS: usize = 6;
 const HOT: usize = 100;
 /// Apps do "Abrir rápido" na aba Início.
 const QUICK_APPS: usize = 3;
-/// Teclado da pesquisa, para quem está só com o controle.
 
 const TABS: [(&str, char); 5] = [("Início", ic::HOME), ("Apps", ic::APP), ("Jogo", ic::GAME), ("Desempenho", ic::SPEED), ("Ajustes", ic::SETTINGS)];
 const HOME: usize = 0;
@@ -1215,7 +1214,7 @@ impl Overlay {
                 let name = format!("{}_{}.png", self.game.as_ref().map_or("tela".to_string(), |g| safe_name(&g.title)), stamp());
                 let path = sys::screenshots_dir().join(name);
                 match &self.shot {
-                    Some(f) if f.save_png(&path) => self.say(format!("Captura salva em Imagens\\PrismHub")),
+                    Some(f) if f.save_png(&path) => self.say("Captura salva em Imagens\\PrismHub"),
                     _ => self.say("Não deu para capturar esta tela"),
                 }
             }
@@ -1610,8 +1609,8 @@ impl Overlay {
         let total = tw * TABS.len() as f32 + gap * 4.0;
         let x0 = ((w - total) * 0.5).max(48.0 * s + info_w + 48.0 * s);
         let hint = |a| prism_ui::input::hint(a);
-        p.text(12, "ov.lb", &hint(NavAction::TabPrev), Txt::new(13.0 * s, 700, TEXT3).align(Align::End), x0 - 12.0 * s, y + 18.0 * s);
-        p.text(12, "ov.rb", &hint(NavAction::TabNext), Txt::new(13.0 * s, 700, TEXT3), x0 + total + 12.0 * s, y + 18.0 * s);
+        p.text(12, "ov.lb", hint(NavAction::TabPrev), Txt::new(13.0 * s, 700, TEXT3).align(Align::End), x0 - 12.0 * s, y + 18.0 * s);
+        p.text(12, "ov.rb", hint(NavAction::TabNext), Txt::new(13.0 * s, 700, TEXT3), x0 + total + 12.0 * s, y + 18.0 * s);
         for (i, (label, glyph)) in TABS.iter().enumerate() {
             let r = Rect::new(x0 + i as f32 * (tw + gap), y + 2.0 * s, tw, 52.0 * s);
             p.pill(12, &format!("ov.tab.{i}"), label, Some(*glyph), r, self.tab == i, self.on(Ctl::Tab(i)), 16.0 * s);
@@ -1847,7 +1846,6 @@ impl Overlay {
     }
 
     /// Rótulo, valor e deslizador de uma linha.
-    #[allow(clippy::too_many_arguments)]
     fn home_slider(&self, p: &mut Painter, s: f32, slot: &str, label: &str, c: Ctl, v: Option<f32>, [x, y, w]: [f32; 3], ctls: &mut Vec<Ctl>) {
         p.text(21, &format!("{slot}.t"), label, Txt::new(14.0 * s, 600, TEXT2), x, y);
         let none = if c == Ctl::Brightness { "indisponível" } else { "sem som" };

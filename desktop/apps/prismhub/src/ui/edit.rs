@@ -476,7 +476,6 @@ impl EditView {
         self.toast.draw(p, z + 30, w * 0.5, h - 24.0 * s);
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn draw_main(&self, p: &mut Painter, z: u32, r: Rect, game: &Game, tab: usize, focus: (usize, usize), confirm_hide: bool) {
         let s = p.s;
         p.text(z, "edit.title", &ellipsize(&game.title, 44), Txt::new(28.0 * s, 700, TEXT), r.x, r.y);
@@ -630,7 +629,6 @@ impl EditView {
         p.text(z, "edit.k", &hint, Txt::new(13.0 * s, 600, TEXT3), r.x, r.bottom() - 16.0 * s);
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn draw_art(&self, p: &mut Painter, z: u32, r: Rect, query: &TextField, results: Option<&[(ArtMatch, Option<PathBuf>)]>, cur: usize, in_field: bool) {
         let s = p.s;
         p.text(z, "edit.art.h", "Qual jogo é este?", Txt::new(28.0 * s, 700, TEXT), r.x + 6.0 * s, r.y + 6.0 * s);

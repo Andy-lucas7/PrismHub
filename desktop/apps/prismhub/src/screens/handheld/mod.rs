@@ -707,7 +707,7 @@ impl Handheld {
     }
 
     fn header_action(&mut self, a: NavAction, games: &[Game]) -> Option<Command> {
-        let Some(i) = self.hf else { return None };
+        let i = self.hf?;
         let last = self.tabs.len() + 1;
         match a {
             NavAction::Move(Direction::Left) => self.set_header_focus(Some(i.saturating_sub(1))),
@@ -737,7 +737,7 @@ impl Handheld {
 
     /// Setas na barra de baixo: favorito, editar e mais.
     fn bar_action(&mut self, a: NavAction, games: &[Game]) -> Option<Command> {
-        let Some(i) = self.bar else { return None };
+        let i = self.bar?;
         match a {
             NavAction::Move(Direction::Left) => self.bar = Some(i.saturating_sub(1)),
             NavAction::Move(Direction::Right) => self.bar = Some((i + 1).min(1)),
@@ -787,7 +787,7 @@ impl Handheld {
         let target = self.focused(games).and_then(|g| crate::screens::tv::sections::details(g).get(k).and_then(|p| p.open.clone()));
         if let Some(t) = target {
             if let Err(e) = crate::launch::shell_open(&t) {
-                self.toast(&format!("Não abriu: {e}"));
+                self.toast(format!("Não abriu: {e}"));
             }
         }
     }
@@ -969,7 +969,7 @@ impl Handheld {
                         self.nudge_slider(cur, if dir == Direction::Right { 0.05 } else { -0.05 });
                     }
                     (_, Direction::Left) if f < tiles && f % 2 == 1 => self.quick_focus -= 1,
-                    (_, Direction::Right) if f < tiles && f % 2 == 0 => self.quick_focus += 1,
+                    (_, Direction::Right) if f < tiles && f.is_multiple_of(2) => self.quick_focus += 1,
                     (QuickItem::Add, Direction::Down) => self.quick_focus = sliders.first().copied().unwrap_or(close),
                     (QuickItem::Add, Direction::Up) => self.quick_focus = 2,
                     (QuickItem::Add, _) => {}
@@ -1037,7 +1037,7 @@ impl Handheld {
                             if self.status.set_power_mode(m.next()) {
                                 self.dev = self.status.get();
                                 // O botão é só ícone: o aviso diz qual modo ficou.
-                                self.toast(&format!("Modo de energia: {}", m.next().label()));
+                                self.toast(format!("Modo de energia: {}", m.next().label()));
                             } else {
                                 self.toast("O Windows não deixou trocar o modo de energia");
                             }

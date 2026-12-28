@@ -49,7 +49,7 @@ impl Air {
 pub enum Event {
     /// Conectou: fechar os popups e, se for o caso, abrir este jogo.
     /// `remote`: o pedido veio do celular emparelhado, com o PrismHub talvez escondido.
-    Connected { phone: String, launch: Option<Game>, remote: bool },
+    Connected { phone: String, launch: Option<Box<Game>>, remote: bool },
     /// O código foi recusado: as casas tremem e limpam.
     Refused,
     Ended(String),
@@ -196,7 +196,7 @@ impl Cast {
                     self.lost = None;
                     self.target = Some(t);
                     self.status = status.clone();
-                    event = Some(Event::Connected { phone: phone.clone(), launch, remote: true });
+                    event = Some(Event::Connected { phone: phone.clone(), launch: launch.map(Box::new), remote: true });
                 }
                 None => {
                     self.host.stop();
@@ -212,7 +212,7 @@ impl Cast {
                     let launch = t.filter(|t| t.hwnd == 0).and_then(|t| t.game);
                     self.opening = launch.clone().map(|g| (g, Instant::now()));
                     self.lost = None;
-                    event = Some(Event::Connected { phone: phone.clone(), launch, remote: false });
+                    event = Some(Event::Connected { phone: phone.clone(), launch: launch.map(Box::new), remote: false });
                 }
                 (Status::Pairing, Status::Failed(Failure::WrongCode | Failure::Network)) => event = Some(Event::Refused),
                 // A primeira imagem saiu: a sessão continua.

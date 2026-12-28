@@ -315,7 +315,7 @@ fn best_logo(body: &Value, game: &str, require_word: bool) -> Option<String> {
         if low.contains("booth") || low.contains("icon") {
             score -= 20;
         }
-        if best.as_ref().map_or(true, |(b, _)| score > *b) {
+        if best.as_ref().is_none_or(|(b, _)| score > *b) {
             best = Some((score, url.to_string()));
         }
     }

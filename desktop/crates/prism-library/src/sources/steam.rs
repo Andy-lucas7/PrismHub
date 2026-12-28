@@ -14,7 +14,7 @@ pub fn root() -> Option<PathBuf> {
         .and_then(|k| k.str("SteamPath"))
         .or_else(|| reg::open(Hive::Lm, r"SOFTWARE\Valve\Steam").and_then(|k| k.str("InstallPath")))
         .map(PathBuf::from)
-        .or_else(|| {
+        .or({
             #[cfg(not(windows))]
             {
                 fsx::env_dir("HOME").map(|h| h.join(".local/share/Steam"))
@@ -200,7 +200,7 @@ impl Source for Steam {
                     continue;
                 }
                 let dir = st.str("installdir").map(|d| apps.join("common").join(d));
-                if dir.as_ref().map_or(false, |d| cfg.is_excluded(d)) {
+                if dir.as_ref().is_some_and(|d| cfg.is_excluded(d)) {
                     continue;
                 }
                 let id = appid.to_string();

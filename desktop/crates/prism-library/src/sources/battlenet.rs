@@ -56,7 +56,7 @@ impl Source for BattleNet {
         let mut out = Vec::new();
         for e in games() {
             let dir = e.install_location.as_ref().map(|l| PathBuf::from(l.trim_matches('"')));
-            if dir.as_ref().map_or(true, |d| !d.is_dir() || cfg.is_excluded(d)) {
+            if dir.as_ref().is_none_or(|d| !d.is_dir() || cfg.is_excluded(d)) {
                 continue;
             }
             let dir = dir.unwrap();

@@ -54,7 +54,7 @@ impl Source for Ea {
             }
             let title = els
                 .iter()
-                .find(|e| e.name == "gameTitle" && e.attr("locale").map_or(false, |l| l.eq_ignore_ascii_case("en_US")))
+                .find(|e| e.name == "gameTitle" && e.attr("locale").is_some_and(|l| l.eq_ignore_ascii_case("en_US")))
                 .map(|e| e.text.clone())
                 .filter(|t| !t.is_empty())
                 .unwrap_or(name);

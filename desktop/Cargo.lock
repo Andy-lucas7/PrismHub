@@ -1269,7 +1269,6 @@ dependencies = [
  "hkdf",
  "hmac",
  "p256",
- "serde",
  "serde_json",
  "sha2",
  "socket2",

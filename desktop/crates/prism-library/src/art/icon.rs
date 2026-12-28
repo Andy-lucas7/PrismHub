@@ -78,14 +78,14 @@ fn extract(exe: &Path) -> Option<(u32, u32, Vec<u8>)> {
             let px = read_bits(color, w, h)?;
             let mut rgba = Vec::with_capacity(px.len());
             let mut any_alpha = false;
-            for c in px.chunks_exact(4) {
+            for c in px.as_chunks::<4>().0 {
                 any_alpha |= c[3] != 0;
                 rgba.extend_from_slice(&[c[2], c[1], c[0], c[3]]);
             }
             if !any_alpha {
                 // Sem alpha: a máscara (1 = transparente) diz o que é fundo.
                 let mask = if info.hbmMask.is_invalid() { None } else { read_bits(info.hbmMask, w, h) };
-                for (i, p) in rgba.chunks_exact_mut(4).enumerate() {
+                for (i, p) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                     let transparent = mask.as_ref().is_some_and(|m| m[i * 4] != 0);
                     p[3] = if transparent { 0 } else { 255 };
                 }

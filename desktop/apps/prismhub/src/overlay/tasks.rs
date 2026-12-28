@@ -212,10 +212,10 @@ fn print(hwnd: HWND) -> Option<image::RgbaImage> {
         ReleaseDC(HWND::default(), screen);
         let mut rgba = rgba?;
         // Tudo preto: o programa não deixou capturar.
-        if rgba.chunks_exact(4).step_by(97).all(|p| p[0] < 4 && p[1] < 4 && p[2] < 4) {
+        if rgba.as_chunks::<4>().0.iter().step_by(97).all(|p| p[0] < 4 && p[1] < 4 && p[2] < 4) {
             return None;
         }
-        for p in rgba.chunks_exact_mut(4) {
+        for p in rgba.as_chunks_mut::<4>().0 {
             p.swap(0, 2);
             p[3] = 255;
         }

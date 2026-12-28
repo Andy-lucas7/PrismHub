@@ -141,8 +141,8 @@ pub fn parse(q: &str, have: &[Platform]) -> Query {
 fn passes(g: &Game, f: &Filters) -> bool {
     (f.platforms.is_empty() || f.platforms.contains(&g.platform))
         && (f.sources.is_empty() || f.sources.contains(&g.source))
-        && f.emulator.as_ref().map_or(true, |e| g.extra("emulator").map_or(false, |x| x.contains(e.as_str())))
-        && f.engine.as_ref().map_or(true, |e| g.engine.as_deref().map_or(false, |x| text::fold(x).contains(e.as_str())))
+        && f.emulator.as_ref().is_none_or(|e| g.extra("emulator").is_some_and(|x| x.contains(e.as_str())))
+        && f.engine.as_ref().is_none_or(|e| g.engine.as_deref().is_some_and(|x| text::fold(x).contains(e.as_str())))
         && (!f.cracked
             || g.signals.iter().any(|s| {
                 let s = s.to_ascii_lowercase();
@@ -161,11 +161,11 @@ fn damerau(a: &str, b: &str, max: usize) -> usize {
     }
     let (n, m) = (a.len(), b.len());
     let mut d = vec![vec![0usize; m + 1]; n + 1];
-    for i in 0..=n {
-        d[i][0] = i;
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
     }
-    for j in 0..=m {
-        d[0][j] = j;
+    for (j, v) in d[0].iter_mut().enumerate() {
+        *v = j;
     }
     for i in 1..=n {
         let mut row_min = usize::MAX;
@@ -234,7 +234,7 @@ pub fn score(q: &[String], e: &Entry) -> u32 {
     if e.compact.starts_with(&qc) {
         return 850 - (e.compact.len().saturating_sub(qc.len())).min(50) as u32;
     }
-    if e.initials.iter().any(|i| *i == qc) && qc.len() >= 2 {
+    if e.initials.contains(&qc) && qc.len() >= 2 {
         return 800;
     }
     if e.extras.iter().any(|x| x.replace(['-', '_'], "") == qc.replace(['-', '_'], "")) {

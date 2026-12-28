@@ -183,7 +183,7 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, budget: &mut usize) {
 pub fn switch_rom(f: &Path) -> (String, Platform) {
     let name = fsx::stem(f);
     let tid = switch_tid(&name).or_else(|| leading_tid(&name)).or_else(|| switch_tid(&fsx::dir_name(f.parent().unwrap_or(Path::new("")))));
-    let two = fsx::ext_lower(f) == "nup" || tid.map_or(false, is_switch2);
+    let two = fsx::ext_lower(f) == "nup" || tid.is_some_and(is_switch2);
     let title = leading_tid(&name).and_then(|_| folder_title(f)).unwrap_or_else(|| text::clean_title(&name));
     (title, if two { Platform::Switch2 } else { Platform::Switch })
 }
@@ -238,7 +238,7 @@ pub fn scan(p: &Profile, dirs: &[(PathBuf, bool)], cfg: &Config) -> Vec<RomEntry
                 continue;
             }
             // disco 2+ sem m3u: fica só o disco 1
-            if disc_number(&name).map_or(false, |n| n > 1) {
+            if disc_number(&name).is_some_and(|n| n > 1) {
                 continue;
             }
             let platform = platform_by_ext(&ext)
@@ -247,10 +247,10 @@ pub fn scan(p: &Profile, dirs: &[(PathBuf, bool)], cfg: &Config) -> Vec<RomEntry
                 .or_else(|| plats.first().cloned());
             let Some(mut platform) = platform else { continue };
             let tid = switch_tid(&name).or_else(|| leading_tid(&name)).or_else(|| switch_tid(&fsx::dir_name(f.parent().unwrap_or(Path::new("")))));
-            if p.switch2_only && ext != "nup" && !tid.map_or(false, is_switch2) {
+            if p.switch2_only && ext != "nup" && !tid.is_some_and(is_switch2) {
                 continue;
             }
-            if platform == Platform::Switch && (ext == "nup" || tid.map_or(false, is_switch2)) {
+            if platform == Platform::Switch && (ext == "nup" || tid.is_some_and(is_switch2)) {
                 platform = Platform::Switch2;
             }
             let title = leading_tid(&name).and_then(|_| folder_title(&f)).unwrap_or_else(|| text::clean_title(&name));

@@ -17,7 +17,6 @@ thread_local! {
 }
 
 /// Desenha a pílula em `r` (40×20 na escala `k`).
-#[allow(clippy::too_many_arguments)]
 pub fn pill(p: &mut Painter<'_>, z: u32, r: Rect, percent: u8, charging: bool, still: bool, k: f32, opacity: f32) {
     let now = Instant::now();
     let phase = if still {

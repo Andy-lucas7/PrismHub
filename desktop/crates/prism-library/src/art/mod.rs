@@ -68,7 +68,7 @@ pub fn is_image(p: &Path) -> bool {
 }
 
 fn fill(dst: &mut Option<PathBuf>, src: &Option<PathBuf>) {
-    if dst.as_ref().map_or(true, |p| !is_image(p) || !p.is_file()) {
+    if dst.as_ref().is_none_or(|p| !is_image(p) || !p.is_file()) {
         if let Some(s) = src.as_ref().filter(|p| p.is_file()) {
             *dst = Some(s.clone());
         }
@@ -109,8 +109,8 @@ impl Need {
         // Arte local fraca (tela de abertura do pacote Xbox, miniatura) conta como faltando:
         // procura a versão online, e a local fica só de reserva.
         let size = |p: &Option<PathBuf>| p.as_ref().filter(|p| is_image(p)).and_then(|p| image::image_dimensions(p).ok());
-        let good_cover = |p: &Option<PathBuf>| has(p) && size(p).map_or(true, |(w, h)| w >= 300 && h * 10 >= w * 11);
-        let good_wide = |p: &Option<PathBuf>| has(p) && size(p).map_or(true, |(w, h)| w >= 1000 && w * 10 >= h * 14);
+        let good_cover = |p: &Option<PathBuf>| has(p) && size(p).is_none_or(|(w, h)| w >= 300 && h * 10 >= w * 11);
+        let good_wide = |p: &Option<PathBuf>| has(p) && size(p).is_none_or(|(w, h)| w >= 1000 && w * 10 >= h * 14);
         Need { cover: !good_cover(&a.cover) || a.cover.as_deref().is_some_and(cover_is_legacy), hero: !good_wide(&a.hero) && !good_wide(&a.wide), logo: !has(&a.logo) }
     }
     /// Como `of`, e a tela de abertura do pacote Xbox (logo pequeno no meio do preto) nunca
@@ -255,7 +255,7 @@ fn write_mark(c: &Path, guess_clean: bool, title: &str) {
 /// Marcador que ainda não foi conferido pela imagem (ou ausente): precisa ser relido.
 pub fn cover_needs_check(cover: &Path) -> bool {
     let read = |e: &str| std::fs::read_to_string(cover.with_extension(e)).ok();
-    read("clean").or_else(|| read("printed")).map_or(true, |v| v.trim() != "4")
+    read("clean").or_else(|| read("printed")).is_none_or(|v| v.trim() != "4")
 }
 
 /// Relê a capa já baixada e regrava o marcador pela imagem (sem baixar de novo).

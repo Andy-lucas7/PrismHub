@@ -194,7 +194,7 @@ fn run(lib: &mut Library, cmd: Cmd, send: &impl Fn(Reply), again: &impl Fn(Cmd))
         }
         Cmd::SetSgdbKey(key) => {
             let set = key.is_some();
-            let ok = key.as_deref().map_or(true, prism_library::art::online::sgdb_key_ok);
+            let ok = key.as_deref().is_none_or(prism_library::art::online::sgdb_key_ok);
             if ok {
                 lib.set_steamgriddb_key(key);
                 send(Reply::Config(lib.config().clone()));

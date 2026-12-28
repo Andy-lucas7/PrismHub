@@ -161,7 +161,7 @@ pub fn capture(r: RECT) -> Option<Frame> {
                 if ok {
                     let src = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
                     rgba = src.to_vec();
-                    for px in rgba.chunks_exact_mut(4) {
+                    for px in rgba.as_chunks_mut::<4>().0 {
                         px.swap(0, 2);
                         px[3] = 255;
                     }
@@ -303,8 +303,13 @@ pub fn set_audio_output(id: &str) -> bool {
         let vtbl = *(this as *const *const usize);
         let set: unsafe extern "system" fn(*mut std::ffi::c_void, PCWSTR, i32) -> windows::core::HRESULT = std::mem::transmute(*vtbl.add(13));
         let wide: Vec<u16> = id.encode_utf16().chain([0]).collect();
-        // Console, multimídia e comunicações: o mesmo que "Definir como padrão".
-        (0..3).fold(false, |ok, role| set(this, PCWSTR(wide.as_ptr()), role).is_ok() || ok)
+        // Console, multimídia e comunicações: o mesmo que "Definir como padrão". Tenta os três,
+        // mesmo que um seja recusado.
+        let mut ok = false;
+        for role in 0..3 {
+            ok |= set(this, PCWSTR(wide.as_ptr()), role).is_ok();
+        }
+        ok
     }
 }
 
@@ -414,9 +419,9 @@ pub fn set_gamma(brightness: f32, warmth: f32) -> bool {
     let w = warmth.clamp(0.0, 1.0);
     let mults = [b, b * (1.0 - 0.18 * w), b * (1.0 - 0.45 * w)];
     let mut ramp = [[0u16; 256]; 3];
-    for (c, m) in mults.iter().enumerate() {
-        for i in 0..256 {
-            ramp[c][i] = ((i as f32 * 257.0 * m).min(65535.0)) as u16;
+    for (channel, m) in ramp.iter_mut().zip(mults) {
+        for (i, v) in channel.iter_mut().enumerate() {
+            *v = (i as f32 * 257.0 * m).min(65535.0) as u16;
         }
     }
     unsafe {
