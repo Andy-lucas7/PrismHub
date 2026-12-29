@@ -102,7 +102,7 @@ internal fun PlayerOverlay(
             Waiting(session, phase)
         }
         if (prefs.stats) Stats(session, store, state.padShown)
-        transfer?.let { TransferScene(it, pictureReady, StreamHub::endTransfer) }
+        transfer?.let { TransferScene(it, pictureReady, StreamHub::endTransfer, overBackdrop = true) }
 
         // With a gamepad the handle leaves after 3 s and comes back with a touch on the screen.
         var handle by remember { mutableStateOf(true) }

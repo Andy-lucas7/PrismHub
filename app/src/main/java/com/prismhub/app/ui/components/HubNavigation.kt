@@ -1,5 +1,9 @@
 package com.prismhub.app.ui.components
 
+import kotlin.math.roundToInt
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.animation.AnimatedVisibility
@@ -525,7 +529,8 @@ fun HubTopBar(
                     Text(subtitle, color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontWeight = FontWeight.Medium, fontSize = 11.sp, maxLines = 1)
                 }
             }
-            if (isLandscape) Box(Modifier.weight(1f)) { beside() }
+            // In the middle of the screen, where the wave of a transfer is born
+            if (isLandscape) Box(Modifier.weight(1f).centeredOnScreen()) { beside() }
             if (isLandscape && searchVisible) {
                 HubSearchField(
                     query = searchQuery,
@@ -551,7 +556,7 @@ fun HubTopBar(
                 }
             }
         }
-        if (!isLandscape) beside()
+        if (!isLandscape) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) { beside() }
         if (!isLandscape && searchVisible) {
             HubSearchField(
                 query = searchQuery,
@@ -561,6 +566,18 @@ fun HubTopBar(
                 modifier = Modifier.fillMaxWidth()
             )
         }
+    }
+}
+
+/** Takes the width given and puts its content on the screen's middle line, as far as that width allows. */
+private fun Modifier.centeredOnScreen() = layout { measurable, constraints ->
+    val content = measurable.measure(constraints.copy(minWidth = 0))
+    layout(constraints.maxWidth, content.height) {
+        val spare = (constraints.maxWidth - content.width).coerceAtLeast(0)
+        val here = coordinates
+        val x = if (here == null) spare / 2
+        else (here.findRootCoordinates().size.width / 2f - here.positionInRoot().x - content.width / 2f).roundToInt()
+        content.place(x.coerceIn(0, spare), 0)
     }
 }
 

@@ -277,7 +277,7 @@ private val CAPSULE = 42.dp
 private val ROUND = 34.dp
 
 /** The four panes: what says "this is on the PC". */
-private val WindowsMark: ImageVector by lazy {
+internal val WindowsMark: ImageVector by lazy {
     ImageVector.Builder("WindowsMark", 10.dp, 10.dp, 10f, 10f).apply {
         for (x in listOf(0f, 5.4f)) for (y in listOf(0f, 5.4f)) {
             path(fill = SolidColor(Color.White)) {
