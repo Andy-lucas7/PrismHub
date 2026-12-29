@@ -93,7 +93,7 @@ internal fun PlayerOverlay(
     val phase by session.phase.collectAsState()
     val incoming by StreamHub.transfer.collectAsState()
     // A protected screen or a lost network has its own message
-    val transfer = incoming?.takeIf { phase == StreamPhase.LAUNCHING || phase == StreamPhase.LIVE }
+    val transfer = incoming?.takeIf { phase != StreamPhase.ENDED }
     val prefs by store.prefs.collectAsState()
     var settings by remember { mutableStateOf(false) }
 

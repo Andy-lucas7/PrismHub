@@ -1,5 +1,11 @@
 package com.prismhub.app.stream
 
+import com.prismhub.app.ui.theme.staggeredEnter
+import com.prismhub.app.ui.theme.rememberStaggerEntranceActive
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.animation.core.tween
 import kotlin.math.roundToInt
 import com.prismhub.app.ui.components.LocalDialogLeaving
@@ -135,6 +141,10 @@ fun StreamCards(modifier: Modifier = Modifier) {
         }
     }
     val ctx = LocalContext.current
+    val shelf by StreamHub.library.collectAsState()
+    val transfer by StreamHub.transfer.collectAsState()
+    val out = shelf != null && transfer == null
+    val pill by animateFloatAsState(if (out) 0f else 1f, tween(60, delayMillis = if (out) 0 else LIBRARY_EXIT_MS - 60), label = "pill")
     // The code's window already shows the same game
     if (code != null) return
     // Side by side where there is room, as in the landscape header; wrapped where there is not
@@ -144,11 +154,7 @@ fun StreamCards(modifier: Modifier = Modifier) {
             PlayerCapsule(
                 name = s.title.ifEmpty { "Voltar à transmissão" },
                 art = pcs.find { it.pc == s.pcId }?.art,
-                onPlay = {
-                    ctx.startActivity(
-                        android.content.Intent(ctx, StreamActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                    )
-                },
+                onPlay = { StreamHub.resume(ctx, pcs.find { it.pc == s.pcId }?.art, playerPad) },
                 onClose = { if (s.canCloseGame) ending = s else s.end() }
             )
         } else {
@@ -157,7 +163,7 @@ fun StreamCards(modifier: Modifier = Modifier) {
                     PlayerCapsule(
                         name = g.title.ifEmpty { "Jogo no PC" },
                         art = g.art,
-                        onPlay = { StreamHub.play(g) },
+                        onPlay = { StreamHub.play(g, playerPad) },
                         onClose = { hidden.add("${g.pc}/${g.title}") }
                     )
                 }
@@ -168,6 +174,8 @@ fun StreamCards(modifier: Modifier = Modifier) {
                     "Jogar no PC", WindowsMark, onClick = { StreamHub.openLibrary(h) },
                     modifier = Modifier
                         .height(CAPSULE)
+                        // While the menu is out it *is* this button: the button is not left behind
+                        .graphicsLayer { alpha = pill }
                         .onGloballyPositioned { libraryOrigin = Rect(it.positionOnScreen(), it.size.toSize()) },
                     // Only what the controller button opens shows its key
                     hint = ControllerAction.OPEN_STREAM.takeIf { pcs.isEmpty() }
@@ -184,7 +192,7 @@ fun openStreamFromPad(context: android.content.Context) {
             android.content.Intent(context, StreamActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
         )
     } else {
-        StreamHub.pcs.value.firstOrNull()?.let(StreamHub::play)
+        StreamHub.pcs.value.firstOrNull()?.let { StreamHub.play(it, playerPad) }
             ?: StreamHub.hosts.value.firstOrNull()?.let(StreamHub::openLibrary)
     }
 }
@@ -218,10 +226,20 @@ private fun PlayerCapsule(
     )
     val ink by animateColorAsState(if (focused) PrismColors.PureBlack else PrismColors.PureWhite, PrismGlass.invertTween(), label = "ink")
     val scale by animateFloatAsState(if (pressed) 0.96f else if (focused) 1.04f else 1f, label = "capsule")
+    // Once pressed it is the card in flight: the one here gives its place up
+    val flying = StreamHub.transfer.collectAsState().value != null
+    val parts = remember { arrayOfNulls<Rect>(4) }
+    val radius = with(LocalDensity.current) { CAPSULE.toPx() / 2 }
+    fun note(i: Int) = Modifier.onGloballyPositioned {
+        parts[i] = Rect(it.positionOnScreen(), it.size.toSize())
+        val (bounds, cover, title, play) = parts
+        if (bounds != null && cover != null) playerPad = Launchpad(bounds, cover, title, radius, play)
+    }
 
     Row(
         Modifier
-            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .graphicsLayer { scaleX = scale; scaleY = scale; alpha = if (flying) 0f else 1f }
+            .then(note(0))
             // Only the layout follows the spring: the capsule grows without recomposing
             .layout { measurable, constraints ->
                 val p = measurable.measure(constraints.copy(minWidth = 0))
@@ -243,19 +261,19 @@ private fun PlayerCapsule(
                 },
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(Modifier.size(ROUND).clip(CircleShape).background(Color(0x1FFFFFFF)), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(ROUND).then(note(1)).clip(CircleShape).background(Color(0x1FFFFFFF)), contentAlignment = Alignment.Center) {
                 if (image != null) Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = BiasAlignment(0f, -0.3f))
                 else Image(painterResource(R.drawable.ic_prism_cat_logo), null, Modifier.size(24.dp), colorFilter = ColorFilter.tint(ink))
             }
             Text(
-                name, Modifier.weight(1f, fill = false).widthIn(max = 180.dp).padding(start = 10.dp, end = 7.dp),
+                name, Modifier.weight(1f, fill = false).widthIn(max = 180.dp).padding(start = 10.dp, end = 7.dp).then(note(2)),
                 color = ink, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis
             )
             Icon(WindowsMark, "Do PC", tint = ink, modifier = Modifier.size(13.dp))
             Box(Modifier.padding(start = 12.dp)) {
                 Box(
-                    Modifier.size(ROUND).clip(CircleShape).background(if (focused) PrismColors.PureBlack else PrismGlass.Selected),
+                    Modifier.size(ROUND).then(note(3)).clip(CircleShape).background(if (focused) PrismColors.PureBlack else PrismGlass.Selected),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -287,6 +305,9 @@ internal val WindowsMark: ImageVector by lazy {
     }.build()
 }
 
+/** The player as it is on screen, to turn into the card. */
+private var playerPad: Launchpad? = null
+
 /** Where the library was opened from, in screen coordinates. */
 private var libraryOrigin: Rect? = null
 
@@ -299,12 +320,15 @@ private var libraryOrigin: Rect? = null
 private fun Modifier.growFrom(origin: Rect?): Modifier {
     val context = LocalContext.current
     val leaving = LocalDialogLeaving.current
+    val picked = StreamHub.transfer.collectAsState().value != null
     val still = remember(context) { PrismMotion.isPowerSaveOrReducedMotion(context) }
     val progress = remember { Animatable(if (still) 1f else 0f) }
     var at by remember { mutableStateOf(Offset.Unspecified) }
     LaunchedEffect(leaving) {
         if (still) return@LaunchedEffect
-        if (leaving) progress.animateTo(0f, tween(120, easing = PrismMotion.Easing.Accelerate))
+        if (leaving) {
+            if (!picked) progress.animateTo(0f, tween(LIBRARY_EXIT_MS, easing = PrismMotion.Easing.Decelerate))
+        }
         else {
             // The dialog waits two frames for its insets before showing
             withFrameNanos { }
@@ -331,7 +355,7 @@ private fun Modifier.growFrom(origin: Rect?): Modifier {
             drawContent()
             // The content surfaces out of the dark as the window takes shape
             val veil = 1f - ((progress.value - 0.25f) / 0.5f).coerceIn(0f, 1f)
-            if (veil > 0f) drawRect(Color(0xFF101016).copy(alpha = veil))
+            if (veil > 0f) drawRect(Color(0xFF2C2E38).copy(alpha = veil))
         }
 }
 
@@ -349,7 +373,7 @@ fun PcLibraryDialog(controllerActive: Boolean) {
     val library by StreamHub.library.collectAsState()
     val transfer by StreamHub.transfer.collectAsState()
     // A window of its own would cover the transfer
-    DialogPresence(library.takeIf { transfer == null }) { PcLibraryPanel(it, controllerActive) }
+    DialogPresence(library.takeIf { transfer == null }, exitMs = LIBRARY_EXIT_MS) { PcLibraryPanel(it, controllerActive) }
 }
 
 @Composable
@@ -362,8 +386,8 @@ private fun PcLibraryPanel(l: PcLibrary, controllerActive: Boolean) {
                 .widthIn(max = 720.dp)
                 .fillMaxWidth()
                 .growFrom(libraryOrigin)
-                .background(Brush.verticalGradient(listOf(Color(0xFC181820), Color(0xFE060608))))
-                .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(32.dp))
+                // Dark glass over the hub, which is blurred hard behind it
+                .background(Color(0x8C0C0D12))
                 .padding(horizontal = 22.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -381,6 +405,7 @@ private fun PcLibraryPanel(l: PcLibrary, controllerActive: Boolean) {
                 ) { Icon(MIcons.Rounded.Close, "Fechar", tint = PrismColors.PureWhite, modifier = Modifier.size(18.dp)) }
             }
             val games = l.games
+            val entering = rememberStaggerEntranceActive()
             if (games.isNullOrEmpty()) {
                 Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
                     Text(
@@ -396,7 +421,7 @@ private fun PcLibraryPanel(l: PcLibrary, controllerActive: Boolean) {
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    items(games, key = { it.id }) { g ->
+                    itemsIndexed(games, key = { _, g -> g.id }) { index, g ->
                         val image by produceState(StreamHub.readyCover(g)?.asImageBitmap(), g.artHash, g.jpeg != null) {
                             value = withContext(Dispatchers.IO) { StreamHub.cover(g) }?.asImageBitmap()
                         }
@@ -408,16 +433,24 @@ private fun PcLibraryPanel(l: PcLibrary, controllerActive: Boolean) {
                             if (pressed) 0.95f else if (focused) 1.06f else 1f, spring(dampingRatio = 0.6f, stiffness = 500f), label = "tile"
                         )
                         val round = RoundedCornerShape(18.dp)
+                        // Where the cover and the name are, for the card to leave from them
+                        val spots = remember { arrayOfNulls<Rect>(2) }
+                        val corner = with(LocalDensity.current) { 18.dp.toPx() }
                         Column(
                             Modifier
-                                .graphicsLayer { scaleX = scale; scaleY = scale }
-                                .clickable(source, indication = null) { StreamHub.playFromLibrary(g.id) },
+                                .staggeredEnter(index, entering)
+                                .graphicsLayer { scaleX = scale; scaleY = scale; alpha = if (l.opening == g.id) 0f else 1f }
+                                .clickable(source, indication = null) {
+                                    val cover = spots[0]
+                                    StreamHub.playFromLibrary(g.id, cover?.let { Launchpad(it, it, spots[1], corner) })
+                                },
                             verticalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
                             Box(
                                 Modifier
                                     .fillMaxWidth()
                                     .aspectRatio(2f / 3f)
+                                    .onGloballyPositioned { spots[0] = Rect(it.positionOnScreen(), it.size.toSize()) }
                                     .clip(round)
                                     .background(Color(0x14FFFFFF))
                                     .then(if (focused || l.opening == g.id) Modifier.border(2.dp, Color.White, round) else Modifier),
@@ -433,6 +466,7 @@ private fun PcLibraryPanel(l: PcLibrary, controllerActive: Boolean) {
                                 g.title, color = if (focused) PrismColors.PureWhite else Color(0xCCFFFFFF), fontFamily = PrismFonts.Inter,
                                 fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 2.dp)
+                                    .onGloballyPositioned { spots[1] = Rect(it.positionOnScreen(), it.size.toSize()) }
                             )
                         }
                     }
@@ -514,5 +548,25 @@ private fun TimeRing(c: PairCode, art: android.graphics.Bitmap?) {
             drawArc(Color(0x26FFFFFF), 0f, 360f, false, style = w)
             drawArc(Color.White, -90f, 360f * left.coerceIn(0f, 1f), false, style = w)
         }
+    }
+}
+
+private const val LIBRARY_EXIT_MS = 260
+
+/** The hub behind the library menu: blurred hard and a little darker, following the menu in and out. */
+@Composable
+fun Modifier.libraryBackdrop(): Modifier {
+    val library by StreamHub.library.collectAsState()
+    val transfer by StreamHub.transfer.collectAsState()
+    val open by animateFloatAsState(
+        if (library != null && transfer == null) 1f else 0f, spring(stiffness = 220f, visibilityThreshold = 0.002f), label = "backdrop"
+    )
+    if (open <= 0f) return this
+    return graphicsLayer {
+        val radius = 48.dp.toPx() * open
+        renderEffect = if (radius >= 0.5f) BlurEffect(radius, radius, TileMode.Clamp) else null
+    }.drawWithContent {
+        drawContent()
+        drawRect(Color.Black, alpha = 0.38f * open)
     }
 }

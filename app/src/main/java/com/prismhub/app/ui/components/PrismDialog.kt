@@ -43,24 +43,28 @@ import kotlinx.coroutines.delay
 private const val DIALOG_EXIT_MS = 120
 
 internal val LocalDialogLeaving = compositionLocalOf { false }
+private val LocalDialogExit = compositionLocalOf { DIALOG_EXIT_MS }
 
 /**
  * Shows the dialog of [value] while it is not null and, once it is, keeps the last one just long
  * enough to fade out. A new [opening] starts the dialog from scratch, even while the old one fades.
  */
 @Composable
-fun <T : Any> DialogPresence(value: T?, opening: Any = Unit, content: @Composable (T) -> Unit) {
+fun <T : Any> DialogPresence(value: T?, opening: Any = Unit, exitMs: Int = DIALOG_EXIT_MS, content: @Composable (T) -> Unit) {
     var last by remember { mutableStateOf(value) }
     if (value != null) last = value
     val leaving = value == null
     LaunchedEffect(leaving) {
         if (leaving) {
-            delay(DIALOG_EXIT_MS + 40L)
+            delay(exitMs + 40L)
             last = null
         }
     }
     val shown = value ?: last ?: return
-    CompositionLocalProvider(LocalDialogLeaving provides (leaving || LocalDialogLeaving.current)) {
+    CompositionLocalProvider(
+        LocalDialogLeaving provides (leaving || LocalDialogLeaving.current),
+        LocalDialogExit provides exitMs
+    ) {
         key(opening) { content(shown) }
     }
 }
@@ -108,6 +112,7 @@ fun PrismDialog(
 
         // Fading out it is already closed: touches and buttons go to what is behind it
         val leaving = LocalDialogLeaving.current
+        val exitMs = LocalDialogExit.current
         DisposableEffect(window, leaving) {
             val passThrough = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
             if (leaving) window?.addFlags(passThrough)
@@ -132,7 +137,7 @@ fun PrismDialog(
                 settled = true
             }
             val shown by animateFloatAsState(
-                if (settled && !leaving) 1f else 0f, tween(if (leaving) DIALOG_EXIT_MS else 150), label = "PrismDialogIn"
+                if (settled && !leaving) 1f else 0f, tween(if (leaving) exitMs else 150), label = "PrismDialogIn"
             )
             Box(
                 modifier = Modifier

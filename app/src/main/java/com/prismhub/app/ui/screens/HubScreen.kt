@@ -1,5 +1,7 @@
 package com.prismhub.app.ui.screens
 
+import com.prismhub.app.stream.transferBackdrop
+import com.prismhub.app.stream.libraryBackdrop
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.VolumeOff
@@ -456,6 +458,8 @@ fun PrismHubAppRoot(
                 .fillMaxSize()
                 .prismPopupBackdropSource(popupBlur)
                 .transferRipple()
+                .libraryBackdrop()
+                .transferBackdrop()
                 .background(PrismColors.MatteCarbon)
                 .pointerInput(Unit) {
                     awaitPointerEventScope {

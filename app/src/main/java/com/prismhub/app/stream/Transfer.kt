@@ -1,15 +1,24 @@
 package com.prismhub.app.stream
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
+import kotlin.math.exp
+import androidx.compose.ui.graphics.Path
+import kotlin.math.sin
+import kotlin.math.roundToInt
+import kotlin.math.PI
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.animation.core.FloatSpringSpec
 import android.graphics.Bitmap
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
-import android.view.PixelCopy
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.Image
@@ -19,8 +28,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -54,7 +61,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.util.lerp
 import com.prismhub.app.R
 import com.prismhub.app.ui.theme.PrismColors
 import com.prismhub.app.ui.theme.PrismFonts
@@ -66,33 +72,42 @@ data class Transfer(
     val pcName: String,
     val title: String,
     val art: Bitmap?,
-    val startedAt: Long = SystemClock.uptimeMillis()
+    val startedAt: Long = SystemClock.uptimeMillis(),
+    /** What was pressed, where it was on screen: it is what turns into the card. */
+    val from: Launchpad? = null
 ) {
     /** The hub as it was at the tap: the player keeps the wave running over it until the game is there. */
     internal val backdrop = mutableStateOf<ImageBitmap?>(null)
 }
 
-/** The light gathers at the top edge for this long; the wave leaves it then. */
-private const val GATHER_MS = 320L
+/**
+ * The piece that was pressed, in screen pixels: the whole of it, the picture inside it and, when it shows
+ * one, the name and the play circle. [corner] is its corner radius.
+ */
+data class Launchpad(val bounds: Rect, val cover: Rect, val title: Rect?, val corner: Float, val play: Rect? = null)
+
+/** The light gathers on what was pressed for this long; then it bursts and the wave leaves it. */
+private const val GATHER_MS = 280L
 private const val WAVE_MS = 2500L
-private const val CARD_AT_MS = 650L
-private const val CARD_MS = 650L
 /** The card is shown for at least this long, however fast the PC answers. */
-private const val ARRIVE_MS = 1400L
+private const val ARRIVE_MS = 1300L
 private const val OPEN_MS = 600L
 
-private val Settle = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
+/** The motion of the card: the expand spring of the app, read from the shared clock of the transfer. */
+private val Morph = FloatSpringSpec(PrismMotion.ExpandFloatSpring.dampingRatio, PrismMotion.ExpandFloatSpring.stiffness)
 private val Open = CubicBezierEasing(0.65f, 0f, 0.25f, 1f)
 
 /**
- * The PC sits above the phone, so everything comes from the top edge: light gathers there, then spreads
- * together with a wave that bends the screen. Both lose strength exponentially as they move away.
+ * Light gathers on what was pressed (the top edge when nothing was), then spreads together with a wave that
+ * bends the screen. Both lose strength exponentially as they move away. [core] is half the size of the
+ * source, a capsule or a point.
  * [time] is in seconds since the wave left. Kept in step with the PC's `wave.hlsl`.
  */
 private const val WAVE = """
 uniform shader content;
 uniform float2 size;
 uniform float2 origin;
+uniform float2 core;
 uniform float time;
 
 float3 spectrum(float x) {
@@ -102,6 +117,8 @@ float3 spectrum(float x) {
 half4 main(float2 p) {
     float unit = max(size.x, size.y) * 0.5;
     float2 v = p - origin;
+    float spine = max(core.x - core.y, 0.0);
+    v.x -= clamp(v.x, -spine, spine);
     float d = max(length(v), 1.0);
     float T = max(time, 0.0);
     float reach = exp(-d / (unit * 0.29));
@@ -127,7 +144,12 @@ half4 main(float2 p) {
     float spread = unit * (0.075 + T * 0.80);
     float diffuse = exp(-(v.x * v.x) / (spread * spread * 2.0) - (v.y * v.y) / (spread * spread * 0.8))
         * pow(unit * 0.075 / spread, 0.35) * exp(-T * 0.9);
-    float point = exp(-(v.x * v.x) / (unit * unit * 0.012) - (v.y * v.y) / (unit * unit * 0.004)) * exp(-T * 4.0);
+    float point = exp(-(v.x * v.x) / (unit * unit * 0.012) - (v.y * v.y) / (unit * unit * 0.004));
+    if (core.y > 0.0) {
+        float outside = max(length(v) - core.y, 0.0) / (unit * 0.035);
+        point = exp(-outside * outside);
+    }
+    point *= exp(-T * 4.0);
     float x = (d - T * unit * 1.15) / (unit * (0.10 + T * 0.08));
     float front = exp(-x * x) * reach * 2.6 * step(0.0, time);
     float3 tint = spectrum(v.x / unit + d / (unit * 0.8) - T * 0.5);
@@ -139,6 +161,18 @@ half4 main(float2 p) {
 }
 """
 
+/**
+ * Where a place of the hub's screen falls in [size]: the same, or cropped like the backdrop when the player
+ * is turned or sized differently.
+ */
+private fun Transfer.place(r: Rect, size: Size): Rect {
+    val shot = backdrop.value ?: return r
+    val scale = maxOf(size.width / shot.width, size.height / shot.height)
+    val dx = (size.width - shot.width * scale) / 2
+    val dy = (size.height - shot.height * scale) / 2
+    return Rect(r.left * scale + dx, r.top * scale + dy, r.right * scale + dx, r.bottom * scale + dy)
+}
+
 /** Runs the wave of [transfer] over what this layer draws. */
 @Composable
 private fun Modifier.wave(transfer: Transfer): Modifier {
@@ -149,8 +183,10 @@ private fun Modifier.wave(transfer: Transfer): Modifier {
     return graphicsLayer {
         val ms = now.longValue - transfer.startedAt
         renderEffect = if (ms < WAVE_MS && size.height > 0f) {
+            val source = transfer.from?.let { transfer.place(it.bounds, size) }
             shader.setFloatUniform("size", size.width, size.height)
-            shader.setFloatUniform("origin", size.width / 2f, 0f)
+            shader.setFloatUniform("origin", source?.center?.x ?: (size.width / 2f), source?.center?.y ?: 0f)
+            shader.setFloatUniform("core", (source?.width ?: 0f) / 2f, (source?.height ?: 0f) / 2f)
             shader.setFloatUniform("time", (ms - GATHER_MS) / 1000f)
             RenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
         } else {
@@ -174,19 +210,26 @@ private fun rememberUptime(key: Any, until: Long) = remember(key) { mutableLongS
     }
 }
 
-/** Keeps the window as it is now, before the light shows, for the player to draw behind the card. */
-private fun keepBackdrop(context: Context, transfer: Transfer) {
-    if (transfer.backdrop.value != null) return
-    var c = context
-    while (c !is Activity && c is ContextWrapper) c = c.baseContext
-    val window = (c as? Activity)?.window ?: return
-    val view = window.peekDecorView() ?: return
-    if (view.width <= 0 || view.height <= 0) return
-    val shot = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-    runCatching {
-        PixelCopy.request(window, shot, { result ->
-            if (result == PixelCopy.SUCCESS) transfer.backdrop.value = shot.asImageBitmap()
-        }, Handler(Looper.getMainLooper()))
+/**
+ * Applied under [transferRipple]: keeps one picture of the hub as the transfer begins, already without the
+ * piece that is flying, for the player to draw behind the card.
+ */
+@Composable
+fun Modifier.transferBackdrop(): Modifier {
+    val transfer by StreamHub.transfer.collectAsState()
+    val layer = rememberGraphicsLayer()
+    val pending = transfer?.takeIf { it.backdrop.value == null }
+    LaunchedEffect(pending) {
+        if (pending == null) return@LaunchedEffect
+        // Two frames: the pressed piece has left the hub by then
+        withFrameNanos { }
+        withFrameNanos { }
+        runCatching { layer.toImageBitmap() }.onSuccess { pending.backdrop.value = it }
+    }
+    if (pending == null) return this
+    return drawWithContent {
+        layer.record { this@drawWithContent.drawContent() }
+        drawLayer(layer)
     }
 }
 
@@ -195,10 +238,8 @@ private fun keepBackdrop(context: Context, transfer: Transfer) {
 fun HubTransfer() {
     val transfer by StreamHub.transfer.collectAsState()
     val t = transfer ?: return
-    val context = LocalContext.current
     val session by StreamHub.session.collectAsState()
     BackHandler(enabled = session == null, onBack = StreamHub::cancelTransfer)
-    LaunchedEffect(t.startedAt) { keepBackdrop(context, t) }
     // The PC answered halfway and vanished: nobody else would take the scene down
     LaunchedEffect(t.startedAt, session) {
         if (session == null) {
@@ -210,9 +251,10 @@ fun HubTransfer() {
 }
 
 /**
- * The card of the game, a function of the time since [Transfer.startedAt], so the player picks it up exactly
- * where the hub left it. When [ready] says the picture is there, it grows over the screen, gives way to it
- * and calls [onDone]. With [overBackdrop] it also draws the hub it left behind, with the wave on it.
+ * The pressed piece turning into the card of the game, a function of the time since [Transfer.startedAt],
+ * so the player picks it up exactly where the hub left it: it swells with the light, bursts, and its own
+ * picture and name travel to the middle. When [ready] says the game is there, the card grows over the
+ * screen, gives way to it and calls [onDone]. With [overBackdrop] it also draws the hub it left behind.
  */
 @Composable
 internal fun TransferScene(transfer: Transfer, ready: () -> Boolean, onDone: () -> Unit, overBackdrop: Boolean = false) {
@@ -239,9 +281,11 @@ internal fun TransferScene(transfer: Transfer, ready: () -> Boolean, onDone: () 
     }
 
     // All read only while drawing or placing layers: a frame never recomposes the screen.
-    fun arrived() = if (still) 1f else Settle.transform(((now.longValue - transfer.startedAt - CARD_AT_MS) / CARD_MS.toFloat()).coerceIn(0f, 1f))
-    fun appear() = ((now.longValue - transfer.startedAt - CARD_AT_MS) / 200f).coerceIn(0f, 1f)
+    fun elapsed() = (now.longValue - transfer.startedAt).coerceAtLeast(0L)
+    fun moved() = if (still) 1f else Morph.getValueFromNanos((elapsed() - GATHER_MS).coerceAtLeast(0L) * 1_000_000L, 0f, 1f, 0f)
     fun opened() = if (openedAt.longValue == 0L) 0f else Open.transform(((now.longValue - openedAt.longValue) / OPEN_MS.toFloat()).coerceIn(0f, 1f))
+    // The breath taken before the burst
+    fun swell() = if (still) 0f else sin((elapsed() / GATHER_MS.toFloat()).coerceIn(0f, 1f) * PI.toFloat() / 2f) * (1f - moved().coerceIn(0f, 1f))
 
     BoxWithConstraints(
         Modifier
@@ -257,52 +301,120 @@ internal fun TransferScene(transfer: Transfer, ready: () -> Boolean, onDone: () 
             }
         }
 
+        val density = LocalDensity.current
+        val screen = with(density) { Size(maxWidth.toPx(), maxHeight.toPx()) }
         // The cover takes what height there is; portrait is limited by the width
-        val height = minOf(maxHeight * 0.52f, maxWidth * 0.66f)
-        val width = height * 2 / 3
-        val left = (maxWidth - width) / 2
-        val top = (maxHeight - height) / 2 - 16.dp
+        val height = with(density) { minOf(maxHeight * 0.52f, maxWidth * 0.66f).toPx() }
+        val card = Rect(Offset((screen.width - height * 2 / 3) / 2, (screen.height - height) / 2 - with(density) { 16.dp.toPx() }), Size(height * 2 / 3, height))
+        // Without a pressed piece (a code, a controller shortcut) it drops from the top edge
+        fun start(): Launchpad {
+            val f = transfer.from
+            if (f != null) return Launchpad(
+                transfer.place(f.bounds, screen), transfer.place(f.cover, screen), f.title?.let { transfer.place(it, screen) }, f.corner,
+                f.play?.let { transfer.place(it, screen) }
+            )
+            val drop = with(density) { 24.dp.toPx() }
+            val at = Rect(Offset((screen.width - drop) / 2, -drop), Size(drop, drop))
+            return Launchpad(at, at, null, drop / 2)
+        }
+        fun frame(): Rect {
+            val from = start().bounds
+            val grow = swell() * 0.04f
+            val born = Rect(from.left - from.width * grow, from.top - from.height * grow, from.right + from.width * grow, from.bottom + from.height * grow)
+            val o = opened()
+            return lerp(lerp(born, card, moved()), Rect(Offset.Zero, screen), o)
+        }
+
+        // The body: the pressed piece's own shape, on its way to being the card
         Box(
             Modifier
                 .layout { measurable, constraints ->
-                    // From the cover to the whole screen; only this box is measured again while it grows
+                    // Only this box is measured again while it travels
+                    val r = frame()
+                    val body = measurable.measure(Constraints.fixed(r.width.roundToInt().coerceAtLeast(0), r.height.roundToInt().coerceAtLeast(0)))
+                    layout(constraints.maxWidth, constraints.maxHeight) { body.place(r.left.roundToInt(), r.top.roundToInt()) }
+                }
+                .graphicsLayer {
+                    val m = moved().coerceIn(0f, 1f)
                     val o = opened()
-                    val card = measurable.measure(
-                        Constraints.fixed(
-                            lerp(width.roundToPx(), constraints.maxWidth, o),
-                            lerp(height.roundToPx(), constraints.maxHeight, o)
-                        )
-                    )
+                    val from = start().corner
+                    val corner = (from + (22.dp.toPx() - from) * m) * (1f - o)
+                    shape = RoundedCornerShape(corner.coerceAtLeast(0f))
+                    clip = true
+                    shadowElevation = 24.dp.toPx() * m * (1f - o)
+                    alpha = 1f - ((o - 0.65f) / 0.35f).coerceIn(0f, 1f)
+                }
+                .drawWithContent {
+                    val m = moved().coerceIn(0f, 1f)
+                    // Glass while it is still the button, solid once it is the card
+                    drawRect(lerp(Color(0xFF2C2E38), Color(0xFF15161D), m))
+                    drawContent()
+                    // The whole piece lights up, and the burst takes the light away with it
+                    val t = (elapsed() - GATHER_MS) / 1000f
+                    val light = if (still) 0f else if (t < 0f) swell() else exp(-t * 7f)
+                    if (light > 0.01f) drawRect(Color.White, alpha = light.coerceIn(0f, 1f) * 0.92f)
+                    // Its play circle closes on itself as the piece opens
+                    val pad = start()
+                    val play = pad.play ?: return@drawWithContent
+                    val left = (1f - m * 3f).coerceIn(0f, 1f)
+                    if (left <= 0f) return@drawWithContent
+                    val at = play.center - pad.bounds.topLeft
+                    val r = play.width / 2 * left
+                    drawCircle(Color.White, r, at)
+                    drawPath(Path().apply {
+                        moveTo(at.x - r * 0.22f, at.y - r * 0.4f)
+                        lineTo(at.x + r * 0.45f, at.y)
+                        lineTo(at.x - r * 0.22f, at.y + r * 0.4f)
+                        close()
+                    }, Color.Black)
+                }
+        ) {
+            // Its picture: from the thumbnail in the piece to the whole card
+            Box(
+                Modifier
+                    .layout { measurable, constraints ->
+                        val pad = start()
+                        val m = moved()
+                        val whole = Rect(0f, 0f, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
+                        val r = lerp(pad.cover.translate(-pad.bounds.left, -pad.bounds.top), whole, m)
+                        val picture = measurable.measure(Constraints.fixed(r.width.roundToInt().coerceAtLeast(0), r.height.roundToInt().coerceAtLeast(0)))
+                        layout(constraints.maxWidth, constraints.maxHeight) { picture.place(r.left.roundToInt(), r.top.roundToInt()) }
+                    }
+                    .graphicsLayer {
+                        val pad = start()
+                        val m = moved().coerceIn(0f, 1f)
+                        val round = if (pad.cover == pad.bounds) pad.corner else pad.cover.height / 2
+                        shape = RoundedCornerShape((round * (1f - m) + 22.dp.toPx() * m) * (1f - opened()))
+                        clip = true
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                if (image != null) Image(image, transfer.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                else Image(painterResource(R.drawable.ic_prism_cat_logo), null, Modifier.fillMaxSize(0.6f), colorFilter = ColorFilter.tint(Color.White))
+            }
+        }
+        // Its name: from where the piece wrote it to under the card
+        Row(
+            Modifier
+                .layout { measurable, constraints ->
+                    val name = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0, maxWidth = (constraints.maxWidth - 48.dp.roundToPx()).coerceAtLeast(0)))
+                    val pad = start()
+                    val m = moved()
+                    val end = Offset(card.center.x, card.bottom + 14.dp.toPx() + name.height / 2f)
+                    val from = pad.title?.center ?: pad.bounds.center
+                    val at = lerp(from, end, m)
                     layout(constraints.maxWidth, constraints.maxHeight) {
-                        card.place(lerp(left.roundToPx(), 0, o), lerp(top.roundToPx(), 0, o))
+                        name.place((at.x - name.width / 2f).roundToInt(), (at.y - name.height / 2f).roundToInt())
                     }
                 }
                 .graphicsLayer {
-                    val p = arrived()
-                    val o = opened()
-                    // Born small at the top edge, where the light is
-                    translationY = -(1f - p) * (top.toPx() + size.height * 0.4f)
-                    scaleX = 0.3f + 0.7f * p
+                    val pad = start()
+                    val m = moved().coerceIn(0f, 1f)
+                    val small = 14f / 19f
+                    scaleX = small + (1f - small) * m
                     scaleY = scaleX
-                    alpha = appear() * (1f - ((o - 0.65f) / 0.35f).coerceIn(0f, 1f))
-                    shadowElevation = 24.dp.toPx() * (1f - o)
-                    shape = RoundedCornerShape(22.dp * (1f - o))
-                    clip = true
-                }
-                .background(Color(0xFF15161D)),
-            contentAlignment = Alignment.Center
-        ) {
-            if (image != null) Image(image, transfer.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            else Image(painterResource(R.drawable.ic_prism_cat_logo), null, Modifier.size(height * 0.38f), colorFilter = ColorFilter.tint(Color.White))
-        }
-        Row(
-            Modifier
-                .align(Alignment.TopCenter)
-                .offset(y = top + height + 14.dp)
-                .padding(horizontal = 24.dp)
-                .graphicsLayer {
-                    val p = ((now.longValue - transfer.startedAt - CARD_AT_MS - 300) / 300f).coerceIn(0f, 1f)
-                    alpha = p * (1f - opened() * 3f).coerceIn(0f, 1f)
+                    // A piece without a name brings it in on the way
+                    alpha = (if (pad.title != null) 1f else m) * (1f - opened() * 3f).coerceIn(0f, 1f)
                 },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
