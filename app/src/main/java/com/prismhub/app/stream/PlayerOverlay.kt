@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -145,6 +147,12 @@ internal fun PlayerOverlay(
             )
         }
 
+        val block by session.adminBlock.collectAsState()
+        var ignored by remember { mutableStateOf(false) }
+        block?.takeIf { !ignored && !state.menu && transfer == null && phase == StreamPhase.LIVE }?.let {
+            AdminCard(it, session::elevate, { ignored = true }, Modifier.align(Alignment.TopCenter).padding(top = 72.dp))
+        }
+
         if (state.typing && !state.menu && transfer == null) FunctionKeys(
             prefs.haptics, key,
             Modifier
@@ -172,6 +180,41 @@ internal fun PlayerOverlay(
             guide = { openMenu(false); guide() }, quit = quit)
     }
     if (state.confirmQuit) QuitDialog(session, end)
+}
+
+/** Does not take the focus: a gamepad keeps playing, it works in these games. */
+@Composable
+private fun AdminCard(block: AdminBlock, elevate: () -> Unit, ignore: () -> Unit, modifier: Modifier) {
+    Column(
+        modifier
+            .padding(horizontal = 16.dp)
+            .widthIn(max = 380.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(PlayerPanel)
+            .padding(16.dp),
+        Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally
+    ) {
+        Text(
+            when {
+                block.asking -> "Reabrindo o PrismHub no PC. Se o Windows pedir, confirme lá."
+                block.why.isNotEmpty() -> block.why
+                else -> "Este jogo está rodando como administrador no PC: mouse e teclado não funcionam."
+            },
+            color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 12.sp, textAlign = TextAlign.Center
+        )
+        if (!block.asking) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CardButton("Agora não", Color(0x1FFFFFFF), ignore)
+            CardButton("Abrir como administrador", Color(0x59FFFFFF), elevate)
+        }
+    }
+}
+
+@Composable
+private fun CardButton(label: String, tint: Color, onClick: () -> Unit) {
+    Text(
+        label, color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.clip(CircleShape).background(tint).clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp)
+    )
 }
 
 /** Over the video there is no hub to blur, and the picture would show through the options. */

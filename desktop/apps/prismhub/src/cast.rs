@@ -86,6 +86,29 @@ pub struct Cast {
     art: HashMap<PathBuf, Jpeg>,
     art_tx: mpsc::Sender<(PathBuf, Jpeg)>,
     art_rx: mpsc::Receiver<(PathBuf, Jpeg)>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+    /// Este PrismHub é administrador: nenhum programa fica fora do alcance do mouse.
+    admin: bool,
+    /// Janela da frente já conferida, e se ela recusa o mouse e o teclado.
+    front: (isize, bool),
+    /// Resposta do Windows ao pedido de abrir como administrador.
+    elevating: Option<mpsc::Receiver<bool>>,
+    /// O que o PrismHub anterior mostrava ao passar a vez para este.
+    resume: Option<Resume>,
+}
+
+/// `--playing <janela> <do celular: 0|1> <id do jogo>`
+struct Resume {
+    hwnd: isize,
+    mine: bool,
+    game: String,
+}
+
+impl Resume {
+    fn from(args: impl Iterator<Item = String>) -> Option<Self> {
+        let mut a = args.skip_while(|a| a != "--playing").skip(1);
+        Some(Self { hwnd: a.next()?.parse().ok()?, mine: a.next()? == "1", game: a.next().unwrap_or_default() })
+    }
 }
 
 const LOOK: Duration = Duration::from_millis(500);
@@ -103,7 +126,7 @@ impl Cast {
         let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into());
         let (art_tx, art_rx) = mpsc::channel();
         Self {
-            host: Host::new(pc_id(), name, wake, Library::default_dir().join("paired-phones.json")),
+            host: Host::new(pc_id(), name, wake.clone(), Library::default_dir().join("paired-phones.json")),
             air: Air::default(),
             status: Status::Idle,
             playing: None,
@@ -116,6 +139,11 @@ impl Cast {
             art: HashMap::new(),
             art_tx,
             art_rx,
+            wake: wake.clone(),
+            admin: sys::elevated(std::process::id()),
+            front: (0, false),
+            elevating: None,
+            resume: Resume::from(std::env::args()),
         }
     }
 
@@ -178,6 +206,8 @@ impl Cast {
         while let Ok((p, a)) = self.art_rx.try_recv() {
             self.art.insert(p, a);
         }
+        self.take_over(games);
+        self.elevate();
         if let Some(phone) = self.host.caller() {
             let games = games.to_vec();
             let playing = self.playing.as_ref().map(|p| p.title.clone()).unwrap_or_default();
@@ -249,6 +279,7 @@ impl Cast {
             self.checked = Instant::now();
             self.look(ov, own);
             self.track_mine();
+            self.check_blocked(on, own);
             if on && self.follow(own) {
                 self.host.stop();
                 self.status = Status::Idle;
@@ -292,6 +323,58 @@ impl Cast {
         let changed = air != self.air || event.is_some();
         self.air = air;
         (changed, event)
+    }
+
+    /// Continua de onde o PrismHub anterior parou, assim que a biblioteca chega.
+    fn take_over(&mut self, games: &[Game]) {
+        if games.is_empty() {
+            return;
+        }
+        let Some(r) = self.resume.take().filter(|r| sys::window_shown(r.hwnd)) else { return };
+        let game = games.iter().find(|g| g.id == r.game).cloned();
+        if r.mine && game.is_some() {
+            self.mine = Some((r.game, r.hwnd, Instant::now()));
+        }
+        let title = game.as_ref().map(|g| g.title.clone()).unwrap_or_default();
+        self.playing = Some(Playing { hwnd: r.hwnd, title, game, guessed: false, lasting: false });
+    }
+
+    /// Avisa o celular quando o que está na frente é de administrador e este PrismHub não.
+    fn check_blocked(&mut self, on: bool, own: &[isize]) {
+        if !on || self.admin {
+            self.front = (0, false);
+        } else if let Some(f) = sys::foreground().filter(|f| !own.contains(&f.hwnd)) {
+            if f.hwnd != self.front.0 {
+                self.front = (f.hwnd, sys::elevated(f.pid));
+            }
+        }
+        self.host.blocked(self.front.1);
+    }
+
+    /// O celular pediu o PrismHub como administrador: abre o outro e só então este sai.
+    fn elevate(&mut self) {
+        if self.host.take_elevate() && self.elevating.is_none() && !self.admin {
+            let shown = self.playing.as_ref().map(|p| {
+                let id = p.game.as_ref().map_or("", |g| g.id.as_str());
+                let mine = self.mine.as_ref().is_some_and(|m| m.0 == id);
+                format!("--playing {} {} \"{id}\"", p.hwnd, mine as u8)
+            });
+            let (tx, rx) = mpsc::channel();
+            let wake = self.wake.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::window::start_elevated(&shown.unwrap_or_default()));
+                wake();
+            });
+            self.elevating = Some(rx);
+        }
+        let Some(ok) = self.elevating.as_ref().and_then(|r| r.try_recv().ok()) else { return };
+        self.elevating = None;
+        if ok {
+            self.host.restarting();
+            crate::window::exit_hub();
+        } else {
+            self.host.elevate_failed("O Windows não abriu o PrismHub como administrador.");
+        }
     }
 
     /// Procura o jogo em primeiro plano. O que já foi achado vale enquanto a janela existir.
@@ -519,9 +602,17 @@ fn pc_id() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::may_last;
+    use super::{may_last, Resume};
     use std::path::Path;
     use std::time::Duration;
+
+    #[test]
+    fn resume_reads_what_the_previous_hub_passed() {
+        let args = |s: &[&str]| s.iter().map(|a| a.to_string()).collect::<Vec<_>>().into_iter();
+        let r = Resume::from(args(&["PrismHub.exe", "--after", "7", "--playing", "123", "1", "steam:9"])).unwrap();
+        assert_eq!((r.hwnd, r.mine, r.game.as_str()), (123, true, "steam:9"));
+        assert!(Resume::from(args(&["PrismHub.exe", "--after", "7"])).is_none());
+    }
 
     #[test]
     fn only_an_unrecognizable_game_keeps_a_guess() {

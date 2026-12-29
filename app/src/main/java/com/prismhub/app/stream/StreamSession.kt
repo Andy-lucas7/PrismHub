@@ -37,6 +37,9 @@ data class StreamStats(
 
 data class Rumble(val pad: Int, val low: Int, val high: Int)
 
+/** [asking]: the PC is reopening PrismHub. [why]: it could not. */
+data class AdminBlock(val asking: Boolean = false, val why: String = "")
+
 /** A paired PC: control connection, media in, commands out. Lives apart from the player's screen. */
 class StreamSession internal constructor(
     context: Context,
@@ -60,6 +63,8 @@ class StreamSession internal constructor(
     val stats = MutableStateFlow<StreamStats?>(null)
     val pictureSize = MutableStateFlow(16 to 9)
     val textFocus = MutableStateFlow(false)
+    /** Set while a program running as administrator is in front on the PC: it ignores mouse and keyboard. */
+    val adminBlock = MutableStateFlow<AdminBlock?>(null)
     val rumble = MutableSharedFlow<Rumble>(extraBufferCapacity = 32)
 
     internal val commands = CommandQueue()
@@ -144,6 +149,12 @@ class StreamSession internal constructor(
             info.value?.let { v.fps = it.fps; v.width = it.w; v.height = it.h }
             askKey = true
         }
+    }
+
+    /** Asks the PC to reopen PrismHub as administrator; it answers "restart" or why not. */
+    fun elevate() {
+        adminBlock.value = AdminBlock(asking = true)
+        say("elevate")
     }
 
     private fun sayConfig(kind: String) {
@@ -290,6 +301,11 @@ class StreamSession internal constructor(
             }
             "rumble" -> rumble.tryEmit(Rumble(m.int("pad"), m.int("low"), m.int("high")))
             "text" -> textFocus.value = m.bool("on")
+            "admin" -> adminBlock.value = if (m.bool("on")) AdminBlock(why = m.str("why")) else null
+            "restart" -> {
+                finish("")
+                StreamHub.rejoin(pcId, pcName, title)
+            }
             "bye" -> finish("")
         }
     }

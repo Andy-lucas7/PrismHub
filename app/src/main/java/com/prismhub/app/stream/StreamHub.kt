@@ -60,7 +60,10 @@ data class PcLibrary(
 )
 
 /** What this phone asked of a paired PC; the PC answers by connecting. */
-private data class Want(val pc: String, val library: Boolean, val game: String?, val at: Long = System.currentTimeMillis())
+private data class Want(
+    val pc: String, val library: Boolean, val game: String?, val wait: Long = StreamHub.CALL_MS,
+    val at: Long = System.currentTimeMillis()
+)
 
 /** The `monitor` of an announcement or of the stream, when it makes sense. */
 internal fun JsonObject.pcScreen(): PcScreen? = (this["monitor"] as? JsonObject)
@@ -86,7 +89,9 @@ object StreamHub {
     private const val GONE_MS = 4000L
     /** The "Jogar no PC" card: Wi-Fi drops broadcasts in bursts, and closing PrismHub says "bye" anyway. */
     private const val HOST_GONE_MS = 15_000L
-    private const val CALL_MS = 6000L
+    internal const val CALL_MS = 6000L
+    /** PrismHub closing and opening again as administrator, with a confirmation on the PC. */
+    private const val RESTART_MS = 30_000L
     private const val MAX_TRIES = 8
 
     private val games = MutableStateFlow<List<PcGame>>(emptyList())
@@ -177,6 +182,12 @@ object StreamHub {
         if (!g.paired) return showCode()
         fly(Transfer(g.name, g.title, g.art, from = from))
         ask(Want(g.pc, library = false, game = null))
+    }
+
+    /** The PC is reopening PrismHub: asks for the same game again, and waits longer for it. */
+    internal fun rejoin(pc: String, pcName: String, title: String) {
+        fly(Transfer(pcName, title, null))
+        ask(Want(pc, library = false, game = null, wait = RESTART_MS))
     }
 
     /** Back to a transmission left running: the same trip from the player, to the picture that is waiting. */
@@ -298,7 +309,7 @@ object StreamHub {
             val knows = (m["knows"] as? JsonArray)?.any { (it as? JsonPrimitive)?.content == store.phoneId } == true
             val paired = knows && store.pairedPc(pc) != null
             val idle = m.str("state") == "idle"
-            if (idle && live.value == null && leftOpen?.first == pc) leftOpen = null
+            if (idle && live.value == null && want == null && leftOpen?.first == pc) leftOpen = null
             val show = !idle && (store.prefs.value.discover || current.value != null)
             if (!show && games.value.any { it.pc == pc }) games.value = games.value.filter { it.pc != pc }
             if (!paired && !show) return
@@ -332,7 +343,7 @@ object StreamHub {
             if (games.value.any { now - it.seen > GONE_MS }) games.value = games.value.filter { now - it.seen <= GONE_MS }
             expireHosts()
             val w = want
-            if (w != null && now - w.at > CALL_MS) {
+            if (w != null && now - w.at > w.wait) {
                 want = null
                 incoming.value = null
                 when {

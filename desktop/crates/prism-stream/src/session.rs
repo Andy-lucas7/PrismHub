@@ -134,6 +134,10 @@ struct Shared {
     text_focus: AtomicBool,
     /// O celular encerrou pedindo para fechar o jogo que ele abriu.
     close_game: AtomicBool,
+    /// Há um programa de administrador na frente: o Windows descarta o mouse e o teclado mandados a ele.
+    blocked: AtomicBool,
+    /// O celular pediu o PrismHub como administrador.
+    elevate: AtomicBool,
     seen: Box<dyn Fn(&str) -> Option<SocketAddr> + Send + Sync>,
     links: Mutex<Links>,
     /// `transmissao.log`.
@@ -191,6 +195,8 @@ impl Host {
                 wake,
                 text_focus: AtomicBool::new(false),
                 close_game: AtomicBool::new(false),
+                blocked: AtomicBool::new(false),
+                elevate: AtomicBool::new(false),
                 seen,
                 links: Mutex::new(links),
                 log,
@@ -217,6 +223,33 @@ impl Host {
 
     fn share_links(&self) {
         tell(&self.radar, &self.sh.links.lock().unwrap());
+    }
+
+    /// O celular avisa a pessoa de que o mouse e o teclado não chegam (ou deixa de avisar).
+    pub fn blocked(&self, on: bool) {
+        if self.sh.blocked.swap(on, Relaxed) != on {
+            self.tell_phone(json!({"t": "admin", "on": on}));
+        }
+    }
+
+    /// Uma vez por pedido do celular.
+    pub fn take_elevate(&self) -> bool {
+        self.sh.elevate.swap(false, Relaxed)
+    }
+
+    /// O PrismHub vai abrir de novo: o celular chama outra vez, sozinho.
+    pub fn restarting(&self) {
+        self.tell_phone(json!({"t": "restart"}));
+    }
+
+    pub fn elevate_failed(&self, why: &str) {
+        self.tell_phone(json!({"t": "admin", "on": true, "why": why}));
+    }
+
+    fn tell_phone(&self, v: Value) {
+        if let Some(l) = &*self.sh.live.lock().unwrap() {
+            l.out.send(v);
+        }
     }
 
     /// Uma vez por encerramento: o celular pediu para fechar o jogo.
@@ -466,6 +499,10 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
     if sh.text_focus.load(Relaxed) {
         live.out.send(json!({"t": "text", "on": true}));
     }
+    if sh.blocked.load(Relaxed) {
+        live.out.send(json!({"t": "admin", "on": true}));
+    }
+    sh.elevate.store(false, Relaxed);
 
     let (tx, rx) = mpsc::channel::<Job>();
     let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
@@ -507,6 +544,10 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
                         (sh.wake)();
                     }
                     break;
+                }
+                Some("elevate") => {
+                    sh.elevate.store(true, Relaxed);
+                    (sh.wake)();
                 }
                 Some("stats") => live.log.line(&format!("fone {v}")),
                 _ => {}

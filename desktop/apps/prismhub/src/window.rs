@@ -99,6 +99,22 @@ pub fn restart() -> bool {
     ok
 }
 
+/// Abre o PrismHub como administrador para assumir o lugar deste. Espera a resposta do Windows (que pode
+/// pedir confirmação no PC), então não é para a thread da tela. Quem chama encerra este se deu certo.
+/// `extra`: argumentos a mais, já entre aspas onde preciso.
+pub fn start_elevated(extra: &str) -> bool {
+    use windows::core::{w, HSTRING, PCWSTR};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let exe = HSTRING::from(exe.as_os_str());
+    // Minimizado: o jogo continua na frente.
+    let args = HSTRING::from(format!("--after {} {} {extra}", std::process::id(), crate::system::controls::MINIMIZED_ARG));
+    let r = unsafe { ShellExecuteW(HWND::default(), w!("runas"), &exe, &args, PCWSTR::null(), SW_SHOWNORMAL) };
+    r.0 as isize > 32
+}
+
 /// `--after <pid>`: espera a cópia anterior terminar, para não ceder a vez a ela.
 fn wait_previous() {
     use windows::Win32::Foundation::CloseHandle;

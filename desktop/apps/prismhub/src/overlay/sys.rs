@@ -99,6 +99,28 @@ pub fn window_shown(hwnd: isize) -> bool {
     unsafe { IsWindowVisible(HWND(hwnd as _)).as_bool() }
 }
 
+/// O processo roda como administrador? Sem permissão para saber, conta como não.
+pub fn elevated(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+    use windows::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let mut token = HANDLE::default();
+        let mut info = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        let ok = OpenProcessToken(process, TOKEN_QUERY, &mut token).is_ok();
+        let up = ok
+            && GetTokenInformation(token, TokenElevation, Some(&mut info as *mut _ as *mut _), size_of::<TOKEN_ELEVATION>() as u32, &mut len).is_ok()
+            && info.TokenIsElevated != 0;
+        if ok {
+            let _ = CloseHandle(token);
+        }
+        let _ = CloseHandle(process);
+        up
+    }
+}
+
 /// Devolve o foco ao jogo ("Retomar").
 pub fn focus_window(hwnd: isize) {
     unsafe {
