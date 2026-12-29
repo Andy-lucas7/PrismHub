@@ -61,6 +61,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
@@ -358,21 +360,21 @@ private fun Cartridge(
             .wrapContentSize(Alignment.TopStart, unbounded = true)
             .size(width, h)
         val frontH = height - depthY
-        CaseBlur(art, primary, natural(faceW, spineW).caseFace(quad(CaseSide.TOP), 0.3f))
-        CaseBlur(art, primary, natural(faceW, spineW).caseFace(quad(CaseSide.BOTTOM), 0.3f))
-        CaseBlur(art, primary, natural(spineW, frontH).caseSide(CaseSide.RIGHT, { quads(itemSize) }, 0.3f))
+        CaseBlur(art, primary, natural(faceW, spineW).caseFace(quad(CaseSide.TOP), 0.3f).keptFace())
+        CaseBlur(art, primary, natural(faceW, spineW).caseFace(quad(CaseSide.BOTTOM), 0.3f).keptFace())
+        CaseBlur(art, primary, natural(spineW, frontH).caseSide(CaseSide.RIGHT, { quads(itemSize) }, 0.3f).keptFace())
         // Seen edge-on from the shelf the back is just the blur; the info only when it turns
         if (turning) {
-            CaseBack(entry, art, primary, frontH, natural(faceW, frontH).caseFace(quad(CaseSide.BACK)))
+            CaseBack(entry, art, primary, frontH, natural(faceW, frontH).caseFace(quad(CaseSide.BACK)).keptFace())
         } else {
-            CaseBlur(art, primary, natural(faceW, frontH).caseFace(quad(CaseSide.BACK), 0.3f).clip(FaceShape))
+            CaseBlur(art, primary, natural(faceW, frontH).caseFace(quad(CaseSide.BACK), 0.3f).keptFace().clip(FaceShape))
         }
         VolumeSpine(
             entry = entry,
             art = art,
             base = primary,
             spineW = spineW,
-            modifier = natural(spineW, height * heightFactor).caseSide(CaseSide.SPINE, { quads(itemSize) })
+            modifier = natural(spineW, height * heightFactor).caseSide(CaseSide.SPINE, { quads(itemSize) }).keptFace()
         )
         if (showsFront) {
             CartridgeFront(
@@ -380,13 +382,19 @@ private fun Cartridge(
                 art = art,
                 grid = rememberGridCover(entry, enabled = focused).value,
                 shell = primary,
-                modifier = natural(faceW, frontH).caseFace(quad(CaseSide.FRONT))
+                modifier = natural(faceW, frontH).caseFace(quad(CaseSide.FRONT)).keptFace()
             )
         } else {
-            CaseBlur(art, primary, natural(faceW, frontH).caseFace(quad(CaseSide.FRONT)).clip(FaceShape))
+            CaseBlur(art, primary, natural(faceW, frontH).caseFace(quad(CaseSide.FRONT)).keptFace().clip(FaceShape))
         }
     }
 }
+
+/**
+ * The content of a face, rendered once into a texture of its own and reused: while the shelf slides only
+ * the projection changes, and a side that turns the corners draws it once per strip.
+ */
+private fun Modifier.keptFace(): Modifier = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
 
 /** The projection of one case, cached so the six faces share one computation per frame. */
 private class CaseGeometry {
