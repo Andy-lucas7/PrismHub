@@ -408,6 +408,7 @@ impl App {
         crate::ui::star::init(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
         crate::ui::star::init_pencil(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
         crate::ui::star::init_sparkles(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
+        crate::screens::style_icon::init(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
         let assets = prism_cat::CatAssets::new(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
         if assets.is_none() {
             eprintln!("[prismhub] texturas do gato recusadas pela GPU");
