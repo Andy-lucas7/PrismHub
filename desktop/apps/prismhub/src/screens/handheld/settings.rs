@@ -214,6 +214,13 @@ impl Settings {
                 let mut v = vec![
                     Row::Toggle { id: "all_together", title: "Tudo junto", desc: "Uma biblioteca só, sem abas de plataforma".into(), on: prefs.all_together },
                     Row::Toggle { id: "share", title: "Mostrar na rede o que estou jogando", desc: "O PrismHub do celular, no mesmo Wi-Fi, vê o nome e a capa e pode receber a imagem".into(), on: prefs.share_playing },
+                    Row::Choice {
+                        id: "cover",
+                        title: "Privacidade ao transmitir",
+                        options: crate::cover::Style::ALL.iter().map(|c| c.label().to_string()).collect(),
+                        sel: crate::cover::Style::ALL.iter().position(|c| *c == prefs.cover).unwrap_or(0),
+                        note: "Cobre a tela deste PC; o celular continua vendo o jogo. Ctrl+Shift+P descobre".into(),
+                    },
                     Row::Info { title: "Jogos encontrados", value: format!("{}", games.len()) },
                     Row::Info { title: "Fontes de jogos", value: sources },
                     Row::Action { id: "add", title: "Adicionar jogos", desc: "Executável, ROM, pasta, loja, emulador ou endereço".into(), button: "Adicionar" },
@@ -559,6 +566,10 @@ impl Settings {
 
     fn apply_choice(&mut self, id: &str, sel: usize, prefs: &mut Prefs, status: &StatusMonitor, dev: &mut DeviceStatus) -> Outcome {
         match id {
+            "cover" => {
+                prefs.cover = crate::cover::Style::ALL[sel.min(crate::cover::Style::ALL.len() - 1)];
+                Outcome::PrefsChanged
+            }
             "scale" => {
                 prefs.ui_scale = SCALES[sel.min(SCALES.len() - 1)].1;
                 Outcome::PrefsChanged

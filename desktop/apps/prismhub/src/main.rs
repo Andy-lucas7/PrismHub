@@ -8,6 +8,8 @@ mod app;
 #[cfg(windows)]
 mod cast;
 #[cfg(windows)]
+mod cover;
+#[cfg(windows)]
 mod launch;
 mod prof;
 #[cfg(windows)]
