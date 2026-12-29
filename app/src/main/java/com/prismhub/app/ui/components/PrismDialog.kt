@@ -1,5 +1,8 @@
 package com.prismhub.app.ui.components
 
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import android.view.KeyEvent as AndroidKeyEvent
 import android.view.WindowManager
 import androidx.compose.foundation.layout.Box
@@ -90,6 +93,8 @@ fun PrismDialog(
     contentAlignment: Alignment = Alignment.Center,
     /** False leaves what is behind at its real brightness, even for a dialog over another one. */
     dim: Boolean = true,
+    /** A tap beside the panel; the panel must take its own touches, as anything that scrolls does. */
+    onOutside: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
     // A dialog has a window of its own, which would show the system bars the screen under it hid
@@ -164,9 +169,15 @@ fun PrismDialog(
                     .onPreviewKeyEvent { ev -> handleDialogControllerKey(ev, view, onDismiss, onControllerKey) }
                     .systemBarsPadding()
                     .imePadding(),
-                contentAlignment = contentAlignment,
-                content = content
-            )
+                contentAlignment = contentAlignment
+            ) {
+                // Behind the panel: the dialog's window covers the screen, so no touch ever lands outside it.
+                if (onOutside != null) {
+                    val outside by rememberUpdatedState(onOutside)
+                    Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { outside() } })
+                }
+                content()
+            }
         }
     }
 }
