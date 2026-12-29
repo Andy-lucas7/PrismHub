@@ -216,6 +216,8 @@ pub struct App {
     portal: Option<Portal>,
     /// Jogo pedido e ainda não na tela: a abertura espera por ele.
     waiting: Option<LaunchWait>,
+    /// Processo do último jogo aberto que chegou à tela: coberto por ele, o hub não desenha.
+    game_pid: Option<u32>,
     /// Arrasto do dedo/mouse no Destaque e na Grade: (início, último ponto, já arrastou, velocidade).
     tv_drag: Option<TvDrag>,
     /// Inércia depois de soltar (unidades do desenho por segundo).
@@ -365,6 +367,7 @@ impl App {
             search: SearchView::new(),
             portal: None,
             waiting: None,
+            game_pid: None,
             tv_drag: None,
             tv_fling: (0.0, 0.0),
             touch_down: false,
@@ -544,6 +547,10 @@ impl App {
         self.gpu_lost = Some(Instant::now());
     }
 
+    fn behind_game(&self) -> bool {
+        self.game_pid.is_some_and(|pid| crate::launch_wait::covers(pid, self.hwnd))
+    }
+
     /// A janela do hub está à vista: nem escondida, nem minimizada, nem, durante uma transmissão, atrás de
     /// um jogo em tela cheia. A VRAM que ela seguraria faz falta ao jogo.
     fn on_screen(&self) -> bool {
@@ -551,7 +558,7 @@ impl App {
         use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, IsIconic, IsWindowVisible};
         let hwnd = HWND(self.hwnd as _);
         unsafe {
-            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() || self.behind_game() {
                 return false;
             }
             if !self.cast.streaming() || self.we_are_foreground() {
@@ -2128,7 +2135,7 @@ impl App {
             }
         // Coberto pela sobreposição (mesma tela): o Windows segura o `present` de janela encoberta
         // e, na mesma thread, isso engasga a sobreposição.
-        if self.hidden_by_overlay() {
+        if self.hidden_by_overlay() || self.behind_game() {
             self.idle = true;
             return false;
         }
@@ -2339,6 +2346,12 @@ impl App {
         if self.portal.is_some() {
             return Ok(());
         }
+        // A abertura aparece venha o pedido de onde vier (Jogar, busca, celular).
+        if self.handheld.is_active() {
+            self.handheld.show_launch(&g.title);
+        } else {
+            self.tv.show_launch(g);
+        }
         // O portátil tem a própria tela de abertura; sem movimento, abre direto.
         if self.handheld.is_active() || self.handheld.prefs.reduced_motion {
             return self.launch_now(g);
@@ -2359,6 +2372,7 @@ impl App {
             Ok(()) => {
                 self.input.reset();
                 self.waiting = Some(LaunchWait::new(g));
+                self.game_pid = None;
             }
             Err(e) => {
                 self.toast.show(format!("Não abriu: {e}"));
@@ -2377,10 +2391,9 @@ impl App {
             return false;
         }
         let own = [self.hwnd, self.ov.as_ref().map_or(0, |o| o.hwnd)];
-        if !wait.over(&self.overlay, &own) {
-            return false;
-        }
+        let Some(game) = wait.over(&self.overlay, &own) else { return false };
         self.waiting = None;
+        self.game_pid = game;
         self.tv.dismiss_launch();
         self.handheld.dismiss_launch();
         true
