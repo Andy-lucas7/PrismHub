@@ -1,5 +1,7 @@
 package com.prismhub.app.stream
 
+import com.prismhub.app.audio.Sfx
+import com.prismhub.app.audio.PrismSounds
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -108,6 +110,13 @@ object StreamHub {
     /** Set from the moment a game is asked for until its picture is on screen: the transfer animation. */
     val transfer: StateFlow<Transfer?> = incoming.asStateFlow()
 
+    /** Sets the trip off: its sound, and the PC's sound held back so the two do not echo each other. */
+    private fun fly(t: Transfer) {
+        incoming.value = t
+        PrismSounds.play(Sfx.BURST)
+        AudioOut.hushUntil = t.startedAt + 2400
+    }
+
     fun endTransfer() {
         incoming.value = null
     }
@@ -166,14 +175,14 @@ object StreamHub {
     /** A card was tapped: a paired PC connects on its own, any other one needs the code. */
     fun play(g: PcGame, from: Launchpad? = null) {
         if (!g.paired) return showCode()
-        incoming.value = Transfer(g.name, g.title, g.art, from = from)
+        fly(Transfer(g.name, g.title, g.art, from = from))
         ask(Want(g.pc, library = false, game = null))
     }
 
     /** Back to a transmission left running: the same trip from the player, to the picture that is waiting. */
     fun resume(context: Context, art: Bitmap?, from: Launchpad?) {
         val s = live.value ?: return
-        incoming.value = Transfer(s.pcName, s.title, art, from = from)
+        fly(Transfer(s.pcName, s.title, art, from = from))
         context.startActivity(Intent(context, StreamActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
     }
 
@@ -186,7 +195,7 @@ object StreamHub {
         val l = shelf.value ?: return
         shelf.value = l.copy(opening = id, error = "")
         val chosen = l.games?.find { it.id == id }
-        incoming.value = Transfer(l.name, chosen?.title.orEmpty(), chosen?.let(::readyCover), from = from)
+        fly(Transfer(l.name, chosen?.title.orEmpty(), chosen?.let(::readyCover), from = from))
         ask(Want(l.pc, library = false, game = id))
     }
 
@@ -518,7 +527,7 @@ object StreamHub {
             val asked = incoming.value
             live.value?.end()
             // Already set when it was asked for here; a pairing code arrives without it
-            incoming.value = asked ?: Transfer(pcName, title, games.value.find { it.pc == pc }?.art)
+            if (asked != null) incoming.value = asked else fly(Transfer(pcName, title, games.value.find { it.pc == pc }?.art))
             live.value = StreamSession(app, pc, pcName, title, keys, s, game, StreamHub::over)
             app.startActivity(Intent(app, StreamActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
         }

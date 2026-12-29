@@ -4,6 +4,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Process
+import android.os.SystemClock
 
 /**
  * PC sound in blocks of 5 ms. A small queue absorbs the network's variation and grows only when
@@ -27,6 +28,7 @@ internal class AudioOut {
 
     /** Block [id] (from 1 on, each one arrives twice) starting at [off] of [b]. */
     fun push(id: Int, b: ByteArray, off: Int) = synchronized(lock) {
+        if (SystemClock.uptimeMillis() < hushUntil) return
         val i = id and 63
         if (id < next || ids[i] == id) return
         val d = ring[i] ?: ByteArray(BLOCK).also { ring[i] = it }
@@ -131,6 +133,8 @@ internal class AudioOut {
     }
 
     companion object {
+        /** Until then (uptime) what comes from the PC is left unplayed. */
+        @Volatile var hushUntil = 0L
         /** 240 stereo samples of 16 bits. */
         const val BLOCK = 960
     }
