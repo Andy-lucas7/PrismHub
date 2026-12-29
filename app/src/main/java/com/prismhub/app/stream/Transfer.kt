@@ -137,6 +137,8 @@ half4 main(float2 p) {
         }
     }
     h *= 4.0 * reach * exp(-T * 0.55) * fade;
+    // The picture in flight only sways: bent as much as the hub, it looked broken
+    h *= mix(1.0, 0.3, over);
 
     float2 off = v / d * h * unit * 0.11;
     float2 last = size - 0.5;
@@ -371,7 +373,9 @@ internal fun TransferScene(transfer: Transfer, ready: () -> Boolean, onDone: () 
                 Modifier
                     .layout { measurable, constraints ->
                         val pad = start()
-                        val m = moved()
+                        // The picture reaches the edges of the body well before the flight ends: no bare corner
+                        // trails it. A tile is all picture from the start.
+                        val m = if (pad.cover == pad.bounds) 1f else (moved() * 2.5f).coerceIn(0f, 1f)
                         val inside = Rect(0f, 0f, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
                         val r = lerp(pad.cover.translate(-pad.bounds.left, -pad.bounds.top), inside, m)
                         val picture = measurable.measure(Constraints.fixed(r.width.roundToInt().coerceAtLeast(0), r.height.roundToInt().coerceAtLeast(0)))
