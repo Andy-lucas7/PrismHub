@@ -1,13 +1,17 @@
 //! A abertura fica na tela até o jogo abrir de verdade: alguns levam bem mais que outros, e o hub
 //! não pode voltar para a home no meio. Um lançador passando na frente não conta como o jogo.
 
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use prism_library::Game;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId};
 
+use crate::app::Waker;
+use crate::launch;
 use crate::overlay::{sys, Overlay};
 
 /// De quanto em quanto tempo olhar a janela da frente.
@@ -19,12 +23,44 @@ pub struct LaunchWait {
     id: String,
     since: Instant,
     looked: Instant,
+    /// Resposta do pedido ao Windows, que roda fora da thread da tela.
+    asked: Option<Receiver<Result<(), String>>>,
 }
 
 impl LaunchWait {
-    pub fn new(g: &Game) -> Self {
+    /// Pede o jogo e passa a esperar por ele. O pedido vai em outra thread: o `ShellExecute` de uma
+    /// loja (ou o aviso de administrador) leva segundos, e a tela não pode parar.
+    pub fn start(g: &Game, waker: Waker) -> Self {
         let now = Instant::now();
-        Self { id: g.id.clone(), since: now, looked: now }
+        let (tx, rx) = mpsc::channel();
+        let game = g.clone();
+        std::thread::spawn(move || {
+            // SAFETY: a thread é só deste pedido; o `ShellExecute` usa COM em apartamento.
+            let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+            let _ = tx.send(launch::launch(&game));
+            waker();
+            if com.is_ok() {
+                // SAFETY: par do `CoInitializeEx` acima, na mesma thread.
+                unsafe { CoUninitialize() };
+            }
+        });
+        Self { id: g.id.clone(), since: now, looked: now, asked: Some(rx) }
+    }
+
+    /// O Windows já respondeu ao pedido (antes disso a espera não pode ser largada: o erro se perderia).
+    pub fn answered(&self) -> bool {
+        self.asked.is_none()
+    }
+
+    /// O motivo, uma vez, se o Windows não conseguiu abrir o jogo.
+    pub fn failed(&mut self) -> Option<String> {
+        let answer = match self.asked.as_ref()?.try_recv() {
+            Ok(answer) => answer,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err("o pedido ao Windows parou no meio".into()),
+        };
+        self.asked = None;
+        answer.err()
     }
 
     /// `Some` = a abertura pode sair: com o processo do jogo que está na frente, ou `Some(None)` se

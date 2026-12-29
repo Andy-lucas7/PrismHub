@@ -33,7 +33,6 @@ use prism_ui::motion::FrameClock;
 use prism_ui::Direction;
 use windows::Win32::Foundation::HWND;
 
-use crate::launch;
 use crate::overlay::{self, Overlay};
 use crate::saber::SaberHum;
 use crate::sfx;
@@ -137,17 +136,15 @@ enum Shown {
 
 /// O portal cresce e depois se apaga, em segundos.
 pub const PORTAL_GROW: f32 = 0.42;
-pub const PORTAL_FADE: f32 = 0.55;
+pub const PORTAL_FADE: f32 = 0.35;
 
 /// Portal de lançamento (como no Android): a capa do jogo cresce do cartão até a tela inteira,
 /// o jogo abre por baixo e o preto some.
 struct Portal {
-    game: Game,
     art: Option<std::path::PathBuf>,
     /// Retângulo de origem, em px da janela: x, y, largura, altura.
     from: (f32, f32, f32, f32),
     t: f32,
-    launched: bool,
     fade: f32,
 }
 
@@ -1157,10 +1154,10 @@ impl App {
                             ShowWindow(HWND(self.hwnd as _), SW_SHOW)
                         };
                         overlay::sys::focus_window(self.hwnd);
-                        let _ = self.launch_now(&g);
+                        self.launch_now(&g);
                     }
                     (Some(g), _) => {
-                        let _ = self.launch_game(&g);
+                        self.launch_game(&g);
                     }
                     (None, Some(t)) if !from_overlay => overlay::sys::focus_window(t.hwnd),
                     _ => {}
@@ -1397,7 +1394,7 @@ impl App {
             self.edit.click(id, act, &edit::Ctx { svc, hwnd });
         } else if self.search.is_open() {
             if let search::Out::Launch(g) = self.search.click(id, act) {
-                let _ = self.launch_game(&g);
+                self.launch_game(&g);
             }
         } else if self.add.is_open() {
             self.add.click(id, act, &add_menu::Ctx { svc, hwnd });
@@ -2367,9 +2364,9 @@ impl App {
         sfx::flush();
     }
 
-    fn launch_game(&mut self, g: &Game) -> Result<(), String> {
+    fn launch_game(&mut self, g: &Game) {
         if self.portal.is_some() {
-            return Ok(());
+            return;
         }
         // A abertura aparece venha o pedido de onde vier (Jogar, busca, celular).
         if self.handheld.is_active() {
@@ -2379,39 +2376,40 @@ impl App {
         }
         // O portátil tem a própria tela de abertura; sem movimento, abre direto.
         if self.handheld.is_active() || self.handheld.prefs.reduced_motion {
-            return self.launch_now(g);
+            self.launch_now(g);
+            return;
         }
+        // O pedido sai no clique, junto com o portal: o jogo começa a abrir sem esperar a animação.
+        self.launch_now(g);
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
         let k = self.tv_k();
         let from = self.tv.focused_rect().map(|(x, y, rw, rh)| (x * k, y * k, rw * k, rh * k)).unwrap_or((w * 0.38, h * 0.3, w * 0.24, h * 0.4));
         let art = g.art.hero.clone().or_else(|| g.art.wide.clone()).or_else(|| g.art.cover.clone()).or_else(|| crate::ui::procedural::wide(g));
         sfx::intent(prism_cat::sound::Sfx::Enter);
-        self.portal = Some(Portal { game: g.clone(), art, from, t: 0.0, launched: false, fade: 0.0 });
-        Ok(())
+        self.portal = Some(Portal { art, from, t: 0.0, fade: 0.0 });
     }
 
-    fn launch_now(&mut self, g: &Game) -> Result<(), String> {
+    /// Pede o jogo ao Windows e volta na hora; a resposta chega em `watch_launch`.
+    fn launch_now(&mut self, g: &Game) {
         self.overlay.launched(g);
-        let r = launch::launch(g).map_err(|e| e.to_string());
-        match &r {
-            Ok(()) => {
-                self.input.reset();
-                self.waiting = Some(LaunchWait::new(g));
-                self.game_pid = None;
-            }
-            Err(e) => {
-                self.toast.show(format!("Não abriu: {e}"));
-                self.tv.dismiss_launch();
-            }
-        }
-        r
+        self.input.reset();
+        self.waiting = Some(LaunchWait::start(g, Arc::clone(&self.waker)));
+        self.game_pid = None;
     }
 
     /// Tira a abertura quando o jogo pedido chega à tela. `true` = redesenhar.
     fn watch_launch(&mut self) -> bool {
         let Some(wait) = &mut self.waiting else { return false };
+        if let Some(e) = wait.failed() {
+            self.waiting = None;
+            self.portal = None;
+            self.toast.show(format!("Não abriu: {e}"));
+            self.tv.dismiss_launch();
+            self.handheld.dismiss_launch();
+            return true;
+        }
         // Cancelada por quem está jogando: não há mais o que esperar.
-        if !self.tv.waiting_launch() && !self.handheld.waiting_launch() {
+        if wait.answered() && !self.tv.waiting_launch() && !self.handheld.waiting_launch() {
             self.waiting = None;
             return false;
         }
@@ -2419,22 +2417,17 @@ impl App {
         let Some(game) = wait.over(&self.overlay, &own) else { return false };
         self.waiting = None;
         self.game_pid = game;
+        self.portal = None;
         self.tv.dismiss_launch();
         self.handheld.dismiss_launch();
         true
     }
 
-    /// Anda o portal: cresce, abre o jogo e some. `true` = mexeu.
+    /// Anda o portal: cresce até a tela inteira e some. `true` = mexeu.
     fn step_portal(&mut self, dt: f32) -> bool {
         let Some(mut pt) = self.portal.take() else { return false };
-        if !pt.launched {
+        if pt.t < 1.0 {
             pt.t = (pt.t + dt / PORTAL_GROW).min(1.0);
-            if pt.t >= 1.0 {
-                pt.launched = true;
-                if self.launch_now(&pt.game.clone()).is_err() {
-                    return true; // falhou: o portal some e o toast explica
-                }
-            }
         } else {
             pt.fade += dt / PORTAL_FADE;
             if pt.fade >= 1.0 {
@@ -2548,7 +2541,7 @@ impl App {
         for req in self.tv.take_requests() {
             match req {
                 TvRequest::Launch(g) => {
-                    let _ = self.launch_game(&g);
+                    self.launch_game(&g);
                 }
                 TvRequest::Menu => self.handheld.open_quick(),
                 TvRequest::Settings => self.handheld.open_settings(),
@@ -2590,7 +2583,7 @@ impl App {
                 return true;
             }
             if let search::Out::Launch(g) = self.search.nav(a) {
-                let _ = self.launch_game(&g);
+                self.launch_game(&g);
             }
             return true;
         }
@@ -2628,8 +2621,7 @@ impl App {
         match self.handheld.resolve(cmd, &self.games) {
             Some(Command::Launch(i)) => {
                 if let Some(g) = self.games.get(i).cloned() {
-                    let r = self.launch_game(&g);
-                    self.handheld.launch_result(r);
+                    self.launch_game(&g);
                 }
             }
             Some(Command::NetMenu(w)) => self.open_net(w),
@@ -2757,7 +2749,7 @@ impl App {
             // O carregamento: acima do nome, por cima do portal; o gato só entra com a tela preta.
             if let Some((t, pull)) = self.tv.splash_anim().filter(|(t, _)| splash > 0.001 && *t >= 0.0) {
                 let center = [p.w * 0.5, p.h * 0.5 - 80.0];
-                crate::ui::goo::draw(&mut p, crate::screens::cat::CAT_Z, center, 180.0, t, splash * (t / 0.2).min(1.0), pull);
+                crate::ui::goo::draw(&mut p, crate::screens::cat::CAT_Z, center, 180.0, t, splash * (t / 0.15).min(1.0), pull);
             }
         }
 

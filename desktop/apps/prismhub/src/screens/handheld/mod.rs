@@ -1587,14 +1587,6 @@ impl Handheld {
         self.nudge_slider(item, v - cur);
     }
 
-    /// O app abriu (ou não) o jogo pedido em `Command::Launch`.
-    pub fn launch_result(&mut self, result: Result<(), String>) {
-        // O aviso do erro é do app (vale para todos os estilos); aqui só a tela de abertura sai.
-        if result.is_err() {
-            self.dismiss_launch();
-        }
-    }
-
     /// A abertura de um jogo está na tela, esperando por ele.
     pub fn waiting_launch(&self) -> bool {
         self.launching.is_some()
