@@ -1,6 +1,7 @@
 package com.prismhub.app.stream
 
 import kotlin.math.exp
+import kotlin.math.hypot
 import androidx.compose.ui.graphics.Path
 import kotlin.math.sin
 import kotlin.math.roundToInt
@@ -43,7 +44,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shadow
@@ -253,8 +258,9 @@ fun HubTransfer() {
 /**
  * The pressed piece turning into the card of the game, a function of the time since [Transfer.startedAt],
  * so the player picks it up exactly where the hub left it: it swells with the light, bursts, and its own
- * picture and name travel to the middle. When [ready] says the game is there, the card grows over the
- * screen, gives way to it and calls [onDone]. With [overBackdrop] it also draws the hub it left behind.
+ * picture and name travel to the middle. When [ready] says the game is there, the light opens from the
+ * middle of the card and uncovers it, then [onDone] is called. With [overBackdrop] it also draws the hub
+ * it left behind.
  */
 @Composable
 internal fun TransferScene(transfer: Transfer, ready: () -> Boolean, onDone: () -> Unit, overBackdrop: Boolean = false) {
@@ -293,8 +299,18 @@ internal fun TransferScene(transfer: Transfer, ready: () -> Boolean, onDone: () 
             .pointerInput(Unit) {
                 awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
             }
+            // Its own layer: the opening cuts a hole through everything here, down to the game
+            .graphicsLayer {
+                compositingStrategy = CompositingStrategy.Offscreen
+                alpha = if (still) 1f - opened() else 1f
+            }
+            .drawWithContent {
+                drawContent()
+                val o = opened()
+                if (o > 0f && !still) uncover(Offset(size.width / 2, size.height / 2 - 16.dp.toPx()), o)
+            }
     ) {
-        if (overBackdrop) Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - ((opened() - 0.5f) * 2f).coerceIn(0f, 1f) }) {
+        if (overBackdrop) Box(Modifier.fillMaxSize()) {
             val shot = transfer.backdrop.value
             Box(Modifier.fillMaxSize().wave(transfer).background(PrismColors.MatteCarbon)) {
                 if (shot != null) Image(shot, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -321,8 +337,7 @@ internal fun TransferScene(transfer: Transfer, ready: () -> Boolean, onDone: () 
             val from = start().bounds
             val grow = swell() * 0.04f
             val born = Rect(from.left - from.width * grow, from.top - from.height * grow, from.right + from.width * grow, from.bottom + from.height * grow)
-            val o = opened()
-            return lerp(lerp(born, card, moved()), Rect(Offset.Zero, screen), o)
+            return lerp(born, card, moved())
         }
 
         // The body: the pressed piece's own shape, on its way to being the card
@@ -336,13 +351,10 @@ internal fun TransferScene(transfer: Transfer, ready: () -> Boolean, onDone: () 
                 }
                 .graphicsLayer {
                     val m = moved().coerceIn(0f, 1f)
-                    val o = opened()
                     val from = start().corner
-                    val corner = (from + (22.dp.toPx() - from) * m) * (1f - o)
-                    shape = RoundedCornerShape(corner.coerceAtLeast(0f))
+                    shape = RoundedCornerShape((from + (22.dp.toPx() - from) * m).coerceAtLeast(0f))
                     clip = true
-                    shadowElevation = 24.dp.toPx() * m * (1f - o)
-                    alpha = 1f - ((o - 0.65f) / 0.35f).coerceIn(0f, 1f)
+                    shadowElevation = 24.dp.toPx() * m
                 }
                 .drawWithContent {
                     val m = moved().coerceIn(0f, 1f)
@@ -384,7 +396,7 @@ internal fun TransferScene(transfer: Transfer, ready: () -> Boolean, onDone: () 
                         val pad = start()
                         val m = moved().coerceIn(0f, 1f)
                         val round = if (pad.cover == pad.bounds) pad.corner else pad.cover.height / 2
-                        shape = RoundedCornerShape((round * (1f - m) + 22.dp.toPx() * m) * (1f - opened()))
+                        shape = RoundedCornerShape(round * (1f - m) + 22.dp.toPx() * m)
                         clip = true
                     },
                 contentAlignment = Alignment.Center
@@ -427,4 +439,28 @@ internal fun TransferScene(transfer: Transfer, ready: () -> Boolean, onDone: () 
             Icon(WindowsMark, "Do PC", tint = PrismColors.PureWhite, modifier = Modifier.size(13.dp))
         }
     }
+}
+
+/**
+ * The game showing through: a soft hole that grows from [center] until it has passed the farthest corner,
+ * with the light of the burst on its edge. [o] goes from 0 to 1.
+ */
+private fun DrawScope.uncover(center: Offset, o: Float) {
+    val far = hypot(maxOf(center.x, size.width - center.x), maxOf(center.y, size.height - center.y))
+    val soft = far * 0.22f
+    val r = (far + soft) * o
+    if (r < 1f) return
+    val inner = ((r - soft) / r).coerceIn(0f, 0.99f)
+    drawCircle(
+        Brush.radialGradient(0f to Color.Black, inner to Color.Black, 1f to Color.Transparent, center = center, radius = r),
+        r, center, blendMode = BlendMode.DstOut
+    )
+    val edge = r + soft * 0.35f
+    val from = ((r - soft) / edge).coerceIn(0f, 0.97f)
+    val crest = ((r - soft * 0.35f) / edge).coerceIn(from + 0.01f, 0.99f)
+    val light = Color.White.copy(alpha = 0.6f * (1f - o))
+    drawCircle(
+        Brush.radialGradient(from to Color.Transparent, crest to light, 1f to Color.Transparent, center = center, radius = edge),
+        edge, center
+    )
 }
