@@ -572,7 +572,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_SETFOCUS => {
-            with_app(|app| app.focus_gained());
             let _ = InvalidateRect(hwnd, None, false);
             LRESULT(0)
         }

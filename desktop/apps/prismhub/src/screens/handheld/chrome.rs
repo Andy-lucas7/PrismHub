@@ -728,9 +728,9 @@ fn splash(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     let z = 900;
     p.rect(z, Rect::new(0.0, 0.0, f.w, f.h), 0.0, [0.0, 0.0, 0.0, t]);
     let c = [f.w * 0.5, f.h * 0.5];
-    cat_mark(p, z + 1, [c[0], c[1] - f.s(90.0)], f.s(120.0), alpha(WHITE, t));
-    let clock = hh.clock.elapsed().as_secs_f32();
-    crate::ui::orb::draw(p, z + 1, [c[0], c[1] + f.s(32.0)], f.s(44.0), clock, t, [0.0, 0.0]);
+    // O gato só entra com a tela já escura.
+    let since = hh.launching.as_ref().map_or(0.0, |(_, at)| at.elapsed().as_secs_f32()) - 0.2;
+    crate::ui::goo::draw(p, z + 1, [c[0], c[1] - f.s(40.0)], f.s(120.0), since, t * (since / 0.2).clamp(0.0, 1.0), [0.0, 0.0]);
     if let Some((name, _)) = &hh.launching {
         let text = format!("Abrindo {name}");
         p.text_centered(z + 1, "hh.splash", &text, Font::new(DISPLAY, f.s(22.0), 600), [c[0], c[1] + f.s(96.0)], alpha(SOFT, t));

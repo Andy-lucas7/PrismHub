@@ -1,7 +1,7 @@
 //! Modo tela (TV/monitor, de longe), fiel ao canvas "Console · Destaque":
 //! arte do jogo em foco no fundo, fileira de ícones no topo (o focado cresce e mostra o nome),
 //! logo + Jogar/★/⋯ embaixo à esquerda, página do jogo que se expande do canto, painel Home
-//! de vidro e splash com o ponto de luz ao abrir um jogo.
+//! de vidro e splash com o gato que vira fluido ao abrir um jogo.
 
 pub mod paint;
 pub mod sections;
@@ -69,7 +69,6 @@ const EDGE: f32 = 56.0;
 const FAV_KEY: &str = "*fav";
 /// Alcance do puxão das luzes (fração da grade).
 const LIGHT_RANGE: f32 = 0.48;
-const SPLASH_SECS: f32 = 2.6;
 /// Mola da luz que segue o dedo/analógico (a mesma do easter egg do Android: k = 90, ζ = 0,72).
 const LIGHT_SPRING: SpringSpec = SpringSpec { stiffness: 90.0, damping: 13.66, mass: 1.0 };
 
@@ -321,8 +320,13 @@ impl TvScreen {
         std::mem::take(&mut self.requests)
     }
 
-    /// A janela voltou ao primeiro plano (o jogo fechou ou o usuário voltou): some o splash.
-    pub fn resumed(&mut self) {
+    /// A abertura de um jogo está na tela, esperando por ele.
+    pub fn waiting_launch(&self) -> bool {
+        self.splash_up() && self.splash.as_ref().is_some_and(|s| !s.boot)
+    }
+
+    /// O jogo chegou à tela (ou não abriu): some a abertura.
+    pub fn dismiss_launch(&mut self) {
         if self.splash.as_ref().is_some_and(|s| !s.boot) {
             self.splash_op.set_target(0.0);
         }
@@ -501,13 +505,21 @@ impl TvScreen {
         self.splash.is_some() && self.splash_op.target > 0.5
     }
 
-    /// Opacidade da splash (0 = fora), para o gato aparecer junto do ponto de luz.
+    /// Opacidade da splash (0 = fora), para o gato aparecer na splash.
     pub fn splash_alpha(&self) -> f32 {
         if self.splash.is_some() {
             self.splash_op.value.clamp(0.0, 1.0)
         } else {
             0.0
         }
+    }
+
+    /// O carregamento da splash: `(tempo desde que o gato aparece, puxão do dedo ou analógico)`.
+    /// Ao abrir um jogo o gato espera a capa do portal sumir no preto.
+    pub fn splash_anim(&self) -> Option<(f32, [f32; 2])> {
+        let s = self.splash.as_ref()?;
+        let wait = if s.boot { 0.0 } else { crate::app::PORTAL_GROW + crate::app::PORTAL_FADE };
+        Some((s.t - wait, [self.light.0.value * 60.0, self.light.1.value * 60.0]))
     }
 
     /// Zumbido do sabre `(ganho, vogal, tom)`: só com a splash na tela, puxada pelo dedo ou analógico.
@@ -577,9 +589,6 @@ impl TvScreen {
         if let Some(s) = &mut self.splash {
             s.t += dt;
             moving = true;
-            if !s.boot && s.t > SPLASH_SECS {
-                self.splash_op.set_target(0.0);
-            }
             if self.splash_op.target < 0.5 && self.splash_op.value < 0.01 {
                 self.splash = None;
             }
@@ -1570,13 +1579,10 @@ impl TvScreen {
         // Nada atrás da splash recebe clique; quem cancela é só o botão do canto.
         self.hits.push((R::new(0.0, 0.0, w, h), Hit::HomeScrim));
         let Some(s) = &self.splash else { return };
-        let (title, sub, t) = (s.title.clone(), s.subtitle.clone(), s.t);
+        let (title, sub) = (s.title.clone(), s.subtitle.clone());
         let cy = h * 0.5;
-        p.text(z + 2, "tv.sp.t", &title, HEAD, 34.0, 700, w * 0.5, cy - 60.0, Anchor::Center, white(op), 1200.0);
-        p.text(z + 2, "tv.sp.s", &sub, BODY, 19.0, 400, w * 0.5, cy - 6.0, Anchor::Center, [0.706, 0.706, 0.737, op], 0.0);
-        // O ponto de luz. Easter egg: dedo ou analógico puxam os pedaços dele.
-        let pull = [self.light.0.value * 60.0, self.light.1.value * 60.0];
-        crate::ui::orb::draw(p, z + 2, [w * 0.5, cy + 88.0], 56.0, t, op, pull);
+        p.text(z + 2, "tv.sp.t", &title, HEAD, 34.0, 700, w * 0.5, cy + 70.0, Anchor::Center, white(op), 1200.0);
+        p.text(z + 2, "tv.sp.s", &sub, BODY, 19.0, 400, w * 0.5, cy + 124.0, Anchor::Center, [0.706, 0.706, 0.737, op], 0.0);
         // B Cancelar.
         let (lw, _) = measure("Cancelar", 17.0);
         p.text(z + 2, "tv.sp.c", "Cancelar", BODY, 17.0, 500, w - 96.0 - lw, h - 48.0 - 26.0, Anchor::Start, [0.604, 0.604, 0.635, op], 0.0);
