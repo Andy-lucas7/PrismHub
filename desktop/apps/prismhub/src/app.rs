@@ -198,6 +198,10 @@ pub struct App {
     /// Controle movendo o cursor (pedido na sobreposição).
     mouse: Option<MouseMode>,
     cast: crate::cast::Cast,
+    /// Tela do PC coberta durante a transmissão (privacidade).
+    cover: Option<crate::cover::Cover>,
+    /// O Windows recusou a cobertura: avisar uma vez.
+    cover_failed: Arc<std::sync::atomic::AtomicBool>,
     /// Teclado de quem está no controle: no hub, nas notas ou sobre outro programa.
     keys: Keys,
     watch: Option<TextWatch>,
@@ -332,6 +336,8 @@ impl App {
             net_was_open: false,
             mouse: None,
             cast,
+            cover: None,
+            cover_failed: Arc::default(),
             keys: Keys::default(),
             watch: TextWatch::start(),
             field: 0,
@@ -1087,7 +1093,27 @@ impl App {
             self.handheld.casting = air.phone.clone();
             self.overlay.air = air;
         }
-        changed
+        changed | self.sync_cover()
+    }
+
+    /// Cobre ou descobre a tela conforme a transmissão e a preferência. `true` = redesenhar.
+    fn sync_cover(&mut self) -> bool {
+        use crate::cover::{Cover, Style};
+        use std::sync::atomic::Ordering::Relaxed;
+        let want = if self.cast.streaming() { self.handheld.prefs.cover } else { Style::Off };
+        // Dispensada por Ctrl+Shift+P, continua assim até a transmissão acabar ou o ajuste mudar.
+        if self.cover.as_ref().map_or(Style::Off, |c| c.style) != want {
+            self.cover = None;
+            if want != Style::Off {
+                let failed = Arc::clone(&self.cover_failed);
+                self.cover = Cover::start(want, move || failed.store(true, Relaxed));
+            }
+        }
+        let failed = self.cover_failed.swap(false, Relaxed);
+        if failed {
+            self.toast.show("O Windows não deixou cobrir a tela".to_string());
+        }
+        failed
     }
 
     fn poll_pads(&mut self) -> bool {
