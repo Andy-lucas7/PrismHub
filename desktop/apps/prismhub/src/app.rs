@@ -28,6 +28,7 @@ use nivra::gpu::{FrameStatus, GpuContext, NativeHandles, WindowSurface};
 use nivra::Renderer;
 use prism_library::{Game, Library};
 use prism_ui::input::{InputRouter, NavAction};
+use prism_ui::motion::FrameClock;
 use prism_ui::Direction;
 use windows::Win32::Foundation::HWND;
 
@@ -91,8 +92,37 @@ struct OverlayWindow {
     canvas: Canvas,
     surface: WindowSurface,
     size: (u32, u32),
-    last: Instant,
+    clock: FrameClock,
+    /// O último quadro não pediu outro.
+    rested: bool,
     shown: Shown,
+}
+
+impl OverlayWindow {
+    /// Espera a vez na tela e devolve quanto as animações andam neste quadro.
+    fn pace(&mut self, gfx: &Renderer) -> f32 {
+        if self.rested {
+            self.clock.set_refresh(refresh_hz(self.hwnd));
+        }
+        gfx.wait_frame(&mut self.surface);
+        self.clock.tick(Instant::now(), self.rested)
+    }
+}
+
+/// Atualização do monitor onde a janela está; 60 se o Windows não disser.
+fn refresh_hz(hwnd: isize) -> f32 {
+    use windows::Win32::Graphics::Gdi::{EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromWindow, DEVMODEW, ENUM_CURRENT_SETTINGS, MONITORINFOEXW};
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    let mut mode = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+    // SAFETY: estruturas com o tamanho declarado; um `hwnd` inválido cai no monitor mais próximo.
+    let known = unsafe {
+        let monitor = MonitorFromWindow(HWND(hwnd as _), MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, &mut info.monitorInfo).as_bool()
+            && EnumDisplaySettingsW(windows::core::PCWSTR(info.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode).as_bool()
+    };
+    // 0 e 1 significam "o padrão do hardware".
+    if known && mode.dmDisplayFrequency > 1 { mode.dmDisplayFrequency as f32 } else { 60.0 }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -242,7 +272,8 @@ pub struct App {
     _sfx: Option<sfx::Engine>,
     snd: SoundTrack,
     actions: Vec<NavAction>,
-    last_frame: Instant,
+    /// Passo de cada quadro da janela principal, no ritmo da tela.
+    clock: FrameClock,
     /// O último quadro não pediu outro: o próximo começa uma animação do zero.
     idle: bool,
     /// Até quando continuar desenhando depois de um comando (ver `HOT`).
@@ -365,7 +396,7 @@ impl App {
             _sfx: None,
             snd: SoundTrack::default(),
             actions: Vec::with_capacity(16),
-            last_frame: Instant::now(),
+            clock: FrameClock::default(),
             idle: true,
             hot_until: Instant::now(),
             gpu_lost: None,
@@ -400,7 +431,8 @@ impl App {
                     canvas: gfx.create_canvas(),
                     surface,
                     size: (w, hgt),
-                    last: Instant::now(),
+                    clock: FrameClock::default(),
+                    rested: true,
                     shown: Shown::Hidden,
                 }),
                 Err(e) => {
@@ -430,7 +462,7 @@ impl App {
             self.saber = SaberHum::new(a).map_err(|e| eprintln!("[prismhub] sem áudio: {e}")).ok();
             self._sfx = sfx::Engine::new(a).map_err(|e| eprintln!("[prismhub] sons da interface: {e}")).ok();
         }
-        self.last_frame = Instant::now();
+        self.idle = true;
         self.handheld.status.rest(false);
         crate::window::input_pace(self.hwnd, false);
         eprintln!("[prismhub] acordou em {} ms", t.elapsed().as_millis());
@@ -824,7 +856,7 @@ impl App {
         overlay::win::place(hwnd, r);
         if let Some(ov) = &mut self.ov {
             ov.shown = Shown::Keys;
-            ov.last = Instant::now();
+            ov.rested = true;
         }
         if shown != Shown::Keys {
             self.keys_since = Instant::now();
@@ -1630,7 +1662,7 @@ impl App {
         let still = self.overlay.backdrop_frame().map(|f| Frost::still(f.w, f.h, f.rgba.clone()));
         if let Some(ov) = &mut self.ov {
             ov.shown = Shown::Full;
-            ov.last = Instant::now();
+            ov.rested = true;
         }
         self.ov_closing = false;
         self.input.reset();
@@ -1946,9 +1978,7 @@ impl App {
         if ovw.shown == Shown::Keys {
             return self.render_keys();
         }
-        let now = Instant::now();
-        let dt = now.duration_since(ovw.last).as_secs_f32().min(0.1);
-        ovw.last = now;
+        let dt = ovw.pace(&self.gfx);
         self.poll_library();
         if self.overlay.open {
             self.handle_input(dt);
@@ -2019,7 +2049,9 @@ impl App {
             self.gpu_lost();
             return false;
         }
-        (full && (moving || self.input.wants_tick() || self.gfx.images.take_completed())) || status == FrameStatus::Retry
+        let again = (full && (moving || self.input.wants_tick() || self.gfx.images.take_completed())) || status == FrameStatus::Retry;
+        ovw.rested = !again;
+        again
     }
 
     /// Quadro do teclado sobre outro programa.
@@ -2027,8 +2059,7 @@ impl App {
         // Os cantos redondos mostram o que está atrás, nítido.
         self.pull_frost(true);
         let Some(ovw) = &mut self.ov else { return false };
-        let dt = ovw.last.elapsed().as_secs_f32().min(0.1);
-        ovw.last = Instant::now();
+        let dt = ovw.pace(&self.gfx);
         let mut moving = self.keys.step(dt);
         if !self.keys.visible() {
             self.after_overlay_closed();
@@ -2056,7 +2087,9 @@ impl App {
             self.gpu_lost();
             return false;
         }
-        moving || status == FrameStatus::Retry
+        let again = moving || status == FrameStatus::Retry;
+        ovw.rested = !again;
+        again
     }
 
     // ───────────────────────── Quadro ─────────────────────────
@@ -2091,7 +2124,6 @@ impl App {
         // Coberto pela sobreposição (mesma tela): o Windows segura o `present` de janela encoberta
         // e, na mesma thread, isso engasga a sobreposição.
         if self.hidden_by_overlay() {
-            self.last_frame = Instant::now();
             self.idle = true;
             return false;
         }
@@ -2100,11 +2132,15 @@ impl App {
         if self.portal.is_none() && self.on_screen() {
             self.cat.begin_intro();
         }
+        // A espera pela tela vem antes do relógio, da entrada e da montagem: o quadro é feito para o
+        // instante em que vai aparecer.
+        if self.idle {
+            self.clock.set_refresh(refresh_hz(self.hwnd));
+        }
+        self.gfx.wait_frame(&mut self.surface);
         let now = Instant::now();
-        // Depois de uma pausa o tempo parado não é tempo de animação: sem isto o primeiro quadro
-        // saltava 100 ms e a animação começava com um tranco.
-        let dt = if self.idle { 1.0 / 60.0 } else { now.duration_since(self.last_frame).as_secs_f32().min(0.1) };
-        self.last_frame = now;
+        // Depois de uma pausa o tempo parado não é tempo de animação: o primeiro quadro anda um só.
+        let dt = self.clock.tick(now, self.idle);
         prof::frame_start(now, self.idle);
 
         self.poll_library();
