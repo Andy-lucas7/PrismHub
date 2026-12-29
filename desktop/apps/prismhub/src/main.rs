@@ -9,6 +9,8 @@ mod app;
 mod cast;
 #[cfg(windows)]
 mod cover;
+#[cfg(windows)]
+mod elevation;
 mod wave;
 #[cfg(windows)]
 mod launch;
@@ -44,6 +46,10 @@ fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 
 #[cfg(windows)]
 fn main() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == launch::OPEN_ARG) {
+        std::process::exit(launch::open_requested(&args.collect::<Vec<_>>()));
+    }
     if let Err(err) = window::run() {
         eprintln!("[prismhub] {err}");
         std::process::exit(1);

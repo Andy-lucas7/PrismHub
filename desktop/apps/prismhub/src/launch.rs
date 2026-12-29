@@ -1,15 +1,80 @@
 //! Abre um jogo pela forma que o leitor encontrou (protocolo da loja, exe, pacote Xbox, emulador).
 
 use prism_library::{Game, Launch};
+#[cfg(windows)]
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::Command;
 
 pub fn launch(game: &Game) -> Result<(), String> {
+    #[cfg(windows)]
+    if crate::elevation::we() {
+        return delegate(request(&game.launch));
+    }
     match &game.launch {
         Launch::Uri(uri) => shell_open(uri),
         Launch::Appx { aumid } => shell_open(&format!("shell:AppsFolder\\{aumid}")),
         Launch::Exe { path, args, cwd } => run(path, args, cwd.as_deref().or(path.parent())),
         Launch::Emulator { exe, args, .. } => run(exe, args, exe.parent()),
+    }
+}
+
+/// Primeiro argumento da cópia sem administrador que abre algo em nome do PrismHub elevado.
+pub const OPEN_ARG: &str = "--abrir";
+
+#[cfg(windows)]
+fn request(launch: &Launch) -> Vec<OsString> {
+    let exe = |path: &Path, args: &[String], dir: Option<&Path>| {
+        let mut v: Vec<OsString> = vec!["exe".into(), dir.map(Into::into).unwrap_or_default(), path.into()];
+        v.extend(args.iter().map(OsString::from));
+        v
+    };
+    match launch {
+        Launch::Uri(uri) => vec!["uri".into(), uri.into()],
+        Launch::Appx { aumid } => vec!["uri".into(), format!("shell:AppsFolder\\{aumid}").into()],
+        Launch::Exe { path, args, cwd } => exe(path, args, cwd.as_deref().or(path.parent())),
+        Launch::Emulator { exe: path, args, .. } => exe(path, args, path.parent()),
+    }
+}
+
+#[cfg(windows)]
+fn error_file() -> std::path::PathBuf {
+    prism_library::Library::default_dir().join("erro-ao-abrir.txt")
+}
+
+#[cfg(windows)]
+fn delegate(request: Vec<OsString>) -> Result<(), String> {
+    let _ = std::fs::remove_file(error_file());
+    let mut args = vec![OsString::from(OPEN_ARG)];
+    args.extend(request);
+    match crate::elevation::run_as_user(&args)? {
+        0 => Ok(()),
+        _ => Err(std::fs::read_to_string(error_file()).unwrap_or_else(|_| "o Windows não abriu".into())),
+    }
+}
+
+/// Lado sem administrador de `delegate`: abre o que foi pedido e devolve o código de saída.
+#[cfg(windows)]
+pub fn open_requested(args: &[OsString]) -> i32 {
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+    // SAFETY: a thread principal deste processo curto só faz o pedido; o `ShellExecute` usa COM.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    }
+    let done = match args {
+        [kind, target] if kind == "uri" => shell_open(&target.to_string_lossy()),
+        [kind, dir, path, rest @ ..] if kind == "exe" => {
+            let rest: Vec<String> = rest.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+            run(Path::new(path), &rest, Some(Path::new(dir)))
+        }
+        _ => Err("pedido de abertura inválido".into()),
+    };
+    match done {
+        Ok(()) => 0,
+        Err(why) => {
+            let _ = crate::write_whole(&error_file(), why.as_bytes());
+            1
+        }
     }
 }
 
@@ -29,30 +94,6 @@ fn run(path: &Path, args: &[String], dir: Option<&Path>) -> Result<(), String> {
     }
 }
 
-/// Um argumento com espaço vai entre aspas (regra da linha de comando do Windows).
-#[cfg(windows)]
-fn quote(a: &str) -> String {
-    if !a.is_empty() && !a.contains([' ', '\t', '"']) {
-        return a.to_string();
-    }
-    let mut out = String::from("\"");
-    let mut slashes = 0;
-    for c in a.chars() {
-        match c {
-            '\\' => slashes += 1,
-            '"' => {
-                out.push_str(&"\\".repeat(slashes + 1));
-                slashes = 0;
-            }
-            _ => slashes = 0,
-        }
-        out.push(c);
-    }
-    out.push_str(&"\\".repeat(slashes));
-    out.push('"');
-    out
-}
-
 #[cfg(windows)]
 fn shell_run(path: &Path, args: &[String], dir: Option<&Path>) -> Result<(), String> {
     use windows::core::{w, HSTRING};
@@ -60,7 +101,7 @@ fn shell_run(path: &Path, args: &[String], dir: Option<&Path>) -> Result<(), Str
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let file = HSTRING::from(path.as_os_str());
-    let params = HSTRING::from(args.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" "));
+    let params = HSTRING::from(crate::elevation::command_line(args.iter().map(OsStr::new)).as_os_str());
     let dir = HSTRING::from(dir.map(|d| d.as_os_str().to_os_string()).unwrap_or_default());
     let r = unsafe { ShellExecuteW(HWND::default(), w!("open"), &file, &params, &dir, SW_SHOWNORMAL) };
     match r.0 as isize {
@@ -72,6 +113,9 @@ fn shell_run(path: &Path, args: &[String], dir: Option<&Path>) -> Result<(), Str
 
 #[cfg(windows)]
 pub fn shell_open(target: &str) -> Result<(), String> {
+    if crate::elevation::we() {
+        return delegate(vec!["uri".into(), target.into()]);
+    }
     use windows::core::{w, HSTRING};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Shell::ShellExecuteW;
@@ -89,17 +133,4 @@ pub fn shell_open(target: &str) -> Result<(), String> {
 #[cfg(not(windows))]
 pub fn shell_open(target: &str) -> Result<(), String> {
     Command::new("xdg-open").arg(target).spawn().map(|_| ()).map_err(|e| e.to_string())
-}
-
-#[cfg(all(test, windows))]
-mod tests {
-    use super::quote;
-
-    #[test]
-    fn arguments_follow_windows_quoting() {
-        assert_eq!(quote("-windowed"), "-windowed");
-        assert_eq!(quote("C:\\Meus Jogos\\a.iso"), "\"C:\\Meus Jogos\\a.iso\"");
-        assert_eq!(quote("C:\\Meus Jogos\\"), "\"C:\\Meus Jogos\\\\\"");
-        assert_eq!(quote("a\"b"), "\"a\\\"b\"");
-    }
 }

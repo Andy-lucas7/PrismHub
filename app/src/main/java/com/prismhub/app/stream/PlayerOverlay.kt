@@ -172,6 +172,12 @@ internal fun PlayerOverlay(
             guide = { openMenu(false); guide() }, quit = quit)
     }
     if (state.confirmQuit) QuitDialog(session, end)
+    val admin by session.admin.collectAsState()
+    val refused by session.adminRefused.collectAsState()
+    val blocked = admin
+    if (blocked != null && phase == StreamPhase.LIVE && transfer == null && !state.confirmQuit && !state.menu) {
+        AdminDialog(session, blocked, refused)
+    }
 }
 
 /** Over the video there is no hub to blur, and the picture would show through the options. */
