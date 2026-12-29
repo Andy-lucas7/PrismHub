@@ -117,8 +117,8 @@ unsafe fn pixels(bmp: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
         return None;
     }
     // BGRA com alfa pré-multiplicado para RGBA direto.
-    let opaque_missing = buf.chunks_exact(4).all(|p| p[3] == 0);
-    for p in buf.chunks_exact_mut(4) {
+    let opaque_missing = buf.as_chunks::<4>().0.iter().all(|p| p[3] == 0);
+    for p in buf.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
         if opaque_missing {
             p[3] = 255;

@@ -10,11 +10,14 @@ mod tour;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use nivra::Need;
 use prism_library::{Game, GameId, Launch, SourceKind};
 use prism_ui::input::{InputRouter, NavAction};
 use prism_ui::motion::{CubicBezier, Ease, Spring};
 use prism_ui::tokens::SpringSpec;
 use prism_ui::Direction;
+
+use crate::screens::handheld::short_platform;
 
 use paint::{rgb, white, Anchor, Painter, BODY_FONT as BODY, HEAD_FONT as HEAD, SYMBOL_FONT as SYM, R};
 
@@ -93,6 +96,8 @@ pub struct TvScreen {
     pf: usize,
     /// Entrada do conteúdo depois de trocar de aba.
     tab_in: Option<std::time::Instant>,
+    /// Bloco do jogo em foco, com troca suave.
+    info: crate::ui::fx::Swap,
     /// Ponteiro (coordenadas de design) para o destaque de hover.
     hover_pt: Option<(f32, f32)>,
     /// O mouse mexeu depois da última tecla/botão: o destaque segue ele.
@@ -173,6 +178,7 @@ impl TvScreen {
             hf: 0,
             pf: 0,
             tab_in: None,
+            info: Default::default(),
             hover_pt: None,
             mouse_led: false,
             hl: [0.0; 4],
@@ -451,7 +457,6 @@ impl TvScreen {
         (layer, h.finish())
     }
 
-    /// O que está sob o mouse (design): muda de valor ao passar de um botão a outro, para o som.
     /// Clicáveis do último quadro, em coordenadas de design: (identidade, camada, retângulo).
     pub fn targets(&self) -> impl Iterator<Item = (u64, u32, R)> + '_ {
         let page = self.expanded();
@@ -462,10 +467,11 @@ impl TvScreen {
                 _ if page => 110,
                 _ => 42,
             };
-            (crate::ui::fx::key(("tv", format!("{h:?}"))), z, *r)
+            (crate::ui::fx::key(("tv", h)), z, *r)
         })
     }
 
+    /// O que está sob o mouse (design): muda de valor ao passar de um botão a outro, para o som.
     pub fn hover_key(&self, x: f32, y: f32) -> Option<u64> {
         use std::hash::{Hash, Hasher};
         let hit = self.hits.iter().rev().find(|(r, _)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h).map(|h| h.1)?;
@@ -835,7 +841,7 @@ impl TvScreen {
         let target = self.sec_cache.as_ref().and_then(|(_, v)| v.get(k)).and_then(|p| p.open.clone());
         if let Some(t) = target {
             if let Err(e) = crate::launch::shell_open(&t) {
-                self.say(&format!("Não abriu: {e}"));
+                self.say(format!("Não abriu: {e}"));
             }
         }
     }
@@ -976,7 +982,7 @@ impl TvScreen {
         }
         if self.grid {
         } else if let Some(g) = &cur {
-            self.draw_info(p, g, input);
+            self.draw_info(p, g);
         } else if !scanning {
             p.text(30, "tv.empty", "Nenhum jogo encontrado", HEAD, 44.0, 700, 96.0, h - 300.0, Anchor::Start, white(1.0), 0.0);
             p.text(30, "tv.empty2", "Instale um jogo na Steam, Epic ou Xbox, ou adicione uma pasta de ROMs.", BODY, 21.0, 400, 96.0, h - 236.0, Anchor::Start, rgb(0xd0d0d6, 1.0), 0.0);
@@ -1192,9 +1198,6 @@ impl TvScreen {
         }
         self.grid_scroll.set_target(self.grid_top);
         let sc = self.grid_scroll.value;
-        if self.grid_scroll.target != self.grid_scroll.value && std::env::var_os("PRISM_PROF").is_some() {
-            eprintln!("[scroll] alvo {:.3} posicao {:.4}", self.grid_scroll.target, sc);
-        }
         let total_w = cols as f32 * tw + (cols - 1) as f32 * gap;
         let x0 = (w - total_w) * 0.5;
         for (vi, &k) in self.view.iter().enumerate() {
@@ -1312,7 +1315,12 @@ impl TvScreen {
                 p.shadow(30, R::new(r.x, r.y + 18.0, r.w, r.h), radius, 44.0, 0.0, white(0.16 * fc));
             }
             let g = &self.games[k];
-            let drew = tile_path(g).map(|t| p.image_cover(31, &t, r, radius, op, (0.5, 0.18), None)).unwrap_or(false);
+            let drew = tile_path(g).map(|t| {
+                // No tamanho do tile em foco, para não borrar enquanto ele cresce.
+                let side = 168.0 * p.k;
+                p.image_for(&t, Need::Cover(side, side));
+                p.image_cover(31, &t, r, radius, op, (0.5, 0.18), None)
+            }).unwrap_or(false);
             if !drew {
                 p.gradient(31, r, radius, [0.16 * op, 0.17 * op, 0.23 * op, 1.0], [0.07, 0.07, 0.10, 1.0], [0.6, 0.8]);
                 let initials = initials(&g.title);
@@ -1326,67 +1334,29 @@ impl TvScreen {
             }
             if fc > 0.02 {
                 let name = crate::ui::paint::ellipsize(&g.title, 26);
-                let (lw, _) = p.text(33, "tv.rowname", &name, HEAD, 24.0, 700, r.x + tile + 20.0, cy - 17.0, Anchor::Start, white(fc), 0.0);
+                // Um slot por card: com um só, o que sai mostrava o nome do que entra.
+                let slot = format!("{}.row", self.tile_slots[k]);
+                let (lw, _) = p.text(33, &slot, &name, HEAD, 24.0, 700, r.x + tile + 20.0, cy - 17.0, Anchor::Start, white(fc), 0.0);
                 self.label_w[k] = lw.min(360.0);
             }
         }
     }
 
-    fn draw_info(&mut self, p: &mut Painter, g: &Game, input: &InputRouter) {
+    fn draw_info(&mut self, p: &mut Painter, g: &Game) {
         let h = p.h;
         let fav = self.fav.contains(&g.id);
         let buttons_y = h - 52.0 - 66.0;
-        let meta_y = buttons_y - 34.0 - 26.0;
-        let logo_box = R::new(EDGE, meta_y - 26.0 - 170.0, 620.0, 170.0);
 
-        // Logo do jogo; sem logo, o nome em letra grande.
-        let logo_r = g
-            .art
-            .logo
-            .as_deref()
-            .filter(|p| is_image(p))
-            .and_then(|l| p.image_contain(40, l, logo_box, [0.0, 1.0], white(1.0)));
-        let right = match logo_r {
-            Some(r) => r.x + r.w,
-            None => {
-                let size = if g.title.chars().count() > 28 { 56.0 } else { 72.0 };
-                let (_, th) = p.measure("tv.bigtitle", &g.title, HEAD, size, 800, Anchor::Start, 900.0);
-                let (tw, _) = p.measure("tv.bigtitle1", &g.title, HEAD, size, 800, Anchor::Start, 0.0);
-                p.text(40, "tv.bigtitle", &g.title, HEAD, size, 800, EDGE, logo_box.y + logo_box.h - th, Anchor::Start, white(1.0), 900.0);
-                EDGE + tw
+        // O bloco do jogo (logo, etiqueta e favorito) troca com fade; os botões ficam.
+        let mut info = std::mem::take(&mut self.info);
+        for part in info.show(&g.id) {
+            if let Some(g) = self.games.iter().find(|g| g.id == part.id) {
+                p.opacity = part.a;
+                self.draw_hero(p, g, part.side, buttons_y);
             }
-        };
-        // Selo de plataforma/loja (contorno, caixa alta).
-        let plat = if g.platform.key() == "pc" { "PC".to_string() } else { short_platform(g.platform.label()) };
-        let tag = if g.platform.key() == "pc" { store_name(g).to_string() } else { plat.clone() }.to_uppercase();
-        let _ = right;
-        let tag_x = EDGE;
-        let base_y = meta_y + 38.0;
-        let console_logo = if g.platform.key() == "pc" { None } else { crate::ui::consoles::logo(g.platform.key()) };
-        let store_icon: Option<std::path::PathBuf> = None; // loja: só o nome na caixa com borda
-        if let Some(l) = console_logo {
-            // Emulado: só o logo do console, uma vez.
-            p.image_contain(41, &l, R::new(tag_x, base_y - 40.0, 150.0, 40.0), [0.0, 1.0], white(1.0));
-        } else if let Some(ic) = store_icon {
-            // Loja: só o ícone branco vazado, sem caixa.
-            p.image_contain(41, &ic, R::new(tag_x, base_y - 40.0, 44.0, 40.0), [0.0, 1.0], white(1.0));
-        } else if crate::ui::consoles::is_native_unknown(g) {
-            // Jogo avulso, atalho da Steam ou nativo sem origem: o logo do Windows 11, branco vazado.
-            let (sz, gap) = (15.0, 3.0);
-            for (i, (dx, dy)) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].into_iter().enumerate() {
-                let _ = i;
-                p.rect(41, R::new(tag_x + dx * (sz + gap), base_y - 36.0 + dy * (sz + gap), sz, sz), 1.5, white(1.0));
-            }
-        } else {
-            let (tw, _) = p.text(41, "tv.tag", &tag, BODY, 13.0, 600, tag_x + 12.0, base_y - 26.0, Anchor::Start, white(1.0), 0.0);
-            p.stroke(41, R::new(tag_x, base_y - 32.0, tw + 24.0, 32.0), 8.0, 1.5, white(0.55));
         }
-        if fav {
-            let r = R::new(EDGE, logo_box.y - 24.0 - 34.0, 136.0, 34.0);
-            p.glass(41, r, 9.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, false);
-            p.text(42, "tv.favchip", "★  FAVORITO", SYM, 13.0, 600, r.x + 12.0, r.y + 8.0, Anchor::Start, white(1.0), 0.0);
-        }
-        // Sem linha de tamanho/origem aqui: a etiqueta ao lado do título já diz de onde vem.
+        p.opacity = 1.0;
+        self.info = info;
 
         // Jogar · ★ · ⋯
         let play = R::new(EDGE, buttons_y, 196.0, 66.0);
@@ -1418,7 +1388,45 @@ impl TvScreen {
         }
         p.text(41, "tv.more", "⋯", SYM, 28.0, 700, more.x + 33.0, more.y + 13.0, Anchor::Center, ink(lm, 1.0), 0.0);
         self.hits.push((more, Hit::More));
-        let _ = input;
+    }
+
+    fn draw_hero(&self, p: &mut Painter, g: &Game, side: usize, buttons_y: f32) {
+        let fav = self.fav.contains(&g.id);
+        let slot = |s: &str| format!("tv.{s}.{side}");
+        let meta_y = buttons_y - 34.0 - 26.0;
+        let logo_box = R::new(EDGE, meta_y - 26.0 - 170.0, 620.0, 170.0);
+
+        // Logo do jogo; sem logo, o nome em letra grande.
+        let logo = g.art.logo.as_deref().filter(|p| is_image(p)).and_then(|l| p.image_contain(40, l, logo_box, [0.0, 1.0], white(1.0)));
+        if logo.is_none() {
+            let size = if g.title.chars().count() > 28 { 56.0 } else { 72.0 };
+            let (_, th) = p.measure(&slot("bigtitle"), &g.title, HEAD, size, 800, Anchor::Start, 900.0);
+            p.text(40, &slot("bigtitle"), &g.title, HEAD, size, 800, EDGE, logo_box.y + logo_box.h - th, Anchor::Start, white(1.0), 900.0);
+        }
+        // Emulado: só o logo do console, uma vez. Senão, o nome da loja numa caixa com borda.
+        let tag_x = EDGE;
+        let base_y = meta_y + 38.0;
+        let (console_logo, tag) = match g.platform.key() {
+            "pc" => (None, store_name(g).to_uppercase()),
+            key => (crate::ui::consoles::logo(key), short_platform(g.platform.label()).to_uppercase()),
+        };
+        if let Some(l) = console_logo {
+            p.image_contain(41, &l, R::new(tag_x, base_y - 40.0, 150.0, 40.0), [0.0, 1.0], white(1.0));
+        } else if crate::ui::consoles::is_native_unknown(g) {
+            // Jogo avulso, atalho da Steam ou nativo sem origem: o logo do Windows 11, branco vazado.
+            let (sz, gap) = (15.0, 3.0);
+            for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                p.rect(41, R::new(tag_x + dx * (sz + gap), base_y - 36.0 + dy * (sz + gap), sz, sz), 1.5, white(1.0));
+            }
+        } else {
+            let (tw, _) = p.text(41, &slot("tag"), &tag, BODY, 13.0, 600, tag_x + 12.0, base_y - 26.0, Anchor::Start, white(1.0), 0.0);
+            p.stroke(41, R::new(tag_x, base_y - 32.0, tw + 24.0, 32.0), 8.0, 1.5, white(0.55));
+        }
+        if fav {
+            let r = R::new(EDGE, logo_box.y - 24.0 - 34.0, 136.0, 34.0);
+            p.glass(41, r, 9.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], p.opacity, false);
+            p.text(42, &slot("favchip"), "★  FAVORITO", SYM, 13.0, 600, r.x + 12.0, r.y + 8.0, Anchor::Start, white(1.0), 0.0);
+        }
     }
 
     fn draw_page(&mut self, p: &mut Painter, g: &Game, e: f32, clock: &str, _input: &InputRouter) {
@@ -1434,6 +1442,9 @@ impl TvScreen {
         p.rect(z + 1, r, rad, [0.0196, 0.0196, 0.0235, op]);
         let hero_h = 600.0_f32.min(r.h);
         if let Some(hero) = hero_path(g) {
+            // No tamanho da página aberta, para não borrar enquanto ela cresce.
+            let full = Need::Cover(to.w * p.k, 600.0 * p.k);
+            p.image_for(&hero, full);
             p.image_cover(z + 2, &hero, R::new(r.x, r.y, r.w, hero_h), 0.0, op, (0.5, 0.3), Some((r, rad)));
         }
         let base = [0.0196, 0.0196, 0.0235];
@@ -1617,8 +1628,6 @@ fn initials(title: &str) -> String {
         [a, b, ..] => format!("{}{}", a.chars().next().unwrap_or('?'), b.chars().next().unwrap_or('?')).to_uppercase(),
     }
 }
-
-use crate::screens::handheld::short_platform;
 
 fn store_name(g: &Game) -> String {
     match g.source {

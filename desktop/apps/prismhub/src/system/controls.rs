@@ -201,6 +201,9 @@ pub fn autostart_minimized() -> bool {
 }
 
 pub fn set_autostart(on: bool, minimized: bool) -> bool {
+    if super::test_copy() {
+        return false;
+    }
     unsafe {
         if on {
             let Ok(exe) = std::env::current_exe() else { return false };
@@ -217,6 +220,9 @@ pub fn set_autostart(on: bool, minimized: bool) -> bool {
 
 /// Suspende o aparelho (como o botão de energia).
 pub fn suspend() {
+    if super::test_copy() {
+        return;
+    }
     unsafe {
         let _ = SetSuspendState(false, false, false);
     }
@@ -224,22 +230,33 @@ pub fn suspend() {
 
 /// Desliga o PC (o Windows ainda avisa os apps abertos).
 pub fn shutdown() {
+    if super::test_copy() {
+        return;
+    }
     let _ = hidden(Command::new("shutdown").args(["/s", "/t", "0"])).spawn();
 }
 
-
 /// Hiberna o PC (salva tudo em disco e desliga).
 pub fn hibernate() {
+    if super::test_copy() {
+        return;
+    }
     let _ = hidden(Command::new("shutdown").args(["/h"])).spawn();
 }
 
 /// Reinicia o PC (o Windows ainda avisa os apps abertos).
 pub fn restart() {
+    if super::test_copy() {
+        return;
+    }
     let _ = hidden(Command::new("shutdown").args(["/r", "/t", "0"])).spawn();
 }
 
 /// Bloqueia a sessão: volta para a tela de bloqueio do Windows.
 pub fn lock() {
+    if super::test_copy() {
+        return;
+    }
     let _ = hidden(Command::new("rundll32.exe").args(["user32.dll,LockWorkStation"])).spawn();
 }
 

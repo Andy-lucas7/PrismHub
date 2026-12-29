@@ -246,7 +246,7 @@ impl SetupView {
             return self.out.step(dt);
         }
         self.t += dt;
-        self.appear.step(dt) | self.toast.active() | (self.t < 2.2) | (self.mode == Mode::FirstRun) | (self.scanning && self.step() == Some(Step::Scan))
+        self.appear.step(dt) | self.toast.moving() | (self.t < 2.2) | (self.mode == Mode::FirstRun) | (self.scanning && self.step() == Some(Step::Scan))
     }
 
     /// Mouse/toque: `100 + índice` é um controle da tela; `act` = clique (executa).
@@ -529,7 +529,6 @@ impl SetupView {
         self.toast.draw(p, z + 30, w * 0.5, h - 24.0 * real_s);
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn button(&self, p: &mut Painter, z: u32, slot: &str, label: &str, r: Rect, primary: bool, ctl: Ctl, ctls: &mut Vec<Ctl>) {
         let i = ctls.len();
         ctls.push(ctl);

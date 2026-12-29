@@ -233,10 +233,11 @@ fn connect_blocking(net: &Network, password: Option<&str>) -> Result<(), String>
     Err(if password.is_some() { "Não conectou. Confira a senha.".into() } else { "Não conectou a esta rede".into() })
 }
 
-fn worker<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> mpsc::Receiver<T> {
+/// Faz uma mudança numa thread; o canal recebe o resultado uma vez.
+fn worker(job: impl FnOnce() -> Result<(), String> + Send + 'static) -> mpsc::Receiver<Result<(), String>> {
     let (tx, rx) = mpsc::channel();
     let _ = std::thread::Builder::new().name("prismhub-wlan".into()).spawn(move || {
-        let _ = tx.send(job());
+        let _ = tx.send(if super::test_copy() { Err("Cópia de teste".into()) } else { job() });
     });
     rx
 }

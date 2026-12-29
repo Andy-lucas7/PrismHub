@@ -402,7 +402,6 @@ impl Painter<'_> {
     }
 
     /// Como `text`, com espaçamento entre letras (em).
-    #[allow(clippy::too_many_arguments)]
     pub fn text_spaced(&mut self, z: u32, slot: &str, text: &str, st: Txt, spacing_em: f32, x: f32, y: f32) -> (f32, f32) {
         let layout = self.layout_txt(slot, text, st, spacing_em);
         let x0 = match st.align {
@@ -436,7 +435,6 @@ impl Painter<'_> {
 
     /// Botão de apertar: fica branco (texto preto) com o foco. Um que já é branco (`on`)
     /// cresce um pouco, como o `pressAndFocusScale` do Android.
-    #[allow(clippy::too_many_arguments)]
     pub fn pill(&mut self, z: u32, slot: &str, label: &str, glyph: Option<char>, r: Rect, on: bool, focus: bool, size: f32) {
         self.last = Some(r);
         if focus {
@@ -448,7 +446,6 @@ impl Painter<'_> {
     }
 
     /// Opção de um grupo (seletor): branca quando escolhida, anel no foco.
-    #[allow(clippy::too_many_arguments)]
     pub fn choice(&mut self, z: u32, slot: &str, label: &str, glyph: Option<char>, r: Rect, on: bool, focus: bool, size: f32) {
         self.last = Some(r);
         self.pill_body(z, slot, label, glyph, r, on, size);
@@ -457,7 +454,6 @@ impl Painter<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn pill_body(&mut self, z: u32, slot: &str, label: &str, glyph: Option<char>, r: Rect, on: bool, size: f32) {
         let s = self.s;
         let radius = r.h.min(56.0 * s) * 0.5;

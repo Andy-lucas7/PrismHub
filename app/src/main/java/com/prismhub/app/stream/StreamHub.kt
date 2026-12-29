@@ -101,6 +101,8 @@ object StreamHub {
     val hosts: StateFlow<List<PcHost>> = online.asStateFlow()
     val library: StateFlow<PcLibrary?> = shelf.asStateFlow()
     @Volatile private var want: Want? = null
+    /** PC and title of the game this phone opened there and left open when the transmission ended. */
+    @Volatile internal var leftOpen: Pair<String, String>? = null
 
     private val incoming = MutableStateFlow<Transfer?>(null)
     /** Set from the moment a game is asked for until its picture is on screen: the transfer animation. */
@@ -280,6 +282,7 @@ object StreamHub {
             val knows = (m["knows"] as? JsonArray)?.any { (it as? JsonPrimitive)?.content == store.phoneId } == true
             val paired = knows && store.pairedPc(pc) != null
             val idle = m.str("state") == "idle"
+            if (idle && live.value == null && leftOpen?.first == pc) leftOpen = null
             val show = !idle && (store.prefs.value.discover || current.value != null)
             if (!show && games.value.any { it.pc == pc }) games.value = games.value.filter { it.pc != pc }
             if (!paired && !show) return

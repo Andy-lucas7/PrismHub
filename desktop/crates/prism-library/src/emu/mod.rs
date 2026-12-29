@@ -280,7 +280,7 @@ impl Emu {
         let plats = self.p.platforms();
         for d in &cfg.rom_dirs {
             let fits = d.emulator.as_deref() == Some(self.p.id.as_str())
-                || (d.emulator.is_none() && d.platform.as_ref().map_or(true, |pl| plats.contains(pl) || plats.is_empty()));
+                || (d.emulator.is_none() && d.platform.as_ref().is_none_or(|pl| plats.contains(pl) || plats.is_empty()));
             if fits {
                 dirs.push((d.path.clone(), true));
             }

@@ -89,12 +89,13 @@ pub(crate) fn find_output(mon: HMONITOR) -> Result<(IDXGIAdapter1, IDXGIOutput1,
     Err(Lost::Again)
 }
 
-fn refresh(d: &DXGI_OUTPUT_DESC) -> u32 {
+/// `device` = nome da tela no Windows (`\\.\DISPLAY1`), terminado em zero.
+fn refresh(device: &[u16; 32]) -> u32 {
     use windows::core::PCWSTR;
     use windows::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS};
     let mut m = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
     unsafe {
-        let _ = EnumDisplaySettingsW(PCWSTR(d.DeviceName.as_ptr()), ENUM_CURRENT_SETTINGS, &mut m);
+        let _ = EnumDisplaySettingsW(PCWSTR(device.as_ptr()), ENUM_CURRENT_SETTINGS, &mut m);
     }
     if m.dmDisplayFrequency < 24 { 60 } else { m.dmDisplayFrequency }
 }
@@ -106,10 +107,13 @@ impl Monitor {
     }
 }
 
-/// Tamanho e hertz atuais do monitor, para o celular só oferecer o que cabe nele.
+/// Tamanho e hertz atuais do monitor, para o celular só oferecer o que cabe nele. Sem DXGI: isto roda
+/// a cada anúncio na rede, e enumerar as placas de vídeo pode segurar os quadros de quem está na tela.
 pub fn describe(mon: HMONITOR) -> Option<Monitor> {
-    let (_, _, d) = find_output(mon).ok()?;
-    Some(Monitor { handle: mon, rect: d.DesktopCoordinates, hz: refresh(&d) })
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFOEXW};
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    unsafe { GetMonitorInfoW(mon, &mut info.monitorInfo) }.as_bool().then(|| Monitor { handle: mon, rect: info.monitorInfo.rcMonitor, hz: refresh(&info.szDevice) })
 }
 
 /// Largura e altura pares para a altura pedida, sem passar do monitor.
@@ -179,7 +183,7 @@ impl Capture {
 
             let vdev: ID3D11VideoDevice = dev.cast()?;
             let vctx: ID3D11VideoContext1 = ctx.cast()?;
-            let hz = refresh(&desc);
+            let hz = refresh(&desc.DeviceName);
             let rate = DXGI_RATIONAL { Numerator: hz, Denominator: 1 };
             let content = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
                 InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,

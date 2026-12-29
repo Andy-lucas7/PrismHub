@@ -56,6 +56,8 @@ pub enum Reply {
     /// Mensagem curta para o usuário ("3 jogos adicionados").
     Done(String),
     Search { seq: u64, hits: Vec<(Game, u32)> },
+    /// Jogos com a arte sendo baixada agora (vazio = nada em andamento).
+    Fetching(Vec<String>),
     /// Resultados da busca de capa com a miniatura já no disco.
     ArtResults { seq: u64, items: Vec<(ArtMatch, Option<PathBuf>)> },
     /// Resposta da chave do SteamGridDB (`ok = false`: recusada ou sem rede).
@@ -73,6 +75,9 @@ pub struct LibraryService {
 
 /// Resultados da busca mandados à UI (o resto não aparece na tela).
 const SEARCH_LIMIT: usize = 60;
+
+/// Jogos com a arte baixada de cada vez, para menu e busca não esperarem a rede.
+const ART_BATCH: usize = 4;
 
 impl LibraryService {
     pub fn start(waker: Waker) -> Self {
@@ -148,14 +153,18 @@ fn run(lib: &mut Library, cmd: Cmd, send: &impl Fn(Reply), again: &impl Fn(Cmd))
                 send(games(lib));
             }
             // Arte online em lotes pequenos; o resto volta para a fila depois dos outros pedidos.
-            let pending = lib.art_missing().len();
-            if pending > 0 {
-                let got = lib.fetch_online_art(4);
+            let next = lib.art_missing();
+            let pending = next.len();
+            if pending > 0 && lib.config().online_art {
+                send(Reply::Fetching(next.into_iter().take(ART_BATCH).collect()));
+                let got = lib.fetch_online_art(ART_BATCH);
                 if got > 0 {
                     send(games(lib));
                 }
                 if lib.art_missing().len() < pending {
                     again(Cmd::FetchArt);
+                } else {
+                    send(Reply::Fetching(Vec::new()));
                 }
             }
         }
@@ -194,7 +203,7 @@ fn run(lib: &mut Library, cmd: Cmd, send: &impl Fn(Reply), again: &impl Fn(Cmd))
         }
         Cmd::SetSgdbKey(key) => {
             let set = key.is_some();
-            let ok = key.as_deref().map_or(true, prism_library::art::online::sgdb_key_ok);
+            let ok = key.as_deref().is_none_or(prism_library::art::online::sgdb_key_ok);
             if ok {
                 lib.set_steamgriddb_key(key);
                 send(Reply::Config(lib.config().clone()));

@@ -78,7 +78,7 @@ impl PowerMode {
     }
 
     fn from_guid(g: GUID) -> Self {
-        if g == EFFICIENCY || g == BETTER_BATTERY {
+        if g == EFFICIENCY {
             PowerMode::Efficiency
         } else if g == PERFORMANCE || g == BETTER_PERFORMANCE {
             PowerMode::Performance
@@ -88,10 +88,8 @@ impl PowerMode {
     }
 }
 
-/// Melhor eficiência de energia.
+/// Melhor eficiência de energia (no Windows 10, "Melhor duração da bateria").
 const EFFICIENCY: GUID = GUID::from_u128(0x961cc777_2547_4f9d_8174_7d86181b8a7a);
-/// "Melhor bateria" (Windows 10), tratado como eficiência.
-const BETTER_BATTERY: GUID = GUID::from_u128(0x961cc777_2547_4f9d_8174_7d86181b8a7a);
 /// Melhor desempenho.
 const PERFORMANCE: GUID = GUID::from_u128(0xded574b5_45a0_4f42_8737_46345c09c238);
 /// "Melhor desempenho" intermediário (Windows 10), tratado como desempenho.
@@ -128,5 +126,5 @@ pub fn current_mode() -> Option<PowerMode> {
 
 /// Troca o modo. `false` se o Windows recusou (aparelho sem suporte).
 pub fn set_mode(mode: PowerMode) -> bool {
-    overlay_fns().is_some_and(|(_, set)| unsafe { set(mode.guid()) == 0 })
+    !super::test_copy() && overlay_fns().is_some_and(|(_, set)| unsafe { set(mode.guid()) == 0 })
 }

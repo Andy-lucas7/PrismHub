@@ -123,11 +123,17 @@ class StreamSession internal constructor(
     }
 
     /**
-     * Ends for both sides. [quit]: the person ended it, so a game this phone opened from the PC's
-     * library closes there too.
+     * This phone opened the game on the PC from its library, now or in an earlier transmission that
+     * left it open: ending may close it too, so the person is asked.
      */
-    fun end(quit: Boolean = false) {
-        if (quit && game != null) outbox.add(buildJsonObject { put("t", "bye"); put("close", true) })
+    val canCloseGame = game != null || StreamHub.leftOpen == pcId to title
+
+    private var closingGame = false
+
+    /** Ends for both sides. [closeGame]: the game closes on the PC too. */
+    fun end(closeGame: Boolean = false) {
+        closingGame = closeGame
+        if (closeGame) outbox.add(buildJsonObject { put("t", "bye"); put("close", true) })
         else say("bye")
         finish("")
     }
@@ -171,6 +177,7 @@ class StreamSession internal constructor(
             over = true
         }
         alarm.removeCallbacksAndMessages(null)
+        if (canCloseGame) StreamHub.leftOpen = if (closingGame) null else pcId to title
         reason.value = why
         phase.value = StreamPhase.ENDED
         sender.stop()

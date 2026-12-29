@@ -71,6 +71,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -121,6 +122,13 @@ fun StreamCards(modifier: Modifier = Modifier) {
     val code by StreamHub.code.collectAsState()
     val hosts by StreamHub.hosts.collectAsState()
     val hidden = remember { mutableStateListOf<String>() }
+    var ending by remember { mutableStateOf<StreamSession?>(null) }
+    ending?.takeIf { it === session }?.let { s ->
+        QuitDialog(s) { closeGame ->
+            ending = null
+            if (closeGame != null) s.end(closeGame)
+        }
+    }
     val ctx = LocalContext.current
     // The code's window already shows the same game
     if (code != null) return
@@ -139,7 +147,7 @@ fun StreamCards(modifier: Modifier = Modifier) {
                         android.content.Intent(ctx, StreamActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                     )
                 },
-                onClose = { s.end(quit = true) }
+                onClose = { if (s.canCloseGame) ending = s else s.end() }
             )
         } else {
             pcs.filter { "${it.pc}/${it.title}" !in hidden }.take(1).forEach { g ->

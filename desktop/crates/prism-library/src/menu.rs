@@ -111,7 +111,7 @@ fn suggestions(lib: &Library) -> Vec<Game> {
         .filter(|g| {
             let Some(d) = g.install_dir.as_ref().map(|d| crate::util::fsx::norm_path(d)) else { return true };
             !lib.games().iter().any(|o| {
-                o.install_dir.as_ref().map_or(false, |od| {
+                o.install_dir.as_ref().is_some_and(|od| {
                     let od = crate::util::fsx::norm_path(od);
                     od.matches('/').count() >= 1 && (d == od || d.starts_with(&(od.clone() + "/")) || od.starts_with(&(d.clone() + "/")))
                 })
@@ -119,7 +119,7 @@ fn suggestions(lib: &Library) -> Vec<Game> {
         })
         .cloned()
         .collect();
-    v.sort_by(|a, b| b.confidence.cmp(&a.confidence));
+    v.sort_by_key(|d| std::cmp::Reverse(d.confidence));
     v
 }
 

@@ -75,12 +75,12 @@ impl SdlGamepads {
         self.pads.push(p);
     }
 
-    /// Family of the most recently connected pad, for button glyphs.
     /// Subsistema de áudio do mesmo contexto SDL (o SDL só pode ser iniciado uma vez).
     pub fn audio(&self) -> Result<sdl3::AudioSubsystem, String> {
         self._sdl.audio().map_err(|e| e.to_string())
     }
 
+    /// Família do controle ligado por último, para os símbolos dos botões.
     pub fn kind(&self) -> PadKind {
         self.pads.last().map_or(PadKind::Xbox, |p| kind_of(p.r#type()))
     }

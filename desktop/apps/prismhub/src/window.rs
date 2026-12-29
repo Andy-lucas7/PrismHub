@@ -113,6 +113,15 @@ fn wait_previous() {
     }
 }
 const INPUT_TIMER: usize = 1;
+
+/// Ritmo da consulta aos controles. Dormindo na bandeja só o Guide e os atalhos importam: metade
+/// das vezes, e a sobreposição continua abrindo na hora.
+pub fn input_pace(hwnd: isize, resting: bool) {
+    unsafe {
+        let _ = SetTimer(HWND(hwnd as _), INPUT_TIMER, if resting { 32 } else { 16 }, None);
+    }
+}
+
 /// Ctrl+Shift+H abre e fecha a sobreposição de qualquer lugar.
 const OVERLAY_HOTKEY: i32 = 1;
 
@@ -131,7 +140,7 @@ fn invalidate_all(hub: HWND) {
 const RESTART_VAR: &str = "PRISMHUB_RESTART";
 
 /// A GPU foi perdida (driver reiniciado): abre o PrismHub de novo no lugar deste. Só uma vez por
-/// minuto de uso, para um driver que falha sempre não virar um laço.
+/// minuto de uso, para um driver que falha sempre não virar um laço. Se voltar, não reabriu.
 pub fn restart_after_gpu_loss(hwnd: isize) {
     if START.get().is_none_or(|t| t.elapsed().as_secs() < 60) {
         return;
@@ -273,7 +282,7 @@ pub fn run() -> Result<(), WindowError> {
         let app = App::new(handles, raw, overlay, width, height, scale, waker, minimized).map_err(WindowError::Gpu)?;
         let _ = RegisterHotKey(hwnd, OVERLAY_HOTKEY, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 0x48);
         // Controles (SDL3) não acordam o laço Win32: consulta a cada ~16 ms, barato sem eventos.
-        let _ = SetTimer(hwnd, INPUT_TIMER, 16, None);
+        input_pace(hwnd.0 as isize, false);
         let full = app.wants_fullscreen();
         APP.with(|cell| *cell.borrow_mut() = Some(app));
         // Antes de mostrar: nem um quadro com borda. Escondida (minimizado), continua escondida.
@@ -304,7 +313,7 @@ pub fn run() -> Result<(), WindowError> {
                     break 'pump;
                 }
                 let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+                crate::prof::span(format_args!("mensagem 0x{:04X}", msg.message), || DispatchMessageW(&msg));
                 n += 1;
             }
             let ov = HWND(crate::overlay::win::HWND_OVERLAY.load(std::sync::atomic::Ordering::Relaxed) as _);
@@ -335,7 +344,7 @@ pub fn run() -> Result<(), WindowError> {
                         }
                     }
                     None => {
-                        let _ = WaitMessage();
+                        let _ = crate::prof::span("espera", || WaitMessage());
                     }
                 }
             }

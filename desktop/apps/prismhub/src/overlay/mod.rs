@@ -12,9 +12,10 @@
 //! ao controle mais perto naquele lado da tela.
 
 pub mod apps;
-mod monitors;
+pub mod monitors;
 pub mod fps;
 pub mod nav;
+mod sensor;
 pub mod settings;
 pub mod sys;
 pub mod tasks;
@@ -37,8 +38,9 @@ use crate::system::controls;
 use crate::system::radios::{self, RadioWhich, Radios};
 use crate::ui::knob;
 use crate::ui::{TextField, Toast};
+use sensor::{Ask, Reading, Sensor};
 use settings::{emu_keys, EmuKeys, Hud, OverlaySettings, Power, Shortcut, MAX_SHORTCUTS, SHORTCUT_KEYS};
-use sys::{Foreground, Frame, Probe, Stats};
+use sys::{Foreground, Frame, Stats};
 
 /// Linhas de resultado na pesquisa de apps.
 const APP_ROWS: usize = 6;
@@ -46,7 +48,6 @@ const APP_ROWS: usize = 6;
 const HOT: usize = 100;
 /// Apps do "Abrir rápido" na aba Início.
 const QUICK_APPS: usize = 3;
-/// Teclado da pesquisa, para quem está só com o controle.
 
 const TABS: [(&str, char); 5] = [("Início", ic::HOME), ("Apps", ic::APP), ("Jogo", ic::GAME), ("Desempenho", ic::SPEED), ("Ajustes", ic::SETTINGS)];
 const HOME: usize = 0;
@@ -84,7 +85,6 @@ enum Ctl {
     /// Tecla do código do celular.
     CodeKey(char),
     App(usize),
-    /// Tecla do teclado da pesquisa (`\u{8}` apaga).
     /// Card de um app aberto, e o botão de fechar dele.
     Task(usize),
     TaskClose(usize),
@@ -181,10 +181,12 @@ pub struct Overlay {
     mic: Option<bool>,
     /// Mudo em andamento: há microfone que leva 2 s para responder.
     mic_set: Option<std::sync::mpsc::Receiver<MicDone>>,
+    /// Captura de tela sendo gravada.
+    saving: Option<std::sync::mpsc::Receiver<bool>>,
     /// Apps do "Abrir rápido" (índices em `apps`), do último desenho.
     quick: Vec<usize>,
     settings: OverlaySettings,
-    probe: Probe,
+    sensor: Sensor,
     stats: Stats,
     fps: fps::Fps,
     frames: Option<fps::FrameStats>,
@@ -209,7 +211,6 @@ pub struct Overlay {
     query: TextField,
     hits: Vec<usize>,
     app_sel: usize,
-    /// Teclado da pesquisa à mostra (aberto pelo controle ou pelo botão).
     /// O teclado virtual está aberto (o app avisa): acende o botão dele.
     pub keys_open: bool,
     /// Ponteiro sobre a sobreposição (o app avisa).
@@ -289,9 +290,15 @@ impl Overlay {
             confirm: None,
             mic: None,
             mic_set: None,
+            saving: None,
             quick: Vec::new(),
             settings,
-            probe: Probe::new(),
+            sensor: {
+                // As telas ligadas já ficam sabidas antes da primeira abertura.
+                let mut s = Sensor::default();
+                s.ask(Ask::Screens);
+                s
+            },
             stats: Stats::default(),
             fps: fps::Fps::default(),
             frames: None,
@@ -447,8 +454,8 @@ impl Overlay {
         self.fg = fg;
         self.game_vol = self.fg.as_ref().and_then(|f| sys::app_volume(f.pid));
         self.sys_vol = sys::system_volume().unwrap_or(0.5);
-        self.projecting = sys::projecting();
-        self.screens = monitors::list();
+        // As da última vez já servem; a leitura nova chega nos primeiros quadros.
+        self.sensor.ask(Ask::Screens);
         self.projecting_read = Instant::now();
         self.open = true;
         self.closing = false;
@@ -465,7 +472,8 @@ impl Overlay {
         }
         self.drop_thumbs();
         self.closing_tasks.clear();
-        self.tasks = self.other_tasks();
+        // Guarda o nome de cada programa antes de a aba Apps precisar deles.
+        self.sensor.ask(Ask::Tasks);
         (self.outputs, self.output) = sys::audio_outputs();
         self.radios_read = Some(radios::read());
         self.read_brightness();
@@ -508,10 +516,8 @@ impl Overlay {
     /// Acha o jogo da biblioteca pelo exe em primeiro plano.
     pub fn match_game(&self, f: &Foreground) -> Option<Game> {
         let exe = f.exe.as_ref()?;
-        let norm = |p: &std::path::Path| p.to_string_lossy().to_lowercase().replace('/', "\\");
-        let e = norm(exe);
         let by_exe = self.games.iter().find(|g| match &g.launch {
-            Launch::Exe { path, .. } => norm(path) == e,
+            Launch::Exe { path, .. } => same_path(path, exe),
             _ => false,
         });
         if let Some(g) = by_exe {
@@ -519,7 +525,7 @@ impl Overlay {
         }
         // Emulador: o último jogo aberto por esse emulador.
         let recent_emu = self.settings.recent.iter().filter_map(|id| self.games.iter().find(|g| &g.id == id)).find(|g| match &g.launch {
-            Launch::Emulator { exe: x, .. } => norm(x) == e,
+            Launch::Emulator { exe: x, .. } => same_path(x, exe),
             _ => false,
         });
         if let Some(g) = recent_emu {
@@ -528,7 +534,7 @@ impl Overlay {
         // Loja (Steam, Epic...): exe dentro da pasta de instalação.
         self.games
             .iter()
-            .filter(|g| g.install_dir.as_ref().is_some_and(|d| inside_dir(&e, &norm(d))))
+            .filter(|g| g.install_dir.as_ref().is_some_and(|d| inside_dir(exe, d)))
             .max_by_key(|g| g.install_dir.as_ref().map_or(0, |d| d.as_os_str().len()))
             .cloned()
     }
@@ -564,7 +570,7 @@ impl Overlay {
         let mut again = false;
         let wanted = self.open || self.hud() != Hud::Off;
         if self.sampled.elapsed() >= Duration::from_millis(500) && wanted {
-            self.stats = self.probe.sample();
+            self.sensor.ask(Ask::Stats);
             // FPS por ETW só enquanto alguém mostra (sessão parada não custa nada).
             if let Some(pid) = self.fg.as_ref().map(|f| f.pid) {
                 if self.fps.error.is_none() && self.fps.start().is_ok() {
@@ -580,17 +586,26 @@ impl Overlay {
         }
         if self.open && self.projecting_read.elapsed() >= Duration::from_secs(1) {
             self.projecting_read = Instant::now();
-            let now = sys::projecting();
-            let screens = monitors::list();
-            again |= now != self.projecting || screens.len() != self.screens.len();
-            self.projecting = now;
-            self.screens = screens;
+            self.sensor.ask(Ask::Screens);
+        }
+        while let Some(r) = self.sensor.take() {
+            match r {
+                Reading::Stats(s) => self.stats = s,
+                Reading::Screens { projecting, screens } => (self.projecting, self.screens) = (projecting, screens),
+                Reading::Tasks(all) => self.sync_tasks(all),
+            }
+            again = true;
         }
         if self.closing {
             again |= self.appear.step(dt);
             if self.appear.value < 0.02 {
                 self.closing = false;
             }
+        }
+        if let Some(ok) = self.saving.as_ref().and_then(|c| c.try_recv().ok()) {
+            self.saving = None;
+            self.say(if ok { "Captura salva em Imagens\\PrismHub" } else { "Não deu para gravar a captura" });
+            again = true;
         }
         if let Some(done) = self.mic_set.as_ref().and_then(|c| c.try_recv().ok()) {
             self.mic_set = None;
@@ -643,7 +658,7 @@ impl Overlay {
         // Ícones carregam fora da thread da tela: mais quadros só até os visíveis aparecerem.
         // Um ícone que não abre não pode redesenhar para sempre: a espera vale alguns segundos.
         let waiting = self.turned.elapsed() < Duration::from_secs(3);
-        again |= self.open && (self.mic_set.is_some() || self.radios_set.is_some());
+        again |= self.open && (self.mic_set.is_some() || self.radios_set.is_some() || self.saving.is_some());
         again |= self.open && ((self.icons_pending && waiting) || (self.tab == APPS && self.apps_read.is_some()));
         if self.capture.as_ref().is_some_and(|c| c.0.elapsed() > Duration::from_secs(6)) {
             self.capture = None;
@@ -663,8 +678,7 @@ impl Overlay {
     }
 
     /// Os apps abertos, sem o jogo quando ele está na frente.
-    fn other_tasks(&self) -> Vec<tasks::Task> {
-        let mut all = tasks::list();
+    fn other_tasks(&self, mut all: Vec<tasks::Task>) -> Vec<tasks::Task> {
         if let Some(f) = self.fg.as_ref().filter(|_| self.playing()) {
             // Apps da Store dividem um processo: aí só a janela do jogo sai.
             let shared = tasks::Task::is_uwp(f.exe.as_deref());
@@ -676,6 +690,37 @@ impl Overlay {
     fn read_shots(&mut self) {
         self.shots = Some(tasks::shots(&self.tasks));
         self.shots_read = Instant::now();
+    }
+
+    /// Os apps abertos mudaram? Os que continuam ficam onde estão; os novos entram no fim.
+    fn sync_tasks(&mut self, all: Vec<tasks::Task>) {
+        if !self.open || self.tab != APPS {
+            return;
+        }
+        let now = self.other_tasks(all);
+        let alive = |h: isize| now.iter().any(|t| t.hwnd == h);
+        self.closing_tasks.retain(|c| alive(c.0));
+        if let Some(i) = self.closing_tasks.iter().position(|c| c.1.elapsed() > Duration::from_secs(3)) {
+            let (h, _) = self.closing_tasks.remove(i);
+            if let Some(t) = now.iter().find(|t| t.hwnd == h) {
+                let name = t.name.clone();
+                self.say(format!("{name} não fechou. Abra para ver o que ele pede."));
+            }
+        }
+        let mut next: Vec<tasks::Task> = self.tasks.iter().filter_map(|t| now.iter().find(|n| n.hwnd == t.hwnd).cloned()).collect();
+        next.extend(now.iter().filter(|n| !self.tasks.iter().any(|t| t.hwnd == n.hwnd)).cloned());
+        if next != self.tasks {
+            let added = next.iter().any(|n| !self.tasks.iter().any(|t| t.hwnd == n.hwnd));
+            let gone: Vec<isize> = self.thumbs.keys().copied().filter(|h| !next.iter().any(|t| t.hwnd == *h)).collect();
+            for h in gone {
+                self.dead_thumbs.extend(self.thumbs.remove(&h).map(|t| t.0));
+            }
+            self.tasks = next;
+            self.task_sel = self.task_sel.min(self.tasks.len().saturating_sub(1));
+            if added {
+                self.shots = None;
+            }
+        }
     }
 
     /// Mantém a lista e as miniaturas em dia enquanto ela está à mostra. `true` = redesenhar.
@@ -702,33 +747,7 @@ impl Overlay {
         let wait = if self.closing_tasks.is_empty() { 1000 } else { 200 };
         if self.tasks_read.elapsed() >= Duration::from_millis(wait) {
             self.tasks_read = Instant::now();
-            let now = self.other_tasks();
-            let alive = |h: isize| now.iter().any(|t| t.hwnd == h);
-            self.closing_tasks.retain(|c| alive(c.0));
-            if let Some(i) = self.closing_tasks.iter().position(|c| c.1.elapsed() > Duration::from_secs(3)) {
-                let (h, _) = self.closing_tasks.remove(i);
-                if let Some(t) = now.iter().find(|t| t.hwnd == h) {
-                    let name = t.name.clone();
-                    self.say(format!("{name} não fechou. Abra para ver o que ele pede."));
-                    again = true;
-                }
-            }
-            // Os que continuam ficam onde estão; os novos entram no fim.
-            let mut next: Vec<tasks::Task> = self.tasks.iter().filter_map(|t| now.iter().find(|n| n.hwnd == t.hwnd).cloned()).collect();
-            next.extend(now.iter().filter(|n| !self.tasks.iter().any(|t| t.hwnd == n.hwnd)).cloned());
-            if next != self.tasks {
-                let added = next.iter().any(|n| !self.tasks.iter().any(|t| t.hwnd == n.hwnd));
-                let gone: Vec<isize> = self.thumbs.keys().copied().filter(|h| !next.iter().any(|t| t.hwnd == *h)).collect();
-                for h in gone {
-                    self.dead_thumbs.extend(self.thumbs.remove(&h).map(|t| t.0));
-                }
-                self.tasks = next;
-                self.task_sel = self.task_sel.min(self.tasks.len().saturating_sub(1));
-                if added {
-                    self.shots = None;
-                }
-                again = true;
-            }
+            self.sensor.ask(Ask::Tasks);
         }
         if self.shots.is_none() && self.shots_read.elapsed() >= Duration::from_secs(2) {
             self.read_shots();
@@ -867,7 +886,7 @@ impl Overlay {
         self.app_sel = 0;
     }
 
-    /// Roda do mouse (`rows` positivo = descer).
+    /// O ponteiro está em cima de `r`?
     fn under(&self, r: Rect) -> bool {
         self.pointer.is_some_and(|(x, y)| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)
     }
@@ -883,6 +902,7 @@ impl Overlay {
         true
     }
 
+    /// Roda do mouse (`rows` positivo = descer).
     pub fn wheel(&mut self, rows: isize) -> bool {
         if !self.open || self.cast_open {
             return false;
@@ -941,7 +961,7 @@ impl Overlay {
             self.filter_apps();
             self.task_sel = 0;
             self.task_scroll.snap(0.0);
-            self.tasks = self.other_tasks();
+            self.tasks = self.other_tasks(tasks::list());
             self.tasks_read = Instant::now();
             self.read_shots();
         }
@@ -1215,8 +1235,8 @@ impl Overlay {
                 let name = format!("{}_{}.png", self.game.as_ref().map_or("tela".to_string(), |g| safe_name(&g.title)), stamp());
                 let path = sys::screenshots_dir().join(name);
                 match &self.shot {
-                    Some(f) if f.save_png(&path) => self.say(format!("Captura salva em Imagens\\PrismHub")),
-                    _ => self.say("Não deu para capturar esta tela"),
+                    Some(f) => self.saving = Some(f.save_png(path)),
+                    None => self.say("Não deu para capturar esta tela"),
                 }
             }
             Ctl::Clip | Ctl::Record => {
@@ -1610,8 +1630,8 @@ impl Overlay {
         let total = tw * TABS.len() as f32 + gap * 4.0;
         let x0 = ((w - total) * 0.5).max(48.0 * s + info_w + 48.0 * s);
         let hint = |a| prism_ui::input::hint(a);
-        p.text(12, "ov.lb", &hint(NavAction::TabPrev), Txt::new(13.0 * s, 700, TEXT3).align(Align::End), x0 - 12.0 * s, y + 18.0 * s);
-        p.text(12, "ov.rb", &hint(NavAction::TabNext), Txt::new(13.0 * s, 700, TEXT3), x0 + total + 12.0 * s, y + 18.0 * s);
+        p.text(12, "ov.lb", hint(NavAction::TabPrev), Txt::new(13.0 * s, 700, TEXT3).align(Align::End), x0 - 12.0 * s, y + 18.0 * s);
+        p.text(12, "ov.rb", hint(NavAction::TabNext), Txt::new(13.0 * s, 700, TEXT3), x0 + total + 12.0 * s, y + 18.0 * s);
         for (i, (label, glyph)) in TABS.iter().enumerate() {
             let r = Rect::new(x0 + i as f32 * (tw + gap), y + 2.0 * s, tw, 52.0 * s);
             p.pill(12, &format!("ov.tab.{i}"), label, Some(*glyph), r, self.tab == i, self.on(Ctl::Tab(i)), 16.0 * s);
@@ -1847,7 +1867,6 @@ impl Overlay {
     }
 
     /// Rótulo, valor e deslizador de uma linha.
-    #[allow(clippy::too_many_arguments)]
     fn home_slider(&self, p: &mut Painter, s: f32, slot: &str, label: &str, c: Ctl, v: Option<f32>, [x, y, w]: [f32; 3], ctls: &mut Vec<Ctl>) {
         p.text(21, &format!("{slot}.t"), label, Txt::new(14.0 * s, 600, TEXT2), x, y);
         let none = if c == Ctl::Brightness { "indisponível" } else { "sem som" };
@@ -2421,21 +2440,52 @@ fn safe_name(s: &str) -> String {
     s.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect::<String>().trim().to_string()
 }
 
-/// `exe` está dentro da pasta `dir` (os dois já em minúsculas e com `\`): "Portal" não vale para "Portal 2".
-fn inside_dir(exe: &str, dir: &str) -> bool {
-    let dir = dir.trim_end_matches('\\');
-    !dir.is_empty() && exe.strip_prefix(dir).is_some_and(|rest| rest.starts_with('\\'))
+/// As letras de um caminho, sem diferença de maiúsculas nem de barra. Não aloca: a busca do jogo em
+/// primeiro plano passa por toda a biblioteca duas vezes por segundo.
+fn folded(p: &std::path::Path) -> impl Iterator<Item = char> + Clone + '_ {
+    use std::os::windows::ffi::OsStrExt;
+    char::decode_utf16(p.as_os_str().encode_wide())
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .flat_map(char::to_lowercase)
+        .map(|c| if c == '/' { '\\' } else { c })
+}
+
+fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    folded(a).eq(folded(b))
+}
+
+/// `exe` está dentro da pasta `dir`: "Portal" não vale para "Portal 2".
+fn inside_dir(exe: &std::path::Path, dir: &std::path::Path) -> bool {
+    let (mut e, mut d) = (folded(exe), folded(dir));
+    let mut any = false;
+    loop {
+        // A barra final da pasta é opcional.
+        let end = d.clone().all(|c| c == '\\');
+        if end {
+            return any && e.next() == Some('\\');
+        }
+        if d.next() != e.next() {
+            return false;
+        }
+        any = true;
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::inside_dir;
+    use std::path::Path;
+
+    fn inside_dir(exe: &str, dir: &str) -> bool {
+        super::inside_dir(Path::new(exe), Path::new(dir))
+    }
 
     #[test]
     fn install_dir_matches_whole_folder_only() {
         assert!(inside_dir(r"d:\jogos\portal\hl2.exe", r"d:\jogos\portal"));
-        assert!(inside_dir(r"d:\jogos\portal\bin\hl2.exe", r"d:\jogos\portal\"));
+        assert!(inside_dir(r"D:\Jogos\Portal\bin\hl2.exe", r"d:/jogos/portal\"));
         assert!(!inside_dir(r"d:\jogos\portal 2\portal2.exe", r"d:\jogos\portal"));
+        assert!(!inside_dir(r"d:\jogos", r"d:\jogos\portal"));
         assert!(!inside_dir(r"d:\jogos\x.exe", ""));
+        assert!(super::same_path(Path::new(r"D:\Jogos\X.exe"), Path::new("d:/jogos/x.EXE")));
     }
 }

@@ -308,7 +308,7 @@ pub fn cycle_alternate(t: f32, dur: f32) -> f32 {
     }
     let n = (t / dur).max(0.0);
     let p = n.fract();
-    if (n as u64) % 2 == 0 {
+    if (n as u64).is_multiple_of(2) {
         p
     } else {
         1.0 - p

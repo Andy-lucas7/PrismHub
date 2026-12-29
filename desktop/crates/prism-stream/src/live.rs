@@ -56,7 +56,7 @@ fn half(src: &Image) -> Image {
     let row = src.w as usize * 4;
     let (dx, dy) = (if src.w > 1 { 4 } else { 0 }, if src.h > 1 { row } else { 0 });
     for (y, line) in out.chunks_exact_mut(w as usize * 4).enumerate() {
-        for (x, px) in line.chunks_exact_mut(4).enumerate() {
+        for (x, px) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let i = y * 2 * row + x * 8;
             for c in 0..3 {
                 let s = src.rgba[i + c] as u16 + src.rgba[i + dx + c] as u16 + src.rgba[i + dy + c] as u16 + src.rgba[i + dy + dx + c] as u16;
@@ -203,7 +203,7 @@ fn run(mon: HMONITOR, region: RECT, stop: &AtomicBool, sharp: &AtomicBool, out: 
             let mut rgba = vec![0u8; (w * h * 4) as usize];
             for (y, line) in rgba.chunks_exact_mut(w as usize * 4).enumerate() {
                 let src = std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), w as usize * 4);
-                for (d, s) in line.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                for (d, s) in line.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
                     d.copy_from_slice(&[s[2], s[1], s[0], 255]);
                 }
             }
@@ -267,7 +267,7 @@ mod tests {
     fn blur_keeps_flat_color_and_spreads_a_dot() {
         let mut flat = Image { w: 9, h: 7, rgba: [10, 20, 30, 255].repeat(63) };
         box_blur(&mut flat, 3);
-        assert!(flat.rgba.chunks_exact(4).all(|p| p == [10, 20, 30, 255]));
+        assert!(flat.rgba.as_chunks::<4>().0.iter().all(|p| *p == [10, 20, 30, 255]));
         let mut dot = Image { w: 5, h: 5, rgba: [0, 0, 0, 255].repeat(25) };
         dot.rgba[12 * 4] = 255;
         box_blur(&mut dot, 1);

@@ -87,7 +87,7 @@ fn watch(armed: &AtomicBool, out: &Mutex<Option<Field>>) {
                 }
             }
         };
-        let found = unsafe { ui.GetFocusedElement() }.ok().filter(|e| editable(e));
+        let found = unsafe { ui.GetFocusedElement() }.ok().filter(editable);
         let field = found.as_ref().map(|e| unsafe {
             let same = last.as_ref().is_some_and(|l| ui.CompareElements(l, e).is_ok_and(|b| b.as_bool()));
             if !same {

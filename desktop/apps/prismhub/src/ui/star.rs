@@ -80,8 +80,8 @@ fn pencil_polys() -> Vec<Vec<[f32; 2]>> {
     ]
 }
 
-pub fn init_pencil(c: &mut Compositor2D, device: &wgpu::Device, queue: &wgpu::Queue) {
-    let polys = pencil_polys();
+/// Textura branca dos polígonos (em px da textura), com 16 amostras por ponto.
+fn bake_polys(c: &mut Compositor2D, device: &wgpu::Device, queue: &wgpu::Queue, polys: &[Vec<[f32; 2]>]) -> Option<TextureId> {
     let mut px = vec![0u8; N * N * 4];
     for y in 0..N {
         for x in 0..N {
@@ -97,7 +97,48 @@ pub fn init_pencil(c: &mut Compositor2D, device: &wgpu::Device, queue: &wgpu::Qu
             px[i..i + 4].copy_from_slice(&[a, a, a, a]);
         }
     }
-    if let Some(t) = c.create_texture_rgba_mipped(device, queue, N as u32, N as u32, &px) {
+    c.create_texture_rgba_mipped(device, queue, N as u32, N as u32, &px)
+}
+
+pub fn init_pencil(c: &mut Compositor2D, device: &wgpu::Device, queue: &wgpu::Queue) {
+    if let Some(t) = bake_polys(c, device, queue, &pencil_polys()) {
         let _ = PENCIL.set(t);
+    }
+}
+
+/// Os brilhos do Android (`PrismSparkles`): o ícone `AutoAwesome` e a centelha de quatro pontas.
+pub static SPARKLES: OnceLock<(TextureId, TextureId)> = OnceLock::new();
+
+/// O desenho do `AutoAwesome`, na caixa de 24 do ícone.
+fn awesome_polys() -> Vec<Vec<[f32; 2]>> {
+    // Estrela de quatro pontas: meia-altura `r` e meio lado `k` do quadrado entre as pontas.
+    let star = |cx: f32, cy: f32, r: f32, k: f32| -> Vec<[f32; 2]> {
+        [[0.0, -r], [k, -k], [r, 0.0], [k, k], [0.0, r], [-k, k], [-r, 0.0], [-k, -k]].iter().map(|p| [cx + p[0], cy + p[1]]).collect()
+    };
+    [star(19.0, 5.0, 4.0, 1.25), star(9.0, 12.0, 8.0, 2.5), star(19.0, 19.0, 4.0, 1.25)]
+        .into_iter()
+        .map(|poly| poly.iter().map(|p| p.map(|v| v / 24.0 * N as f32)).collect())
+        .collect()
+}
+
+/// Centelha: quatro curvas que passam pelo centro (`√|x| + √|y| = 1`).
+fn glint_poly() -> Vec<[f32; 2]> {
+    const STEPS: usize = 12;
+    let half = N as f32 * 0.5;
+    (0..4 * STEPS)
+        .map(|i| {
+            let (side, t) = (i / STEPS, (i % STEPS) as f32 / STEPS as f32);
+            let (a, b) = (t * t, (1.0 - t) * (1.0 - t));
+            let [x, y] = [[a, -b], [b, a], [-a, b], [-b, -a]][side];
+            [half + x * half, half + y * half]
+        })
+        .collect()
+}
+
+pub fn init_sparkles(c: &mut Compositor2D, device: &wgpu::Device, queue: &wgpu::Queue) {
+    let icon = bake_polys(c, device, queue, &awesome_polys());
+    let glint = bake_polys(c, device, queue, &[glint_poly()]);
+    if let (Some(icon), Some(glint)) = (icon, glint) {
+        let _ = SPARKLES.set((icon, glint));
     }
 }

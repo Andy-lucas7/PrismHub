@@ -433,7 +433,6 @@ impl Keys {
     }
 
     /// Letra no meio da troca de página: rastro na direção do movimento (borrão de velocidade).
-    #[allow(clippy::too_many_arguments)]
     fn smear(&self, p: &mut Painter, z: u32, s: f32, slot: &str, c: char, color: [f32; 4], at: (f32, f32), alpha: f32) {
         let speed = (self.page.value * std::f32::consts::PI).sin().max(0.0);
         for i in 1..=3 {
@@ -444,7 +443,6 @@ impl Keys {
     }
 
     /// Caractere da tecla: com o Shift, a maiúscula cresce por cima enquanto a minúscula some.
-    #[allow(clippy::too_many_arguments)]
     fn letter(&self, p: &mut Painter, z: u32, s: f32, slot: &str, c: char, color: [f32; 4], at: (f32, f32), alpha: f32) {
         let up = c.to_uppercase().next().unwrap_or(c);
         let t = if up == c { 0.0 } else { self.case.value.clamp(0.0, 1.0) };

@@ -10,6 +10,7 @@ mod library;
 pub mod paint;
 pub mod prefs;
 pub mod settings;
+mod tour;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -17,6 +18,16 @@ use std::time::{Duration, Instant};
 use prism_library::{Game, Platform};
 use prism_ui::input::NavAction;
 use prism_ui::motion::Spring;
+use prism_ui::Direction;
+
+use crate::system::controls;
+use crate::system::radios::{self, RadioWhich, Radios};
+use crate::system::{DeviceStatus, StatusMonitor};
+use crate::ui::fx;
+use paint::Painter;
+pub use prefs::{LibraryStyle, Prefs};
+pub(crate) use library::logo_overlay;
+use settings::Settings;
 
 /// Rótulo da aba de favoritos.
 pub(crate) const FAV_TAB: &str = "Favoritos";
@@ -51,16 +62,6 @@ impl PillFade {
         [(self.prev, 1.0 - a), (self.cur, a)]
     }
 }
-use prism_ui::Direction;
-
-use crate::system::controls;
-use crate::system::radios::{self, RadioWhich, Radios};
-use crate::system::{DeviceStatus, StatusMonitor};
-use paint::Painter;
-pub use prefs::{LibraryStyle, Prefs};
-pub(crate) use library::logo_overlay;
-use settings::Settings;
-mod tour;
 
 /// Pedidos que o app resolve (o modo portátil não abre processos de jogo sozinho).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,13 +94,15 @@ pub enum Command {
 const VK_H: u32 = 0x48;
 const VK_C: u32 = 0x43;
 
-/// Seções da folha do jogo (o canvas).
+/// Estado do modo portátil: biblioteca, folha do jogo, painel rápido e configurações.
 pub struct Handheld {
     pub prefs: Prefs,
-    status: StatusMonitor,
+    pub status: StatusMonitor,
     pub(crate) dev: DeviceStatus,
     /// Celular que recebe a transmissão agora (o app atualiza).
     pub(crate) casting: Option<String>,
+    /// A abertura ainda cobre a tela (o app atualiza).
+    pub(crate) intro: bool,
     pub gpu_name: String,
 
     // Biblioteca.
@@ -119,6 +122,13 @@ pub struct Handheld {
     flip: Spring,
     flip_on: bool,
     flip_k: usize,
+
+    /// Nome do jogo em foco na barra de ações, com troca suave.
+    title: fx::Swap,
+    /// Entrada do conteúdo: a aba já desenhada e quando a de agora começou a entrar.
+    entered: (usize, Option<Instant>),
+    /// Entrada em cascata das capas da Galeria.
+    cascade: Option<Instant>,
 
     // Fundo: arte do jogo em foco, com troca suave.
     bg_cur: Option<PathBuf>,
@@ -189,7 +199,8 @@ pub struct Handheld {
     // Splash de abertura do jogo.
     launching: Option<(String, Instant)>,
     splash_t: Spring,
-    clock: f32,
+    /// Relógio das animações contínuas (a seta que pisca, os pontos da abertura).
+    clock: Instant,
     /// Duração do último quadro (s), para o que anda durante o desenho.
     pub(crate) dt: f32,
 
@@ -264,6 +275,20 @@ pub enum Hit {
     SetSlider(usize, f32, f32),
 }
 
+impl Hit {
+    /// Identidade do botão de um quadro para o outro (a posição da trilha de um slider não conta).
+    pub fn key(self) -> u64 {
+        let which = match self {
+            Self::Card(i) | Self::Tab(i) | Self::Panel(i) | Self::SetCat(i) | Self::SetRow(i) | Self::SetSlider(i, ..) => (i, 0),
+            Self::SetOption(i, j) | Self::SetStyle(i, j) | Self::SetBind(i, j) => (i, j),
+            Self::Quick(q) | Self::QuickSlider(q, ..) => (q as usize, 0),
+            Self::QuickNet(r) => (r as usize, 0),
+            _ => (0, 0),
+        };
+        fx::key(("hh", std::mem::discriminant(&self), which))
+    }
+}
+
 /// Arrasto em andamento (mouse com botão apertado ou dedo na tela).
 struct Drag {
     start: [f32; 2],
@@ -286,6 +311,7 @@ impl Handheld {
             dev: status.get(),
             status,
             casting: None,
+            intro: false,
             gpu_name: gpu_name.to_string(),
             tab: 0,
             tabs: vec![("Tudo".into(), None)],
@@ -300,6 +326,9 @@ impl Handheld {
             flip: Spring::expand(0.0),
             flip_on: false,
             flip_k: 0,
+            title: fx::Swap::default(),
+            entered: (0, None),
+            cascade: None,
             bg_cur: None,
             bg_prev: None,
             bg_t: Spring::expand(1.0),
@@ -342,7 +371,7 @@ impl Handheld {
             settings_t: Spring::expand(0.0),
             launching: None,
             splash_t: Spring::expand(0.0),
-            clock: 0.0,
+            clock: Instant::now(),
             dt: 0.016,
             toast: None,
             radios: Radios::default(),
@@ -394,6 +423,7 @@ impl Handheld {
                 self.style_wait += dt;
                 if self.style_warm || self.style_wait > 1.0 || !want.is_handheld() || !cur.is_handheld() {
                     self.shown = Some(want);
+                    self.cascade = Some(Instant::now());
                     self.style_warm = false;
                     self.style_wait = 0.0;
                 }
@@ -698,14 +728,14 @@ impl Handheld {
         self.cat_focus = f == Some(0);
     }
 
-    /// Setas no topo: gato, abas e botão de estilo.
     /// Foco no cabeçalho? O valor diz se está no último botão dele.
     pub fn header_end(&self) -> Option<bool> {
         self.hf.map(|i| i == self.tabs.len() + 1)
     }
 
+    /// Setas no topo: gato, abas e botão de estilo.
     fn header_action(&mut self, a: NavAction, games: &[Game]) -> Option<Command> {
-        let Some(i) = self.hf else { return None };
+        let i = self.hf?;
         let last = self.tabs.len() + 1;
         match a {
             NavAction::Move(Direction::Left) => self.set_header_focus(Some(i.saturating_sub(1))),
@@ -735,7 +765,7 @@ impl Handheld {
 
     /// Setas na barra de baixo: favorito, editar e mais.
     fn bar_action(&mut self, a: NavAction, games: &[Game]) -> Option<Command> {
-        let Some(i) = self.bar else { return None };
+        let i = self.bar?;
         match a {
             NavAction::Move(Direction::Left) => self.bar = Some(i.saturating_sub(1)),
             NavAction::Move(Direction::Right) => self.bar = Some((i + 1).min(1)),
@@ -785,7 +815,7 @@ impl Handheld {
         let target = self.focused(games).and_then(|g| crate::screens::tv::sections::details(g).get(k).and_then(|p| p.open.clone()));
         if let Some(t) = target {
             if let Err(e) = crate::launch::shell_open(&t) {
-                self.toast(&format!("Não abriu: {e}"));
+                self.toast(format!("Não abriu: {e}"));
             }
         }
     }
@@ -967,7 +997,7 @@ impl Handheld {
                         self.nudge_slider(cur, if dir == Direction::Right { 0.05 } else { -0.05 });
                     }
                     (_, Direction::Left) if f < tiles && f % 2 == 1 => self.quick_focus -= 1,
-                    (_, Direction::Right) if f < tiles && f % 2 == 0 => self.quick_focus += 1,
+                    (_, Direction::Right) if f < tiles && f.is_multiple_of(2) => self.quick_focus += 1,
                     (QuickItem::Add, Direction::Down) => self.quick_focus = sliders.first().copied().unwrap_or(close),
                     (QuickItem::Add, Direction::Up) => self.quick_focus = 2,
                     (QuickItem::Add, _) => {}
@@ -1035,7 +1065,7 @@ impl Handheld {
                             if self.status.set_power_mode(m.next()) {
                                 self.dev = self.status.get();
                                 // O botão é só ícone: o aviso diz qual modo ficou.
-                                self.toast(&format!("Modo de energia: {}", m.next().label()));
+                                self.toast(format!("Modo de energia: {}", m.next().label()));
                             } else {
                                 self.toast("O Windows não deixou trocar o modo de energia");
                             }
@@ -1576,7 +1606,6 @@ impl Handheld {
 
     /// Avança molas e relógios. `true` = ainda animando (pedir outro quadro).
     pub fn step(&mut self, dt: f32) -> bool {
-        self.clock += dt;
         self.dt = dt;
         let new_dev = self.status.get();
         let mut moving = new_dev != self.dev;
@@ -1586,14 +1615,14 @@ impl Handheld {
             moving = true;
         }
         if let Some(rx) = &self.radios_rx {
-            moving = true;
+            fx::slow_frame();
             if let Ok(r) = rx.try_recv() {
                 self.radios = r;
                 self.radios_rx = None;
             }
         }
         if let Some(rx) = &self.radio_set_rx {
-            moving = true;
+            fx::slow_frame();
             if let Ok((r, ok)) = rx.try_recv() {
                 self.radios = r;
                 self.radio_set_rx = None;
@@ -1603,6 +1632,7 @@ impl Handheld {
             }
         }
         if let Some(rx) = &self.pending_brightness {
+            fx::slow_frame();
             if let Ok(b) = rx.try_recv() {
                 self.brightness = b;
                 self.pending_brightness = None;
@@ -1619,7 +1649,7 @@ impl Handheld {
             let (c, w) = (free && (over(cr) || focus == Some(QuickItem::Close)), free && (over(pr) || focus == Some(QuickItem::Shutdown)));
             self.close_t.set_target(if c { 1.0 } else { 0.0 });
             self.pwr_t.set_target(if w { 1.0 } else { 0.0 });
-            moving = true;
+            fx::slow_frame();
         } else {
             self.close_t.set_target(0.0);
             self.pwr_t.set_target(0.0);
@@ -1667,7 +1697,12 @@ impl Handheld {
             }
         }
         if let Some((_, t)) = &self.toast {
-            moving = true;
+            // Só a entrada e a saída mudam; no meio basta notar a hora de sumir.
+            if (chrome::TOAST_IN..chrome::TOAST_OUT).contains(&t.elapsed().as_secs_f32()) {
+                fx::frame_at(*t + Duration::from_secs_f32(chrome::TOAST_OUT));
+            } else {
+                moving = true;
+            }
             if t.elapsed() > Duration::from_millis(2600) {
                 self.toast = None;
             }
@@ -1891,7 +1926,7 @@ pub(crate) fn is_image(p: &std::path::Path) -> bool {
 /// Capa vertical (ou o que houver) para os cards.
 pub(crate) fn cover_art(g: &Game) -> Option<PathBuf> {
     let a = &g.art;
-    [&a.cover, &a.wide, &a.hero, &a.icon].into_iter().flatten().find(|p| is_image(p)).cloned().or_else(|| crate::ui::procedural::cover(g))
+    [&a.cover, &a.wide, &a.hero].into_iter().flatten().find(|p| is_image(p)).cloned().or_else(|| crate::ui::procedural::cover(g))
 }
 
 /// Arte larga para a Órbita e a folha.

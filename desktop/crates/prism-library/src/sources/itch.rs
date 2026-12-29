@@ -21,7 +21,7 @@ impl Source for Itch {
         SourceKind::Itch
     }
     fn present(&self, _: &Config) -> bool {
-        fsx::env_dir("APPDATA").map_or(false, |d| d.join("itch").is_dir())
+        fsx::env_dir("APPDATA").is_some_and(|d| d.join("itch").is_dir())
     }
     fn fingerprint(&self, _: &Config) -> u64 {
         let mut fp = Fp::default();

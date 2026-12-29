@@ -78,9 +78,13 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
         var y = 0f
         var startX = 0f
         var startY = 0f
-        var downAt = 0L
         var moved = false
     }
+
+    /** Mouse mode: the most fingers of this gesture, when it began and whether none of them moved. */
+    private var mouseMost = 0
+    private var mouseSince = 0L
+    private var mouseStill = true
 
     private val fingers = HashMap<Int, Finger>()
 
@@ -206,20 +210,21 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
             else -> {
                 val dpad = items.filter { it.el.kind == PadKind.DPAD && far(it) < it.w / 2 * 1.3f }.minByOrNull(::far)
                 if (dpad != null) Finger(Role.DPAD, dpad) else {
-                    val sticks = items.filter { it.el.kind == PadKind.STICK_L || it.el.kind == PadKind.STICK_R }
+                    // In mouse mode the right stick stays where it is and answers to nothing: the finger on
+                    // it, or anywhere else on that half, is the mouse.
+                    val sticks = items.filter { it.el.kind == PadKind.STICK_L || it.el.kind == PadKind.STICK_R && !prefs.mouseMode }
                     // On a stick, that one; elsewhere, the one of this half of the screen.
-                    // In mouse mode "elsewhere" is the mouse.
+                    val half = if (x < width / 2f) PadKind.STICK_L else PadKind.STICK_R
                     val s = sticks.filter { far(it) < it.w / 2 * 1.2f }.minByOrNull(::far)
-                        ?: if (prefs.mouseMode) null
-                        else sticks.firstOrNull { it.el.kind == if (x < width / 2f) PadKind.STICK_L else PadKind.STICK_R } ?: return
+                        ?: sticks.firstOrNull { it.el.kind == half }
+                        ?: if (prefs.mouseMode) null else return
                     if (s == null) mouseDown(x, y, at) ?: return
                     else {
                         if (s.pointer >= 0) return
                         s.pointer = id
-                        // The stick is born under the thumb; in mouse mode the right one stays where it is.
-                        val fixed = prefs.mouseMode && s.el.kind == PadKind.STICK_R
-                        s.sx = if (fixed) s.x else x
-                        s.sy = if (fixed) s.y else y
+                        // The stick is born under the thumb.
+                        s.sx = x
+                        s.sy = y
                         s.moved = false
                         s.downAt = at
                         s.click = at - s.tapAt < 280
@@ -233,22 +238,29 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
         move(id, x, y)
     }
 
-    /** A second finger on the free screen is the right button. */
+    /**
+     * The free screen as a mouse, with the gestures of the screen without the pad: a second finger is
+     * the right button (tap) or the wheel (drag); in direct touch it clicks at once.
+     */
     private fun mouseDown(x: Float, y: Float, at: Long): Finger? {
-        val first = fingers.values.firstOrNull { it.role == Role.MOUSE }
-        if (first != null) {
-            first.moved = true
+        val others = fingers.values.count { it.role == Role.MOUSE }
+        if (others > 0 && prefs.touch == TouchMode.DIRECT) {
+            mouseStill = false
             out.mouseButton(2, true)
             out.mouseButton(2, false)
             tick()
             return null
         }
+        mouseMost = others + 1
         return Finger(Role.MOUSE, null).also {
             it.x = x
             it.y = y
             it.startX = x
             it.startY = y
-            it.downAt = at
+            if (others > 0) return@also
+            mouseSince = at
+            mouseStill = true
+            wheel = 0f
             if (prefs.touch == TouchMode.DIRECT) pointAt(x, y)
             // Tap and hold again: drag with the left button.
             if (at - tapAt < 250) {
@@ -256,6 +268,14 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
                 out.mouseButton(1, true)
             }
         }
+    }
+
+    private fun scroll(dy: Float) {
+        wheel += dy / (36 * dp) * 120
+        val v = wheel.toInt()
+        if (abs(v) < 12) return
+        wheel -= v
+        out.wheel(v, 0)
     }
 
     private fun pointAt(x: Float, y: Float) = out.mouseAt(
@@ -305,7 +325,9 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
             Role.MOUSE -> {
                 if (!f.moved && hypot(x - f.startX, y - f.startY) < 8 * dp) return
                 f.moved = true
+                mouseStill = false
                 if (prefs.touch == TouchMode.DIRECT) pointAt(x, y)
+                else if (mouseMost >= 2) scroll((y - f.y) / fingers.values.count { it.role == Role.MOUSE })
                 else {
                     val k = prefs.cursor * 2.2f / dp
                     out.mouseMove((x - f.x) * k, (y - f.y) * k)
@@ -321,13 +343,16 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
         val f = fingers.remove(id) ?: return
         for (i in f.faces) i.on--
         if (f.role == Role.MOUSE) {
+            // The gesture ends with its last finger.
+            if (fingers.values.any { it.role == Role.MOUSE }) return
             if (dragging) {
                 dragging = false
                 out.mouseButton(1, false)
-            } else if (!f.moved && at - f.downAt < 300) {
-                out.mouseButton(1, true)
-                out.mouseButton(1, false)
-                tapAt = at
+            } else if (mouseStill && at - mouseSince < 300) {
+                val b = if (mouseMost >= 2) 2 else 1
+                out.mouseButton(b, true)
+                out.mouseButton(b, false)
+                if (b == 1) tapAt = at
                 tick()
             }
             return

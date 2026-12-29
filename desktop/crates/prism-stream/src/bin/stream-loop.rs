@@ -155,7 +155,7 @@ fn main() {
         }
         let newest = frames.keys().next_back().copied().unwrap_or(0);
         for (id, f) in &mut frames {
-            if *id < newest && f.asked.map_or(true, |t| t.elapsed() > Duration::from_millis(5)) {
+            if *id < newest && f.asked.is_none_or(|t| t.elapsed() > Duration::from_millis(5)) {
                 f.asked = Some(Instant::now());
                 missing.extend(f.shards.iter().enumerate().filter(|s| s.1.is_none()).map(|s| (*id, s.0 as u16)).take(100));
             }

@@ -120,7 +120,7 @@ fn open(stop: &impl Fn() -> bool, muted: &impl Fn() -> bool, out: &mut impl FnMu
                 cap.ReleaseBuffer(n)?;
             }
             let whole = pend.len() / CHUNK * CHUNK;
-            pend[..whole].chunks_exact(CHUNK).for_each(&mut *out);
+            pend[..whole].as_chunks::<CHUNK>().0.iter().for_each(|c| out(c));
             pend.drain(..whole);
             if check.elapsed() > Duration::from_secs(1) {
                 check = Instant::now();

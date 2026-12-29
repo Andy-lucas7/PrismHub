@@ -75,7 +75,7 @@ pub fn read() -> mpsc::Receiver<Radios> {
 /// Liga/desliga um rádio numa thread; o canal recebe o estado novo (e se o Windows aceitou).
 pub fn set(which: RadioWhich, on: bool) -> mpsc::Receiver<(Radios, bool)> {
     worker(move || {
-        let ok = set_blocking(which, on).unwrap_or(false);
+        let ok = !super::test_copy() && set_blocking(which, on).unwrap_or(false);
         (read_blocking().unwrap_or_default(), ok)
     })
 }

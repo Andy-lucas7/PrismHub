@@ -9,6 +9,7 @@
 
 use nivra::compositor::{GradientKind, QuadInstance, QuadKind};
 use nivra::geom::cover_uv;
+use nivra::Need;
 use prism_library::Game;
 
 use super::library::{card_label, placeholder};
@@ -260,7 +261,6 @@ fn strips(edges: &[Edge], side: usize) -> impl Iterator<Item = (&Face, [f32; 2])
 
 /// A fatia da arte desfocada que cabe a uma tira do lado direito. A luz entra na própria cor: um
 /// véu por cima somaria duas vezes nas emendas.
-#[allow(clippy::too_many_arguments)]
 fn blurred_strip(p: &mut Painter<'_>, z: u32, f: &Face, art: Option<&std::path::Path>, base: [f32; 3], y: [f32; 2], height: f32, light: f32) {
     // A cor só sem arte: por baixo dela vazaria no antialias de cada emenda.
     let Some(img) = art.and_then(|a| p.image(a)) else {
@@ -341,10 +341,11 @@ fn front(p: &mut Painter<'_>, z: u32, slot: usize, g: &Game, f: &Face, cover: Op
     p.rect_xf(z, f.pivot, f.half, f.b, r, [0.09, 0.09, 0.11, 1.0]);
     let drawn = cover.is_some_and(|c| p.image_cover_xf(z, c, f.pivot, f.half, f.b, r, [1.0; 4]));
     if !drawn {
-        placeholder(p, z, &format!("hh.c.{slot}"), &g.title, f.pivot, f.half, f.b, r, 1.0, u);
+        placeholder(p, z, &format!("hh.c.{slot}"), g, f.pivot, f.half, f.b, r, 1.0, u);
     } else {
         card_label(p, z, &format!("hh.l.{slot}"), g, f.pivot, f.half, f.b, r, 1.0, u * 0.8);
     }
+    super::library::fetching(p, z, slot, g, f.pivot, f.half, f.b, r, 1.0, u, false);
     f.shade(p, z + 1, r, 0.0);
     // Fio claro na borda.
     p.stroke_xf(z + 1, f.pivot, f.half, f.b, r, 1.5 * u, 0.0, [1.0, 1.0, 1.0, 0.4]);
@@ -353,10 +354,9 @@ fn front(p: &mut Painter<'_>, z: u32, slot: usize, g: &Game, f: &Face, cover: Op
 
 /// O plástico da lombada entre as alturas `y` de uma caixa de altura `height`: a cor do jogo, a
 /// fatia correspondente da arte larga deitada e o volume, já escurecidos por `light`.
-#[allow(clippy::too_many_arguments)]
 fn spine_skin(p: &mut Painter<'_>, z: u32, f: &Face, art: Option<&std::path::Path>, base: [f32; 3], y: [f32; 2], height: f32, light: f32) {
     // A cor só sem arte: por baixo dela vazaria no antialias de cada emenda.
-    if let Some(img) = art.and_then(|a| p.image(a)) {
+    if let Some(img) = art.and_then(|a| p.image_for(a, Need::Cover(height, f.half[0] * 2.0))) {
         // Base girada -90°: o x do desenho sobe pela lombada.
         let turned = [-f.b[2], -f.b[3], f.b[0], f.b[1]];
         let uv = cover_uv((img.w as f32, img.h as f32), (height, f.half[0] * 2.0), (0.5, 0.5));
@@ -371,7 +371,6 @@ fn spine_skin(p: &mut Painter<'_>, z: u32, f: &Face, art: Option<&std::path::Pat
 }
 
 /// Lombada de frente: a arte, o ícone do console no alto e a logo (ou o nome) de baixo para cima.
-#[allow(clippy::too_many_arguments)]
 fn spine(p: &mut Painter<'_>, z: u32, slot: usize, g: &Game, f: &Face, art: Option<&std::path::Path>, base: [f32; 3], y: [f32; 2], height: f32, u: f32) {
     let [hw, hh] = f.half;
     f.begin(p);
@@ -410,7 +409,6 @@ fn joined(parts: &[&str]) -> String {
 }
 
 /// Parágrafo centrado, cortado com reticências para caber em `max_h`. Devolve a altura usada.
-#[allow(clippy::too_many_arguments)]
 fn paragraph(p: &mut Painter<'_>, z: u32, slot: &str, text: &str, font: Font, f: &Face, top: f32, width: f32, max_h: f32) -> f32 {
     if text.is_empty() || max_h < font.size {
         return 0.0;
@@ -435,7 +433,6 @@ fn paragraph(p: &mut Painter<'_>, z: u32, slot: &str, text: &str, font: Font, f:
 
 /// Contracapa de jogo: a logo no alto ao centro, a sinopse, uma cena, a ficha corrida e o rodapé
 /// com o console.
-#[allow(clippy::too_many_arguments)]
 fn back(p: &mut Painter<'_>, z: u32, slot: usize, g: &Game, f: &Face, blur: Option<&std::path::Path>, base: [f32; 3], u: f32) {
     let r = RADIUS * u;
     let [hw, hh] = f.half;
@@ -502,7 +499,6 @@ fn back(p: &mut Painter<'_>, z: u32, slot: usize, g: &Game, f: &Face, blur: Opti
 
 /// Uma linha de texto no plano da face, encolhida se passar de `max_w`. `anchor` é o centro
 /// da linha.
-#[allow(clippy::too_many_arguments)]
 fn line(p: &mut Painter<'_>, z: u32, slot: &str, text: &str, font: Font, f: &Face, anchor: [f32; 2], max_w: f32, color: [f32; 4]) {
     let l = p.measure(slot, text, font, 0.0);
     if l.width <= 0.0 {

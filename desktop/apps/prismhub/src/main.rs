@@ -1,5 +1,5 @@
-//! PrismHub para PC. Passo 1: janela Win32 com o motor (DX12) desenhando um quadro de prova.
-//! A UI (layout, foco, molas) e o leitor de jogos entram como crates próprios e se ligam aqui.
+//! PrismHub para PC: a janela Win32 com o motor Nivra (DX12), as telas e a sobreposição.
+//! O leitor de jogos, o gato, a transmissão e a base de interface são crates próprios (`crates/`).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 

@@ -219,7 +219,7 @@ fn scan(air: Arc<Mutex<Air>>, me: Arc<Ident>, wake: Arc<dyn Fn() + Send + Sync>)
             last = Some(o.clone());
         }
         // A pessoa pode trocar de rede com o jogo aberto.
-        if listed.map_or(true, |t| t.elapsed() > Duration::from_secs(10)) {
+        if listed.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
             listed = Some(Instant::now());
             let now = interfaces();
             socks.retain(|(s, ..)| matches!(s.local_addr(), Ok(SocketAddr::V4(a)) if now.iter().any(|n| n.0 == *a.ip())));
@@ -276,7 +276,7 @@ fn scan(air: Arc<Mutex<Air>>, me: Arc<Ident>, wake: Arc<dyn Fn() + Send + Sync>)
                     let mut a = air.lock().unwrap();
                     if p.want == hash && !hash.is_empty() {
                         let k = (p.id.clone(), hash.clone());
-                        if a.sent_art.get(&k).map_or(true, |t| t.elapsed() > Duration::from_secs(3)) {
+                        if a.sent_art.get(&k).is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
                             a.sent_art.insert(k, Instant::now());
                             if let Some(art) = o.art.clone() {
                                 push_art(p.addr, art, o.hash().unwrap());
@@ -285,7 +285,7 @@ fn scan(air: Arc<Mutex<Air>>, me: Arc<Ident>, wake: Arc<dyn Fn() + Send + Sync>)
                     }
                     if a.phones.len() < 32 || a.phones.contains_key(&p.id) {
                         let old = a.phones.insert(p.id.clone(), p.clone());
-                        changed |= old.map_or(true, |o| o.waiting != p.waiting || o.call != p.call);
+                        changed |= old.is_none_or(|o| o.waiting != p.waiting || o.call != p.call);
                     }
                 }
             }
