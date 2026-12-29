@@ -78,6 +78,9 @@ internal class VideoOut(
     // For the PC's log: what really reached the screen, the longest wait between two pictures and the frames
     // thrown away because the decoder was behind.
     @Volatile var rendered = 0
+    /** A frame has reached the screen. */
+    @Volatile var hasPicture = false
+        private set
     @Volatile var renderGapMs = 0L
     @Volatile var dropped = 0
     private var renderedAt = 0L
@@ -230,6 +233,7 @@ internal class VideoOut(
                 c.configure(f, surface, null, 0)
                 c.setOnFrameRenderedListener({ _, _, at ->
                     rendered++
+                    hasPicture = true
                     if (renderedAt != 0L) renderGapMs = maxOf(renderGapMs, (at - renderedAt) / 1_000_000)
                     renderedAt = at
                 }, handler)

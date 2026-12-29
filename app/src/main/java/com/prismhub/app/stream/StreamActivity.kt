@@ -60,6 +60,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     private lateinit var physical: PhysicalInput
     private val ui = MutableStateFlow(PlayerUi())
     private var video: VideoOut? = null
+    private var liveAt = 0L
     private var noticeJob: Job? = null
     private var backAt = 0L
     private var visible = false
@@ -92,7 +93,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         physical = PhysicalInput(session.commands) { openMenu(true) }
         val overlay = ComposeView(this).apply {
             setContent {
-                PrismHubTheme { PlayerOverlay(session, ui, store, ::openMenu, ::askKeyboard, ::guide, ::quit) }
+                PrismHubTheme { PlayerOverlay(session, ui, store, ::openMenu, ::askKeyboard, ::guide, ::quit, ::pictureReady) }
             }
         }
         val full = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -113,6 +114,9 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
             }
         }
         setContentView(root)
+        // The transfer animation is already on screen in the hub: the window must not slide over it.
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0)
         touch.requestFocus()
         // Sticks and mouse come as they are read, not grouped by screen refresh.
         root.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_JOYSTICK or InputDevice.SOURCE_CLASS_POINTER or InputDevice.SOURCE_CLASS_TRACKBALL)
@@ -120,6 +124,14 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         inputs().registerInputDeviceListener(this, null)
         onBackPressedDispatcher.addCallback(this) { back() }
         watch()
+    }
+
+    /** The first frame is on screen; some decoders never say so, so a live stream counts after a moment. */
+    private fun pictureReady(): Boolean {
+        if (session.phase.value != StreamPhase.LIVE) return false
+        val now = android.os.SystemClock.uptimeMillis()
+        if (liveAt == 0L) liveAt = now
+        return video?.hasPicture == true || now - liveAt > 1500
     }
 
     private fun inputs() = getSystemService(Context.INPUT_SERVICE) as android.hardware.input.InputManager
@@ -421,6 +433,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         super.onStop()
         if (!::session.isInitialized || !visible) return
         visible = false
+        StreamHub.endTransfer()
         if (session.phase.value != StreamPhase.ENDED) session.pause()
         StreamHub.leave()
     }

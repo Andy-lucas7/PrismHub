@@ -85,18 +85,23 @@ internal fun PlayerOverlay(
     openMenu: (Boolean) -> Unit,
     keyboard: (Boolean) -> Unit,
     guide: () -> Unit,
-    quit: () -> Unit
+    quit: () -> Unit,
+    pictureReady: () -> Boolean
 ) {
     val state by ui.collectAsState()
     val phase by session.phase.collectAsState()
+    val incoming by StreamHub.transfer.collectAsState()
+    // A protected screen or a lost network has its own message
+    val transfer = incoming?.takeIf { phase == StreamPhase.LAUNCHING || phase == StreamPhase.LIVE }
     val prefs by store.prefs.collectAsState()
     var settings by remember { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize()) {
-        AnimatedVisibility(phase != StreamPhase.LIVE, enter = fadeIn(PrismMotion.baseTween()), exit = fadeOut(PrismMotion.baseTween())) {
+        AnimatedVisibility(phase != StreamPhase.LIVE && transfer == null, enter = fadeIn(PrismMotion.baseTween()), exit = fadeOut(PrismMotion.baseTween())) {
             Waiting(session, phase)
         }
         if (prefs.stats) Stats(session, store, state.padShown)
+        transfer?.let { TransferScene(it, pictureReady, StreamHub::endTransfer) }
 
         // With a gamepad the handle leaves after 3 s and comes back with a touch on the screen.
         var handle by remember { mutableStateOf(true) }
@@ -108,7 +113,7 @@ internal fun PlayerOverlay(
             }
         }
         // Small handle for the menu: thin on the screen, wide for the finger
-        if (!state.menu && handle) Box(
+        if (!state.menu && handle && transfer == null) Box(
             Modifier
                 .align(Alignment.TopCenter)
                 .size(64.dp, 30.dp)
@@ -117,7 +122,7 @@ internal fun PlayerOverlay(
         ) { Box(Modifier.padding(top = 5.dp).size(34.dp, 4.dp).clip(CircleShape).background(Color(0x59FFFFFF))) }
 
         // Mouse mode, under the handle (the pad has its own buttons on both sides): only with the pad.
-        if (state.padShown && !state.menu) Box(
+        if (state.padShown && !state.menu && transfer == null) Box(
             Modifier
                 .align(Alignment.TopCenter)
                 .offset(y = 30.dp)

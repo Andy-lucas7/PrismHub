@@ -102,6 +102,20 @@ object StreamHub {
     val library: StateFlow<PcLibrary?> = shelf.asStateFlow()
     @Volatile private var want: Want? = null
 
+    private val incoming = MutableStateFlow<Transfer?>(null)
+    /** Set from the moment a game is asked for until its picture is on screen: the transfer animation. */
+    val transfer: StateFlow<Transfer?> = incoming.asStateFlow()
+
+    fun endTransfer() {
+        incoming.value = null
+    }
+
+    fun cancelTransfer() {
+        incoming.value = null
+        want = null
+        shelf.value = shelf.value?.copy(opening = null)
+    }
+
     private val art = ConcurrentHashMap<String, Bitmap>()
     /** The covers as they came (some 30 KB each); only the ones on screen are decoded, by [cover]. */
     private val covers = ConcurrentHashMap<String, ByteArray>()
@@ -140,6 +154,7 @@ object StreamHub {
         radar?.close()
         radar = null
         current.value = null
+        incoming.value = null
         games.value = emptyList()
         // `online` stays: coming back shows the card at once, and it expires on its own.
         shelf.value = null
@@ -147,7 +162,11 @@ object StreamHub {
     }
 
     /** A card was tapped: a paired PC connects on its own, any other one needs the code. */
-    fun play(g: PcGame) = if (g.paired) ask(Want(g.pc, library = false, game = null)) else showCode()
+    fun play(g: PcGame) {
+        if (!g.paired) return showCode()
+        incoming.value = Transfer(g.name, g.title, g.art)
+        ask(Want(g.pc, library = false, game = null))
+    }
 
     fun openLibrary(host: PcHost) {
         shelf.value = PcLibrary(host.pc, host.name)
@@ -157,6 +176,8 @@ object StreamHub {
     fun playFromLibrary(id: String) {
         val l = shelf.value ?: return
         shelf.value = l.copy(opening = id, error = "")
+        val chosen = l.games?.find { it.id == id }
+        incoming.value = Transfer(l.name, chosen?.title.orEmpty(), chosen?.let(::readyCover))
         ask(Want(l.pc, library = false, game = id))
     }
 
@@ -182,7 +203,10 @@ object StreamHub {
     }
 
     private fun over(s: StreamSession) {
-        if (live.compareAndSet(s, null)) closeIfIdle()
+        if (live.compareAndSet(s, null)) {
+            incoming.value = null
+            closeIfIdle()
+        }
     }
 
     private class Radar(private val app: Context) {
@@ -291,6 +315,7 @@ object StreamHub {
             val w = want
             if (w != null && now - w.at > CALL_MS) {
                 want = null
+                incoming.value = null
                 when {
                     w.library || w.game != null -> shelf.value = shelf.value?.copy(opening = null, error = "O PC não respondeu.")
                     // It may have forgotten this phone: the code still works.
@@ -480,9 +505,12 @@ object StreamHub {
         }
 
         private fun start(s: Socket, keys: Keys, pc: String, pcName: String, title: String, game: String?) {
+            val asked = incoming.value
             live.value?.end()
+            // Already set when it was asked for here; a pairing code arrives without it
+            incoming.value = asked ?: Transfer(pcName, title, games.value.find { it.pc == pc }?.art)
             live.value = StreamSession(app, pc, pcName, title, keys, s, game, StreamHub::over)
-            app.startActivity(Intent(app, StreamActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            app.startActivity(Intent(app, StreamActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
         }
 
         private fun pair(s: Socket, m: JsonObject): Boolean {

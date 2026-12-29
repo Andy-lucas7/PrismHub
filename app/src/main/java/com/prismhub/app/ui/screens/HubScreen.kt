@@ -134,6 +134,8 @@ import kotlinx.coroutines.delay
 import com.prismhub.app.stream.PairCodeDialog
 import com.prismhub.app.stream.PcLibraryDialog
 import com.prismhub.app.stream.StreamCards
+import com.prismhub.app.stream.HubTransfer
+import com.prismhub.app.stream.transferRipple
 import com.prismhub.app.stream.StreamSettingsEntry
 import com.prismhub.app.update.AppUpdate
 import com.prismhub.app.update.UpdateState
@@ -453,6 +455,7 @@ fun PrismHubAppRoot(
             modifier = Modifier
                 .fillMaxSize()
                 .prismPopupBackdropSource(popupBlur)
+                .transferRipple()
                 .background(PrismColors.MatteCarbon)
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
@@ -768,6 +771,7 @@ fun PrismHubAppRoot(
                 )
             }
         }
+        HubTransfer()
     }
 }
 
