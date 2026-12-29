@@ -1574,7 +1574,7 @@ impl TvScreen {
         let cy = h * 0.5;
         p.text(z + 2, "tv.sp.t", &title, HEAD, 34.0, 700, w * 0.5, cy - 60.0, Anchor::Center, white(op), 1200.0);
         p.text(z + 2, "tv.sp.s", &sub, BODY, 19.0, 400, w * 0.5, cy - 6.0, Anchor::Center, [0.706, 0.706, 0.737, op], 0.0);
-        // O ponto de luz. Easter egg: dedo ou analógico puxam as luzes dele.
+        // O ponto de luz. Easter egg: dedo ou analógico puxam os pedaços dele.
         let pull = [self.light.0.value * 60.0, self.light.1.value * 60.0];
         crate::ui::orb::draw(p, z + 2, [w * 0.5, cy + 88.0], 56.0, t, op, pull);
         // B Cancelar.
