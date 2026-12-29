@@ -26,5 +26,5 @@ build/
 *.jks
 *.keystore
 
-# Saída do cargo
-desktop/target/
+# Saída do Cargo
+/desktop/target/
