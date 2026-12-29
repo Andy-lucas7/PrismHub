@@ -40,6 +40,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -206,7 +207,7 @@ fun Modifier.transferRipple(): Modifier {
 @Composable
 private fun rememberUptime(key: Any, until: Long) = remember(key) { mutableLongStateOf(SystemClock.uptimeMillis()) }.also { state ->
     LaunchedEffect(state) {
-        while (state.longValue < until) withFrameNanos { state.longValue = SystemClock.uptimeMillis() }
+        while (state.longValue < until) withFrameMillis { state.longValue = it }
     }
 }
 
@@ -269,8 +270,8 @@ internal fun TransferScene(transfer: Transfer, ready: () -> Boolean, onDone: () 
     LaunchedEffect(transfer.startedAt) {
         while (true) {
             var over = false
-            withFrameNanos {
-                val t = SystemClock.uptimeMillis()
+            // The time of the frame, not of this callback: evenly shown frames move by even steps
+            withFrameMillis { t ->
                 now.longValue = t
                 if (openedAt.longValue == 0L && t - transfer.startedAt >= ARRIVE_MS && isReady.value()) openedAt.longValue = t
                 over = openedAt.longValue != 0L && t - openedAt.longValue >= OPEN_MS

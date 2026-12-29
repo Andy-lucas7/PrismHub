@@ -6,7 +6,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.hardware.input.InputManager
 import android.os.BatteryManager
-import android.os.SystemClock
 import android.view.InputDevice
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -23,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -101,13 +101,16 @@ fun BatteryPill(modifier: Modifier = Modifier) {
         if (reducedMotion) return@LaunchedEffect
         val speed = if (reading.charging) 3.2f else 1.6f // rad/s
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            var last = SystemClock.uptimeMillis()
+            var last = withFrameMillis { it }
             while (true) {
-                delay(33L)
-                val now = SystemClock.uptimeMillis()
-                // Ten turns: the one period all three speeds below (1, 1.3 and 0.9) share, so it never jumps
-                phase.floatValue = (phase.floatValue + (now - last) / 1000f * speed) % (TwoPi * 10f)
-                last = now
+                // 30 steps a second, each on a screen refresh: a bare delay lands between refreshes and
+                // the steps reach the screen 33 or 42 ms apart
+                delay(25L)
+                withFrameMillis { now ->
+                    // Ten turns: the one period all three speeds below (1, 1.3 and 0.9) share, so it never jumps
+                    phase.floatValue = (phase.floatValue + (now - last) / 1000f * speed) % (TwoPi * 10f)
+                    last = now
+                }
             }
         }
     }
