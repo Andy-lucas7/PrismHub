@@ -199,7 +199,7 @@ pub struct Handheld {
     // Splash de abertura do jogo.
     launching: Option<(String, Instant)>,
     splash_t: Spring,
-    /// Relógio das animações contínuas (a seta que pisca, os pontos da abertura).
+    /// Relógio das animações contínuas (a seta que pisca, a abertura).
     clock: Instant,
     /// Duração do último quadro (s), para o que anda durante o desenho.
     pub(crate) dt: f32,
@@ -628,6 +628,9 @@ impl Handheld {
             return self.settings_outcome(out, games);
         }
         if self.launching.is_some() {
+            if a == NavAction::Back {
+                self.dismiss_launch();
+            }
             return None;
         }
         if self.quick {
@@ -1426,7 +1429,11 @@ impl Handheld {
             Hit::SheetBack | Hit::SetClose | Hit::QuickScrim | Hit::ConfirmNo | Hit::ConfirmScrim => crate::sfx::intent(Sfx::Back),
             _ => crate::sfx::intent(Sfx::Select),
         }
-        if self.launching.is_some() {
+        if let Some((_, at)) = &self.launching {
+            // Sem botão de cancelar: depois de um tempo esperando, um toque desiste.
+            if at.elapsed() > Duration::from_secs(5) {
+                self.dismiss_launch();
+            }
             return None;
         }
         self.press.snap(0.96);
@@ -1584,9 +1591,19 @@ impl Handheld {
     pub fn launch_result(&mut self, result: Result<(), String>) {
         // O aviso do erro é do app (vale para todos os estilos); aqui só a tela de abertura sai.
         if result.is_err() {
-            self.launching = None;
-            self.splash_t.set_target(0.0);
+            self.dismiss_launch();
         }
+    }
+
+    /// A abertura de um jogo está na tela, esperando por ele.
+    pub fn waiting_launch(&self) -> bool {
+        self.launching.is_some()
+    }
+
+    /// O jogo chegou à tela (ou não abriu, ou a espera foi cancelada).
+    pub fn dismiss_launch(&mut self) {
+        self.launching = None;
+        self.splash_t.set_target(0.0);
     }
 
     /// Traduz `Launch(usize::MAX)` (Jogar na folha) para o índice real do jogo.
@@ -1688,14 +1705,8 @@ impl Handheld {
         } else if self.settings_t.value <= 0.01 {
             self.settings_out = None;
         }
-        // Splash: some depois de 1,8 s (o jogo já está subindo por cima).
-        if let Some((_, t)) = &self.launching {
-            moving = true;
-            if t.elapsed() > Duration::from_millis(1800) {
-                self.launching = None;
-                self.splash_t.set_target(0.0);
-            }
-        }
+        // Splash: fica até o jogo aparecer (`dismiss_launch`).
+        moving |= self.launching.is_some();
         if let Some((_, t)) = &self.toast {
             // Só a entrada e a saída mudam; no meio basta notar a hora de sumir.
             if (chrome::TOAST_IN..chrome::TOAST_OUT).contains(&t.elapsed().as_secs_f32()) {

@@ -19,6 +19,7 @@ use prism_stream::live::Frost;
 use prism_ui::input::PadButton;
 use crate::system::radios::RadioWhich;
 use windows::Win32::Graphics::Gdi::{InvalidateRect, MonitorFromRect, MONITOR_DEFAULTTONEAREST};
+use crate::launch_wait::LaunchWait;
 use crate::textwatch::TextWatch;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -134,6 +135,10 @@ enum Shown {
     Keys,
 }
 
+/// O portal cresce e depois se apaga, em segundos.
+pub const PORTAL_GROW: f32 = 0.42;
+pub const PORTAL_FADE: f32 = 0.55;
+
 /// Portal de lançamento (como no Android): a capa do jogo cresce do cartão até a tela inteira,
 /// o jogo abre por baixo e o preto some.
 struct Portal {
@@ -209,6 +214,8 @@ pub struct App {
     add: AddMenuView,
     search: SearchView,
     portal: Option<Portal>,
+    /// Jogo pedido e ainda não na tela: a abertura espera por ele.
+    waiting: Option<LaunchWait>,
     /// Arrasto do dedo/mouse no Destaque e na Grade: (início, último ponto, já arrastou, velocidade).
     tv_drag: Option<TvDrag>,
     /// Inércia depois de soltar (unidades do desenho por segundo).
@@ -359,6 +366,7 @@ impl App {
             add: AddMenuView::new(),
             search: SearchView::new(),
             portal: None,
+            waiting: None,
             tv_drag: None,
             tv_fling: (0.0, 0.0),
             touch_down: false,
@@ -448,6 +456,7 @@ impl App {
         crate::ui::star::init(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
         crate::ui::star::init_pencil(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
         crate::ui::star::init_sparkles(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
+        crate::ui::goo::init(&mut gfx.compositor, gfx.gpu.device());
         crate::screens::style_icon::init(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
         let assets = prism_cat::CatAssets::new(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
         if assets.is_none() {
@@ -518,6 +527,7 @@ impl App {
         self.end_frost();
         self.ov = None;
         self.surface = Awake(None);
+        crate::ui::goo::release();
         self.gfx = Awake(None);
     }
 
@@ -756,7 +766,7 @@ impl App {
     /// jogo): só o Guide passa, e abre a sobreposição.
     pub fn poll_gamepads(&mut self) -> bool {
         let cast = prof::span("transmissao", || self.sync_cast());
-        let pads = prof::span("controles", || self.poll_pads());
+        let pads = prof::span("controles", || self.poll_pads()) | self.watch_launch();
         let keys = prof::span("teclado", || self.sync_text());
         prof::span("dormir", || self.sleep_when_idle());
         if pads {
@@ -1640,11 +1650,6 @@ impl App {
         self.input.reset();
     }
 
-    /// Janela voltou ao primeiro plano (ex.: o jogo fechou).
-    pub fn focus_gained(&mut self) {
-        self.tv.resumed();
-    }
-
     // ───────────────────────── Sobreposição ─────────────────────────
 
     pub fn toggle_overlay(&mut self) {
@@ -2219,6 +2224,7 @@ impl App {
         // A borda pulsa só com o hub na frente: com o jogo na tela, nada é desenhado à toa.
         moving |= self.resume.visible() && self.we_are_foreground();
         prof::mark_built();
+        crate::ui::goo::flush(self.gfx.gpu.device(), self.gfx.gpu.queue());
         let status = self.gfx.present(&mut self.surface, CLEAR);
         prof::frame_end();
         let retry = match status {
@@ -2370,17 +2376,41 @@ impl App {
         self.overlay.launched(g);
         let r = launch::launch(g).map_err(|e| e.to_string());
         match &r {
-            Ok(()) => self.input.reset(),
-            Err(e) => self.toast.show(format!("Não abriu: {e}")),
+            Ok(()) => {
+                self.input.reset();
+                self.waiting = Some(LaunchWait::new(g));
+            }
+            Err(e) => {
+                self.toast.show(format!("Não abriu: {e}"));
+                self.tv.dismiss_launch();
+            }
         }
         r
+    }
+
+    /// Tira a abertura quando o jogo pedido chega à tela. `true` = redesenhar.
+    fn watch_launch(&mut self) -> bool {
+        let Some(wait) = &mut self.waiting else { return false };
+        // Cancelada por quem está jogando: não há mais o que esperar.
+        if !self.tv.waiting_launch() && !self.handheld.waiting_launch() {
+            self.waiting = None;
+            return false;
+        }
+        let own = [self.hwnd, self.ov.as_ref().map_or(0, |o| o.hwnd)];
+        if !wait.over(&self.overlay, &own) {
+            return false;
+        }
+        self.waiting = None;
+        self.tv.dismiss_launch();
+        self.handheld.dismiss_launch();
+        true
     }
 
     /// Anda o portal: cresce, abre o jogo e some. `true` = mexeu.
     fn step_portal(&mut self, dt: f32) -> bool {
         let Some(mut pt) = self.portal.take() else { return false };
         if !pt.launched {
-            pt.t = (pt.t + dt / 0.42).min(1.0);
+            pt.t = (pt.t + dt / PORTAL_GROW).min(1.0);
             if pt.t >= 1.0 {
                 pt.launched = true;
                 if self.launch_now(&pt.game.clone()).is_err() {
@@ -2388,7 +2418,7 @@ impl App {
                 }
             }
         } else {
-            pt.fade += dt / 0.55;
+            pt.fade += dt / PORTAL_FADE;
             if pt.fade >= 1.0 {
                 return true;
             }
@@ -2705,7 +2735,12 @@ impl App {
             let k = tv_scale(size);
             let anchor = anchor.map(|r| TvRect::new(r.x / k, r.y / k, r.w / k, r.h / k));
             let mut p = TvPainter::new(self.gfx.front(k));
-            self.cat.draw(&mut p, scene_id, splash, anchor, hints);
+            self.cat.draw(&mut p, scene_id, anchor, hints);
+            // O carregamento: acima do nome, por cima do portal; o gato só entra com a tela preta.
+            if let Some((t, pull)) = self.tv.splash_anim().filter(|(t, _)| splash > 0.001 && *t >= 0.0) {
+                let center = [p.w * 0.5, p.h * 0.5 - 80.0];
+                crate::ui::goo::draw(&mut p, crate::screens::cat::CAT_Z, center, 180.0, t, splash * (t / 0.2).min(1.0), pull);
+            }
         }
 
         // Botão apertado: encolhe o que está dentro dele, em qualquer tela.

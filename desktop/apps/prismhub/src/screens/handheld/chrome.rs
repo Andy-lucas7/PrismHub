@@ -728,19 +728,9 @@ fn splash(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     let z = 900;
     p.rect(z, Rect::new(0.0, 0.0, f.w, f.h), 0.0, [0.0, 0.0, 0.0, t]);
     let c = [f.w * 0.5, f.h * 0.5];
-    cat_mark(p, z + 1, [c[0], c[1] - f.s(90.0)], f.s(120.0), alpha(WHITE, t));
-    // Grade de 3×3 pulsando como o canvas (2,43 s, fases embaralhadas).
-    const PHASE: [f32; 9] = [0.0, 1.35, 0.54, 1.89, 1.08, 2.16, 0.27, 1.62, 0.81];
-    let cell = f.s(44.0) / 100.0;
-    let origin = [c[0] - f.s(22.0), c[1] + f.s(10.0)];
-    let clock = (hh.clock.elapsed().as_secs_f64() % 2.43) as f32;
-    for (i, ph) in PHASE.iter().enumerate() {
-        let k = ((clock + ph) % 2.43) / 2.43;
-        let a = if k < 0.4 { lerp(0.1, 1.0, k / 0.4) } else { lerp(1.0, 0.1, (k - 0.4) / 0.6) };
-        let (cx, cy) = ((i % 3) as f32, (i / 3) as f32);
-        let r = Rect::new(origin[0] + (11.0 + cx * 30.0) * cell, origin[1] + (11.0 + cy * 30.0) * cell, 18.0 * cell, 18.0 * cell);
-        p.rect(z + 1, r, 6.0 * cell, alpha(WHITE, a * t));
-    }
+    // O gato só entra com a tela já escura.
+    let since = hh.launching.as_ref().map_or(0.0, |(_, at)| at.elapsed().as_secs_f32()) - 0.2;
+    crate::ui::goo::draw(p, z + 1, [c[0], c[1] - f.s(40.0)], f.s(120.0), since, t * (since / 0.2).clamp(0.0, 1.0), [0.0, 0.0]);
     if let Some((name, _)) = &hh.launching {
         let text = format!("Abrindo {name}");
         p.text_centered(z + 1, "hh.splash", &text, Font::new(DISPLAY, f.s(22.0), 600), [c[0], c[1] + f.s(96.0)], alpha(SOFT, t));

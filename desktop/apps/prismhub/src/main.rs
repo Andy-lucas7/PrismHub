@@ -12,6 +12,7 @@ mod cover;
 mod wave;
 #[cfg(windows)]
 mod launch;
+mod launch_wait;
 mod prof;
 #[cfg(windows)]
 mod saber;

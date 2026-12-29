@@ -31,7 +31,6 @@ pub struct CatLayer {
     intro: Option<HeroIntro>,
     /// A entrada ainda não passou: ela nasce na primeira vez que a janela aparece.
     intro_pending: bool,
-    loading: Cat,
     guide: Cat,
     /// Gato decorativo da primeira abertura.
     badge: Cat,
@@ -61,7 +60,6 @@ impl CatLayer {
             assets: None,
             intro: None,
             intro_pending: true,
-            loading: Cat::new(CatMode::Loading),
             guide: Cat::new(CatMode::Guide),
             badge: Cat::new(CatMode::Loading),
             badge_on: false,
@@ -208,7 +206,6 @@ impl CatLayer {
             }
         }
         if splash_alpha > 0.001 {
-            self.loading.update(dt);
             moving = true;
         }
         if self.badge_on {
@@ -224,7 +221,7 @@ impl CatLayer {
     }
 
     /// Desenha por cima do hub. `scene` = textura do hub (para o portal da entrada revelar).
-    pub fn draw(&mut self, p: &mut Painter, scene: Option<TextureId>, splash_alpha: f32, anchor: Option<R>, (device, glyphs): (Device, Glyphs)) {
+    pub fn draw(&mut self, p: &mut Painter, scene: Option<TextureId>, anchor: Option<R>, (device, glyphs): (Device, Glyphs)) {
         let Some(assets) = self.assets.as_ref() else { return };
         let vp = p.viewport;
         let (vw, vh) = (vp.0 as f32, vp.1 as f32);
@@ -281,15 +278,6 @@ impl CatLayer {
                 }
             }
             return;
-        }
-
-        // Gato da splash (ao abrir um jogo): acima do nome, junto da grade de luzes.
-        if splash_alpha > 0.001 {
-            let k = p.k;
-            let place = CatPlacement::loading([p.w * 0.5 * k, 330.0 * k], vp.1);
-            let mut pose = self.loading.pose();
-            pose.opacity *= splash_alpha;
-            assets.draw(p.canvas, CAT_Z, place, &pose);
         }
 
         if let Some(tut) = &self.tutorial {
