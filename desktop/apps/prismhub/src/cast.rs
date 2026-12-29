@@ -117,6 +117,11 @@ impl Cast {
     }
 
     /// O jogo aberto agora, para o "Jogando agora" da grade.
+    /// O que foi mandado para o celular, mesmo que o jogo ainda esteja abrindo.
+    pub fn on_air(&self) -> Option<Target> {
+        self.target.clone().or_else(|| self.playing())
+    }
+
     pub fn playing(&self) -> Option<Target> {
         self.playing.as_ref().map(|p| Target { title: p.title.clone(), game: p.game.clone(), hwnd: p.hwnd })
     }

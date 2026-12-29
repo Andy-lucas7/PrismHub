@@ -1,5 +1,9 @@
 package com.prismhub.app.stream
 
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import android.graphics.Shader
+import android.graphics.RuntimeShader
+import android.graphics.RenderEffect
 import com.prismhub.app.ui.theme.staggeredEnter
 import com.prismhub.app.ui.theme.rememberStaggerEntranceActive
 import androidx.compose.ui.platform.LocalDensity
@@ -308,6 +312,9 @@ internal val WindowsMark: ImageVector by lazy {
 /** The player as it is on screen, to turn into the card. */
 private var playerPad: Launchpad? = null
 
+/** Where the glass of the menu is on screen, for the hub to bend what shows through it. */
+private var glassAt by mutableStateOf<Rect?>(null)
+
 /** Where the library was opened from, in screen coordinates. */
 private var libraryOrigin: Rect? = null
 
@@ -386,8 +393,9 @@ private fun PcLibraryPanel(l: PcLibrary, controllerActive: Boolean) {
                 .widthIn(max = 720.dp)
                 .fillMaxWidth()
                 .growFrom(libraryOrigin)
-                // Dark glass over the hub, which is blurred hard behind it
-                .background(Color(0x8C0C0D12))
+                // Frosted glass, no outline: the hub behind, blurred hard and slightly bent, shows through
+                .onGloballyPositioned { glassAt = Rect(it.positionOnScreen(), it.size.toSize()) }
+                .background(Color(0x400C0E12))
                 .padding(horizontal = 22.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -562,11 +570,59 @@ fun Modifier.libraryBackdrop(): Modifier {
         if (library != null && transfer == null) 1f else 0f, spring(stiffness = 220f, visibilityThreshold = 0.002f), label = "backdrop"
     )
     if (open <= 0f) return this
-    return graphicsLayer {
-        val radius = 48.dp.toPx() * open
-        renderEffect = if (radius >= 0.5f) BlurEffect(radius, radius, TileMode.Clamp) else null
+    val bend = remember { RuntimeShader(FROST) }
+    var at by remember { mutableStateOf(Offset.Zero) }
+    return onGloballyPositioned { at = it.positionOnScreen() }.graphicsLayer {
+        val radius = 72.dp.toPx() * open
+        val glass = glassAt
+        renderEffect = if (radius < 0.5f) null else {
+            val blur = RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
+            if (glass == null) blur.asComposeRenderEffect() else {
+                bend.setFloatUniform("panel", glass.left - at.x, glass.top - at.y, glass.width, glass.height)
+                bend.setFloatUniform("corner", 32.dp.toPx())
+                bend.setFloatUniform("dp", density)
+                bend.setFloatUniform("amount", open)
+                RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(bend, "content"), blur).asComposeRenderEffect()
+            }
+        }
     }.drawWithContent {
         drawContent()
-        drawRect(Color.Black, alpha = 0.38f * open)
+        drawRect(Color.Black, alpha = 0.26f * open)
     }
 }
+
+/** What shows through the menu's glass: bent near its edge, like thick glass, and slowly uneven inside. */
+private const val FROST = """
+uniform shader content;
+uniform float4 panel;
+uniform float corner;
+uniform float dp;
+uniform float amount;
+
+float hash(float2 p) {
+    return fract(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453);
+}
+
+float noise(float2 p) {
+    float2 cell = floor(p);
+    float2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(cell), hash(cell + float2(1.0, 0.0)), f.x), mix(hash(cell + float2(0.0, 1.0)), hash(cell + float2(1.0, 1.0)), f.x), f.y);
+}
+
+half4 main(float2 p) {
+    float2 half_size = panel.zw * 0.5;
+    float2 from = p - panel.xy - half_size;
+    float2 q = abs(from) - half_size + corner;
+    float edge = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - corner;
+    if (edge >= 0.0) return content.eval(p);
+    float2 normal = sign(from) * (max(q.x, q.y) > 0.0 ? normalize(max(q, 0.0)) : (q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0)));
+    float depth = clamp(-edge / (30.0 * dp), 0.0, 1.0);
+    float2 warp = float2(noise(p / (38.0 * dp)), noise(p / (38.0 * dp) + 19.3)) - 0.5;
+    float2 seen = p + (-normal * (1.0 - depth) * (1.0 - depth) * 44.0 * dp + warp * 28.0 * dp) * amount;
+    half4 c = content.eval(seen);
+    half luma = dot(c.rgb, half3(0.299, 0.587, 0.114));
+    c.rgb = clamp(mix(half3(luma), c.rgb, 1.35), 0.0, 1.0);
+    return c;
+}
+"""
