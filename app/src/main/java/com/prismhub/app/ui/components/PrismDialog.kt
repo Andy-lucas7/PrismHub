@@ -38,29 +38,37 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.prismhub.app.ui.theme.LocalPrismBackdrop
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.delay
 
 private const val DIALOG_EXIT_MS = 120
 
-private val LocalDialogLeaving = compositionLocalOf { false }
+internal val LocalDialogLeaving = compositionLocalOf { false }
+private val LocalDialogExit = compositionLocalOf { DIALOG_EXIT_MS }
 
 /**
  * Shows the dialog of [value] while it is not null and, once it is, keeps the last one just long
  * enough to fade out. A new [opening] starts the dialog from scratch, even while the old one fades.
  */
 @Composable
-fun <T : Any> DialogPresence(value: T?, opening: Any = Unit, content: @Composable (T) -> Unit) {
+fun <T : Any> DialogPresence(value: T?, opening: Any = Unit, exitMs: Int = DIALOG_EXIT_MS, content: @Composable (T) -> Unit) {
     var last by remember { mutableStateOf(value) }
     if (value != null) last = value
     val leaving = value == null
     LaunchedEffect(leaving) {
         if (leaving) {
-            delay(DIALOG_EXIT_MS + 40L)
+            delay(exitMs + 40L)
             last = null
         }
     }
     val shown = value ?: last ?: return
-    CompositionLocalProvider(LocalDialogLeaving provides (leaving || LocalDialogLeaving.current)) {
+    CompositionLocalProvider(
+        LocalDialogLeaving provides (leaving || LocalDialogLeaving.current),
+        LocalDialogExit provides exitMs
+    ) {
         key(opening) { content(shown) }
     }
 }
@@ -82,6 +90,14 @@ fun PrismDialog(
     contentAlignment: Alignment = Alignment.Center,
     content: @Composable BoxScope.() -> Unit
 ) {
+    // A dialog has a window of its own, which would show the system bars the screen under it hid
+    val host = LocalView.current
+    val hidden = remember {
+        val insets = ViewCompat.getRootWindowInsets(host)
+        if (insets == null) 0 else listOf(WindowInsetsCompat.Type.statusBars(), WindowInsetsCompat.Type.navigationBars())
+            .filterNot(insets::isVisible)
+            .fold(0) { all, type -> all or type }
+    }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
@@ -102,12 +118,17 @@ fun PrismDialog(
                 window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
                 // Nested: a light darkening so the dialog underneath recedes
                 window.setDimAmount(if (nested) 0.18f else 0f)
+                if (hidden != 0) WindowCompat.getInsetsController(window, window.decorView).apply {
+                    systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    hide(hidden)
+                }
             }
             onDispose { }
         }
 
         // Fading out it is already closed: touches and buttons go to what is behind it
         val leaving = LocalDialogLeaving.current
+        val exitMs = LocalDialogExit.current
         DisposableEffect(window, leaving) {
             val passThrough = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
             if (leaving) window?.addFlags(passThrough)
@@ -132,7 +153,7 @@ fun PrismDialog(
                 settled = true
             }
             val shown by animateFloatAsState(
-                if (settled && !leaving) 1f else 0f, tween(if (leaving) DIALOG_EXIT_MS else 150), label = "PrismDialogIn"
+                if (settled && !leaving) 1f else 0f, tween(if (leaving) exitMs else 150), label = "PrismDialogIn"
             )
             Box(
                 modifier = Modifier

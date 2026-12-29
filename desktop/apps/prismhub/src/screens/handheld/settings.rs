@@ -909,7 +909,10 @@ impl Settings {
                         p.glass(zr, card, s(24.0), panel_look(u).with_opacity(dim));
                         let img = Rect::new(card.x + s(18.0), card.y + s(18.0), card.w - s(36.0), s(118.0));
                         p.gradient(zr + 2, img, s(14.0), [0.2, 0.2, 0.26, dim], [0.08, 0.08, 0.1, dim], [0.0, 1.0]);
-                        style_icon(p, zr + 3, *st, img, u, dim);
+                        let side = s(64.0).round();
+                        let c = img.center();
+                        let ib = Rect::new((c[0] - side * 0.5).round(), (c[1] - side * 0.5).round(), side, side);
+                        crate::screens::style_icon::draw(p, zr + 3, ib, *st, alpha(WHITE, dim));
                         let tf = Font::new(DISPLAY, s(21.0), 700);
                         p.text(zr + 3, &format!("set.st{si}"), st.label(), tf, [card.x + s(18.0), card.bottom() - s(18.0 + 26.0)], alpha(WHITE, dim));
                         let k = fx::on(("set.style", self.cat, si), on);
@@ -1166,73 +1169,6 @@ fn speedo_icon(p: &mut Painter<'_>, z: u32, c: [f32; 2], size: f32, color: [f32;
 }
 
 /// Ícone descritivo de cada estilo da biblioteca, desenhado dentro de `img`.
-fn style_icon(p: &mut Painter<'_>, z: u32, style: LibraryStyle, img: Rect, u: f32, a: f32) {
-    let s = |v: f32| v * u;
-    let w = |f: f32| img.x + img.w * f;
-    let h = |f: f32| img.y + img.h * f;
-    let card = |p: &mut Painter<'_>, x0: f32, y0: f32, x1: f32, y1: f32, al: f32| {
-        p.rect(z, Rect::new(w(x0), h(y0), img.w * (x1 - x0), img.h * (y1 - y0)), s(5.0), [1.0, 1.0, 1.0, al * a]);
-    };
-    match style {
-        LibraryStyle::Spotlight => {
-            card(p, 0.08, 0.12, 0.92, 0.60, 0.92);
-            for i in 0..5 {
-                let x = 0.08 + i as f32 * 0.17;
-                card(p, x, 0.68, x + 0.14, 0.88, 0.38);
-            }
-        }
-        LibraryStyle::Grid => {
-            for r in 0..3 {
-                for c in 0..4 {
-                    let (x, y) = (0.08 + c as f32 * 0.22, 0.10 + r as f32 * 0.27);
-                    card(p, x, y, x + 0.18, y + 0.22, if r == 0 && c == 1 { 0.95 } else { 0.42 });
-                }
-            }
-        }
-        LibraryStyle::Carousel => {
-            card(p, 0.02, 0.28, 0.20, 0.72, 0.28);
-            card(p, 0.16, 0.20, 0.34, 0.80, 0.5);
-            card(p, 0.38, 0.08, 0.62, 0.92, 0.95);
-            card(p, 0.66, 0.20, 0.84, 0.80, 0.5);
-            card(p, 0.80, 0.28, 0.98, 0.72, 0.28);
-        }
-        LibraryStyle::Shelf => {
-            for r in 0..2 {
-                let y = 0.10 + r as f32 * 0.45;
-                for c in 0..4 {
-                    let x = 0.08 + c as f32 * 0.22;
-                    card(p, x, y, x + 0.18, y + 0.30, if r == 0 && c == 2 { 0.95 } else { 0.45 });
-                }
-                card(p, 0.05, y + 0.33, 0.95, y + 0.355, 0.5);
-            }
-        }
-        LibraryStyle::Orbit => {
-            // Cards numa espiral de verdade: cada um segue a curva e encolhe rumo ao centro.
-            let r = img.h * 0.47;
-            let c0 = img.center();
-            for (i, (x, y, cw, ch, ang)) in crate::screens::style_icon::spiral(12, 0.62, 0.36, 1.3).into_iter().enumerate() {
-                let rect = Rect::new(c0[0] + (x - cw * 0.5) * r, c0[1] + (y - ch * 0.5) * r, cw * r, ch * r);
-                let al = if i == 0 { 0.95 } else { 0.75 - i as f32 * 0.03 };
-                p.rect_rot(z, rect, (ch * r * 0.22).min(s(5.0)), [1.0, 1.0, 1.0, al * a], ang);
-            }
-        }
-        LibraryStyle::Row => {
-            for c in 0..4 {
-                let x = 0.07 + c as f32 * 0.225;
-                card(p, x, 0.2, x + 0.19, 0.8, if c == 1 { 0.95 } else { 0.42 });
-            }
-        }
-        LibraryStyle::Gallery => {
-            for r in 0..2 {
-                for c in 0..3 {
-                    let (x, y) = (0.10 + c as f32 * 0.29, 0.10 + r as f32 * 0.42);
-                    card(p, x, y, x + 0.25, y + 0.36, if r == 1 && c == 0 { 0.95 } else { 0.42 });
-                }
-            }
-        }
-    }
-}
-
 fn row_text(p: &mut Painter<'_>, z: u32, idx: usize, r: Rect, title: &str, desc: &str, u: f32, a: f32) {
     let s = |v: f32| v * u;
     let tf = Font::new(DISPLAY, s(22.0), 600);

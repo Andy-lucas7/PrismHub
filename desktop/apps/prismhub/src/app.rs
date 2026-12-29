@@ -19,6 +19,7 @@ use prism_stream::live::Frost;
 use prism_ui::input::PadButton;
 use crate::system::radios::RadioWhich;
 use windows::Win32::Graphics::Gdi::{InvalidateRect, MonitorFromRect, MONITOR_DEFAULTTONEAREST};
+use crate::launch_wait::LaunchWait;
 use crate::textwatch::TextWatch;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -28,10 +29,10 @@ use nivra::gpu::{FrameStatus, GpuContext, NativeHandles, WindowSurface};
 use nivra::Renderer;
 use prism_library::{Game, Library};
 use prism_ui::input::{InputRouter, NavAction};
+use prism_ui::motion::FrameClock;
 use prism_ui::Direction;
 use windows::Win32::Foundation::HWND;
 
-use crate::launch;
 use crate::overlay::{self, Overlay};
 use crate::saber::SaberHum;
 use crate::sfx;
@@ -91,8 +92,37 @@ struct OverlayWindow {
     canvas: Canvas,
     surface: WindowSurface,
     size: (u32, u32),
-    last: Instant,
+    clock: FrameClock,
+    /// O último quadro não pediu outro.
+    rested: bool,
     shown: Shown,
+}
+
+impl OverlayWindow {
+    /// Espera a vez na tela e devolve quanto as animações andam neste quadro.
+    fn pace(&mut self, gfx: &Renderer) -> f32 {
+        if self.rested {
+            self.clock.set_refresh(refresh_hz(self.hwnd));
+        }
+        gfx.wait_frame(&mut self.surface);
+        self.clock.tick(Instant::now(), self.rested)
+    }
+}
+
+/// Atualização do monitor onde a janela está; 60 se o Windows não disser.
+fn refresh_hz(hwnd: isize) -> f32 {
+    use windows::Win32::Graphics::Gdi::{EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromWindow, DEVMODEW, ENUM_CURRENT_SETTINGS, MONITORINFOEXW};
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    let mut mode = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+    // SAFETY: estruturas com o tamanho declarado; um `hwnd` inválido cai no monitor mais próximo.
+    let known = unsafe {
+        let monitor = MonitorFromWindow(HWND(hwnd as _), MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, &mut info.monitorInfo).as_bool()
+            && EnumDisplaySettingsW(windows::core::PCWSTR(info.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode).as_bool()
+    };
+    // 0 e 1 significam "o padrão do hardware".
+    if known && mode.dmDisplayFrequency > 1 { mode.dmDisplayFrequency as f32 } else { 60.0 }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -104,15 +134,17 @@ enum Shown {
     Keys,
 }
 
+/// O portal cresce e depois se apaga, em segundos.
+pub const PORTAL_GROW: f32 = 0.42;
+pub const PORTAL_FADE: f32 = 0.35;
+
 /// Portal de lançamento (como no Android): a capa do jogo cresce do cartão até a tela inteira,
 /// o jogo abre por baixo e o preto some.
 struct Portal {
-    game: Game,
     art: Option<std::path::PathBuf>,
     /// Retângulo de origem, em px da janela: x, y, largura, altura.
     from: (f32, f32, f32, f32),
     t: f32,
-    launched: bool,
     fade: f32,
 }
 
@@ -179,6 +211,10 @@ pub struct App {
     add: AddMenuView,
     search: SearchView,
     portal: Option<Portal>,
+    /// Jogo pedido e ainda não na tela: a abertura espera por ele.
+    waiting: Option<LaunchWait>,
+    /// Processo do último jogo aberto que chegou à tela: coberto por ele, o hub não desenha.
+    game_pid: Option<u32>,
     /// Arrasto do dedo/mouse no Destaque e na Grade: (início, último ponto, já arrastou, velocidade).
     tv_drag: Option<TvDrag>,
     /// Inércia depois de soltar (unidades do desenho por segundo).
@@ -202,6 +238,9 @@ pub struct App {
     cover: Option<crate::cover::Cover>,
     /// O Windows recusou a cobertura: avisar uma vez.
     cover_failed: Arc<std::sync::atomic::AtomicBool>,
+    /// A onda de quando um celular entra.
+    wave: Option<crate::wave::Wave>,
+    waker: Waker,
     /// Teclado de quem está no controle: no hub, nas notas ou sobre outro programa.
     keys: Keys,
     watch: Option<TextWatch>,
@@ -239,7 +278,10 @@ pub struct App {
     _sfx: Option<sfx::Engine>,
     snd: SoundTrack,
     actions: Vec<NavAction>,
-    last_frame: Instant,
+    /// Passo de cada quadro da janela principal, no ritmo da tela.
+    clock: FrameClock,
+    /// O campo do código ainda mostra o visto e fecha depois dele.
+    closing: bool,
     /// O último quadro não pediu outro: o próximo começa uma animação do zero.
     idle: bool,
     /// Até quando continuar desenhando depois de um comando (ver `HOT`).
@@ -323,6 +365,8 @@ impl App {
             add: AddMenuView::new(),
             search: SearchView::new(),
             portal: None,
+            waiting: None,
+            game_pid: None,
             tv_drag: None,
             tv_fling: (0.0, 0.0),
             touch_down: false,
@@ -338,6 +382,8 @@ impl App {
             cast,
             cover: None,
             cover_failed: Arc::default(),
+            wave: None,
+            waker: Arc::clone(&waker),
             keys: Keys::default(),
             watch: TextWatch::start(),
             field: 0,
@@ -360,7 +406,8 @@ impl App {
             _sfx: None,
             snd: SoundTrack::default(),
             actions: Vec::with_capacity(16),
-            last_frame: Instant::now(),
+            clock: FrameClock::default(),
+            closing: false,
             idle: true,
             hot_until: Instant::now(),
             gpu_lost: None,
@@ -395,7 +442,8 @@ impl App {
                     canvas: gfx.create_canvas(),
                     surface,
                     size: (w, hgt),
-                    last: Instant::now(),
+                    clock: FrameClock::default(),
+                    rested: true,
                     shown: Shown::Hidden,
                 }),
                 Err(e) => {
@@ -408,6 +456,8 @@ impl App {
         crate::ui::star::init(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
         crate::ui::star::init_pencil(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
         crate::ui::star::init_sparkles(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
+        crate::ui::goo::init(&mut gfx.compositor, gfx.gpu.device());
+        crate::screens::style_icon::init(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
         let assets = prism_cat::CatAssets::new(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
         if assets.is_none() {
             eprintln!("[prismhub] texturas do gato recusadas pela GPU");
@@ -424,7 +474,7 @@ impl App {
             self.saber = SaberHum::new(a).map_err(|e| eprintln!("[prismhub] sem áudio: {e}")).ok();
             self._sfx = sfx::Engine::new(a).map_err(|e| eprintln!("[prismhub] sons da interface: {e}")).ok();
         }
-        self.last_frame = Instant::now();
+        self.idle = true;
         self.handheld.status.rest(false);
         crate::window::input_pace(self.hwnd, false);
         eprintln!("[prismhub] acordou em {} ms", t.elapsed().as_millis());
@@ -477,6 +527,7 @@ impl App {
         self.end_frost();
         self.ov = None;
         self.surface = Awake(None);
+        crate::ui::goo::release();
         self.gfx = Awake(None);
     }
 
@@ -496,6 +547,10 @@ impl App {
         self.gpu_lost = Some(Instant::now());
     }
 
+    fn behind_game(&self) -> bool {
+        self.game_pid.is_some_and(|pid| crate::launch_wait::covers(pid, self.hwnd))
+    }
+
     /// A janela do hub está à vista: nem escondida, nem minimizada, nem, durante uma transmissão, atrás de
     /// um jogo em tela cheia. A VRAM que ela seguraria faz falta ao jogo.
     fn on_screen(&self) -> bool {
@@ -503,7 +558,7 @@ impl App {
         use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, IsIconic, IsWindowVisible};
         let hwnd = HWND(self.hwnd as _);
         unsafe {
-            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() || self.behind_game() {
                 return false;
             }
             if !self.cast.streaming() || self.we_are_foreground() {
@@ -715,7 +770,7 @@ impl App {
     /// jogo): só o Guide passa, e abre a sobreposição.
     pub fn poll_gamepads(&mut self) -> bool {
         let cast = prof::span("transmissao", || self.sync_cast());
-        let pads = prof::span("controles", || self.poll_pads());
+        let pads = prof::span("controles", || self.poll_pads()) | self.watch_launch();
         let keys = prof::span("teclado", || self.sync_text());
         prof::span("dormir", || self.sleep_when_idle());
         if pads {
@@ -818,7 +873,7 @@ impl App {
         overlay::win::place(hwnd, r);
         if let Some(ov) = &mut self.ov {
             ov.shown = Shown::Keys;
-            ov.last = Instant::now();
+            ov.rested = true;
         }
         if shown != Shown::Keys {
             self.keys_since = Instant::now();
@@ -1045,6 +1100,8 @@ impl App {
             }
         }
         let air = self.cast.air.clone();
+        let mut close = false;
+        // Código aceito: conecta e abre o jogo já; só o campo fica na tela até o visto aparecer.
         let code = if from_overlay { Some(&mut self.overlay.code) } else { self.stream.code() };
         if let Some(b) = code {
             // Quem digitou antes de o celular aparecer não precisa digitar de novo.
@@ -1059,13 +1116,33 @@ impl App {
                 b.refuse();
                 changed = true;
             }
+            if matches!(event, Some(Event::Connected { remote: false, .. })) && b.full().is_some() {
+                b.accept();
+                self.closing = true;
+                changed = true;
+            } else {
+                close = self.closing && b.done();
+            }
+        } else {
+            // Fecharam o campo durante o visto.
+            close = self.closing;
+        }
+        if close {
+            self.closing = false;
+            changed = true;
+            self.stream.close();
+            if from_overlay {
+                self.close_overlay();
+            }
         }
         match event {
             Some(Event::Connected { phone, launch, remote }) => {
                 self.toast.show(format!("Transmitindo para {phone}"));
-                self.stream.close();
-                if from_overlay {
-                    self.close_overlay();
+                if !self.closing {
+                    self.stream.close();
+                    if from_overlay {
+                        self.close_overlay();
+                    }
                 }
                 match (launch, self.cast.playing()) {
                     // Pedido do celular: o hub vem para a frente (o jogo herda o foco) e abre direto,
@@ -1077,14 +1154,15 @@ impl App {
                             ShowWindow(HWND(self.hwnd as _), SW_SHOW)
                         };
                         overlay::sys::focus_window(self.hwnd);
-                        let _ = self.launch_now(&g);
+                        self.launch_now(&g);
                     }
                     (Some(g), _) => {
-                        let _ = self.launch_game(&g);
+                        self.launch_game(&g);
                     }
                     (None, Some(t)) if !from_overlay => overlay::sys::focus_window(t.hwnd),
                     _ => {}
                 }
+                self.start_wave();
             }
             Some(Event::Ended(why)) => self.toast.show(why),
             _ => {}
@@ -1096,11 +1174,27 @@ impl App {
         changed | self.sync_cover()
     }
 
+    /// A luz e o card na tela, na hora em que o celular entra (mesmo com o hub escondido).
+    fn start_wave(&mut self) {
+        if self.handheld.prefs.reduced_motion {
+            return;
+        }
+        // A anterior sai antes: duas janelas por cima não.
+        self.wave = None;
+        let target = self.cast.on_air();
+        let title = target.as_ref().map(|t| t.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Tela do PC".to_string());
+        let cover = target.and_then(|t| t.game).and_then(|g| g.art.cover);
+        let waker = Arc::clone(&self.waker);
+        self.wave = crate::wave::Wave::start(title, cover, crate::sfx::gain().min(1.0), move || waker());
+    }
+
     /// Cobre ou descobre a tela conforme a transmissão e a preferência. `true` = redesenhar.
     fn sync_cover(&mut self) -> bool {
         use crate::cover::{Cover, Style};
         use std::sync::atomic::Ordering::Relaxed;
-        let want = if self.cast.streaming() { self.handheld.prefs.cover } else { Style::Off };
+        // A cobertura espera a onda acabar: por baixo dela a onda ficaria escondida.
+        let waving = self.wave.as_ref().is_some_and(|w| w.playing());
+        let want = if self.cast.streaming() && !waving { self.handheld.prefs.cover } else { Style::Off };
         // Dispensada por Ctrl+Shift+P, continua assim até a transmissão acabar ou o ajuste mudar.
         if self.cover.as_ref().map_or(Style::Off, |c| c.style) != want {
             self.cover = None;
@@ -1300,7 +1394,7 @@ impl App {
             self.edit.click(id, act, &edit::Ctx { svc, hwnd });
         } else if self.search.is_open() {
             if let search::Out::Launch(g) = self.search.click(id, act) {
-                let _ = self.launch_game(&g);
+                self.launch_game(&g);
             }
         } else if self.add.is_open() {
             self.add.click(id, act, &add_menu::Ctx { svc, hwnd });
@@ -1565,11 +1659,6 @@ impl App {
         self.input.reset();
     }
 
-    /// Janela voltou ao primeiro plano (ex.: o jogo fechou).
-    pub fn focus_gained(&mut self) {
-        self.tv.resumed();
-    }
-
     // ───────────────────────── Sobreposição ─────────────────────────
 
     pub fn toggle_overlay(&mut self) {
@@ -1607,7 +1696,7 @@ impl App {
         let still = self.overlay.backdrop_frame().map(|f| Frost::still(f.w, f.h, f.rgba.clone()));
         if let Some(ov) = &mut self.ov {
             ov.shown = Shown::Full;
-            ov.last = Instant::now();
+            ov.rested = true;
         }
         self.ov_closing = false;
         self.input.reset();
@@ -1923,9 +2012,7 @@ impl App {
         if ovw.shown == Shown::Keys {
             return self.render_keys();
         }
-        let now = Instant::now();
-        let dt = now.duration_since(ovw.last).as_secs_f32().min(0.1);
-        ovw.last = now;
+        let dt = ovw.pace(&self.gfx);
         self.poll_library();
         if self.overlay.open {
             self.handle_input(dt);
@@ -1996,7 +2083,9 @@ impl App {
             self.gpu_lost();
             return false;
         }
-        (full && (moving || self.input.wants_tick() || self.gfx.images.take_completed())) || status == FrameStatus::Retry
+        let again = (full && (moving || self.input.wants_tick() || self.gfx.images.take_completed())) || status == FrameStatus::Retry;
+        ovw.rested = !again;
+        again
     }
 
     /// Quadro do teclado sobre outro programa.
@@ -2004,8 +2093,7 @@ impl App {
         // Os cantos redondos mostram o que está atrás, nítido.
         self.pull_frost(true);
         let Some(ovw) = &mut self.ov else { return false };
-        let dt = ovw.last.elapsed().as_secs_f32().min(0.1);
-        ovw.last = Instant::now();
+        let dt = ovw.pace(&self.gfx);
         let mut moving = self.keys.step(dt);
         if !self.keys.visible() {
             self.after_overlay_closed();
@@ -2033,7 +2121,9 @@ impl App {
             self.gpu_lost();
             return false;
         }
-        moving || status == FrameStatus::Retry
+        let again = moving || status == FrameStatus::Retry;
+        ovw.rested = !again;
+        again
     }
 
     // ───────────────────────── Quadro ─────────────────────────
@@ -2067,8 +2157,7 @@ impl App {
             }
         // Coberto pela sobreposição (mesma tela): o Windows segura o `present` de janela encoberta
         // e, na mesma thread, isso engasga a sobreposição.
-        if self.hidden_by_overlay() {
-            self.last_frame = Instant::now();
+        if self.hidden_by_overlay() || self.behind_game() {
             self.idle = true;
             return false;
         }
@@ -2077,11 +2166,15 @@ impl App {
         if self.portal.is_none() && self.on_screen() {
             self.cat.begin_intro();
         }
+        // A espera pela tela vem antes do relógio, da entrada e da montagem: o quadro é feito para o
+        // instante em que vai aparecer.
+        if self.idle {
+            self.clock.set_refresh(refresh_hz(self.hwnd));
+        }
+        self.gfx.wait_frame(&mut self.surface);
         let now = Instant::now();
-        // Depois de uma pausa o tempo parado não é tempo de animação: sem isto o primeiro quadro
-        // saltava 100 ms e a animação começava com um tranco.
-        let dt = if self.idle { 1.0 / 60.0 } else { now.duration_since(self.last_frame).as_secs_f32().min(0.1) };
-        self.last_frame = now;
+        // Depois de uma pausa o tempo parado não é tempo de animação: o primeiro quadro anda um só.
+        let dt = self.clock.tick(now, self.idle);
         prof::frame_start(now, self.idle);
 
         self.poll_library();
@@ -2140,6 +2233,7 @@ impl App {
         // A borda pulsa só com o hub na frente: com o jogo na tela, nada é desenhado à toa.
         moving |= self.resume.visible() && self.we_are_foreground();
         prof::mark_built();
+        crate::ui::goo::flush(self.gfx.gpu.device(), self.gfx.gpu.queue());
         let status = self.gfx.present(&mut self.surface, CLEAR);
         prof::frame_end();
         let retry = match status {
@@ -2270,46 +2364,72 @@ impl App {
         sfx::flush();
     }
 
-    fn launch_game(&mut self, g: &Game) -> Result<(), String> {
+    fn launch_game(&mut self, g: &Game) {
         if self.portal.is_some() {
-            return Ok(());
+            return;
+        }
+        // A abertura aparece venha o pedido de onde vier (Jogar, busca, celular).
+        if self.handheld.is_active() {
+            self.handheld.show_launch(&g.title);
+        } else {
+            self.tv.show_launch(g);
         }
         // O portátil tem a própria tela de abertura; sem movimento, abre direto.
         if self.handheld.is_active() || self.handheld.prefs.reduced_motion {
-            return self.launch_now(g);
+            self.launch_now(g);
+            return;
         }
+        // O pedido sai no clique, junto com o portal: o jogo começa a abrir sem esperar a animação.
+        self.launch_now(g);
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
         let k = self.tv_k();
         let from = self.tv.focused_rect().map(|(x, y, rw, rh)| (x * k, y * k, rw * k, rh * k)).unwrap_or((w * 0.38, h * 0.3, w * 0.24, h * 0.4));
         let art = g.art.hero.clone().or_else(|| g.art.wide.clone()).or_else(|| g.art.cover.clone()).or_else(|| crate::ui::procedural::wide(g));
         sfx::intent(prism_cat::sound::Sfx::Enter);
-        self.portal = Some(Portal { game: g.clone(), art, from, t: 0.0, launched: false, fade: 0.0 });
-        Ok(())
+        self.portal = Some(Portal { art, from, t: 0.0, fade: 0.0 });
     }
 
-    fn launch_now(&mut self, g: &Game) -> Result<(), String> {
+    /// Pede o jogo ao Windows e volta na hora; a resposta chega em `watch_launch`.
+    fn launch_now(&mut self, g: &Game) {
         self.overlay.launched(g);
-        let r = launch::launch(g).map_err(|e| e.to_string());
-        match &r {
-            Ok(()) => self.input.reset(),
-            Err(e) => self.toast.show(format!("Não abriu: {e}")),
-        }
-        r
+        self.input.reset();
+        self.waiting = Some(LaunchWait::start(g, Arc::clone(&self.waker)));
+        self.game_pid = None;
     }
 
-    /// Anda o portal: cresce, abre o jogo e some. `true` = mexeu.
+    /// Tira a abertura quando o jogo pedido chega à tela. `true` = redesenhar.
+    fn watch_launch(&mut self) -> bool {
+        let Some(wait) = &mut self.waiting else { return false };
+        if let Some(e) = wait.failed() {
+            self.waiting = None;
+            self.portal = None;
+            self.toast.show(format!("Não abriu: {e}"));
+            self.tv.dismiss_launch();
+            self.handheld.dismiss_launch();
+            return true;
+        }
+        // Cancelada por quem está jogando: não há mais o que esperar.
+        if wait.answered() && !self.tv.waiting_launch() && !self.handheld.waiting_launch() {
+            self.waiting = None;
+            return false;
+        }
+        let own = [self.hwnd, self.ov.as_ref().map_or(0, |o| o.hwnd)];
+        let Some(game) = wait.over(&self.overlay, &own) else { return false };
+        self.waiting = None;
+        self.game_pid = game;
+        self.portal = None;
+        self.tv.dismiss_launch();
+        self.handheld.dismiss_launch();
+        true
+    }
+
+    /// Anda o portal: cresce até a tela inteira e some. `true` = mexeu.
     fn step_portal(&mut self, dt: f32) -> bool {
         let Some(mut pt) = self.portal.take() else { return false };
-        if !pt.launched {
-            pt.t = (pt.t + dt / 0.42).min(1.0);
-            if pt.t >= 1.0 {
-                pt.launched = true;
-                if self.launch_now(&pt.game.clone()).is_err() {
-                    return true; // falhou: o portal some e o toast explica
-                }
-            }
+        if pt.t < 1.0 {
+            pt.t = (pt.t + dt / PORTAL_GROW).min(1.0);
         } else {
-            pt.fade += dt / 0.55;
+            pt.fade += dt / PORTAL_FADE;
             if pt.fade >= 1.0 {
                 return true;
             }
@@ -2421,7 +2541,7 @@ impl App {
         for req in self.tv.take_requests() {
             match req {
                 TvRequest::Launch(g) => {
-                    let _ = self.launch_game(&g);
+                    self.launch_game(&g);
                 }
                 TvRequest::Menu => self.handheld.open_quick(),
                 TvRequest::Settings => self.handheld.open_settings(),
@@ -2463,7 +2583,7 @@ impl App {
                 return true;
             }
             if let search::Out::Launch(g) = self.search.nav(a) {
-                let _ = self.launch_game(&g);
+                self.launch_game(&g);
             }
             return true;
         }
@@ -2501,8 +2621,7 @@ impl App {
         match self.handheld.resolve(cmd, &self.games) {
             Some(Command::Launch(i)) => {
                 if let Some(g) = self.games.get(i).cloned() {
-                    let r = self.launch_game(&g);
-                    self.handheld.launch_result(r);
+                    self.launch_game(&g);
                 }
             }
             Some(Command::NetMenu(w)) => self.open_net(w),
@@ -2626,7 +2745,12 @@ impl App {
             let k = tv_scale(size);
             let anchor = anchor.map(|r| TvRect::new(r.x / k, r.y / k, r.w / k, r.h / k));
             let mut p = TvPainter::new(self.gfx.front(k));
-            self.cat.draw(&mut p, scene_id, splash, anchor, hints);
+            self.cat.draw(&mut p, scene_id, anchor, hints);
+            // O carregamento: acima do nome, por cima do portal; o gato só entra com a tela preta.
+            if let Some((t, pull)) = self.tv.splash_anim().filter(|(t, _)| splash > 0.001 && *t >= 0.0) {
+                let center = [p.w * 0.5, p.h * 0.5 - 80.0];
+                crate::ui::goo::draw(&mut p, crate::screens::cat::CAT_Z, center, 180.0, t, splash * (t / 0.15).min(1.0), pull);
+            }
         }
 
         // Botão apertado: encolhe o que está dentro dele, em qualquer tela.

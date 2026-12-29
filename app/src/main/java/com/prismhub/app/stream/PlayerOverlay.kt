@@ -20,6 +20,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -84,6 +87,7 @@ internal fun PlayerOverlay(
     store: StreamStore,
     openMenu: (Boolean) -> Unit,
     keyboard: (Boolean) -> Unit,
+    key: (code: Int, down: Boolean) -> Unit,
     guide: () -> Unit,
     quit: () -> Unit,
     pictureReady: () -> Boolean,
@@ -93,7 +97,7 @@ internal fun PlayerOverlay(
     val phase by session.phase.collectAsState()
     val incoming by StreamHub.transfer.collectAsState()
     // A protected screen or a lost network has its own message
-    val transfer = incoming?.takeIf { phase == StreamPhase.LAUNCHING || phase == StreamPhase.LIVE }
+    val transfer = incoming?.takeIf { phase != StreamPhase.ENDED }
     val prefs by store.prefs.collectAsState()
     var settings by remember { mutableStateOf(false) }
 
@@ -102,7 +106,7 @@ internal fun PlayerOverlay(
             Waiting(session, phase)
         }
         if (prefs.stats) Stats(session, store, state.padShown)
-        transfer?.let { TransferScene(it, pictureReady, StreamHub::endTransfer) }
+        transfer?.let { TransferScene(it, pictureReady, StreamHub::endTransfer, overBackdrop = true) }
 
         // With a gamepad the handle leaves after 3 s and comes back with a touch on the screen.
         var handle by remember { mutableStateOf(true) }
@@ -141,6 +145,14 @@ internal fun PlayerOverlay(
             )
         }
 
+        if (state.typing && !state.menu && transfer == null) FunctionKeys(
+            prefs.haptics, key,
+            Modifier
+                .align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.displayCutout))
+                .padding(horizontal = 8.dp, vertical = 6.dp)
+        )
+
         AnimatedVisibility(
             state.notice != null, Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp),
             enter = fadeIn(PrismMotion.fastTween()), exit = fadeOut(PrismMotion.fastTween())
@@ -160,6 +172,12 @@ internal fun PlayerOverlay(
             guide = { openMenu(false); guide() }, quit = quit)
     }
     if (state.confirmQuit) QuitDialog(session, end)
+    val admin by session.admin.collectAsState()
+    val refused by session.adminRefused.collectAsState()
+    val blocked = admin
+    if (blocked != null && phase == StreamPhase.LIVE && transfer == null && !state.confirmQuit && !state.menu) {
+        AdminDialog(session, blocked, refused)
+    }
 }
 
 /** Over the video there is no hub to blur, and the picture would show through the options. */

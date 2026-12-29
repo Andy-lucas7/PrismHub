@@ -2,6 +2,7 @@
 //! pede o código, abre o jogo escolhido e encerra quando ele fecha.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -10,7 +11,9 @@ use prism_library::{Game, Library, Picture};
 use prism_stream::net::Offer;
 use prism_stream::session::{Failure, Host, Item, Status};
 
+use crate::elevation;
 use crate::overlay::{sys, Overlay};
+use crate::system::controls;
 
 /// O que se quer transmitir. Sem janela, o jogo ainda vai ser aberto.
 #[derive(Clone)]
@@ -59,6 +62,11 @@ struct Playing {
     hwnd: isize,
     title: String,
     game: Option<Game>,
+    /// Chute: a janela que estava na frente enquanto o jogo pedido não aparecia. Vale só para a imagem
+    /// desta transmissão; não é um jogo aberto.
+    guessed: bool,
+    /// O chute pode virar o jogo depois de um tempo (só quando não há outra forma de reconhecê-lo).
+    lasting: bool,
 }
 
 type Jpeg = Option<Arc<Vec<u8>>>;
@@ -78,6 +86,13 @@ pub struct Cast {
     /// O celular encerrou antes de a janela desse jogo aparecer.
     closing: bool,
     checked: Instant,
+    /// Jogo que a cópia anterior entregou ao reabrir como administrador.
+    resume: Option<Resume>,
+    /// Resposta do pedido de administrador ao Windows.
+    elevating: Option<mpsc::Receiver<bool>>,
+    /// Já há uma cópia elevada esperando este processo sair: nada mais é atendido.
+    leaving: bool,
+    wake: Arc<dyn Fn() + Send + Sync>,
     art: HashMap<PathBuf, Jpeg>,
     art_tx: mpsc::Sender<(PathBuf, Jpeg)>,
     art_rx: mpsc::Receiver<(PathBuf, Jpeg)>,
@@ -86,8 +101,11 @@ pub struct Cast {
 const LOOK: Duration = Duration::from_millis(500);
 /// Jogo que troca de janela (do lançador para o jogo) tem este tempo para mostrar a nova.
 const GONE: Duration = Duration::from_secs(6);
-/// Sem reconhecer o exe depois disto, vale a janela que estiver na frente.
-const GUESS: Duration = Duration::from_secs(25);
+/// Sem reconhecer o exe depois disto, vale a janela que estiver na frente, para o celular não esperar
+/// com o jogo já aberto. É provisório: o exe reconhecido ou outra janela na frente tomam o lugar.
+const GUESS: Duration = Duration::from_secs(8);
+/// Depois disto o chute vale como o jogo.
+const SETTLE: Duration = Duration::from_secs(25);
 const GIVE_UP: Duration = Duration::from_secs(180);
 
 impl Cast {
@@ -95,7 +113,7 @@ impl Cast {
         let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into());
         let (art_tx, art_rx) = mpsc::channel();
         Self {
-            host: Host::new(pc_id(), name, wake, Library::default_dir().join("paired-phones.json")),
+            host: Host::new(pc_id(), name, wake.clone(), Library::default_dir().join("paired-phones.json")),
             air: Air::default(),
             status: Status::Idle,
             playing: None,
@@ -105,6 +123,10 @@ impl Cast {
             mine: None,
             closing: false,
             checked: Instant::now(),
+            resume: std::env::args().skip_while(|a| a != RESUME_ARG).nth(1).and_then(|a| Resume::parse(&a)),
+            elevating: None,
+            leaving: false,
+            wake,
             art: HashMap::new(),
             art_tx,
             art_rx,
@@ -112,8 +134,13 @@ impl Cast {
     }
 
     /// O jogo aberto agora, para o "Jogando agora" da grade.
+    /// O que foi mandado para o celular, mesmo que o jogo ainda esteja abrindo.
+    pub fn on_air(&self) -> Option<Target> {
+        self.target.clone().or_else(|| self.playing())
+    }
+
     pub fn playing(&self) -> Option<Target> {
-        self.playing.as_ref().map(|p| Target { title: p.title.clone(), game: p.game.clone(), hwnd: p.hwnd })
+        self.playing.as_ref().filter(|p| !p.guessed).map(|p| Target { title: p.title.clone(), game: p.game.clone(), hwnd: p.hwnd })
     }
 
     pub fn connect(&mut self, code: &str) {
@@ -162,6 +189,17 @@ impl Cast {
     /// Anda tudo. `asking` = o que o popup do código (aberto) quer transmitir.
     pub fn tick(&mut self, ov: &Overlay, own: &[isize], share: bool, asking: Option<Target>, games: &[Game]) -> (bool, Option<Event>) {
         let mut event = None;
+        if self.leaving {
+            return (false, None);
+        }
+        if let Some(r) = self.resume.take() {
+            self.adopt(r, games);
+        }
+        self.elevation();
+        // Sem atender mais nada: quem responde o celular daqui em diante é a cópia elevada.
+        if self.leaving {
+            return (true, None);
+        }
         while let Ok((p, a)) = self.art_rx.try_recv() {
             self.art.insert(p, a);
         }
@@ -227,11 +265,22 @@ impl Cast {
             self.status = status.clone();
         }
         let on = matches!(self.status, Status::On { .. });
+        // Sem transmissão o chute não vale nada: a janela (Steam, navegador) segue viva com o jogo fechado.
+        if !on {
+            self.playing.take_if(|p| p.guessed);
+        }
 
         if self.checked.elapsed() >= LOOK {
             self.checked = Instant::now();
             self.look(ov, own);
             self.track_mine();
+            let blocked = sys::foreground()
+                .filter(|f| on && !own.contains(&f.hwnd) && elevation::above_us(f.pid))
+                .map(|f| match self.playing.as_ref().filter(|p| p.hwnd == f.hwnd) {
+                    Some(p) => p.title.clone(),
+                    None => f.title,
+                });
+            self.host.admin_block(blocked.as_deref());
             if on && self.follow(own) {
                 self.host.stop();
                 self.status = Status::Idle;
@@ -240,7 +289,8 @@ impl Cast {
         }
 
         // Na rede aparece o jogo do popup ou, com a opção ligada, o que está aberto.
-        if asking.is_some() {
+        // Conectado, o popup só mostra o visto: o alvo já é o que o jogo abriu.
+        if asking.is_some() && !on {
             self.target = asking.clone();
         }
         let offer = match (&asking, &self.playing) {
@@ -249,7 +299,7 @@ impl Cast {
                 let (title, game) = (t.title.clone(), t.game.clone());
                 Some(Offer { title, art: self.jpeg(game.as_ref()), playing: t.hwnd != 0, window: t.hwnd })
             }
-            (None, Some(p)) if share => {
+            (None, Some(p)) if share && !p.guessed => {
                 let (title, game, window) = (p.title.clone(), p.game.clone(), p.hwnd);
                 Some(Offer { title, art: self.jpeg(game.as_ref()), playing: true, window })
             }
@@ -276,6 +326,57 @@ impl Cast {
         (changed, event)
     }
 
+    /// Jogo que a cópia anterior estava transmitindo: vale como aberto sem precisar reconhecê-lo de novo.
+    fn adopt(&mut self, r: Resume, games: &[Game]) {
+        if !sys::window_alive(r.hwnd) {
+            return;
+        }
+        let game = games.iter().find(|g| g.id == r.game).cloned();
+        let title = game.as_ref().map(|g| g.title.clone()).or_else(|| sys::window_title(r.hwnd));
+        let Some(title) = title else { return };
+        if let Some(g) = game.as_ref().filter(|_| r.mine) {
+            self.mine = Some((g.id.clone(), r.hwnd, Instant::now()));
+        }
+        self.playing = Some(Playing { hwnd: r.hwnd, title, game, guessed: false, lasting: false });
+    }
+
+    /// O pedido do celular para reabrir como administrador. A pergunta do Windows segura a thread que
+    /// pede, então ela é outra; este processo só sai depois do sim.
+    fn elevation(&mut self) {
+        match self.elevating.as_ref().map(mpsc::Receiver::try_recv) {
+            Some(Ok(true)) => {
+                self.elevating = None;
+                self.leaving = true;
+                self.host.restarting();
+                crate::window::exit_hub();
+            }
+            Some(Ok(false) | Err(mpsc::TryRecvError::Disconnected)) => {
+                self.elevating = None;
+                self.host.elevate_refused();
+            }
+            Some(Err(mpsc::TryRecvError::Empty)) => {}
+            None => {}
+        }
+        if !self.host.take_elevate() || self.elevating.is_some() || elevation::we() {
+            return;
+        }
+        // O pid para a cópia nova esperar este sair; minimizada, para o jogo seguir na frente.
+        let mut args: Vec<OsString> =
+            vec!["--after".into(), std::process::id().to_string().into(), controls::MINIMIZED_ARG.into()];
+        if let Some(p) = self.playing.as_ref().filter(|p| !p.guessed) {
+            let id = p.game.as_ref().map_or_else(String::new, |g| g.id.clone());
+            let mine = self.mine.as_ref().is_some_and(|m| m.0 == id);
+            args.extend([RESUME_ARG.into(), Resume { hwnd: p.hwnd, mine, game: id }.to_string().into()]);
+        }
+        let (tx, rx) = mpsc::channel();
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(elevation::reopen_as_admin(&args));
+            wake();
+        });
+        self.elevating = Some(rx);
+    }
+
     /// Procura o jogo em primeiro plano. O que já foi achado vale enquanto a janela existir.
     fn look(&mut self, ov: &Overlay, own: &[isize]) {
         if self.playing.as_ref().is_some_and(|p| !sys::window_shown(p.hwnd)) {
@@ -286,13 +387,18 @@ impl Cast {
             return;
         }
         if let Some(g) = ov.match_game(&f) {
-            self.playing = Some(Playing { hwnd: f.hwnd, title: g.title.clone(), game: Some(g) });
-        } else if self.playing.is_none() {
-            // Launcher ou emulador desconhecido: depois de um tempo, vale o que está na frente.
-            if let Some((g, at)) = self.opening.as_ref().filter(|(_, at)| at.elapsed() > GUESS) {
+            self.playing = Some(Playing { hwnd: f.hwnd, title: g.title.clone(), game: Some(g), guessed: false, lasting: false });
+        } else if let Some((g, at)) = self.opening.as_ref().filter(|(_, at)| at.elapsed() > GUESS) {
+            // Launcher ou emulador desconhecido: vale o que está na frente, mesmo que um jogo aberto antes
+            // ainda esteja anotado.
+            let other = self.playing.as_ref().is_none_or(|p| p.guessed || p.game.as_ref().is_none_or(|x| x.id != g.id));
+            if other {
                 let shell = f.exe.as_ref().and_then(|e| e.file_name()).is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe"));
                 if !shell && !f.title.is_empty() && at.elapsed() < GIVE_UP {
-                    self.playing = Some(Playing { hwnd: f.hwnd, title: g.title.clone(), game: Some(g.clone()) });
+                    // Só vira jogo aberto se o exe não tem como ser reconhecido e o programa nasceu do pedido.
+                    let age = f.started.and_then(|s| s.elapsed().ok());
+                    let lasting = may_last(g.install_dir.is_some(), f.exe.as_deref(), age, at.elapsed());
+                    self.playing = Some(Playing { hwnd: f.hwnd, title: g.title.clone(), game: Some(g.clone()), guessed: true, lasting });
                 }
             }
         }
@@ -301,7 +407,8 @@ impl Cast {
     /// Segue a janela do jogo que o celular abriu; fechado (ou nunca aberto), esquece.
     fn track_mine(&mut self) {
         let Some((id, hwnd, at)) = &mut self.mine else { return };
-        let same = self.playing.as_ref().filter(|p| p.game.as_ref().is_some_and(|g| g.id == *id));
+        // Um chute nunca vira o "jogo do celular": fechá-lo fecharia o programa errado.
+        let same = self.playing.as_ref().filter(|p| !p.guessed && p.game.as_ref().is_some_and(|g| g.id == *id));
         match same {
             Some(p) => *hwnd = p.hwnd,
             None if *hwnd != 0 && !sys::window_alive(*hwnd) => self.mine = None,
@@ -345,11 +452,17 @@ impl Cast {
         let wanted = self.target.as_ref().and_then(|t| t.game.clone());
         if let Some(p) = self.playing.as_ref().filter(|p| same(&wanted, p)) {
             self.host.set_window(p.hwnd);
-            let hwnd = p.hwnd;
+            let (hwnd, guessed, lasting) = (p.hwnd, p.guessed, p.lasting);
             if let Some(t) = &mut self.target {
                 t.hwnd = hwnd;
             }
-            self.opening = None;
+            // Um chute deixa a abertura em aberto por um tempo: a janela certa ainda pode aparecer.
+            if !guessed || self.opening.as_ref().is_none_or(|(_, at)| at.elapsed() > SETTLE) {
+                self.opening = None;
+                if let Some(p) = &mut self.playing {
+                    p.guessed &= !lasting;
+                }
+            }
             self.lost = None;
             return false;
         }
@@ -383,6 +496,45 @@ impl Cast {
         });
         None
     }
+}
+
+const RESUME_ARG: &str = "--retomar";
+
+/// O jogo aberto, passado na linha de comando para a cópia elevada.
+#[derive(Debug, PartialEq)]
+struct Resume {
+    hwnd: isize,
+    /// Foi o celular que abriu: ele ainda pode fechar.
+    mine: bool,
+    /// Vazio: programa fora da biblioteca.
+    game: String,
+}
+
+impl Resume {
+    fn parse(s: &str) -> Option<Self> {
+        let mut parts = s.splitn(3, ':');
+        let hwnd = parts.next()?.parse().ok().filter(|h| *h != 0)?;
+        let mine = parts.next()? == "1";
+        Some(Self { hwnd, mine, game: parts.next()?.to_owned() })
+    }
+}
+
+impl std::fmt::Display for Resume {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}:{}", self.hwnd, u8::from(self.mine), self.game)
+    }
+}
+
+/// Um chute pode passar a valer como o jogo aberto? Jogo com pasta de instalação é reconhecido pelo
+/// exe: outra janela nunca é ele. Sem a pasta, só um programa que começou depois do pedido e não é
+/// uma loja (a Steam e o aviso de atualização continuam abertos com o jogo fechado).
+fn may_last(has_dir: bool, exe: Option<&std::path::Path>, age: Option<Duration>, asked: Duration) -> bool {
+    const STORES: [&str; 8] = [
+        "steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "galaxyclient.exe", "eadesktop.exe",
+        "upc.exe", "ubisoftconnect.exe", "battle.net.exe",
+    ];
+    let store = exe.and_then(|e| e.file_name()).is_none_or(|n| STORES.iter().any(|s| n.eq_ignore_ascii_case(s)));
+    !has_dir && !store && age.is_some_and(|a| a <= asked)
 }
 
 /// Um jogo na biblioteca do celular. A capa só é lida se o celular pedir a lista.
@@ -473,4 +625,34 @@ fn pc_id() -> String {
     }
     let _ = crate::write_whole(&path, id.as_bytes());
     id
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{may_last, Resume};
+    use std::path::Path;
+    use std::time::Duration;
+
+    #[test]
+    fn the_handed_over_game_survives_the_command_line() {
+        for r in [Resume { hwnd: 0x2a_0c1e, mine: true, game: "steam:1969370".into() }, Resume { hwnd: 7, mine: false, game: String::new() }] {
+            assert_eq!(Resume::parse(&r.to_string()), Some(r));
+        }
+        assert_eq!(Resume::parse("0:0:x"), None);
+        assert_eq!(Resume::parse("lixo"), None);
+    }
+
+    #[test]
+    fn only_an_unrecognizable_game_keeps_a_guess() {
+        let asked = Duration::from_secs(30);
+        let (new, old) = (Some(Duration::from_secs(20)), Some(Duration::from_secs(3600)));
+        let game = Some(Path::new("game.exe"));
+        assert!(may_last(false, game, new, asked));
+        // Trailmakers: tem pasta, então a janela da frente nunca vira ele.
+        assert!(!may_last(true, game, new, asked));
+        // Programa que já estava aberto, loja recém-aberta ou processo que não se deixa ler.
+        assert!(!may_last(false, game, old, asked));
+        assert!(!may_last(false, Some(Path::new("Steam.exe")), new, asked));
+        assert!(!may_last(false, None, new, asked));
+    }
 }

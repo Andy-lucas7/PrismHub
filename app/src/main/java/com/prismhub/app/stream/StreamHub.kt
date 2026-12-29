@@ -1,5 +1,7 @@
 package com.prismhub.app.stream
 
+import com.prismhub.app.audio.Sfx
+import com.prismhub.app.audio.PrismSounds
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -58,7 +60,11 @@ data class PcLibrary(
 )
 
 /** What this phone asked of a paired PC; the PC answers by connecting. */
-private data class Want(val pc: String, val library: Boolean, val game: String?, val at: Long = System.currentTimeMillis())
+private data class Want(
+    val pc: String, val library: Boolean, val game: String?, val at: Long = System.currentTimeMillis(),
+    /** Asked while no screen may be showing: the radar stays up until it is answered or gives up. */
+    val hold: Boolean = false
+)
 
 /** The `monitor` of an announcement or of the stream, when it makes sense. */
 internal fun JsonObject.pcScreen(): PcScreen? = (this["monitor"] as? JsonObject)
@@ -85,6 +91,8 @@ object StreamHub {
     /** The "Jogar no PC" card: Wi-Fi drops broadcasts in bursts, and closing PrismHub says "bye" anyway. */
     private const val HOST_GONE_MS = 15_000L
     private const val CALL_MS = 6000L
+    /** PrismHub restarting on the PC: the process, the GPU and the library come up first. */
+    private const val REOPEN_MS = 25_000L
     private const val MAX_TRIES = 8
 
     private val games = MutableStateFlow<List<PcGame>>(emptyList())
@@ -107,6 +115,13 @@ object StreamHub {
     private val incoming = MutableStateFlow<Transfer?>(null)
     /** Set from the moment a game is asked for until its picture is on screen: the transfer animation. */
     val transfer: StateFlow<Transfer?> = incoming.asStateFlow()
+
+    /** Sets the trip off: its sound, and the PC's sound held back so the two do not echo each other. */
+    private fun fly(t: Transfer) {
+        incoming.value = t
+        PrismSounds.play(Sfx.BURST)
+        AudioOut.hushUntil = t.startedAt + 2000
+    }
 
     fun endTransfer() {
         incoming.value = null
@@ -152,7 +167,7 @@ object StreamHub {
     @Synchronized
     private fun closeIfIdle() {
         // A session in the background keeps the server: the PC reconnects to the same port.
-        if (users > 0 || live.value != null) return
+        if (users > 0 || live.value != null || want?.hold == true) return
         radar?.close()
         radar = null
         current.value = null
@@ -164,10 +179,17 @@ object StreamHub {
     }
 
     /** A card was tapped: a paired PC connects on its own, any other one needs the code. */
-    fun play(g: PcGame) {
+    fun play(g: PcGame, from: Launchpad? = null) {
         if (!g.paired) return showCode()
-        incoming.value = Transfer(g.name, g.title, g.art)
+        fly(Transfer(g.name, g.title, g.art, from = from))
         ask(Want(g.pc, library = false, game = null))
+    }
+
+    /** Back to a transmission left running: the same trip from the player, to the picture that is waiting. */
+    fun resume(context: Context, art: Bitmap?, from: Launchpad?) {
+        val s = live.value ?: return
+        fly(Transfer(s.pcName, s.title, art, from = from))
+        context.startActivity(Intent(context, StreamActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
     }
 
     fun openLibrary(host: PcHost) {
@@ -175,11 +197,11 @@ object StreamHub {
         ask(Want(host.pc, library = true, game = null))
     }
 
-    fun playFromLibrary(id: String) {
+    fun playFromLibrary(id: String, from: Launchpad? = null) {
         val l = shelf.value ?: return
         shelf.value = l.copy(opening = id, error = "")
         val chosen = l.games?.find { it.id == id }
-        incoming.value = Transfer(l.name, chosen?.title.orEmpty(), chosen?.let(::readyCover))
+        fly(Transfer(l.name, chosen?.title.orEmpty(), chosen?.let(::readyCover), from = from))
         ask(Want(l.pc, library = false, game = id))
     }
 
@@ -207,6 +229,11 @@ object StreamHub {
     private fun over(s: StreamSession) {
         if (live.compareAndSet(s, null)) {
             incoming.value = null
+            if (s.restarting) {
+                // The elevated PrismHub takes a moment to appear; the call goes out with its first beacon.
+                fly(Transfer(s.pcName, s.title, null))
+                ask(Want(s.pcId, library = false, game = null, hold = true))
+            }
             closeIfIdle()
         }
     }
@@ -316,10 +343,12 @@ object StreamHub {
             if (games.value.any { now - it.seen > GONE_MS }) games.value = games.value.filter { now - it.seen <= GONE_MS }
             expireHosts()
             val w = want
-            if (w != null && now - w.at > CALL_MS) {
+            if (w != null && now - w.at > if (w.hold) REOPEN_MS else CALL_MS) {
                 want = null
                 incoming.value = null
                 when {
+                    // Nothing on screen asked: just let the radar go if no one else uses it.
+                    w.hold -> closeIfIdle()
                     w.library || w.game != null -> shelf.value = shelf.value?.copy(opening = null, error = "O PC não respondeu.")
                     // It may have forgotten this phone: the code still works.
                     else -> showCode()
@@ -507,11 +536,11 @@ object StreamHub {
             return hash to jpeg
         }
 
-        private fun start(s: Socket, keys: Keys, pc: String, pcName: String, title: String, game: String?) {
+        private fun start(s: Socket, keys: Keys, pc: String, pcName: String, title: String, game: String?, code: String? = null) {
             val asked = incoming.value
             live.value?.end()
             // Already set when it was asked for here; a pairing code arrives without it
-            incoming.value = asked ?: Transfer(pcName, title, games.value.find { it.pc == pc }?.art)
+            if (asked != null) incoming.value = asked else fly(Transfer(pcName, title, games.value.find { it.pc == pc }?.art, code = code))
             live.value = StreamSession(app, pc, pcName, title, keys, s, game, StreamHub::over)
             app.startActivity(Intent(app, StreamActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
         }
@@ -539,7 +568,7 @@ object StreamHub {
             say(buildJsonObject { put("t", "confirm"); put("c", k.mine.hex()) })
             val pcName = m.str("name").filter { !it.isISOControl() }.take(48).ifEmpty { "PC" }
             store.keepPc(PairedPc(pc, pcName, linkKey(k.ke).hex(), System.currentTimeMillis()))
-            start(s, Keys(k.ke), pc, pcName, games.value.find { it.pc == pc }?.title.orEmpty(), null)
+            start(s, Keys(k.ke), pc, pcName, games.value.find { it.pc == pc }?.title.orEmpty(), null, c.text)
             return true
         }
 

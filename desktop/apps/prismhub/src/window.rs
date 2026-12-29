@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, LoadCursorW, PeekMessageW, PM_QS_INPUT, PM_QS_POSTMESSAGE, PM_QS_SENDMESSAGE, PM_REMOVE, WM_QUIT, WaitMessage,
     PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW,
     CS_VREDRAW, CW_USEDEFAULT, HMENU, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW,
-    WINDOW_EX_STYLE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_PAINT, WM_SIZE, WM_TIMER, SetTimer,
+    WINDOW_EX_STYLE, ChangeWindowMessageFilterEx, MSGFLT_ALLOW, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_PAINT, WM_SIZE, WM_TIMER, SetTimer,
     WM_MOUSEWHEEL, WM_MOUSEHWHEEL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETFOCUS, DestroyWindow,
     WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WM_CHAR, WM_HOTKEY,
 };
@@ -156,7 +156,7 @@ static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new
 
 /// O hub fica na bandeja ao fechar: se já há um rodando, mostra a janela dele. `true` = havia.
 fn show_running(minimized: bool) -> bool {
-    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::Foundation::{GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, PostMessageW};
     unsafe {
@@ -168,7 +168,12 @@ fn show_running(minimized: bool) -> bool {
             windows::core::HSTRING::from(format!("PrismHub.UmaInstancia.{:016x}", h.finish()))
         };
         let first = CreateMutexW(None, false, &name);
-        if first.is_err() || GetLastError() != ERROR_ALREADY_EXISTS || std::env::var_os(RESTART_VAR).is_some() {
+        // Criado por uma cópia como administrador, o mutex nega o acesso a uma comum: ela existe.
+        let taken = match &first {
+            Ok(_) => GetLastError() == ERROR_ALREADY_EXISTS,
+            Err(e) => e.code() == ERROR_ACCESS_DENIED.to_hresult(),
+        };
+        if !taken || std::env::var_os(RESTART_VAR).is_some() {
             return false;
         }
         // Aberto pelo Windows em modo minimizado: a outra fica como está.
@@ -289,6 +294,8 @@ pub fn run() -> Result<(), WindowError> {
         if full {
             toggle_fullscreen(hwnd);
         }
+        // Elevado, o Windows barraria o pedido de "apareça" de uma segunda abertura comum.
+        let _ = ChangeWindowMessageFilterEx(hwnd, WM_SHOW_HUB, MSGFLT_ALLOW, None);
         crate::tray::add(hwnd, hinstance);
 
         // Minimizado: a janela fica escondida, como ao fechar; o ícone da bandeja a abre.
@@ -572,7 +579,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_SETFOCUS => {
-            with_app(|app| app.focus_gained());
             let _ = InvalidateRect(hwnd, None, false);
             LRESULT(0)
         }

@@ -89,6 +89,60 @@ impl Spring {
     }
 }
 
+/// Turns CPU wake-up times into the time step each frame will actually be on screen for.
+///
+/// The screen shows frames a whole number of refresh periods apart, but the CPU never wakes exactly
+/// on time (a few ms either way, and two frames back to back when the queue is empty). Animating by
+/// the raw clock makes evenly shown frames move by uneven amounts, which reads as a lower frame rate.
+/// Steps here are whole periods: at least one, more only when frames were really missed.
+#[derive(Clone, Copy, Debug)]
+pub struct FrameClock {
+    period: f32,
+    last: Option<std::time::Instant>,
+    /// Real time not yet accounted for by the steps handed out.
+    owed: f32,
+}
+
+impl Default for FrameClock {
+    fn default() -> Self {
+        Self { period: 1.0 / 60.0, last: None, owed: 0.0 }
+    }
+}
+
+impl FrameClock {
+    /// Refresh rate reported by the monitor. Whole numbers are fine (59 for 59.94): the period is
+    /// refined from the measured cadence.
+    pub fn set_refresh(&mut self, hz: f32) {
+        if hz >= 24.0 {
+            self.period = 1.0 / hz;
+        }
+    }
+
+    /// Seconds to advance the animations for a frame starting at `now`. `rested`: nothing was moving
+    /// before it, so the pause is not animation time.
+    pub fn tick(&mut self, now: std::time::Instant, rested: bool) -> f32 {
+        let last = self.last.replace(now);
+        match last {
+            Some(last) if !rested => self.step(now.saturating_duration_since(last).as_secs_f32()),
+            _ => {
+                self.owed = 0.0;
+                self.period
+            }
+        }
+    }
+
+    fn step(&mut self, raw: f32) -> f32 {
+        if (raw - self.period).abs() < self.period * 0.2 {
+            self.period += (raw - self.period) * 0.05;
+        }
+        let owed = self.owed + raw.min(MAX_FRAME_DT);
+        let frames = (owed / self.period).round().max(1.0);
+        // Bounded so the back-to-back frames of a starting animation cannot hide a later miss.
+        self.owed = (owed - frames * self.period).clamp(-0.4 * self.period, 0.4 * self.period);
+        (frames * self.period).min(MAX_FRAME_DT)
+    }
+}
+
 /// CSS-style cubic-bezier easing `[x1, y1, x2, y2]`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CubicBezier {
@@ -279,6 +333,32 @@ mod tests {
         s.set_target(1.0);
         s.step(30.0);
         assert!(s.value.is_finite() && s.value.abs() < 2.0);
+    }
+
+    fn steps_of(clock: &mut FrameClock, raw_ms: &[f32]) -> Vec<u32> {
+        raw_ms.iter().map(|ms| (clock.step(ms / 1000.0) / clock.period).round() as u32).collect()
+    }
+
+    #[test]
+    fn jittery_wakes_give_even_steps() {
+        let mut c = FrameClock::default();
+        c.set_refresh(120.0);
+        assert!(steps_of(&mut c, &[2.0, 11.5, 6.1, 9.8, 7.0, 10.4, 6.4, 8.3]).iter().all(|&n| n == 1));
+    }
+
+    #[test]
+    fn missed_frames_still_count() {
+        let mut c = FrameClock::default();
+        assert_eq!(steps_of(&mut c, &[2.0, 16.7, 33.3, 16.7, 50.0]), [1, 1, 2, 1, 3]);
+    }
+
+    #[test]
+    fn period_follows_the_real_cadence_without_drifting() {
+        let mut c = FrameClock::default();
+        c.set_refresh(59.0);
+        let total: f32 = (0..600).map(|_| c.step(1.0 / 59.94)).sum();
+        assert!((total - 600.0 / 59.94).abs() < 0.02, "{total}");
+        assert!((c.period - 1.0 / 59.94).abs() < 1e-5);
     }
 
     #[test]

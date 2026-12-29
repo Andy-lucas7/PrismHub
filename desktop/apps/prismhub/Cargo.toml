@@ -15,6 +15,8 @@ workspace = true
 [dependencies]
 nivra.workspace = true
 wgpu.workspace = true
+# Rasteriza os ícones vetoriais (já vinha na árvore, pelo motor de texto).
+zeno = "0.2"
 raw-window-handle.workspace = true
 prism-ui = { path = "../../crates/prism-ui", features = ["sdl3"] }
 prism-library = { path = "../../crates/prism-library" }
@@ -33,12 +35,16 @@ windows = { workspace = true, features = [
     "Foundation",
     "Foundation_Collections",
     "Foundation_Numerics",
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
     "Win32_Devices_Bluetooth",
     "Win32_Devices_Display",
     "Win32_Devices_FunctionDiscovery",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D_Fxc",
     "Win32_Graphics_DirectComposition",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Dxgi",
@@ -51,6 +57,7 @@ windows = { workspace = true, features = [
     "Win32_NetworkManagement_WiFi",
     "Win32_Networking_NetworkListManager",
     "Win32_Networking_WinSock",
+    "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Xps",
     "Win32_System_Com",
@@ -68,6 +75,9 @@ windows = { workspace = true, features = [
     "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_System_Time",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
     "Win32_System_Variant",
     "Win32_UI_Accessibility",
     "Win32_UI_ColorSystem",

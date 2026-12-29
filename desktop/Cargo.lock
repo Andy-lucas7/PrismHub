@@ -1066,7 +1066,7 @@ dependencies = [
 [[package]]
 name = "nivra"
 version = "0.1.5"
-source = "git+https://github.com/Andy-lucas7/nivra?rev=da2e452#da2e452599605e3fa4343f64c8bd3cfb7820f887"
+source = "git+https://github.com/Andy-lucas7/nivra?rev=c360cbc#c360cbcce2cad59fe603155db034cb55e35f8aea"
 dependencies = [
  "bytemuck",
  "cosmic-text",
@@ -1303,6 +1303,7 @@ dependencies = [
  "sha2",
  "wgpu",
  "windows",
+ "zeno",
 ]
 
 [[package]]

@@ -34,6 +34,12 @@ internal class Typist(private val view: View, private val out: CommandQueue) {
         start()
     }
 
+    /** A key held by the finger, in line with what is still being typed. */
+    fun hold(code: Int, down: Boolean) {
+        steps.add { out.key(code, down) }
+        start()
+    }
+
     fun type(text: String) {
         val other = StringBuilder()
         fun flush() {

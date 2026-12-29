@@ -81,6 +81,11 @@ internal class VideoOut(
     /** A frame has reached the screen. */
     @Volatile var hasPicture = false
         private set
+
+    /** The next picture counts as the first one again. */
+    fun forgetPicture() {
+        hasPicture = false
+    }
     @Volatile var renderGapMs = 0L
     @Volatile var dropped = 0
     private var renderedAt = 0L

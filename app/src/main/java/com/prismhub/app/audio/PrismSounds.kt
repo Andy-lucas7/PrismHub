@@ -19,7 +19,7 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /** The hub's interface sounds, in the spirit of console launchers: short, soft and tonal. */
-enum class Sfx { MOVE, SELECT, BACK, SECTION, LAYOUT, OPEN, INTRO, ENTER }
+enum class Sfx { MOVE, SELECT, BACK, SECTION, LAYOUT, OPEN, INTRO, ENTER, BURST }
 
 /** Sound styles the user can pick in settings. */
 enum class SoundTheme(val label: String, val description: String) {
@@ -37,7 +37,7 @@ enum class SoundTheme(val label: String, val description: String) {
  */
 object PrismSounds {
     private const val RATE = 44100
-    private const val VERSION = "v8" // bump: regenerates the cached WAVs
+    private const val VERSION = "v10" // bump: regenerates the cached WAVs
 
     @Volatile private var pool: SoundPool? = null
     private var appContext: Context? = null
@@ -177,6 +177,7 @@ object PrismSounds {
             Sfx.SELECT -> 0.6f
             Sfx.INTRO -> 0.75f
             Sfx.ENTER -> 0.6f
+            Sfx.BURST -> 0.8f
             else -> 0.45f
         }
         return p.play(id, volume, volume, 1, 0, 1f)
@@ -184,11 +185,35 @@ object PrismSounds {
 
     // ── synthesis ────────────────────────────────────────────────────────────
 
-    private fun render(t: SoundTheme, sfx: Sfx): FloatArray = when (t) {
+    private fun render(t: SoundTheme, sfx: Sfx): FloatArray = if (sfx == Sfx.BURST) burst() else when (t) {
         SoundTheme.MODERN -> renderModern(sfx)
         SoundTheme.RETRO -> renderRetro(sfx)
         SoundTheme.NOTES -> renderNotes(sfx)
         else -> renderFun(sfx)
+    }
+
+    /**
+     * The sound of a game crossing from the PC: the intro's own voices on other notes (D), with a
+     * low note falling under the burst of light. Two seconds, the same in every style; the PC renders it too.
+     */
+    private fun burst(): FloatArray {
+        val out = modern(2.0, reverb = 0.36, air = 0.0, pads = listOf(
+            // the light gathering
+            Pad(listOf(73.42, 110.0), glideSemis = 3.0, attack = 0.27, decay = 0.2,
+                cutFrom = 150.0, cutPeak = 1000.0, cutTo = 400.0, level = 0.9),
+            // the impact: a low note dropping an octave
+            Pad(listOf(73.42), glideSemis = -12.0, attack = 0.03, decay = 0.45,
+                cutFrom = 900.0, cutPeak = 1400.0, cutTo = 200.0, start = 0.27, level = 2.2),
+            Pad(listOf(146.83, 220.0), attack = 0.03, decay = 0.85,
+                cutFrom = 200.0, cutPeak = 1500.0, cutTo = 420.0, start = 0.27, level = 1.2),
+            Pad(listOf(293.66, 369.99, 440.0), glideSemis = 1.0, attack = 0.04, decay = 0.65,
+                cutFrom = 300.0, cutPeak = 4200.0, cutTo = 850.0, start = 0.28, level = 1.9),
+            Pad(listOf(659.25, 880.0), attack = 0.16, decay = 0.45,
+                cutFrom = 500.0, cutPeak = 2900.0, cutTo = 1100.0, start = 0.45, level = 0.55)
+        ))
+        val fade = (0.45 * RATE).toInt()
+        for (i in out.size - fade until out.size) out[i] *= (out.size - i).toFloat() / fade
+        return out
     }
 
     // ── Moderno: soft triangle/sine voices, slightly detuned (lush, no buzz), a low-pass
@@ -206,6 +231,7 @@ object PrismSounds {
     )
 
     private fun renderModern(sfx: Sfx): FloatArray = when (sfx) {
+        Sfx.BURST -> burst()
         // Muted soft "tuõ"
         Sfx.MOVE -> modern(0.32, reverb = 0.16,
             pads = listOf(Pad(listOf(523.25, 784.0), glideSemis = -0.6, attack = 0.006, decay = 0.05,
@@ -374,6 +400,7 @@ object PrismSounds {
     //    Everything sits in C major, so sounds always agree with each other. ─────
 
     private fun renderNotes(sfx: Sfx): FloatArray = when (sfx) {
+        Sfx.BURST -> burst()
         Sfx.MOVE -> piano(0.7, listOf(784.0 to 0.0), velocity = 0.35, level = 0.75)            // G5
         Sfx.SELECT -> piano(1.6, listOf(523.25 to 0.0, 659.25 to 0.045, 783.99 to 0.09, 1046.5 to 0.135), velocity = 0.6)
         Sfx.BACK -> piano(1.0, listOf(783.99 to 0.0, 659.25 to 0.09), velocity = 0.45)        // G5 → E5
@@ -431,6 +458,7 @@ object PrismSounds {
     // ── Retrô: 25 % pulse waves, stepped arpeggios ──────────────────────────────
 
     private fun renderRetro(sfx: Sfx): FloatArray = when (sfx) {
+        Sfx.BURST -> burst()
         Sfx.MOVE -> chiptune(listOf(1760.0 to 0.03), volume = 0.5)
         Sfx.SELECT -> chiptune(listOf(1046.5 to 0.05, 1318.5 to 0.05, 1568.0 to 0.05, 2093.0 to 0.12))
         Sfx.BACK -> chiptune(listOf(784.0 to 0.05, 523.25 to 0.08))
@@ -464,6 +492,7 @@ object PrismSounds {
     // ── Divertido ───────────────────────────────────────────────────────────────
 
     private fun renderFun(sfx: Sfx): FloatArray = when (sfx) {
+        Sfx.BURST -> burst()
         // Soft glassy tick
         Sfx.MOVE -> buffer(0.045) { t -> env(t, 0.0015, 0.009) * (tone(t, 2093.0) * 0.7 + tone(t, 3136.0) * 0.3) }
         // Rising two-note confirm chime (E6 → B6)

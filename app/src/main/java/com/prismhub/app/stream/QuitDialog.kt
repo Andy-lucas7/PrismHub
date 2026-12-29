@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material3.Icon
@@ -42,8 +43,38 @@ import androidx.compose.material.icons.Icons as MIcons
 @Composable
 internal fun QuitDialog(session: StreamSession, choose: (closeGame: Boolean?) -> Unit) {
     val keep = remember { FocusRequester() }
+    Question(
+        "Encerrar transmissão", "Fechar ${session.title.ifEmpty { "o jogo" }} no ${session.pcName} também?",
+        keep, { choose(null) }
+    ) {
+        Choice("Deixar o jogo aberto", MIcons.Rounded.Cast, Color(0x1FFFFFFF), keep) { choose(false) }
+        Choice("Fechar o jogo também", MIcons.Rounded.PowerSettingsNew, Color(0x40FF453A), null) { choose(true) }
+        Choice("Cancelar", null, Color.Transparent, null) { choose(null) }
+    }
+}
+
+/**
+ * The game on the PC runs as administrator: Windows drops the mouse and keys sent by a common program, so
+ * the person may reopen PrismHub there as administrator.
+ */
+@Composable
+internal fun AdminDialog(session: StreamSession, game: String, refused: Boolean) {
+    val reopen = remember { FocusRequester() }
+    val what = game.ifEmpty { "O jogo" }
+    val text = "$what está como administrador no ${session.pcName}: mouse e teclado do celular não chegam nele. " +
+        "Reabrir o PrismHub como administrador resolve, até ele ser fechado. O jogo continua aberto." +
+        if (refused) "\n\nO Windows não liberou. Confirme com \"Sim\" na tela do PC." else ""
+    Question("Jogo como administrador", text, reopen, session::dismissAdmin) {
+        Choice("Reabrir como administrador", MIcons.Rounded.AdminPanelSettings, Color(0x1FFFFFFF), reopen, session::elevate)
+        Choice("Agora não", null, Color.Transparent, null, session::dismissAdmin)
+    }
+}
+
+/** A question over the video, with its answers below. */
+@Composable
+private fun Question(title: String, text: String, initial: FocusRequester, dismiss: () -> Unit, choices: @Composable () -> Unit) {
     val shape = RoundedCornerShape(30.dp)
-    PrismDialog(onDismiss = { choose(null) }, controllerActive = true, initialFocus = keep) {
+    PrismDialog(onDismiss = dismiss, controllerActive = true, initialFocus = initial) {
         KeepFullScreen()
         Column(
             Modifier
@@ -58,21 +89,18 @@ internal fun QuitDialog(session: StreamSession, choose: (closeGame: Boolean?) ->
                 .padding(18.dp),
             Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally
         ) {
-            Text("Encerrar transmissão", color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+            Text(title, color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.Bold, fontSize = 20.sp)
             Text(
-                "Fechar ${session.title.ifEmpty { "o jogo" }} no ${session.pcName} também?",
-                color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 12.sp, textAlign = TextAlign.Center,
+                text, color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 12.sp, textAlign = TextAlign.Center,
                 modifier = Modifier.padding(bottom = 6.dp)
             )
-            Choice("Deixar o jogo aberto", MIcons.Rounded.Cast, Color(0x1FFFFFFF), keep) { choose(false) }
-            Choice("Fechar o jogo também", MIcons.Rounded.PowerSettingsNew, Color(0x40FF453A), null) { choose(true) }
-            Choice("Cancelar", null, Color.Transparent, null) { choose(null) }
+            choices()
         }
     }
 }
 
 @Composable
-private fun Choice(label: String, icon: ImageVector?, tint: Color, focus: FocusRequester?, onClick: () -> Unit) {
+internal fun Choice(label: String, icon: ImageVector?, tint: Color, focus: FocusRequester?, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()

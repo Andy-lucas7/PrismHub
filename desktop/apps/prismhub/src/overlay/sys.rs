@@ -89,6 +89,13 @@ fn filetime_to_system(f: FILETIME) -> Option<SystemTime> {
     Some(SystemTime::UNIX_EPOCH + Duration::from_nanos(unix_100ns * 100))
 }
 
+pub fn window_title(hwnd: isize) -> Option<String> {
+    let mut buf = [0u16; 256];
+    // SAFETY: o buffer é do tamanho informado; janela inexistente devolve zero.
+    let n = unsafe { GetWindowTextW(HWND(hwnd as _), &mut buf) }.max(0) as usize;
+    (n > 0).then(|| String::from_utf16_lossy(&buf[..n]))
+}
+
 pub fn window_alive(hwnd: isize) -> bool {
     unsafe { IsWindow(HWND(hwnd as _)).as_bool() }
 }
