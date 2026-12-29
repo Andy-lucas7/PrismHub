@@ -59,8 +59,11 @@ struct Playing {
     hwnd: isize,
     title: String,
     game: Option<Game>,
-    /// Janela chutada enquanto o jogo abre: ainda troca por outra que apareça na frente.
+    /// Chute: a janela que estava na frente enquanto o jogo pedido não aparecia. Vale só para a imagem
+    /// desta transmissão; não é um jogo aberto.
     guessed: bool,
+    /// O chute pode virar o jogo depois de um tempo (só quando não há outra forma de reconhecê-lo).
+    lasting: bool,
 }
 
 type Jpeg = Option<Arc<Vec<u8>>>;
@@ -123,7 +126,7 @@ impl Cast {
     }
 
     pub fn playing(&self) -> Option<Target> {
-        self.playing.as_ref().map(|p| Target { title: p.title.clone(), game: p.game.clone(), hwnd: p.hwnd })
+        self.playing.as_ref().filter(|p| !p.guessed).map(|p| Target { title: p.title.clone(), game: p.game.clone(), hwnd: p.hwnd })
     }
 
     pub fn connect(&mut self, code: &str) {
@@ -237,6 +240,10 @@ impl Cast {
             self.status = status.clone();
         }
         let on = matches!(self.status, Status::On { .. });
+        // Sem transmissão o chute não vale nada: a janela (Steam, navegador) segue viva com o jogo fechado.
+        if !on {
+            self.playing.take_if(|p| p.guessed);
+        }
 
         if self.checked.elapsed() >= LOOK {
             self.checked = Instant::now();
@@ -260,7 +267,7 @@ impl Cast {
                 let (title, game) = (t.title.clone(), t.game.clone());
                 Some(Offer { title, art: self.jpeg(game.as_ref()), playing: t.hwnd != 0, window: t.hwnd })
             }
-            (None, Some(p)) if share => {
+            (None, Some(p)) if share && !p.guessed => {
                 let (title, game, window) = (p.title.clone(), p.game.clone(), p.hwnd);
                 Some(Offer { title, art: self.jpeg(game.as_ref()), playing: true, window })
             }
@@ -297,7 +304,7 @@ impl Cast {
             return;
         }
         if let Some(g) = ov.match_game(&f) {
-            self.playing = Some(Playing { hwnd: f.hwnd, title: g.title.clone(), game: Some(g), guessed: false });
+            self.playing = Some(Playing { hwnd: f.hwnd, title: g.title.clone(), game: Some(g), guessed: false, lasting: false });
         } else if let Some((g, at)) = self.opening.as_ref().filter(|(_, at)| at.elapsed() > GUESS) {
             // Launcher ou emulador desconhecido: vale o que está na frente, mesmo que um jogo aberto antes
             // ainda esteja anotado.
@@ -305,7 +312,10 @@ impl Cast {
             if other {
                 let shell = f.exe.as_ref().and_then(|e| e.file_name()).is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe"));
                 if !shell && !f.title.is_empty() && at.elapsed() < GIVE_UP {
-                    self.playing = Some(Playing { hwnd: f.hwnd, title: g.title.clone(), game: Some(g.clone()), guessed: true });
+                    // Só vira jogo aberto se o exe não tem como ser reconhecido e o programa nasceu do pedido.
+                    let age = f.started.and_then(|s| s.elapsed().ok());
+                    let lasting = may_last(g.install_dir.is_some(), f.exe.as_deref(), age, at.elapsed());
+                    self.playing = Some(Playing { hwnd: f.hwnd, title: g.title.clone(), game: Some(g.clone()), guessed: true, lasting });
                 }
             }
         }
@@ -359,7 +369,7 @@ impl Cast {
         let wanted = self.target.as_ref().and_then(|t| t.game.clone());
         if let Some(p) = self.playing.as_ref().filter(|p| same(&wanted, p)) {
             self.host.set_window(p.hwnd);
-            let (hwnd, guessed) = (p.hwnd, p.guessed);
+            let (hwnd, guessed, lasting) = (p.hwnd, p.guessed, p.lasting);
             if let Some(t) = &mut self.target {
                 t.hwnd = hwnd;
             }
@@ -367,7 +377,7 @@ impl Cast {
             if !guessed || self.opening.as_ref().is_none_or(|(_, at)| at.elapsed() > SETTLE) {
                 self.opening = None;
                 if let Some(p) = &mut self.playing {
-                    p.guessed = false;
+                    p.guessed &= !lasting;
                 }
             }
             self.lost = None;
@@ -403,6 +413,18 @@ impl Cast {
         });
         None
     }
+}
+
+/// Um chute pode passar a valer como o jogo aberto? Jogo com pasta de instalação é reconhecido pelo
+/// exe: outra janela nunca é ele. Sem a pasta, só um programa que começou depois do pedido e não é
+/// uma loja (a Steam e o aviso de atualização continuam abertos com o jogo fechado).
+fn may_last(has_dir: bool, exe: Option<&std::path::Path>, age: Option<Duration>, asked: Duration) -> bool {
+    const STORES: [&str; 8] = [
+        "steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "galaxyclient.exe", "eadesktop.exe",
+        "upc.exe", "ubisoftconnect.exe", "battle.net.exe",
+    ];
+    let store = exe.and_then(|e| e.file_name()).is_none_or(|n| STORES.iter().any(|s| n.eq_ignore_ascii_case(s)));
+    !has_dir && !store && age.is_some_and(|a| a <= asked)
 }
 
 /// Um jogo na biblioteca do celular. A capa só é lida se o celular pedir a lista.
@@ -493,4 +515,25 @@ fn pc_id() -> String {
     }
     let _ = crate::write_whole(&path, id.as_bytes());
     id
+}
+
+#[cfg(test)]
+mod tests {
+    use super::may_last;
+    use std::path::Path;
+    use std::time::Duration;
+
+    #[test]
+    fn only_an_unrecognizable_game_keeps_a_guess() {
+        let asked = Duration::from_secs(30);
+        let (new, old) = (Some(Duration::from_secs(20)), Some(Duration::from_secs(3600)));
+        let game = Some(Path::new("game.exe"));
+        assert!(may_last(false, game, new, asked));
+        // Trailmakers: tem pasta, então a janela da frente nunca vira ele.
+        assert!(!may_last(true, game, new, asked));
+        // Programa que já estava aberto, loja recém-aberta ou processo que não se deixa ler.
+        assert!(!may_last(false, game, old, asked));
+        assert!(!may_last(false, Some(Path::new("Steam.exe")), new, asked));
+        assert!(!may_last(false, None, new, asked));
+    }
 }
