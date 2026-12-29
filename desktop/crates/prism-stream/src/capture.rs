@@ -274,7 +274,9 @@ impl Capture {
         let now = Instant::now();
         let early = due > now;
         if early {
-            precise_sleep(due - now);
+            // Sem girar na CPU: o `sleep` usa o timer de alta resolução do Windows, e `due` já vem meio
+            // quadro antes do ideal, então errar por uma fração de ms não perde quadro.
+            std::thread::sleep(due - now);
         }
         let mut changed = self.grab(Duration::ZERO)?;
         // Atrasado (codificar passou de um quadro do monitor): o que já chegou é o mais novo que há. Esperar
@@ -351,17 +353,5 @@ impl Capture {
             self.work_dc.ReleaseDC(None)?;
             r
         }
-    }
-}
-
-/// O `sleep` do Windows erra por mais de 1 ms: dorme quase tudo e cede a vez no fim.
-pub fn precise_sleep(d: Duration) {
-    let end = Instant::now() + d;
-    if d > Duration::from_millis(2) {
-        std::thread::sleep(d - Duration::from_millis(1));
-    }
-    // Girando, sem ceder a vez: com o processador lotado, ceder custa uma fatia inteira do Windows.
-    while Instant::now() < end {
-        std::hint::spin_loop();
     }
 }

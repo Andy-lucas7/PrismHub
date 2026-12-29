@@ -876,9 +876,8 @@ fn deliver(l: Arc<Live>, rx: mpsc::Receiver<Job>) {
                     let off = i * size;
                     if off >= wire::PACKET * 64 {
                         let due = start + Duration::from_secs_f64(rate * (off - wire::PACKET * 64) as f64);
-                        while Instant::now() < due {
-                            std::hint::spin_loop();
-                        }
+                        // Os prazos são absolutos: um `sleep` que passa do ponto é compensado no lote seguinte.
+                        std::thread::sleep(due.saturating_duration_since(Instant::now()));
                     }
                     let _ = l.sock.send(c);
                 }
