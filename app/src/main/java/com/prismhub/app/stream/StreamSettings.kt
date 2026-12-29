@@ -170,6 +170,7 @@ fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, o
                     PadShow.entries, p.pad, { it.label }) { v -> set { it.copy(pad = v) } }
                 Percent("Tamanho", SIZES, p.padScale) { v -> set { it.copy(padScale = v) } }
                 Percent("Opacidade", ALPHAS, p.padAlpha) { v -> set { it.copy(padAlpha = v) } }
+                Percent("Opacidade do gato com controle", ALPHAS, p.menuAlpha) { v -> set { it.copy(menuAlpha = v) } }
                 Pills("Toque na tela", if (p.touch == TouchMode.TRACKPAD) "Arrastar move o cursor, dois dedos rolam" else "O dedo é o cursor",
                     TouchMode.entries, p.touch, { it.label }) { v -> set { it.copy(touch = v) } }
                 Percent("Velocidade do cursor", SPEEDS, p.cursor) { v -> set { it.copy(cursor = v) } }

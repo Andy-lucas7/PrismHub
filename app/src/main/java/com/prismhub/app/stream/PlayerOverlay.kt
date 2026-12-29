@@ -76,7 +76,6 @@ import com.prismhub.app.ui.theme.prismButton
 import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
 import kotlin.math.roundToInt
-import kotlinx.coroutines.delay
 import androidx.compose.material.icons.Icons as MIcons
 
 @Composable
@@ -107,18 +106,10 @@ internal fun PlayerOverlay(
         if (prefs.stats) Stats(session, store, state.padShown)
         transfer?.let { TransferScene(it, pictureReady, StreamHub::endTransfer, overBackdrop = true) }
 
-        // With a gamepad the handle leaves after 3 s and comes back with a touch on the screen.
-        var handle by remember { mutableStateOf(true) }
-        LaunchedEffect(state.gamepad, state.touched, state.menu) {
-            handle = true
-            if (state.gamepad) {
-                delay(3000)
-                handle = false
-            }
-        }
         // Small handle for the menu: thin on the screen, wide for the finger. Over the live picture the
-        // on-screen pad has its own button for it.
-        if (!state.menu && handle && transfer == null && !(state.padShown && phase == StreamPhase.LIVE)) Box(
+        // on-screen pad, or a physical one, has the cat button for it.
+        val cat = phase == StreamPhase.LIVE && (state.padShown || state.gamepad)
+        if (!state.menu && !cat && transfer == null) Box(
             Modifier
                 .align(Alignment.TopCenter)
                 .size(64.dp, 30.dp)

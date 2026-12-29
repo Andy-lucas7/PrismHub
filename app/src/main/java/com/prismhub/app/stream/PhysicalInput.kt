@@ -107,13 +107,6 @@ internal class PhysicalInput(private val out: CommandQueue, private val openMenu
         val down = e.action == KeyEvent.ACTION_DOWN
         if (e.repeatCount > 0) return true
         when (e.keyCode) {
-            KeyEvent.KEYCODE_BUTTON_MODE -> {
-                if (down) {
-                    letGo()
-                    openMenu()
-                }
-                return true
-            }
             KeyEvent.KEYCODE_BUTTON_L2 -> p.ltKey = down
             KeyEvent.KEYCODE_BUTTON_R2 -> p.rtKey = down
             else -> {
@@ -121,7 +114,7 @@ internal class PhysicalInput(private val out: CommandQueue, private val openMenu
                 p.keys = if (down) p.keys or bit else p.keys and bit.inv()
             }
         }
-        // For pads without a middle button, or on phones that keep it: Menu + View held together.
+        // The middle button is the PC's (its overlay). The phone's menu: Menu + View held together.
         val both = PadState.START or PadState.BACK
         if (p.keys and both == both) {
             if (menuAt == 0L) menuAt = e.eventTime
@@ -224,6 +217,7 @@ internal class PhysicalInput(private val out: CommandQueue, private val openMenu
             KeyEvent.KEYCODE_DPAD_UP to PadState.UP, KeyEvent.KEYCODE_DPAD_DOWN to PadState.DOWN,
             KeyEvent.KEYCODE_DPAD_LEFT to PadState.LEFT, KeyEvent.KEYCODE_DPAD_RIGHT to PadState.RIGHT,
             KeyEvent.KEYCODE_BUTTON_START to PadState.START, KeyEvent.KEYCODE_MENU to PadState.START,
+            KeyEvent.KEYCODE_BUTTON_MODE to PadState.GUIDE,
             KeyEvent.KEYCODE_BUTTON_SELECT to PadState.BACK, KeyEvent.KEYCODE_BACK to PadState.BACK,
             KeyEvent.KEYCODE_BUTTON_THUMBL to PadState.L3, KeyEvent.KEYCODE_BUTTON_THUMBR to PadState.R3,
             KeyEvent.KEYCODE_BUTTON_L1 to PadState.LB, KeyEvent.KEYCODE_BUTTON_R1 to PadState.RB,

@@ -39,6 +39,16 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
             invalidate()
         }
 
+    /** Without the pad, its menu button alone: what a physical gamepad leaves on the screen. */
+    var menuShown = false
+        set(v) {
+            if (field == v) return
+            field = v
+            invalidate()
+        }
+    /** The lone menu button under the finger: it owns that gesture, even if it hides meanwhile. */
+    private var menuHeld: Item? = null
+
     /** Number of the on-screen pad: after the physical ones. */
     var padIndex = 0
     var onMouse: (MotionEvent) -> Unit = {}
@@ -119,7 +129,6 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
             letGo()
             items = next
         }
-        painter.alpha = prefs.padAlpha
         invalidate()
     }
 
@@ -128,8 +137,8 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
     private val painter = PadPainter(context)
 
     override fun onDraw(c: Canvas) {
-        if (!padVisible) return
-        for (i in items) when (i.el.kind) {
+        painter.alpha = if (padVisible) prefs.padAlpha else prefs.menuAlpha
+        for (i in items) if (padVisible || menuShown && i.el.kind == PadKind.MENU) when (i.el.kind) {
             PadKind.BUTTON -> painter.button(c, i.x, i.y, i.w, i.h, i.el.outline, i.on > 0, i.el.title)
             PadKind.MENU -> painter.menu(c, i.x, i.y, i.w, i.h, i.on > 0)
             PadKind.MOUSE_MODE -> painter.mouse(c, i.x, i.y, i.w, i.h, prefs.mouseMode)
@@ -142,6 +151,8 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
 
     /** Releases everything: the pad left the screen, or a menu opened over it. */
     fun letGo() {
+        menuHeld?.on = 0
+        menuHeld = null
         fingers.clear()
         for (i in items) {
             i.on = 0
@@ -185,6 +196,7 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
         }
         if (e.actionMasked == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(e)
         if (!padVisible) {
+            if (loneMenu(e)) return true
             if (prefs.touch == TouchMode.DIRECT) direct(e) else trackpad(e)
             return true
         }
@@ -200,6 +212,25 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
             MotionEvent.ACTION_CANCEL -> letGo()
         }
         commit()
+        return true
+    }
+
+    private fun loneMenu(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            menuHeld = if (menuShown) items.firstOrNull { it.el.kind == PadKind.MENU && it.hit(e.x, e.y, 8 * dp) } else null
+            menuHeld?.let {
+                it.on = 1
+                tick()
+                invalidate()
+            }
+        }
+        val held = menuHeld ?: return false
+        if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
+            menuHeld = null
+            held.on = 0
+            invalidate()
+            if (e.actionMasked == MotionEvent.ACTION_UP && held.hit(e.x, e.y, 8 * dp)) onMenu()
+        }
         return true
     }
 

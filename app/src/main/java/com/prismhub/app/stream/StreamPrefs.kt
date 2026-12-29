@@ -43,6 +43,8 @@ data class StreamPrefs(
     val pad: PadShow = PadShow.AUTO,
     val padScale: Float = 1f,
     val padAlpha: Float = 0.55f,
+    /** The cat button while a physical gamepad plays; with the on-screen pad it follows [padAlpha]. */
+    val menuAlpha: Float = 0.55f,
     val haptics: Boolean = true,
     val touch: TouchMode = TouchMode.TRACKPAD,
     val cursor: Float = 1f,

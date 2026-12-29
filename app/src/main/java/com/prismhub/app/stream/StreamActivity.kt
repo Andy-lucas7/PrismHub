@@ -47,8 +47,6 @@ internal data class PlayerUi(
     val typing: Boolean = false,
     /** A physical gamepad is connected. */
     val gamepad: Boolean = false,
-    /** Counts the touches on the screen. */
-    val touched: Int = 0,
     /** Asking whether the game closes with the transmission. */
     val confirmQuit: Boolean = false
 )
@@ -147,7 +145,11 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         devicesChanged()
         lifecycleScope.launch { session.pictureSize.collect { fit() } }
         lifecycleScope.launch {
-            session.phase.collect { if (it == StreamPhase.ENDED) over() }
+            session.phase.collect {
+                if (it == StreamPhase.ENDED) over()
+                // The waiting screen covered it: its 3 s start with the picture.
+                if (it == StreamPhase.LIVE) showMenuButton()
+            }
         }
         lifecycleScope.launch {
             session.info.filterNotNull().collect { i ->
@@ -287,11 +289,25 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         ui.value = ui.value.copy(padShown = show)
     }
 
+    private var menuButtonJob: Job? = null
+
+    /** With a physical gamepad the screen stays clean: the menu button leaves after 3 s. */
+    private fun showMenuButton() {
+        menuButtonJob?.cancel()
+        val show = ui.value.gamepad && !ui.value.menu
+        touch.menuShown = show
+        if (show) menuButtonJob = lifecycleScope.launch {
+            delay(3000)
+            touch.menuShown = false
+        }
+    }
+
     private fun devicesChanged() {
         physical.sync()
         session.padPlugged(physical.padCount > 0)
         refreshPad()
         ui.value = ui.value.copy(gamepad = physical.padCount > 0)
+        showMenuButton()
         capture()
     }
 
@@ -321,6 +337,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
             touch.requestFocus()
         }
         refreshPad()
+        showMenuButton()
         capture()
     }
 
@@ -392,8 +409,10 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     }
 
     override fun dispatchTouchEvent(e: MotionEvent): Boolean {
-        if (e.actionMasked == MotionEvent.ACTION_DOWN && ui.value.gamepad) ui.value = ui.value.copy(touched = ui.value.touched + 1)
-        return super.dispatchTouchEvent(e)
+        val used = super.dispatchTouchEvent(e)
+        // After it: the touch that brings the button back does not also press it.
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) showMenuButton()
+        return used
     }
 
     @SuppressLint("RestrictedApi")
