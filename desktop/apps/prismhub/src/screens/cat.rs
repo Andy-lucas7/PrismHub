@@ -283,7 +283,7 @@ impl CatLayer {
             return;
         }
 
-        // Gato da splash (ao abrir um jogo): acima do nome, junto da grade de luzes.
+        // Gato da splash (ao abrir um jogo): acima do nome, junto do ponto de luz.
         if splash_alpha > 0.001 {
             let k = p.k;
             let place = CatPlacement::loading([p.w * 0.5 * k, 330.0 * k], vp.1);
