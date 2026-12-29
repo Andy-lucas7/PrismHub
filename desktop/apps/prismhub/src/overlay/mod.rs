@@ -665,7 +665,7 @@ impl Overlay {
             again = true;
         }
         if self.open {
-            again |= self.appear.step(dt) | self.turn.step(dt) | self.toast.active() | (self.cast_open && self.code.busy());
+            again |= self.appear.step(dt) | self.turn.step(dt) | self.toast.active() | (self.cast_open && self.code.step(dt));
             if let (Some(s), false) = (self.session(), self.break_warned) {
                 let m = self.settings.break_minutes;
                 if m > 0 && s.as_secs() >= m as u64 * 60 {

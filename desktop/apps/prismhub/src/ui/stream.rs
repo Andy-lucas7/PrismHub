@@ -259,8 +259,8 @@ impl StreamView {
         if self.popup.is_none() && self.pop.value < 0.02 {
             self.ghost = None;
         }
-        if let Some(p) = &self.popup {
-            m |= p.code.busy();
+        if let Some(p) = &mut self.popup {
+            m |= p.code.step(dt);
         }
         m
     }

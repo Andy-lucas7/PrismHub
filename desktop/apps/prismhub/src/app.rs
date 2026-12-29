@@ -274,6 +274,8 @@ pub struct App {
     actions: Vec<NavAction>,
     /// Passo de cada quadro da janela principal, no ritmo da tela.
     clock: FrameClock,
+    /// A conexão pelo código, guardada enquanto o visto aparece.
+    accepted: Option<crate::cast::Event>,
     /// O último quadro não pediu outro: o próximo começa uma animação do zero.
     idle: bool,
     /// Até quando continuar desenhando depois de um comando (ver `HOT`).
@@ -397,6 +399,7 @@ impl App {
             snd: SoundTrack::default(),
             actions: Vec::with_capacity(16),
             clock: FrameClock::default(),
+            accepted: None,
             idle: true,
             hot_until: Instant::now(),
             gpu_lost: None,
@@ -1083,7 +1086,9 @@ impl App {
             }
         }
         let air = self.cast.air.clone();
+        let mut event = event;
         let code = if from_overlay { Some(&mut self.overlay.code) } else { self.stream.code() };
+        // Código aceito: a tela espera o visto antes de fechar e abrir o jogo.
         if let Some(b) = code {
             // Quem digitou antes de o celular aparecer não precisa digitar de novo.
             let early = matches!(air.failure, Some(Failure::NoPhone | Failure::NoCode)) && air.waiting > 0;
@@ -1097,6 +1102,21 @@ impl App {
                 b.refuse();
                 changed = true;
             }
+            if matches!(event, Some(Event::Connected { remote: false, .. })) && b.full().is_some() {
+                b.accept();
+                self.accepted = event.take();
+                changed = true;
+            } else if b.done() && self.accepted.is_some() {
+                event = event.or_else(|| self.accepted.take());
+                changed = true;
+            }
+        } else if let Some(held) = self.accepted.take() {
+            // Fecharam a tela durante o visto.
+            event = event.or(Some(held));
+            changed = true;
+        }
+        if matches!(event, Some(Event::Ended(_))) {
+            self.accepted = None;
         }
         match event {
             Some(Event::Connected { phone, launch, remote }) => {

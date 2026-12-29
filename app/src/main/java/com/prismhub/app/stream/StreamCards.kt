@@ -508,24 +508,14 @@ private fun PairCodePanel(c: PairCode, controllerActive: Boolean) {
             TimeRing(c, game?.art)
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("Digite este código no PC", color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                    Text(if (c.accepted) "PC conectado" else "Digite este código no PC", color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.Bold, fontSize = 20.sp)
                     Text(
                         if (game == null) "No PC, abra o PrismHub e toque em Transmitir."
                         else "No ${game.name}, toque em Transmitir${if (game.title.isEmpty()) "." else " para jogar ${game.title} aqui."}",
                         color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    c.text.forEachIndexed { i, ch ->
-                        if (i == 3) Box(Modifier.width(7.dp))
-                        Box(
-                            Modifier.size(46.dp, 58.dp).clip(PrismShapes.Control).background(Color(0x1FFFFFFF)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("$ch", color = PrismColors.PureWhite, fontFamily = PrismFonts.JetBrainsMono, fontWeight = FontWeight.Bold, fontSize = 28.sp)
-                        }
-                    }
-                }
+                CodeSlots(c.text, c.tries, c.accepted)
                 GlassPillButton(
                     "Cancelar", MIcons.Rounded.Close, StreamHub::hideCode,
                     hint = ControllerAction.BACK_OR_DISMISS, focusRequester = cancel
