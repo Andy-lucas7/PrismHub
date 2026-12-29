@@ -68,8 +68,8 @@ internal fun JsonObject.pcScreen(): PcScreen? = (this["monitor"] as? JsonObject)
     ?.takeIf { it.w in 200..16384 && it.h in 200..16384 && it.hz >= 10 }
 
 /** The code on the screen. */
-data class PairCode(val text: String, val bornMs: Long, internal val salt: ByteArray, internal val tries: Int = 0) {
-    override fun equals(other: Any?) = other is PairCode && other.text == text && other.tries == tries
+data class PairCode(val text: String, val bornMs: Long, internal val salt: ByteArray, internal val tries: Int = 0, internal val accepted: Boolean = false) {
+    override fun equals(other: Any?) = other is PairCode && other.text == text && other.tries == tries && other.accepted == accepted
     override fun hashCode() = text.hashCode()
 
     companion object {
@@ -88,6 +88,8 @@ object StreamHub {
     private const val HOST_GONE_MS = 15_000L
     private const val CALL_MS = 6000L
     private const val MAX_TRIES = 8
+    /** How long the check of an accepted code is shown before the PC is answered. */
+    private const val ACCEPT_MS = 900L
 
     private val games = MutableStateFlow<List<PcGame>>(emptyList())
     private val current = MutableStateFlow<PairCode?>(null)
@@ -342,7 +344,7 @@ object StreamHub {
                 }
             }
             val c = current.value
-            if (c != null && now - c.bornMs > PairCode.LIFE_MS) showCode()
+            if (c != null && !c.accepted && now - c.bornMs > PairCode.LIFE_MS) showCode()
         }
 
         private fun expireHosts() {
@@ -533,7 +535,7 @@ object StreamHub {
         }
 
         private fun pair(s: Socket, m: JsonObject): Boolean {
-            val c = current.value ?: return false
+            val c = current.value?.takeUnless { it.accepted } ?: return false
             val pc = m.str("pc").take(64)
             val pa = m.str("pa").unhex() ?: return false
             val phone = store.phoneId
@@ -547,12 +549,22 @@ object StreamHub {
             val theirs = if (kind == Wire.FRAME_PLAIN) Wire.json(body)?.str("c")?.unhex() else null
             val right = theirs != null && java.security.MessageDigest.isEqual(theirs, k.theirs)
             // One use: of two PCs with the right code, only the first gets in.
-            val mine = right && synchronized(this) { (current.value?.text == c.text).also { if (it) current.value = null } }
+            val mine = right && synchronized(this) {
+                val now = current.value
+                (now != null && now.text == c.text && !now.accepted).also { if (it) current.value = now?.copy(accepted = true) }
+            }
             if (!mine) {
                 say(buildJsonObject { put("t", "no") })
                 return false
             }
-            say(buildJsonObject { put("t", "confirm"); put("c", k.mine.hex()) })
+            try {
+                // The check is seen before the PC starts and the player covers this screen. The PC
+                // waits for the confirmation (5 s limit), so nothing is sent to a player not open yet.
+                Thread.sleep(ACCEPT_MS)
+                say(buildJsonObject { put("t", "confirm"); put("c", k.mine.hex()) })
+            } finally {
+                synchronized(this) { if (current.value?.text == c.text) current.value = null }
+            }
             val pcName = m.str("name").filter { !it.isISOControl() }.take(48).ifEmpty { "PC" }
             store.keepPc(PairedPc(pc, pcName, linkKey(k.ke).hex(), System.currentTimeMillis()))
             start(s, Keys(k.ke), pc, pcName, games.value.find { it.pc == pc }?.title.orEmpty(), null)
@@ -561,7 +573,7 @@ object StreamHub {
 
         private fun attempt(c: PairCode) = synchronized(this) {
             val now = current.value
-            if (now?.text == c.text) {
+            if (now?.text == c.text && !now.accepted) {
                 if (now.tries + 1 >= MAX_TRIES) showCode() else current.value = now.copy(tries = now.tries + 1)
             }
         }
