@@ -60,7 +60,11 @@ data class PcLibrary(
 )
 
 /** What this phone asked of a paired PC; the PC answers by connecting. */
-private data class Want(val pc: String, val library: Boolean, val game: String?, val at: Long = System.currentTimeMillis())
+private data class Want(
+    val pc: String, val library: Boolean, val game: String?, val at: Long = System.currentTimeMillis(),
+    /** Asked while no screen may be showing: the radar stays up until it is answered or gives up. */
+    val hold: Boolean = false
+)
 
 /** The `monitor` of an announcement or of the stream, when it makes sense. */
 internal fun JsonObject.pcScreen(): PcScreen? = (this["monitor"] as? JsonObject)
@@ -87,6 +91,8 @@ object StreamHub {
     /** The "Jogar no PC" card: Wi-Fi drops broadcasts in bursts, and closing PrismHub says "bye" anyway. */
     private const val HOST_GONE_MS = 15_000L
     private const val CALL_MS = 6000L
+    /** PrismHub restarting on the PC: the process, the GPU and the library come up first. */
+    private const val REOPEN_MS = 25_000L
     private const val MAX_TRIES = 8
 
     private val games = MutableStateFlow<List<PcGame>>(emptyList())
@@ -161,7 +167,7 @@ object StreamHub {
     @Synchronized
     private fun closeIfIdle() {
         // A session in the background keeps the server: the PC reconnects to the same port.
-        if (users > 0 || live.value != null) return
+        if (users > 0 || live.value != null || want?.hold == true) return
         radar?.close()
         radar = null
         current.value = null
@@ -223,6 +229,11 @@ object StreamHub {
     private fun over(s: StreamSession) {
         if (live.compareAndSet(s, null)) {
             incoming.value = null
+            if (s.restarting) {
+                // The elevated PrismHub takes a moment to appear; the call goes out with its first beacon.
+                fly(Transfer(s.pcName, s.title, null))
+                ask(Want(s.pcId, library = false, game = null, hold = true))
+            }
             closeIfIdle()
         }
     }
@@ -332,10 +343,12 @@ object StreamHub {
             if (games.value.any { now - it.seen > GONE_MS }) games.value = games.value.filter { now - it.seen <= GONE_MS }
             expireHosts()
             val w = want
-            if (w != null && now - w.at > CALL_MS) {
+            if (w != null && now - w.at > if (w.hold) REOPEN_MS else CALL_MS) {
                 want = null
                 incoming.value = null
                 when {
+                    // Nothing on screen asked: just let the radar go if no one else uses it.
+                    w.hold -> closeIfIdle()
                     w.library || w.game != null -> shelf.value = shelf.value?.copy(opening = null, error = "O PC não respondeu.")
                     // It may have forgotten this phone: the code still works.
                     else -> showCode()

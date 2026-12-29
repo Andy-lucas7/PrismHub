@@ -61,6 +61,13 @@ class StreamSession internal constructor(
     val pictureSize = MutableStateFlow(16 to 9)
     val textFocus = MutableStateFlow(false)
     val rumble = MutableSharedFlow<Rumble>(extraBufferCapacity = 32)
+    /** The game in front on the PC runs as administrator, so mouse and keys do not reach it. Its title. */
+    val admin = MutableStateFlow<String?>(null)
+    val adminRefused = MutableStateFlow(false)
+    private var dismissedAdmin: String? = null
+    /** PrismHub on the PC is giving way to an elevated copy: this phone asks for the picture again. */
+    @Volatile internal var restarting = false
+        private set
 
     internal val commands = CommandQueue()
     @Volatile private var over = false
@@ -165,6 +172,18 @@ class StreamSession internal constructor(
             put("pad", hasPad)
             putJsonObject("screen") { put("w", screen.w); put("h", screen.h); put("hz", screen.hz) }
         })
+    }
+
+    /** Asks the PC to reopen PrismHub as administrator. */
+    fun elevate() {
+        dismissAdmin()
+        adminRefused.value = false
+        say("elevate")
+    }
+
+    fun dismissAdmin() {
+        dismissedAdmin = admin.value ?: return
+        admin.value = null
     }
 
     private fun say(t: String) {
@@ -290,6 +309,17 @@ class StreamSession internal constructor(
             }
             "rumble" -> rumble.tryEmit(Rumble(m.int("pad"), m.int("low"), m.int("high")))
             "text" -> textFocus.value = m.bool("on")
+            "admin" -> {
+                if (m.bool("refused")) {
+                    dismissedAdmin = null
+                    adminRefused.value = true
+                }
+                admin.value = m.str("game").takeIf { m.bool("on") && it != dismissedAdmin }
+            }
+            "restart" -> {
+                restarting = true
+                finish("")
+            }
             "bye" -> finish("")
         }
     }

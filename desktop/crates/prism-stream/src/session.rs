@@ -132,6 +132,10 @@ struct Shared {
     attempt: AtomicI64,
     wake: Waker,
     text_focus: AtomicBool,
+    /// Jogo em primeiro plano como administrador: o que o celular manda não chega nele.
+    admin: Mutex<Option<String>>,
+    /// O celular pediu para o PrismHub reabrir como administrador.
+    elevate: AtomicBool,
     /// O celular encerrou pedindo para fechar o jogo que ele abriu.
     close_game: AtomicBool,
     seen: Box<dyn Fn(&str) -> Option<SocketAddr> + Send + Sync>,
@@ -190,6 +194,8 @@ impl Host {
                 attempt: AtomicI64::new(0),
                 wake,
                 text_focus: AtomicBool::new(false),
+                admin: Mutex::default(),
+                elevate: AtomicBool::new(false),
                 close_game: AtomicBool::new(false),
                 seen,
                 links: Mutex::new(links),
@@ -333,6 +339,39 @@ impl Host {
         }
     }
 
+    /// `blocked`: o título do jogo elevado que está na frente, se houver.
+    pub fn admin_block(&self, blocked: Option<&str>) {
+        let mut now = self.sh.admin.lock().unwrap();
+        if now.as_deref() == blocked {
+            return;
+        }
+        *now = blocked.map(str::to_owned);
+        if let Some(l) = &*self.sh.live.lock().unwrap() {
+            l.out.send(admin_message(blocked, false));
+        }
+    }
+
+    /// Uma vez por pedido do celular.
+    pub fn take_elevate(&self) -> bool {
+        self.sh.elevate.swap(false, Relaxed)
+    }
+
+    /// O Windows recusou a permissão: o celular volta a oferecer.
+    pub fn elevate_refused(&self) {
+        let now = self.sh.admin.lock().unwrap();
+        if let Some(l) = &*self.sh.live.lock().unwrap() {
+            l.out.send(admin_message(now.as_deref(), true));
+        }
+    }
+
+    /// Este processo vai dar lugar ao elevado: o celular encerra e pede a transmissão de novo.
+    pub fn restarting(&self) {
+        if let Some(l) = &*self.sh.live.lock().unwrap() {
+            l.out.send(json!({"t": "restart"}));
+        }
+        self.stop();
+    }
+
     pub fn clear_failure(&self) {
         if matches!(self.status(), Status::Failed(_)) {
             self.sh.set(Status::Idle);
@@ -466,6 +505,10 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
     if sh.text_focus.load(Relaxed) {
         live.out.send(json!({"t": "text", "on": true}));
     }
+    sh.elevate.store(false, Relaxed);
+    if let Some(title) = sh.admin.lock().unwrap().as_deref() {
+        live.out.send(admin_message(Some(title), false));
+    }
 
     let (tx, rx) = mpsc::channel::<Job>();
     let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
@@ -507,6 +550,10 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
                         (sh.wake)();
                     }
                     break;
+                }
+                Some("elevate") => {
+                    sh.elevate.store(true, Relaxed);
+                    (sh.wake)();
                 }
                 Some("stats") => live.log.line(&format!("fone {v}")),
                 _ => {}
@@ -635,6 +682,10 @@ impl Drop for GpuFirst {
     fn drop(&mut self) {
         Self::set(Self::NORMAL);
     }
+}
+
+fn admin_message(blocked: Option<&str>, refused: bool) -> Value {
+    json!({"t": "admin", "on": blocked.is_some(), "game": blocked.unwrap_or_default(), "refused": refused})
 }
 
 /// Captura e codifica até a sessão acabar.
