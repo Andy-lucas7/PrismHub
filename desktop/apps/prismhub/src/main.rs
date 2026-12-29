@@ -9,6 +9,7 @@ mod app;
 mod cast;
 #[cfg(windows)]
 mod cover;
+mod wave;
 #[cfg(windows)]
 mod launch;
 mod prof;

@@ -202,6 +202,9 @@ pub struct App {
     cover: Option<crate::cover::Cover>,
     /// O Windows recusou a cobertura: avisar uma vez.
     cover_failed: Arc<std::sync::atomic::AtomicBool>,
+    /// A onda de quando um celular entra.
+    wave: Option<crate::wave::Wave>,
+    waker: Waker,
     /// Teclado de quem está no controle: no hub, nas notas ou sobre outro programa.
     keys: Keys,
     watch: Option<TextWatch>,
@@ -338,6 +341,8 @@ impl App {
             cast,
             cover: None,
             cover_failed: Arc::default(),
+            wave: None,
+            waker: Arc::clone(&waker),
             keys: Keys::default(),
             watch: TextWatch::start(),
             field: 0,
@@ -1085,6 +1090,7 @@ impl App {
                     (None, Some(t)) if !from_overlay => overlay::sys::focus_window(t.hwnd),
                     _ => {}
                 }
+                self.start_wave();
             }
             Some(Event::Ended(why)) => self.toast.show(why),
             _ => {}
@@ -1096,11 +1102,27 @@ impl App {
         changed | self.sync_cover()
     }
 
+    /// A luz e o card na tela, na hora em que o celular entra (mesmo com o hub escondido).
+    fn start_wave(&mut self) {
+        if self.handheld.prefs.reduced_motion {
+            return;
+        }
+        // A anterior sai antes: duas janelas por cima não.
+        self.wave = None;
+        let target = self.cast.on_air();
+        let title = target.as_ref().map(|t| t.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Tela do PC".to_string());
+        let cover = target.and_then(|t| t.game).and_then(|g| g.art.cover);
+        let waker = Arc::clone(&self.waker);
+        self.wave = crate::wave::Wave::start(title, cover, move || waker());
+    }
+
     /// Cobre ou descobre a tela conforme a transmissão e a preferência. `true` = redesenhar.
     fn sync_cover(&mut self) -> bool {
         use crate::cover::{Cover, Style};
         use std::sync::atomic::Ordering::Relaxed;
-        let want = if self.cast.streaming() { self.handheld.prefs.cover } else { Style::Off };
+        // A cobertura espera a onda acabar: por baixo dela a onda ficaria escondida.
+        let waving = self.wave.as_ref().is_some_and(|w| w.playing());
+        let want = if self.cast.streaming() && !waving { self.handheld.prefs.cover } else { Style::Off };
         // Dispensada por Ctrl+Shift+P, continua assim até a transmissão acabar ou o ajuste mudar.
         if self.cover.as_ref().map_or(Style::Off, |c| c.style) != want {
             self.cover = None;

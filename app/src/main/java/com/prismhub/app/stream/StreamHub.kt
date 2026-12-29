@@ -164,10 +164,17 @@ object StreamHub {
     }
 
     /** A card was tapped: a paired PC connects on its own, any other one needs the code. */
-    fun play(g: PcGame) {
+    fun play(g: PcGame, from: Launchpad? = null) {
         if (!g.paired) return showCode()
-        incoming.value = Transfer(g.name, g.title, g.art)
+        incoming.value = Transfer(g.name, g.title, g.art, from = from)
         ask(Want(g.pc, library = false, game = null))
+    }
+
+    /** Back to a transmission left running: the same trip from the player, to the picture that is waiting. */
+    fun resume(context: Context, art: Bitmap?, from: Launchpad?) {
+        val s = live.value ?: return
+        incoming.value = Transfer(s.pcName, s.title, art, from = from)
+        context.startActivity(Intent(context, StreamActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
     }
 
     fun openLibrary(host: PcHost) {
@@ -175,11 +182,11 @@ object StreamHub {
         ask(Want(host.pc, library = true, game = null))
     }
 
-    fun playFromLibrary(id: String) {
+    fun playFromLibrary(id: String, from: Launchpad? = null) {
         val l = shelf.value ?: return
         shelf.value = l.copy(opening = id, error = "")
         val chosen = l.games?.find { it.id == id }
-        incoming.value = Transfer(l.name, chosen?.title.orEmpty(), chosen?.let(::readyCover))
+        incoming.value = Transfer(l.name, chosen?.title.orEmpty(), chosen?.let(::readyCover), from = from)
         ask(Want(l.pc, library = false, game = id))
     }
 

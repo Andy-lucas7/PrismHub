@@ -59,6 +59,8 @@ struct Playing {
     hwnd: isize,
     title: String,
     game: Option<Game>,
+    /// Janela chutada enquanto o jogo abre: ainda troca por outra que apareça na frente.
+    guessed: bool,
 }
 
 type Jpeg = Option<Arc<Vec<u8>>>;
@@ -86,8 +88,11 @@ pub struct Cast {
 const LOOK: Duration = Duration::from_millis(500);
 /// Jogo que troca de janela (do lançador para o jogo) tem este tempo para mostrar a nova.
 const GONE: Duration = Duration::from_secs(6);
-/// Sem reconhecer o exe depois disto, vale a janela que estiver na frente.
-const GUESS: Duration = Duration::from_secs(25);
+/// Sem reconhecer o exe depois disto, vale a janela que estiver na frente, para o celular não esperar
+/// com o jogo já aberto. É provisório: o exe reconhecido ou outra janela na frente tomam o lugar.
+const GUESS: Duration = Duration::from_secs(8);
+/// Depois disto o chute vale como o jogo.
+const SETTLE: Duration = Duration::from_secs(25);
 const GIVE_UP: Duration = Duration::from_secs(180);
 
 impl Cast {
@@ -112,6 +117,11 @@ impl Cast {
     }
 
     /// O jogo aberto agora, para o "Jogando agora" da grade.
+    /// O que foi mandado para o celular, mesmo que o jogo ainda esteja abrindo.
+    pub fn on_air(&self) -> Option<Target> {
+        self.target.clone().or_else(|| self.playing())
+    }
+
     pub fn playing(&self) -> Option<Target> {
         self.playing.as_ref().map(|p| Target { title: p.title.clone(), game: p.game.clone(), hwnd: p.hwnd })
     }
@@ -286,13 +296,15 @@ impl Cast {
             return;
         }
         if let Some(g) = ov.match_game(&f) {
-            self.playing = Some(Playing { hwnd: f.hwnd, title: g.title.clone(), game: Some(g) });
-        } else if self.playing.is_none() {
-            // Launcher ou emulador desconhecido: depois de um tempo, vale o que está na frente.
-            if let Some((g, at)) = self.opening.as_ref().filter(|(_, at)| at.elapsed() > GUESS) {
+            self.playing = Some(Playing { hwnd: f.hwnd, title: g.title.clone(), game: Some(g), guessed: false });
+        } else if let Some((g, at)) = self.opening.as_ref().filter(|(_, at)| at.elapsed() > GUESS) {
+            // Launcher ou emulador desconhecido: vale o que está na frente, mesmo que um jogo aberto antes
+            // ainda esteja anotado.
+            let other = self.playing.as_ref().is_none_or(|p| p.guessed || p.game.as_ref().is_none_or(|x| x.id != g.id));
+            if other {
                 let shell = f.exe.as_ref().and_then(|e| e.file_name()).is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe"));
                 if !shell && !f.title.is_empty() && at.elapsed() < GIVE_UP {
-                    self.playing = Some(Playing { hwnd: f.hwnd, title: g.title.clone(), game: Some(g.clone()) });
+                    self.playing = Some(Playing { hwnd: f.hwnd, title: g.title.clone(), game: Some(g.clone()), guessed: true });
                 }
             }
         }
@@ -301,7 +313,8 @@ impl Cast {
     /// Segue a janela do jogo que o celular abriu; fechado (ou nunca aberto), esquece.
     fn track_mine(&mut self) {
         let Some((id, hwnd, at)) = &mut self.mine else { return };
-        let same = self.playing.as_ref().filter(|p| p.game.as_ref().is_some_and(|g| g.id == *id));
+        // Um chute nunca vira o "jogo do celular": fechá-lo fecharia o programa errado.
+        let same = self.playing.as_ref().filter(|p| !p.guessed && p.game.as_ref().is_some_and(|g| g.id == *id));
         match same {
             Some(p) => *hwnd = p.hwnd,
             None if *hwnd != 0 && !sys::window_alive(*hwnd) => self.mine = None,
@@ -345,11 +358,17 @@ impl Cast {
         let wanted = self.target.as_ref().and_then(|t| t.game.clone());
         if let Some(p) = self.playing.as_ref().filter(|p| same(&wanted, p)) {
             self.host.set_window(p.hwnd);
-            let hwnd = p.hwnd;
+            let (hwnd, guessed) = (p.hwnd, p.guessed);
             if let Some(t) = &mut self.target {
                 t.hwnd = hwnd;
             }
-            self.opening = None;
+            // Um chute deixa a abertura em aberto por um tempo: a janela certa ainda pode aparecer.
+            if !guessed || self.opening.as_ref().is_none_or(|(_, at)| at.elapsed() > SETTLE) {
+                self.opening = None;
+                if let Some(p) = &mut self.playing {
+                    p.guessed = false;
+                }
+            }
             self.lost = None;
             return false;
         }

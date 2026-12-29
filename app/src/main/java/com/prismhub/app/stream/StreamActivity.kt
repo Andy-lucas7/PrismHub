@@ -446,6 +446,9 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         if (!::session.isInitialized || !visible) return
         visible = false
         StreamHub.endTransfer()
+        // What was on screen is stale by the time this returns: wait for a new picture
+        video?.forgetPicture()
+        liveAt = 0L
         if (session.phase.value != StreamPhase.ENDED) session.pause()
         StreamHub.leave()
     }
