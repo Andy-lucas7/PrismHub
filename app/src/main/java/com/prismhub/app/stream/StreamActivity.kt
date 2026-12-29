@@ -43,6 +43,8 @@ internal data class PlayerUi(
     val menu: Boolean = false,
     val notice: String? = null,
     val padShown: Boolean = false,
+    /** Android's keyboard is up. */
+    val typing: Boolean = false,
     /** A physical gamepad is connected. */
     val gamepad: Boolean = false,
     /** Counts the touches on the screen. */
@@ -95,7 +97,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         physical = PhysicalInput(session.commands) { openMenu(true) }
         val overlay = ComposeView(this).apply {
             setContent {
-                PrismHubTheme { PlayerOverlay(session, ui, store, ::openMenu, ::askKeyboard, ::guide, ::quit, ::pictureReady, ::end) }
+                PrismHubTheme { PlayerOverlay(session, ui, store, ::openMenu, ::askKeyboard, touch.typist::hold, ::guide, ::quit, ::pictureReady, ::end) }
             }
         }
         val full = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -109,6 +111,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
                 val up = i.isVisible(WindowInsetsCompat.Type.ime())
                 if (keyboardUp && !up) keyboardAsked = false
                 keyboardUp = up
+                if (ui.value.typing != up) ui.value = ui.value.copy(typing = up)
                 i
             }
             addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->

@@ -514,7 +514,7 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
 
     // ---- Android's keyboard typing on the PC
 
-    private val typist = Typist(this, out)
+    internal val typist = Typist(this, out)
 
     override fun onCheckIsTextEditor() = true
 

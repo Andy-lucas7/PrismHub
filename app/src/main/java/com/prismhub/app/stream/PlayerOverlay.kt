@@ -20,6 +20,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -84,6 +87,7 @@ internal fun PlayerOverlay(
     store: StreamStore,
     openMenu: (Boolean) -> Unit,
     keyboard: (Boolean) -> Unit,
+    key: (code: Int, down: Boolean) -> Unit,
     guide: () -> Unit,
     quit: () -> Unit,
     pictureReady: () -> Boolean,
@@ -140,6 +144,14 @@ internal fun PlayerOverlay(
                 tint = if (prefs.mouseMode) PrismColors.PureBlack else PrismColors.PureWhite, modifier = Modifier.size(19.dp)
             )
         }
+
+        if (state.typing && !state.menu && transfer == null) FunctionKeys(
+            prefs.haptics, key,
+            Modifier
+                .align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.displayCutout))
+                .padding(horizontal = 8.dp, vertical = 6.dp)
+        )
 
         AnimatedVisibility(
             state.notice != null, Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp),

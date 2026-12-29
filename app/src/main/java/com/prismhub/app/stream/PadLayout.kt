@@ -69,6 +69,9 @@ internal object PadKeys {
     val MOUSE: List<Pair<PadAction, String>> = listOf("Clique", "Clique dir.", "Clique meio", "Mouse 4", "Mouse 5")
         .mapIndexed { i, n -> PadAction(ActionType.MOUSE, i + 1) to n }
 
+    /** F1 to F12 (evdev); the last two are apart from the others. */
+    val FUNCTION: List<Pair<Int, String>> = (1..12).map { (if (it <= 10) 58 + it else 76 + it) to "F$it" }
+
     /** By the place of the key (evdev), as a plugged keyboard sends it. */
     val KEYBOARD: List<Pair<PadAction, String>> = buildList {
         fun key(code: Int, name: String) = add(PadAction(ActionType.KEY, code) to name)
@@ -77,8 +80,7 @@ internal object PadKeys {
         key(42, "Shift"); key(29, "Ctrl"); key(56, "Alt")
         row(16, "QWERTYUIOP"); row(30, "ASDFGHJKL"); row(44, "ZXCVBNM")
         row(2, "1234567890")
-        for (i in 1..10) key(58 + i, "F$i")
-        key(87, "F11"); key(88, "F12")
+        FUNCTION.forEach { (code, name) -> key(code, name) }
         key(103, "↑"); key(108, "↓"); key(105, "←"); key(106, "→")
         key(110, "Insert"); key(111, "Delete"); key(102, "Home"); key(107, "End"); key(104, "PgUp"); key(109, "PgDn")
     }
