@@ -525,6 +525,14 @@ impl App {
     /// Superfícies antes do device.
     fn drop_gpu(&mut self) {
         self.end_frost();
+        // Um quadro pego em `wait_frame` e não desenhado precisa voltar antes da superfície cair: a Nivra
+        // solta a superfície primeiro, e o quadro que sobra derruba o app.
+        if let Some(gfx) = &self.gfx.0 {
+            let hub = self.surface.0.as_mut();
+            for surface in self.ov.as_mut().map(|o| &mut o.surface).into_iter().chain(hub) {
+                surface.render_with(&gfx.gpu, |_, _| {});
+            }
+        }
         self.ov = None;
         self.surface = Awake(None);
         crate::ui::goo::release();
