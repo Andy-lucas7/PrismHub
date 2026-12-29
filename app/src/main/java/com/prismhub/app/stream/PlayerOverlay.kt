@@ -34,7 +34,6 @@ import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.SportsEsports
-import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -125,25 +124,6 @@ internal fun PlayerOverlay(
                 .clickable(remember { MutableInteractionSource() }, indication = null) { openMenu(true) },
             contentAlignment = Alignment.TopCenter
         ) { Box(Modifier.padding(top = 5.dp).size(34.dp, 4.dp).clip(CircleShape).background(Color(0x59FFFFFF))) }
-
-        // Mouse mode, under the handle (the pad has its own buttons on both sides): only with the pad.
-        if (state.padShown && !state.menu && transfer == null) Box(
-            Modifier
-                .align(Alignment.TopCenter)
-                .offset(y = 30.dp)
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(if (prefs.mouseMode) Color(0xE6FFFFFF) else Color(0x40FFFFFF))
-                .clickable(remember { MutableInteractionSource() }, indication = null) {
-                    store.update { it.copy(mouseMode = !it.mouseMode) }
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                MIcons.Rounded.TouchApp, "Modo mouse",
-                tint = if (prefs.mouseMode) PrismColors.PureBlack else PrismColors.PureWhite, modifier = Modifier.size(19.dp)
-            )
-        }
 
         if (state.typing && !state.menu && transfer == null) FunctionKeys(
             prefs.haptics, key,

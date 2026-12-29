@@ -8,7 +8,8 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import kotlinx.serialization.Serializable
 
-enum class PadKind { BUTTON, DPAD, STICK_L, STICK_R }
+/** MOUSE_MODE is not a button of the pad: it turns the finger on the free screen into the PC's mouse. */
+enum class PadKind { BUTTON, DPAD, STICK_L, STICK_R, MOUSE_MODE }
 
 enum class PadOutline(val label: String) {
     ROUND("Redondo"), SQUARE("Quadrado"), ROUNDED("Arredondado"), SLANT_L("Ombro esq."), SLANT_R("Ombro dir.")
@@ -38,6 +39,8 @@ data class PadElement(
     /** A, B, X and Y are slid over: between two of them both are pressed. */
     val face get() = kind == PadKind.BUTTON && actions.isNotEmpty() &&
         actions.all { it.type == ActionType.PAD && it.code and FACE_BITS != 0 }
+
+    val home get() = label.isBlank() && actions.singleOrNull() == PadAction(ActionType.PAD, PadState.GUIDE)
 
     val title get() = label.ifBlank { actions.joinToString("+") { it.name }.ifEmpty { "?" } }
 
@@ -90,6 +93,25 @@ internal object PadKeys {
 
 internal val PadAction.name get() = PadKeys.names[this] ?: "?"
 
+/**
+ * Home (the pad's guide button) and the mouse toggle, on the top row between the shoulders: in reach,
+ * and out of the picture's middle. [cx] and [cy] are in pixels of the screen.
+ */
+private fun systemButton(kind: PadKind, cx: Float, cy: Float, width: Float, height: Float) = PadElement(
+    kind, cx / width, cy / height, 40f, 40f,
+    actions = if (kind == PadKind.BUTTON) listOf(PadAction(ActionType.PAD, PadState.GUIDE)) else emptyList()
+)
+
+/**
+ * A layout edited before Home and the mouse toggle were controls gets both, at the place they have on a
+ * common phone (their place is kept as parts of the screen, so it fits any of them).
+ */
+internal fun List<PadElement>.withSystemButtons(): List<PadElement> = this +
+    listOfNotNull(
+        systemButton(PadKind.BUTTON, .35f, .072f, 1f, 1f).takeIf { none { e -> e.actions.any { it == PadAction(ActionType.PAD, PadState.GUIDE) } } },
+        systemButton(PadKind.MOUSE_MODE, .65f, .072f, 1f, 1f).takeIf { none { e -> e.kind == PadKind.MOUSE_MODE } }
+    )
+
 /** The layout made for this screen, used until the person edits it. Sizes are in pixels on the way in. */
 internal fun defaultLayout(width: Float, height: Float, insetL: Int, insetR: Int, dp: Float, scale: Float): List<PadElement> {
     val u = dp * scale
@@ -108,6 +130,8 @@ internal fun defaultLayout(width: Float, height: Float, insetL: Int, insetR: Int
     button(r - 24 * u, 92 * u, 44f, 44f, ActionType.PAD, PadState.R3)
     button(width / 2 - 76 * u, 28 * u, 48f, 32f, ActionType.PAD, PadState.BACK)
     button(width / 2 + 76 * u, 28 * u, 48f, 32f, ActionType.PAD, PadState.START)
+    out.add(systemButton(PadKind.BUTTON, width / 2 - 132 * u, 28 * u, width, height))
+    out.add(systemButton(PadKind.MOUSE_MODE, width / 2 + 132 * u, 28 * u, width, height))
     val fx = r - 92 * u
     val fy = height - 112 * u
     val s = 54 * u
@@ -163,12 +187,46 @@ internal class PadPainter(private val dp: Float) {
                 c.drawRoundRect(box, r, r, line)
             }
         }
-        text.color = if (on) 0xff000000.toInt() else white(1.7f)
+        text.color = glyph(on)
         text.textSize = minOf(h * 0.38f, 20 * dp)
         val wide = text.measureText(label)
         if (wide > w * 0.86f) text.textSize *= w * 0.86f / wide
         c.drawText(label, x, y - (text.ascent() + text.descent()) / 2, text)
     }
+
+    /** Home: a button with a house. */
+    fun home(c: Canvas, x: Float, y: Float, w: Float, h: Float, outline: PadOutline, on: Boolean) {
+        button(c, x, y, w, h, outline, on, "")
+        val s = minOf(w, h) * 0.26f
+        path.reset()
+        path.moveTo(x, y - s)
+        path.lineTo(x + s * 1.1f, y - s * 0.1f)
+        path.lineTo(x + s * 0.75f, y - s * 0.1f)
+        path.lineTo(x + s * 0.75f, y + s * 0.9f)
+        path.lineTo(x + s * 0.2f, y + s * 0.9f)
+        path.lineTo(x + s * 0.2f, y + s * 0.3f)
+        path.lineTo(x - s * 0.2f, y + s * 0.3f)
+        path.lineTo(x - s * 0.2f, y + s * 0.9f)
+        path.lineTo(x - s * 0.75f, y + s * 0.9f)
+        path.lineTo(x - s * 0.75f, y - s * 0.1f)
+        path.lineTo(x - s * 1.1f, y - s * 0.1f)
+        path.close()
+        fill.color = glyph(on)
+        c.drawPath(path, fill)
+    }
+
+    /** The mouse toggle: a button with a computer mouse, lit while the mode is on. */
+    fun mouse(c: Canvas, x: Float, y: Float, w: Float, h: Float, on: Boolean) {
+        button(c, x, y, w, h, PadOutline.ROUND, on, "")
+        val s = minOf(w, h) * 0.27f
+        line.color = glyph(on)
+        line.strokeWidth = 1.7f * dp
+        box.set(x - s * 0.68f, y - s, x + s * 0.68f, y + s)
+        c.drawRoundRect(box, s * 0.68f, s * 0.68f, line)
+        c.drawLine(x, y - s * 0.6f, x, y - s * 0.1f, line)
+    }
+
+    private fun glyph(on: Boolean) = if (on) 0xff000000.toInt() else white(1.7f)
 
     /** The outer top corner drops, like a shoulder button. */
     private fun slant(left: Boolean) {

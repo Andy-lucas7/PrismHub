@@ -42,6 +42,8 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
     /** Number of the on-screen pad: after the physical ones. */
     var padIndex = 0
     var onMouse: (MotionEvent) -> Unit = {}
+    /** The mouse toggle of the pad was touched. */
+    var onMouseMode: () -> Unit = {}
 
     private val dp = resources.displayMetrics.density
     private val state = PadState()
@@ -126,7 +128,10 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
     override fun onDraw(c: Canvas) {
         if (!padVisible) return
         for (i in items) when (i.el.kind) {
-            PadKind.BUTTON -> painter.button(c, i.x, i.y, i.w, i.h, i.el.outline, i.on > 0, i.el.title)
+            PadKind.BUTTON ->
+                if (i.el.home) painter.home(c, i.x, i.y, i.w, i.h, i.el.outline, i.on > 0)
+                else painter.button(c, i.x, i.y, i.w, i.h, i.el.outline, i.on > 0, i.el.title)
+            PadKind.MOUSE_MODE -> painter.mouse(c, i.x, i.y, i.w, i.h, prefs.mouseMode)
             PadKind.DPAD -> painter.dpad(c, i.x, i.y, i.w / 2, state.buttons)
             else -> painter.stick(c, i.sx, i.sy, i.w / 2, i.dx, i.dy, i.pointer >= 0, i.click)
         }
@@ -199,6 +204,12 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
     private fun begin(id: Int, x: Float, y: Float, at: Long) {
         val slack = 8 * dp
         fun far(i: Item) = hypot(i.x - x, i.y - y)
+        // It takes no finger with it: the change of mode lets go of everything.
+        if (items.any { it.el.kind == PadKind.MOUSE_MODE && it.hit(x, y, slack) }) {
+            tick()
+            onMouseMode()
+            return
+        }
         val button = items.filter { it.el.kind == PadKind.BUTTON && !it.el.face && it.hit(x, y, slack) }.minByOrNull(::far)
         val f = when {
             button != null -> Finger(Role.KEY, button).also {

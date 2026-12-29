@@ -56,6 +56,8 @@ data class StreamPrefs(
     val statsCompact: Boolean = false,
     /** The on-screen controls as edited; null = the layout made for the screen. */
     val layout: List<PadElement>? = null,
+    /** [layout] already had its chance to receive Home and the mouse toggle: removing them sticks. */
+    val systemButtons: Boolean = false,
     val discover: Boolean = true
 ) {
     val kbps: Int get() = if (mbps > 0) mbps * 1000 else autoMbps(height, fps, codec == "h264") * 1000
@@ -133,7 +135,8 @@ class StreamStore private constructor(context: Context) {
     private val file: SharedPreferences = context.applicationContext.getSharedPreferences("stream", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
     private val state = MutableStateFlow(
-        file.getString("prefs", null)?.let { runCatching { json.decodeFromString<StreamPrefs>(it) }.getOrNull() } ?: StreamPrefs()
+        (file.getString("prefs", null)?.let { runCatching { json.decodeFromString<StreamPrefs>(it) }.getOrNull() } ?: StreamPrefs())
+            .let { if (it.systemButtons) it else it.copy(layout = it.layout?.withSystemButtons(), systemButtons = true) }
     )
     val prefs: StateFlow<StreamPrefs> = state.asStateFlow()
 

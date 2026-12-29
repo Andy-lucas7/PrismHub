@@ -152,7 +152,10 @@ private fun Editor(store: StreamStore, done: () -> Unit) {
                     val eh = e.h * u
                     val on = i == selected
                     when (e.kind) {
-                        PadKind.BUTTON -> painter.button(c, x, y, ew, eh, e.outline, on, e.title)
+                        PadKind.BUTTON ->
+                            if (e.home) painter.home(c, x, y, ew, eh, e.outline, on)
+                            else painter.button(c, x, y, ew, eh, e.outline, on, e.title)
+                        PadKind.MOUSE_MODE -> painter.mouse(c, x, y, ew, eh, on)
                         PadKind.DPAD -> painter.dpad(c, x, y, ew / 2, if (on) PadState.UP or PadState.DOWN or PadState.LEFT or PadState.RIGHT else 0)
                         else -> {
                             painter.stick(c, x, y, ew / 2, 0f, 0f, on, on)
@@ -191,6 +194,7 @@ private fun Editor(store: StreamStore, done: () -> Unit) {
                     add(PadElement(PadKind.BUTTON, 0.5f, 0.5f, 60f, 60f))
                     panel = Panel.ACTIONS
                 }
+                if (elements.none { it.kind == PadKind.MOUSE_MODE }) Chip("Modo mouse") { add(PadElement(PadKind.MOUSE_MODE, 0.5f, 0.5f, 40f, 40f)) }
                 for ((kind, name) in listOf(PadKind.DPAD to "Direcional", PadKind.STICK_L to "Analógico esquerdo", PadKind.STICK_R to "Analógico direito")) {
                     if (elements.none { it.kind == kind }) Chip(name) { add(PadElement(kind, 0.5f, 0.5f, 120f, 120f)) }
                 }
@@ -204,6 +208,7 @@ private fun Editor(store: StreamStore, done: () -> Unit) {
                         PadKind.DPAD -> "Direcional"
                         PadKind.STICK_L -> "Analógico esquerdo"
                         PadKind.STICK_R -> "Analógico direito"
+                        PadKind.MOUSE_MODE -> "Modo mouse"
                     }
                 )
                 val sizes = remember { (28..240 step 4).toList() }
