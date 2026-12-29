@@ -199,7 +199,7 @@ pub struct Handheld {
     // Splash de abertura do jogo.
     launching: Option<(String, Instant)>,
     splash_t: Spring,
-    /// Relógio das animações contínuas (a seta que pisca, os pontos da abertura).
+    /// Relógio das animações contínuas (a seta que pisca, o ponto de luz da abertura).
     clock: Instant,
     /// Duração do último quadro (s), para o que anda durante o desenho.
     pub(crate) dt: f32,

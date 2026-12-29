@@ -1,7 +1,7 @@
 //! Modo tela (TV/monitor, de longe), fiel ao canvas "Console · Destaque":
 //! arte do jogo em foco no fundo, fileira de ícones no topo (o focado cresce e mostra o nome),
 //! logo + Jogar/★/⋯ embaixo à esquerda, página do jogo que se expande do canto, painel Home
-//! de vidro e splash com a grade de luzes ao abrir um jogo.
+//! de vidro e splash com o ponto de luz ao abrir um jogo.
 
 pub mod paint;
 pub mod sections;
@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use nivra::Need;
 use prism_library::{Game, GameId, Launch, SourceKind};
 use prism_ui::input::{InputRouter, NavAction};
-use prism_ui::motion::{CubicBezier, Ease, Spring};
+use prism_ui::motion::{Ease, Spring};
 use prism_ui::tokens::SpringSpec;
 use prism_ui::Direction;
 
@@ -501,7 +501,7 @@ impl TvScreen {
         self.splash.is_some() && self.splash_op.target > 0.5
     }
 
-    /// Opacidade da splash (0 = fora), para o gato aparecer junto da grade de luzes.
+    /// Opacidade da splash (0 = fora), para o gato aparecer junto do ponto de luz.
     pub fn splash_alpha(&self) -> f32 {
         if self.splash.is_some() {
             self.splash_op.value.clamp(0.0, 1.0)
@@ -1574,22 +1574,9 @@ impl TvScreen {
         let cy = h * 0.5;
         p.text(z + 2, "tv.sp.t", &title, HEAD, 34.0, 700, w * 0.5, cy - 60.0, Anchor::Center, white(op), 1200.0);
         p.text(z + 2, "tv.sp.s", &sub, BODY, 19.0, 400, w * 0.5, cy - 6.0, Anchor::Center, [0.706, 0.706, 0.737, op], 0.0);
-        // Grade de luzes 3×3 (keyframes do canvas: .1 → 1 em 40% → .1, ciclo de 2,43 s).
-        let delays = [0.0, 1.35, 0.54, 1.89, 1.08, 2.16, 0.27, 1.62, 0.81];
-        let curve = CubicBezier::from_array([0.05, 0.7, 0.1, 1.0]);
-        let size = 56.0;
-        let gx = w * 0.5 - size * 0.5;
-        let gy = cy + 60.0;
-        // Easter egg: dedo/analógico puxam as luzes, cada uma com um atraso diferente.
-        let (lx, ly) = (self.light.0.value, self.light.1.value);
-        for (n, d) in delays.iter().enumerate() {
-            let (c, r) = ((n % 3) as f32, (n / 3) as f32);
-            let ph = ((t + d) % 2.43) / 2.43;
-            let o = if ph < 0.4 { 0.1 + 0.9 * curve.ease(ph / 0.4) } else { 1.0 - 0.9 * curve.ease((ph - 0.4) / 0.6) };
-            let pull = 60.0 * (1.0 + n as f32 * 0.15);
-            let cell = R::new(gx + (11.0 + 30.0 * c) * size / 100.0 + lx * pull, gy + (11.0 + 30.0 * r) * size / 100.0 + ly * pull, 18.0 * size / 100.0, 18.0 * size / 100.0);
-            p.rect(z + 2, cell, 6.0 * size / 100.0, white(o * op));
-        }
+        // O ponto de luz. Easter egg: dedo ou analógico puxam as luzes dele.
+        let pull = [self.light.0.value * 60.0, self.light.1.value * 60.0];
+        crate::ui::orb::draw(p, z + 2, [w * 0.5, cy + 88.0], 56.0, t, op, pull);
         // B Cancelar.
         let (lw, _) = measure("Cancelar", 17.0);
         p.text(z + 2, "tv.sp.c", "Cancelar", BODY, 17.0, 500, w - 96.0 - lw, h - 48.0 - 26.0, Anchor::Start, [0.604, 0.604, 0.635, op], 0.0);
