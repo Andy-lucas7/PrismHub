@@ -1,121 +1,79 @@
-//! Ícone de cada estilo de home (botão de estilo do topo), desenhado com as mesmas primitivas
-//! do ícone de rede, então serve ao modo portátil e ao modo tela.
+//! Ícone de cada estilo de home: os mesmos do app Android (`HubLayoutMode.icon`, Material Rounded
+//! e a Órbita do `PrismIcons`), no modo portátil, no modo tela e nas configurações. Fileira e
+//! Galeria não existem no Android e usam ícones da mesma família.
 
 use super::handheld::paint::Rect;
 use super::handheld::prefs::LibraryStyle;
+use nivra::compositor::{Compositor2D, TextureId};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use zeno::{Mask, Stroke, Style, Transform};
 
-/// (x, y, w, h, raio) numa caixa de 0 a 1; `true` = cheio, `false` = só contorno.
-type Shape = (f32, f32, f32, f32, f32, bool);
+/// Lado da textura: 4 px por unidade da caixa de 24, então os mips caem exatos em 48 e 24 px.
+const N: u32 = 96;
 
-fn shapes(style: LibraryStyle) -> Vec<Shape> {
-    // Traço fino e uma única peça cheia (o card em foco): leve, igual em todos os estilos.
+/// Caminhos do `material-icons-extended` 1.7.8 (a versão do app Android), na caixa de 24.
+const VIEW_QUILT: &str = "M21 6v4.5c0 0.55 -0.45 1 -1 1h-9.67c-0.55 0 -1 -0.45 -1 -1V6c0 -0.55 0.45 -1 1 -1H20C20.55 5 21 5.45 21 6ZM14.67 18v-4.5c0 -0.55 -0.45 -1 -1 -1h-3.33c-0.55 0 -1 0.45 -1 1V18c0 0.55 0.45 1 1 1h3.33C14.22 19 14.67 18.55 14.67 18ZM15.67 13.5V18c0 0.55 0.45 1 1 1H20c0.55 0 1 -0.45 1 -1v-4.5c0 -0.55 -0.45 -1 -1 -1h-3.33C16.11 12.5 15.67 12.95 15.67 13.5ZM8.33 18V6c0 -0.55 -0.45 -1 -1 -1H4C3.45 5 3 5.45 3 6v12c0 0.55 0.45 1 1 1h3.33C7.89 19 8.33 18.55 8.33 18Z";
+const VIEW_CAROUSEL: &str = "M3 7h2c0.55 0 1 0.45 1 1v8c0 0.55 -0.45 1 -1 1H3c-0.55 0 -1 -0.45 -1 -1V8C2 7.45 2.45 7 3 7ZM8 19h8c0.55 0 1 -0.45 1 -1V6c0 -0.55 -0.45 -1 -1 -1H8C7.45 5 7 5.45 7 6v12C7 18.55 7.45 19 8 19ZM19 7h2c0.55 0 1 0.45 1 1v8c0 0.55 -0.45 1 -1 1h-2c-0.55 0 -1 -0.45 -1 -1V8C18 7.45 18.45 7 19 7Z";
+const GRID_VIEW: &str = "M5 11h4c1.1 0 2 -0.9 2 -2V5c0 -1.1 -0.9 -2 -2 -2H5C3.9 3 3 3.9 3 5v4C3 10.1 3.9 11 5 11ZM5 21h4c1.1 0 2 -0.9 2 -2v-4c0 -1.1 -0.9 -2 -2 -2H5c-1.1 0 -2 0.9 -2 2v4C3 20.1 3.9 21 5 21ZM13 5v4c0 1.1 0.9 2 2 2h4c1.1 0 2 -0.9 2 -2V5c0 -1.1 -0.9 -2 -2 -2h-4C13.9 3 13 3.9 13 5ZM15 21h4c1.1 0 2 -0.9 2 -2v-4c0 -1.1 -0.9 -2 -2 -2h-4c-1.1 0 -2 0.9 -2 2v4C13 20.1 13.9 21 15 21Z";
+const VIEW_WEEK: &str = "M5.33 20H4c-1.1 0 -2 -0.9 -2 -2V6c0 -1.1 0.9 -2 2 -2h1.33c1.1 0 2 0.9 2 2v12C7.33 19.1 6.44 20 5.33 20ZM22 18V6c0 -1.1 -0.9 -2 -2 -2h-1.33c-1.1 0 -2 0.9 -2 2v12c0 1.1 0.9 2 2 2H20C21.11 20 22 19.1 22 18ZM14.67 18V6c0 -1.1 -0.9 -2 -2 -2h-1.33c-1.1 0 -2 0.9 -2 2v12c0 1.1 0.9 2 2 2h1.33C13.77 20 14.67 19.1 14.67 18Z";
+const VIEW_DAY: &str = "M3 21h17c0.55 0 1 -0.45 1 -1v-1c0 -0.55 -0.45 -1 -1 -1H3c-0.55 0 -1 0.45 -1 1v1c0 0.55 0.45 1 1 1ZM20 8H3c-0.55 0 -1 0.45 -1 1v6c0 0.55 0.45 1 1 1h17c0.55 0 1 -0.45 1 -1V9c0 -0.55 -0.45 -1 -1 -1ZM2 4v1c0 0.55 0.45 1 1 1h17c0.55 0 1 -0.45 1 -1V4c0 -0.55 -0.45 -1 -1 -1H3c-0.55 0 -1 0.45 -1 1Z";
+const VIEW_MODULE: &str = "M14.67 6v4.5c0 0.55 -0.45 1 -1 1h-3.33c-0.55 0 -1 -0.45 -1 -1V6c0 -0.55 0.45 -1 1 -1h3.33C14.22 5 14.67 5.45 14.67 6ZM16.67 11.5H20c0.55 0 1 -0.45 1 -1V6c0 -0.55 -0.45 -1 -1 -1h-3.33c-0.55 0 -1 0.45 -1 1v4.5C15.67 11.05 16.11 11.5 16.67 11.5ZM14.67 18v-4.5c0 -0.55 -0.45 -1 -1 -1h-3.33c-0.55 0 -1 0.45 -1 1V18c0 0.55 0.45 1 1 1h3.33C14.22 19 14.67 18.55 14.67 18ZM15.67 13.5V18c0 0.55 0.45 1 1 1H20c0.55 0 1 -0.45 1 -1v-4.5c0 -0.55 -0.45 -1 -1 -1h-3.33C16.11 12.5 15.67 12.95 15.67 13.5ZM7.33 12.5H4c-0.55 0 -1 0.45 -1 1V18c0 0.55 0.45 1 1 1h3.33c0.55 0 1 -0.45 1 -1v-4.5C8.33 12.95 7.89 12.5 7.33 12.5ZM8.33 10.5V6c0 -0.55 -0.45 -1 -1 -1H4C3.45 5 3 5.45 3 6v4.5c0 0.55 0.45 1 1 1h3.33C7.89 11.5 8.33 11.05 8.33 10.5Z";
+/// A Órbita do `PrismIcons`: planeta, anel inclinado em -28 graus (traço 1,8) e a lua sobre ele.
+const PLANET: &str = "M8.4 12A3.6 3.6 0 1 1 15.6 12A3.6 3.6 0 1 1 8.4 12Z";
+const RING: &str = "M3.347 16.601A9.8 4.2 -28 1 0 20.653 7.399A9.8 4.2 -28 1 0 3.347 16.601Z";
+const MOON: &str = "M18.553 7.399A2.1 2.1 0 1 1 22.753 7.399A2.1 2.1 0 1 1 18.553 7.399Z";
+
+static ICONS: OnceLock<[TextureId; LibraryStyle::ALL.len()]> = OnceLock::new();
+
+fn layers(style: LibraryStyle) -> &'static [(&'static str, Option<f32>)] {
     match style {
-        // Destaque cheio e a fileira de capas em contorno.
-        LibraryStyle::Spotlight => {
-            let mut v = vec![(0.0, 0.0, 1.0, 0.56, 0.16, true)];
-            for i in 0..3 {
-                v.push((i as f32 * 0.37, 0.7, 0.26, 0.3, 0.1, false));
-            }
-            v
-        }
-        // 2 x 2, com o primeiro cheio.
-        LibraryStyle::Grid => vec![
-            (0.0, 0.0, 0.44, 0.44, 0.14, true),
-            (0.56, 0.0, 0.44, 0.44, 0.14, false),
-            (0.0, 0.56, 0.44, 0.44, 0.14, false),
-            (0.56, 0.56, 0.44, 0.44, 0.14, false),
-        ],
-        // Capa do meio cheia e alta, laterais em contorno.
-        LibraryStyle::Carousel => vec![
-            (0.0, 0.24, 0.2, 0.52, 0.1, false),
-            (0.3, 0.0, 0.4, 1.0, 0.14, true),
-            (0.8, 0.24, 0.2, 0.52, 0.1, false),
-        ],
-        // Prateleira: duas fileiras em contorno com uma capa cheia.
-        LibraryStyle::Shelf => vec![
-            (0.0, 0.0, 0.26, 0.4, 0.1, false),
-            (0.37, 0.0, 0.26, 0.4, 0.1, true),
-            (0.74, 0.0, 0.26, 0.4, 0.1, false),
-            (0.0, 0.6, 0.26, 0.4, 0.1, false),
-            (0.37, 0.6, 0.26, 0.4, 0.1, false),
-            (0.74, 0.6, 0.26, 0.4, 0.1, false),
-        ],
-        // Espiral: desenhada à parte (cards girados).
-        LibraryStyle::Orbit => Vec::new(),
-        // Fileira de capas planas, a do meio cheia.
-        LibraryStyle::Row => vec![
-            (0.0, 0.22, 0.28, 0.56, 0.1, false),
-            (0.36, 0.22, 0.28, 0.56, 0.1, true),
-            (0.72, 0.22, 0.28, 0.56, 0.1, false),
-        ],
-        // Galeria: 3 x 2 capas pequenas, a primeira cheia.
-        LibraryStyle::Gallery => {
-            let mut v = Vec::new();
-            for r in 0..2 {
-                for c in 0..3 {
-                    v.push((c as f32 * 0.37, r as f32 * 0.56, 0.26, 0.44, 0.1, r == 0 && c == 0));
-                }
-            }
-            v
-        }
+        LibraryStyle::Spotlight => &[(VIEW_QUILT, None)],
+        LibraryStyle::Grid => &[(GRID_VIEW, None)],
+        LibraryStyle::Carousel => &[(VIEW_CAROUSEL, None)],
+        LibraryStyle::Shelf => &[(VIEW_WEEK, None)],
+        LibraryStyle::Orbit => &[(PLANET, None), (RING, Some(1.8)), (MOON, None)],
+        LibraryStyle::Row => &[(VIEW_DAY, None)],
+        LibraryStyle::Gallery => &[(VIEW_MODULE, None)],
     }
 }
 
-/// Cards numa espiral (o ícone da Espiral): `n` cards, `step` rad entre eles, o raio caindo para
-/// `per_turn` a cada volta, esticada `stretch` na horizontal. Devolve `(x, y, larg, alt, ângulo)`
-/// em unidades do raio externo, já centrados; o primeiro é o maior.
-pub fn spiral(n: usize, step: f32, per_turn: f32, stretch: f32) -> Vec<(f32, f32, f32, f32, f32)> {
-    let k = -per_turn.ln() / std::f32::consts::TAU;
-    let mut v: Vec<(f32, f32, f32, f32, f32)> = (0..n)
-        .map(|i| {
-            let th = i as f32 * step;
-            let r = (-k * th).exp();
-            let (s, c) = (th + 2.4).sin_cos();
-            // Tangente da espiral (já esticada): o card acompanha a curva.
-            let angle = (-k * s + c).atan2((-k * c - s) * stretch);
-            (r * c * stretch, r * s, r * step * 0.78, r * (1.0 - per_turn) * 0.62, angle)
-        })
+/// Branco pré-multiplicado com a cobertura do desenho.
+fn bake(style: LibraryStyle) -> Vec<u8> {
+    let mut alpha = vec![0u8; (N * N) as usize];
+    for &(path, stroke) in layers(style) {
+        let fill = Style::default();
+        let (mask, _) = Mask::new(path)
+            .size(N, N)
+            .style(stroke.map_or(fill, |w| Stroke::new(w).into()))
+            .transform(Some(Transform::scale(N as f32 / 24.0, N as f32 / 24.0)))
+            .render();
+        for (a, m) in alpha.iter_mut().zip(mask) {
+            *a = (*a).max(m);
+        }
+    }
+    alpha.into_iter().flat_map(|a| [a; 4]).collect()
+}
+
+/// Sobe as texturas uma vez, junto das outras texturas fixas da interface.
+pub fn init(c: &mut Compositor2D, device: &wgpu::Device, queue: &wgpu::Queue) {
+    let ids: Vec<TextureId> = LibraryStyle::ALL
+        .into_iter()
+        .filter_map(|s| c.create_texture_rgba_mipped(device, queue, N, N, &bake(s)))
         .collect();
-    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
-    for &(x, y, w, h, a) in &v {
-        let (s, c) = a.sin_cos();
-        let e = [(c * w).abs() * 0.5 + (s * h).abs() * 0.5, (s * w).abs() * 0.5 + (c * h).abs() * 0.5];
-        lo = [lo[0].min(x - e[0]), lo[1].min(y - e[1])];
-        hi = [hi[0].max(x + e[0]), hi[1].max(y + e[1])];
+    if let Ok(ids) = ids.try_into() {
+        let _ = ICONS.set(ids);
     }
-    for q in &mut v {
-        q.0 -= (lo[0] + hi[0]) * 0.5;
-        q.1 -= (lo[1] + hi[1]) * 0.5;
-    }
-    v
 }
 
 /// Desenha o ícone do estilo dentro de `box_` (quadrada, centralizada).
 pub fn draw(p: &mut nivra::Painter<'_>, z: u32, box_: Rect, style: LibraryStyle, color: [f32; 4]) {
-    let s = box_.w.min(box_.h);
-    let (ox, oy) = (box_.x + (box_.w - s) * 0.5, box_.y + (box_.h - s) * 0.5);
-    let line = (s * 0.075).max(1.2);
-    if style == LibraryStyle::Orbit {
-        for (i, (x, y, w, h, a)) in spiral(8, 0.82, 0.36, 1.0).into_iter().enumerate() {
-            let k = s * 0.52;
-            let rect = Rect::new(ox + s * 0.5 + (x - w * 0.5) * k, oy + s * 0.5 + (y - h * 0.5) * k, w * k, h * k);
-            let fade = if i == 0 { 1.0 } else { 0.85 - i as f32 * 0.07 };
-            p.rect_rot(z, rect, k * h * 0.2, [color[0], color[1], color[2], color[3] * fade], a);
-        }
-        return;
-    }
-    for (x, y, w, h, r, fill) in shapes(style) {
-        let rect = Rect::new(ox + x * s, oy + y * s, w * s, h * s);
-        if fill {
-            p.rect(z, rect, r * s, color);
-        } else {
-            p.stroke(z, rect, r * s, line, color);
-        }
-    }
+    let Some(ids) = ICONS.get() else { return };
+    let Some(i) = LibraryStyle::ALL.iter().position(|&s| s == style) else { return };
+    let side = box_.w.min(box_.h);
+    let r = Rect::new(box_.x + (box_.w - side) * 0.5, box_.y + (box_.h - side) * 0.5, side, side);
+    p.texture(z, ids[i], r, [0.0, 0.0, 1.0, 1.0], 0.0, color);
 }
-
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
 static NAME: Mutex<Option<(LibraryStyle, Option<Instant>)>> = Mutex::new(None);
 /// Espera da transição entre estilos, depois entra, fica e sai.
