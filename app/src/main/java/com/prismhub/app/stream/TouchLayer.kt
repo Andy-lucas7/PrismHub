@@ -123,7 +123,7 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
 
     // ---- Drawing
 
-    private val painter = PadPainter(dp)
+    private val painter = PadPainter(context)
 
     override fun onDraw(c: Canvas) {
         if (!padVisible) return

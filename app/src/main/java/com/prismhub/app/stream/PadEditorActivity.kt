@@ -110,7 +110,7 @@ private fun Editor(store: StreamStore, done: () -> Unit) {
             abs(p.x - e.x * w) <= e.w * u / 2 + 6 * dp && abs(p.y - e.y * h) <= e.h * u / 2 + 6 * dp
         }.minByOrNull { now[it].w * now[it].h } ?: -1
 
-        val painter = remember { PadPainter(dp) }
+        val painter = LocalContext.current.let { context -> remember { PadPainter(context) } }
         Canvas(
             Modifier
                 .fillMaxSize()

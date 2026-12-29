@@ -1,11 +1,19 @@
 package com.prismhub.app.stream
 
+import android.content.Context
 import android.graphics.Canvas
 import android.graphics.CornerPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.graphics.vector.VectorPath
+import androidx.compose.ui.graphics.vector.toPath
+import com.prismhub.app.R
+import kotlin.math.roundToInt
 import kotlinx.serialization.Serializable
 
 /** MOUSE_MODE is not a button of the pad: it turns the finger on the free screen into the PC's mouse. */
@@ -94,8 +102,8 @@ internal object PadKeys {
 internal val PadAction.name get() = PadKeys.names[this] ?: "?"
 
 /**
- * Home (the pad's guide button) and the mouse toggle, on the top row between the shoulders: in reach,
- * and out of the picture's middle. [cx] and [cy] are in pixels of the screen.
+ * Home (the pad's guide button) and the mouse toggle, on the top row between the shoulders: Home in the
+ * middle, under the menu handle, and the toggle to the right. [cx] and [cy] are in pixels of the screen.
  */
 private fun systemButton(kind: PadKind, cx: Float, cy: Float, width: Float, height: Float) = PadElement(
     kind, cx / width, cy / height, 40f, 40f,
@@ -108,7 +116,7 @@ private fun systemButton(kind: PadKind, cx: Float, cy: Float, width: Float, heig
  */
 internal fun List<PadElement>.withSystemButtons(): List<PadElement> = this +
     listOfNotNull(
-        systemButton(PadKind.BUTTON, .35f, .072f, 1f, 1f).takeIf { none { e -> e.actions.any { it == PadAction(ActionType.PAD, PadState.GUIDE) } } },
+        systemButton(PadKind.BUTTON, .5f, .133f, 1f, 1f).takeIf { none { e -> e.actions.any { it == PadAction(ActionType.PAD, PadState.GUIDE) } } },
         systemButton(PadKind.MOUSE_MODE, .65f, .072f, 1f, 1f).takeIf { none { e -> e.kind == PadKind.MOUSE_MODE } }
     )
 
@@ -130,7 +138,8 @@ internal fun defaultLayout(width: Float, height: Float, insetL: Int, insetR: Int
     button(r - 24 * u, 92 * u, 44f, 44f, ActionType.PAD, PadState.R3)
     button(width / 2 - 76 * u, 28 * u, 48f, 32f, ActionType.PAD, PadState.BACK)
     button(width / 2 + 76 * u, 28 * u, 48f, 32f, ActionType.PAD, PadState.START)
-    out.add(systemButton(PadKind.BUTTON, width / 2 - 132 * u, 28 * u, width, height))
+    // The handle of the player's menu takes the first 30 dp of the middle, whatever the pad's size.
+    out.add(systemButton(PadKind.BUTTON, width / 2, 30 * dp + 22 * u, width, height))
     out.add(systemButton(PadKind.MOUSE_MODE, width / 2 + 132 * u, 28 * u, width, height))
     val fx = r - 92 * u
     val fy = height - 112 * u
@@ -147,8 +156,14 @@ internal fun defaultLayout(width: Float, height: Float, insetL: Int, insetR: Int
 }
 
 /** Flat fill and a thin line, like the rest of the app. Used by the player and by the editor. */
-internal class PadPainter(private val dp: Float) {
+internal class PadPainter(context: Context) {
+    private val dp = context.resources.displayMetrics.density
     var alpha = 0.55f
+    private val cat = context.getDrawable(R.drawable.ic_prism_cat_logo)!!.mutate()
+    private val touchIcon = Icons.Rounded.TouchApp
+    private val touchPath = android.graphics.Path().apply {
+        for (node in touchIcon.root) if (node is VectorPath) addPath(node.pathData.toPath().asAndroidPath())
+    }
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -194,36 +209,25 @@ internal class PadPainter(private val dp: Float) {
         c.drawText(label, x, y - (text.ascent() + text.descent()) / 2, text)
     }
 
-    /** Home: a button with a house. */
+    /** Home: a button with the PrismHub cat. */
     fun home(c: Canvas, x: Float, y: Float, w: Float, h: Float, outline: PadOutline, on: Boolean) {
         button(c, x, y, w, h, outline, on, "")
-        val s = minOf(w, h) * 0.26f
-        path.reset()
-        path.moveTo(x, y - s)
-        path.lineTo(x + s * 1.1f, y - s * 0.1f)
-        path.lineTo(x + s * 0.75f, y - s * 0.1f)
-        path.lineTo(x + s * 0.75f, y + s * 0.9f)
-        path.lineTo(x + s * 0.2f, y + s * 0.9f)
-        path.lineTo(x + s * 0.2f, y + s * 0.3f)
-        path.lineTo(x - s * 0.2f, y + s * 0.3f)
-        path.lineTo(x - s * 0.2f, y + s * 0.9f)
-        path.lineTo(x - s * 0.75f, y + s * 0.9f)
-        path.lineTo(x - s * 0.75f, y - s * 0.1f)
-        path.lineTo(x - s * 1.1f, y - s * 0.1f)
-        path.close()
-        fill.color = glyph(on)
-        c.drawPath(path, fill)
+        val s = (minOf(w, h) * 0.31f).roundToInt()
+        cat.setTint(glyph(on))
+        cat.setBounds(x.roundToInt() - s, y.roundToInt() - s, x.roundToInt() + s, y.roundToInt() + s)
+        cat.draw(c)
     }
 
-    /** The mouse toggle: a button with a computer mouse, lit while the mode is on. */
+    /** The mouse toggle: a button with a touching finger, lit while the mode is on. */
     fun mouse(c: Canvas, x: Float, y: Float, w: Float, h: Float, on: Boolean) {
         button(c, x, y, w, h, PadOutline.ROUND, on, "")
-        val s = minOf(w, h) * 0.27f
-        line.color = glyph(on)
-        line.strokeWidth = 1.7f * dp
-        box.set(x - s * 0.68f, y - s, x + s * 0.68f, y + s)
-        c.drawRoundRect(box, s * 0.68f, s * 0.68f, line)
-        c.drawLine(x, y - s * 0.6f, x, y - s * 0.1f, line)
+        val side = minOf(w, h) * 0.56f
+        fill.color = glyph(on)
+        c.save()
+        c.translate(x - side / 2, y - side / 2)
+        c.scale(side / touchIcon.viewportWidth, side / touchIcon.viewportHeight)
+        c.drawPath(touchPath, fill)
+        c.restore()
     }
 
     private fun glyph(on: Boolean) = if (on) 0xff000000.toInt() else white(1.7f)

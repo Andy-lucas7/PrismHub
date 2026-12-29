@@ -12,15 +12,18 @@ import kotlin.math.abs
 
 class PadLayoutTest {
     @Test
-    fun homeAndMouseToggleShareTheTopRowWithoutCoveringAnything() {
+    fun homeInTheMiddleAndMouseToggleToTheRightCoverNothing() {
         // Landscape phones in dp, with and without a camera cutout
         for ((w, h, cut) in listOf(Triple(732f, 360f, 0), Triple(872f, 392f, 34), Triple(960f, 432f, 0))) {
             val all = defaultLayout(w, h, cut, 0, 1f, 1f)
             val system = all.filter { it.home || it.kind == PadKind.MOUSE_MODE }
             assertEquals(2, system.size)
+            val home = system.single { it.home }
+            assertEquals(.5f, home.x, .001f)
+            assertTrue("under the menu handle at $w x $h", home.y * h - home.h / 2 >= 30f)
+            val toggle = system.single { it.kind == PadKind.MOUSE_MODE }
+            assertEquals(132f, toggle.x * w - w / 2, .5f)
             for (s in system) {
-                assertEquals(28f, s.y * h, .5f)
-                assertEquals(132f, abs(s.x * w - w / 2), .5f)
                 for (o in all - s) assertTrue(
                     "$s over $o at $w x $h",
                     abs(s.x - o.x) * w >= (s.w + o.w) / 2 || abs(s.y - o.y) * h >= (s.h + o.h) / 2
