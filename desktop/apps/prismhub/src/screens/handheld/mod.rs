@@ -1603,7 +1603,15 @@ impl Handheld {
     /// O jogo chegou à tela (ou não abriu, ou a espera foi cancelada).
     pub fn dismiss_launch(&mut self) {
         self.launching = None;
-        self.splash_t.set_target(0.0);
+        self.splash_t.snap(0.0);
+    }
+
+    /// Liga a abertura (se já não estiver na tela).
+    pub fn show_launch(&mut self, title: &str) {
+        if self.launching.is_none() {
+            self.launching = Some((title.to_string(), Instant::now()));
+            self.splash_t.set_target(1.0);
+        }
     }
 
     /// Traduz `Launch(usize::MAX)` (Jogar na folha) para o índice real do jogo.

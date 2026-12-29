@@ -325,10 +325,12 @@ impl TvScreen {
         self.splash_up() && self.splash.as_ref().is_some_and(|s| !s.boot)
     }
 
-    /// O jogo chegou à tela (ou não abriu): some a abertura.
+    /// O jogo chegou à tela (ou não abriu): a abertura sai na hora. Com o jogo na frente o hub para
+    /// de desenhar, e um sumiço pela metade reapareceria na volta.
     pub fn dismiss_launch(&mut self) {
         if self.splash.as_ref().is_some_and(|s| !s.boot) {
-            self.splash_op.set_target(0.0);
+            self.splash = None;
+            self.splash_op.snap(0.0);
         }
     }
 
@@ -419,11 +421,19 @@ impl TvScreen {
 
     fn launch(&mut self) {
         let Some(g) = self.focused().cloned() else { return };
+        self.show_launch(&g);
+        self.last_launched = Some(g.title.clone());
+        self.requests.push(TvRequest::Launch(g));
+    }
+
+    /// Liga a abertura de `g` (se já não estiver na tela).
+    pub fn show_launch(&mut self, g: &Game) {
+        if self.waiting_launch() {
+            return;
+        }
         let plat = if g.platform.key() == "pc" { "PC".to_string() } else { g.platform.label().to_string() };
         self.splash = Some(Splash { title: g.title.clone(), subtitle: format!("{plat} · preparando o jogo"), t: 0.0, boot: false });
         self.splash_op.set_target(1.0);
-        self.last_launched = Some(g.title.clone());
-        self.requests.push(TvRequest::Launch(g));
     }
 
     fn edit_focused(&mut self) {

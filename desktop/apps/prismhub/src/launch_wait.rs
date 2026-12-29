@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use prism_library::Game;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
-use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId};
 
 use crate::overlay::{sys, Overlay};
 
@@ -27,22 +27,38 @@ impl LaunchWait {
         Self { id: g.id.clone(), since: now, looked: now }
     }
 
-    /// `true` = o jogo está na frente (ou não vem mais): a abertura pode sair. `own` = janelas do hub.
-    pub fn over(&mut self, overlay: &Overlay, own: &[isize]) -> bool {
+    /// `Some` = a abertura pode sair: com o processo do jogo que está na frente, ou `Some(None)` se
+    /// ele não vem mais. `own` = janelas do hub.
+    pub fn over(&mut self, overlay: &Overlay, own: &[isize]) -> Option<Option<u32>> {
         if self.looked.elapsed() < LOOK {
-            return false;
+            return None;
         }
         self.looked = Instant::now();
         if self.since.elapsed() > GIVE_UP {
-            return true;
+            return Some(None);
         }
-        let Some(f) = sys::foreground().filter(|f| !own.contains(&f.hwnd)) else { return false };
+        let f = sys::foreground().filter(|f| !own.contains(&f.hwnd))?;
         if overlay.match_game(&f).is_some_and(|g| g.id == self.id) {
-            return true;
+            return Some(Some(f.pid));
         }
         // Jogo que a biblioteca não reconhece pelo exe: tomou a tela inteira.
         let shell = f.exe.as_ref().and_then(|e| e.file_name()).is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe"));
-        !shell && fills_monitor(f.hwnd)
+        (!shell && fills_monitor(f.hwnd)).then_some(Some(f.pid))
+    }
+}
+
+/// O jogo (processo `pid`) está na frente, cobrindo inteiro o monitor onde o hub está: nada do hub
+/// aparece, e desenhar atrás dele só tiraria quadros do jogo.
+pub fn covers(pid: u32, hub: isize) -> bool {
+    // SAFETY: só leem a janela da frente e o monitor de cada janela.
+    unsafe {
+        let front = GetForegroundWindow();
+        let mut owner = 0u32;
+        GetWindowThreadProcessId(front, Some(&mut owner));
+        owner == pid
+            && front.0 as isize != hub
+            && MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(HWND(hub as _), MONITOR_DEFAULTTONEAREST)
+            && fills_monitor(front.0 as isize)
     }
 }
 
