@@ -260,7 +260,6 @@ private fun PlayerCapsule(
             Modifier
                 .weight(1f, fill = false)
                 .clickable(source, indication = null) {
-                    PrismSounds.play(Sfx.SELECT)
                     onPlay()
                 },
             verticalAlignment = Alignment.CenterVertically

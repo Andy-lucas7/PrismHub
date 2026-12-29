@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
 
+use prism_cat::sound::{sfx_samples, to_wav, Sfx, Theme};
 use windows::core::{factory, s, w, Interface, PCSTR, PCWSTR};
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
@@ -24,6 +25,7 @@ use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT, SND_PURGE};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
@@ -48,7 +50,8 @@ pub struct Wave {
 
 impl Wave {
     /// `over` é chamado quando ela acaba (ou não pôde começar).
-    pub fn start(title: String, cover: Option<PathBuf>, over: impl FnOnce() + Send + 'static) -> Option<Self> {
+    /// `volume` é o ganho dos sons do hub (0 = desligados).
+    pub fn start(title: String, cover: Option<PathBuf>, volume: f32, over: impl FnOnce() + Send + 'static) -> Option<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
         let (done_tx, done) = std::sync::mpsc::channel::<()>();
@@ -57,7 +60,7 @@ impl Wave {
             .spawn(move || {
                 // Fecha o canal ao sair, antes de acordar quem espera.
                 let alive = done_tx;
-                if let Err(e) = unsafe { run(&title, cover, &flag) } {
+                if let Err(e) = unsafe { run(&title, cover, volume, &flag) } {
                     eprintln!("[prismhub] onda da transmissão: {e}");
                 }
                 flag.store(true, Relaxed);
@@ -408,8 +411,19 @@ impl Capture {
     }
 }
 
+/// Para o som ao sair, antes de o WAV dele ser solto.
+struct Silence;
+
+impl Drop for Silence {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = PlaySoundW(PCWSTR::null(), None, SND_PURGE);
+        }
+    }
+}
+
 /// Toca a onda no monitor principal. Devolve quantos quadros desenhou.
-unsafe fn run(title: &str, cover: Option<PathBuf>, stop: &AtomicBool) -> windows::core::Result<u32> {
+unsafe fn run(title: &str, cover: Option<PathBuf>, volume: f32, stop: &AtomicBool) -> windows::core::Result<u32> {
     RoInitialize(RO_INIT_MULTITHREADED)?;
     let _apartment = Apartment;
 
@@ -524,6 +538,13 @@ unsafe fn run(title: &str, cover: Option<PathBuf>, stop: &AtomicBool) -> windows
         ctx.OMSetRenderTargets(None, None);
     };
 
+    // O som vai direto ao Windows: com o hub dormindo na bandeja o mixer dele não está no ar. O WAV
+    // vive até a thread acabar, bem depois de ele terminar de tocar.
+    let sound = (volume > 0.0).then(|| {
+        let samples = sfx_samples(Theme::Modern, Sfx::Burst);
+        to_wav(&samples.iter().map(|v| (v * volume).clamp(-1.0, 1.0)).collect::<Vec<f32>>())
+    });
+    let _silence = Silence;
     let mut started: Option<Instant> = None;
     let waiting = Instant::now();
     let mut frames = 0;
@@ -575,6 +596,9 @@ unsafe fn run(title: &str, cover: Option<PathBuf>, stop: &AtomicBool) -> windows
         frames += 1;
         if frames == 1 {
             let _ = ShowWindow(win.0, SW_SHOWNOACTIVATE);
+            if let Some(wav) = &sound {
+                let _ = PlaySoundW(PCWSTR(wav.as_ptr().cast()), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+            }
         }
     }
     Ok(frames)
@@ -602,7 +626,7 @@ mod tests {
     #[ignore = "mostra a onda na tela por quatro segundos"]
     fn plays() {
         let began = Instant::now();
-        let frames = unsafe { run("Crimson Desert", None, &AtomicBool::new(false)) }.expect("a onda tocou");
+        let frames = unsafe { run("Crimson Desert", None, 1.0, &AtomicBool::new(false)) }.expect("a onda tocou");
         let secs = began.elapsed().as_secs_f32();
         eprintln!("onda: {frames} quadros em {secs:.2} s ({:.0} fps)", frames as f32 / END);
         assert!(frames > 60);

@@ -378,6 +378,8 @@ pub enum Sfx {
     Layout,
     Open,
     Enter,
+    /// O jogo passando para o celular (a onda).
+    Burst,
 }
 
 fn pad1(notes: &'static [f64], glide: f64, attack: f64, decay: f64, cut: (f64, f64, f64), start: f64, level: f64) -> Pad {
@@ -386,6 +388,7 @@ fn pad1(notes: &'static [f64], glide: f64, attack: f64, decay: f64, cut: (f64, f
 
 fn render_modern(sfx: Sfx) -> Vec<f32> {
     match sfx {
+        Sfx::Burst => burst(),
         Sfx::Move => modern(0.32, 0.16, &[pad1(&[523.25, 784.0], -0.6, 0.006, 0.05, (2200.0, 2600.0, 700.0), 0.0, 0.9)], 0.0, 1000.0, 1000.0),
         Sfx::Select => modern(
             1.1,
@@ -460,6 +463,7 @@ fn piano(seconds: f64, notes: &[(f64, f64)], velocity: f64, level: f64) -> Vec<f
 
 fn render_notes(sfx: Sfx) -> Vec<f32> {
     match sfx {
+        Sfx::Burst => burst(),
         Sfx::Move => piano(0.7, &[(784.0, 0.0)], 0.35, 0.75),
         Sfx::Select => piano(1.6, &[(523.25, 0.0), (659.25, 0.045), (783.99, 0.09), (1046.5, 0.135)], 0.6, 1.0),
         Sfx::Back => piano(1.0, &[(783.99, 0.0), (659.25, 0.09)], 0.45, 1.0),
@@ -532,6 +536,7 @@ fn chiptune(notes: &[(f64, f64)], volume: f64) -> Vec<f32> {
 
 fn render_retro(sfx: Sfx) -> Vec<f32> {
     match sfx {
+        Sfx::Burst => burst(),
         Sfx::Move => chiptune(&[(1760.0, 0.03)], 0.5),
         Sfx::Select => chiptune(&[(1046.5, 0.05), (1318.5, 0.05), (1568.0, 0.05), (2093.0, 0.12)], 0.6),
         Sfx::Back => chiptune(&[(784.0, 0.05), (523.25, 0.08)], 0.6),
@@ -554,6 +559,7 @@ fn chimes(seconds: f64, notes: &[(f64, f64)]) -> Vec<f32> {
 
 fn render_fun(sfx: Sfx) -> Vec<f32> {
     match sfx {
+        Sfx::Burst => burst(),
         Sfx::Move => buffer(0.045, |t| env(t, 0.0015, 0.009) * (tone(t, 2093.0) * 0.7 + tone(t, 3136.0) * 0.3)),
         Sfx::Select => buffer(0.42, |t| env(t, 0.003, 0.09) * bell(t, 1318.5) * 0.8 + env(t - 0.075, 0.003, 0.14) * bell(t - 0.075, 1975.5)),
         Sfx::Back => buffer(0.16, |t| env(t, 0.002, 0.045) * tone(t, 1046.5 - 320.0 * (t / 0.16))),
@@ -573,10 +579,53 @@ fn render_fun(sfx: Sfx) -> Vec<f32> {
     }
 }
 
+/// O som da passagem do jogo para o celular: um fôlego enquanto a luz junta (0,28 s), depois um baque
+/// grave, um brilho e ar que somem com a onda. O mesmo em todos os temas, igual ao do Android.
+fn burst() -> Vec<f32> {
+    let rate = f64::from(RATE);
+    let n = (1.6 * rate) as usize;
+    let hit = 0.28;
+    let mut dry = vec![0.0f64; n];
+    let mut seed = 0x2545_F491u64;
+    let (mut air, mut rise, mut low) = (0.0f64, 0.0f64, 0.0f64);
+    for (i, out) in dry.iter_mut().enumerate() {
+        let t = i as f64 / rate;
+        seed = (seed * 1_103_515_245 + 12_345) & 0x7FFF_FFFF;
+        let noise = seed as f64 / 1_073_741_823.5 - 1.0;
+        let u = t - hit;
+        *out = if u < 0.0 {
+            let k = t / hit;
+            rise += (220.0 + 440.0 * k * k) / rate;
+            air += (0.02 + 0.22 * k) * (noise - air);
+            k * k * ((2.0 * PI * rise).sin() * 0.22 + air * 0.35)
+        } else {
+            low += (52.0 + 110.0 * (-u / 0.06).exp()) / rate;
+            let mut v = (2.0 * PI * low).sin() * (-u / 0.22).exp() * 0.9;
+            for (k, hz) in [880.0, 1318.5, 1760.0, 2637.0].into_iter().enumerate() {
+                let w = u - k as f64 * 0.035;
+                if w > 0.0 {
+                    v += ((2.0 * PI * hz * w).sin() + (2.0 * PI * hz * 1.003 * w).sin())
+                        * (w / 0.004).min(1.0)
+                        * (-w / 0.42).exp()
+                        * 0.07
+                        / (1.0 + 0.4 * k as f64);
+                }
+            }
+            air += (0.02 + 0.33 * (-u / 0.25).exp()) * (noise - air);
+            v + air * (-u / 0.3).exp() * 0.45
+        };
+    }
+    let wet = room_reverb(&dry);
+    let mix: Vec<f64> = dry.iter().zip(&wet).map(|(d, w)| d + w * 0.3).collect();
+    let peak = mix.iter().fold(1e-6f64, |m, v| m.max(v.abs()));
+    finish(&mix, 0.9 / peak)
+}
+
 /// Amostras de um som da interface, já com o volume do Android.
 pub fn sfx_samples(theme: Theme, sfx: Sfx) -> Vec<f32> {
     let mut out = match theme {
         Theme::Off => return Vec::new(),
+        _ if sfx == Sfx::Burst => burst(),
         Theme::Modern => render_modern(sfx),
         Theme::Notes => render_notes(sfx),
         Theme::Fun => render_fun(sfx),
@@ -591,6 +640,7 @@ pub fn sfx_samples(theme: Theme, sfx: Sfx) -> Vec<f32> {
             }
         }
         Sfx::Select | Sfx::Enter => 0.6,
+        Sfx::Burst => 0.8,
         _ => 0.45,
     };
     for s in &mut out {
@@ -652,7 +702,7 @@ mod tests {
     #[test]
     fn every_theme_renders_every_sound() {
         for theme in [Theme::Modern, Theme::Notes, Theme::Fun, Theme::Retro] {
-            for sfx in [Sfx::Move, Sfx::Select, Sfx::Back, Sfx::Section, Sfx::Layout, Sfx::Open, Sfx::Enter] {
+            for sfx in [Sfx::Move, Sfx::Select, Sfx::Back, Sfx::Section, Sfx::Layout, Sfx::Open, Sfx::Enter, Sfx::Burst] {
                 let s = sfx_samples(theme, sfx);
                 assert!(s.len() > 500, "{theme:?} {sfx:?} curto: {}", s.len());
                 assert!(s.iter().all(|v| v.is_finite()), "{theme:?} {sfx:?} tem NaN");

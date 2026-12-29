@@ -88,11 +88,9 @@ float4 main(Pixel i) : SV_Target {
     }
     h *= 4.0 * reach * exp(-T * 0.55) * fade;
 
-    float2 off = v / d * h * unit * 0.11;
-    float3 c;
-    c.r = source.SampleLevel(linear_clamp, (p - off * 1.14) / size, 0).r;
-    c.g = source.SampleLevel(linear_clamp, (p - off) / size, 0).g;
-    c.b = source.SampleLevel(linear_clamp, (p - off * 0.86) / size, 0).b;
+    // Ondulação suave e sem separar as cores: a tela do PC se mexe, sem parecer quebrada
+    float2 off = v / d * h * unit * 0.06;
+    float3 c = source.SampleLevel(linear_clamp, (p - off) / size, 0).rgb;
 
     float gather = smoothstep(-0.32, 0.0, time) * fade;
     float spread = unit * (0.075 + T * 0.80);
@@ -105,10 +103,12 @@ float4 main(Pixel i) : SV_Target {
     float3 light = saturate((dot_light * 1.2 + diffuse * 0.85 + tint * (diffuse * 0.75 + front * 0.75)) * gather);
 
     c = 1.0 - (1.0 - c) * (1.0 - light);
-    c += max(h, 0.0) * 0.10 * reach;
-    // Só o que a onda entorta ou ilumina cobre a tela; o resto é a própria tela, ao vivo.
-    float alpha = saturate(max(length(off), max(light.r, max(light.g, light.b)) * 4.0));
-    float4 result = float4(saturate(c) * alpha, alpha);
+    c += max(h, 0.0) * 0.06 * reach;
+    // A cópia capturada (um quadro atrasada) só entra onde a onda de fato desloca a tela. No resto fica a
+    // tela de verdade, ao vivo, só com a luz por cima: sem rastro nem imagem dobrada.
+    float bent = smoothstep(0.35, 1.6, length(off));
+    float glow = max(light.r, max(light.g, light.b));
+    float4 result = lerp(float4(light, glow), float4(saturate(c), 1.0), bent);
 
     if (card_on > 0.0) {
         float edge = rounded(p - card.xy, card.zw, radius);

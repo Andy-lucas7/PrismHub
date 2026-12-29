@@ -1113,7 +1113,7 @@ impl App {
         let title = target.as_ref().map(|t| t.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Tela do PC".to_string());
         let cover = target.and_then(|t| t.game).and_then(|g| g.art.cover);
         let waker = Arc::clone(&self.waker);
-        self.wave = crate::wave::Wave::start(title, cover, move || waker());
+        self.wave = crate::wave::Wave::start(title, cover, crate::sfx::gain().min(1.0), move || waker());
     }
 
     /// Cobre ou descobre a tela conforme a transmissão e a preferência. `true` = redesenhar.

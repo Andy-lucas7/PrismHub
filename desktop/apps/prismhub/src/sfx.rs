@@ -216,6 +216,7 @@ static INTENTS: Mutex<Vec<Sfx>> = Mutex::new(Vec::new());
 
 fn rank(s: Sfx) -> u8 {
     match s {
+        Sfx::Burst => 8,
         Sfx::Enter => 7,
         Sfx::Open => 6,
         Sfx::Back => 5,
