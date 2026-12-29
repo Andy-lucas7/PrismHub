@@ -58,10 +58,16 @@ data class StreamPrefs(
     val statsCompact: Boolean = false,
     /** The on-screen controls as edited; null = the layout made for the screen. */
     val layout: List<PadElement>? = null,
-    /** [layout] already had its chance to receive Home and the mouse toggle: removing them sticks. */
+    /** [layout] already had its chance to receive the menu and mouse buttons. */
     val systemButtons: Boolean = false,
-    val discover: Boolean = true
+    val discover: Boolean = true,
+    /** Colour of the picture on this phone, in percent; the PC's own picture is not touched. */
+    val saturation: Int = 100,
+    val contrast: Int = 100,
+    val gamma: Int = 100
 ) {
+    internal val grade: ColorGrade get() = ColorGrade(saturation, contrast, gamma)
+
     val kbps: Int get() = if (mbps > 0) mbps * 1000 else autoMbps(height, fps, codec == "h264") * 1000
 
     /** The app chose the bitrate (automatic or a preset): [kbps] is the most it will use. */

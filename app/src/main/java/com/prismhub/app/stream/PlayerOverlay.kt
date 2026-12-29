@@ -84,6 +84,7 @@ internal fun PlayerOverlay(
     ui: StateFlow<PlayerUi>,
     store: StreamStore,
     openMenu: (Boolean) -> Unit,
+    openColor: (Boolean) -> Unit,
     keyboard: (Boolean) -> Unit,
     key: (code: Int, down: Boolean) -> Unit,
     guide: () -> Unit,
@@ -138,8 +139,11 @@ internal fun PlayerOverlay(
         }
     }
 
+    // A tap beside any of the menu's panels goes straight back to the game.
+    val resume = { settings = false; openMenu(false) }
     if (state.menu) {
-        if (settings) StreamSettingsDialog(controllerActive = true, inPlayer = true) { settings = false }
+        if (state.color) ColorDialog(controllerActive = true, inPlayer = true, onOutside = resume) { openColor(false) }
+        else if (settings) StreamSettingsDialog(controllerActive = true, inPlayer = true, onColor = { openColor(true) }, onOutside = resume) { settings = false }
         else PlayerMenu(prefs, store, session, close = { openMenu(false) }, settings = { settings = true }, keyboard = { openMenu(false); keyboard(true) },
             guide = { openMenu(false); guide() }, quit = quit)
     }
@@ -172,7 +176,7 @@ private fun PlayerMenu(
 ) {
     val first = remember { FocusRequester() }
     val info by session.info.collectAsState()
-    PrismDialog(onDismiss = close, controllerActive = true, initialFocus = first, contentAlignment = Alignment.CenterEnd) {
+    PrismDialog(onDismiss = close, controllerActive = true, initialFocus = first, contentAlignment = Alignment.CenterEnd, onOutside = close) {
         KeepFullScreen()
         Column(
             Modifier

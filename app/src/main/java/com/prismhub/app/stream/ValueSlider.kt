@@ -59,7 +59,7 @@ import kotlinx.coroutines.launch
  * far apart the values are. On a gamepad or keyboard, left and right change it one stop at a time.
  */
 @Composable
-internal fun <T> ValueSlider(title: String, subtitle: String?, stops: List<T>, current: T, label: (T) -> String, onPick: (T) -> Unit) {
+internal fun <T> ValueSlider(title: String, subtitle: String?, stops: List<T>, current: T, label: (T) -> String, onDrag: (Boolean) -> Unit = {}, onPick: (T) -> Unit) {
     val last = (stops.size - 1).coerceAtLeast(1)
     val at = stops.indexOf(current).coerceAtLeast(0)
     val now by rememberUpdatedState(at)
@@ -69,6 +69,8 @@ internal fun <T> ValueSlider(title: String, subtitle: String?, stops: List<T>, c
     val source = remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
     var dragging by remember { mutableStateOf(false) }
+    val drag by rememberUpdatedState(onDrag)
+    LaunchedEffect(dragging) { drag(dragging) }
     val fill = remember { Animatable(at.toFloat() / last) }
     val ring by animateFloatAsState(if (focused) 1f else 0f, PrismMotion.fastTween(), label = "SliderRing")
     val grip by animateFloatAsState(if (dragging) 1f else 0f, PrismMotion.fastTween(), label = "SliderGrip")

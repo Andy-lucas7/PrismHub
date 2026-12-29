@@ -81,7 +81,7 @@ fun StreamSettingsEntry(controllerActive: Boolean) {
 
 /** Every streaming option; opened from the hub's settings and from the player's menu. */
 @Composable
-fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, onDismiss: () -> Unit) {
+fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, onColor: (() -> Unit)? = null, onOutside: (() -> Unit)? = null, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val store = remember(ctx) { StreamStore.get(ctx) }
     val saved by store.prefs.collectAsState()
@@ -89,10 +89,12 @@ fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, o
     val screen = remember(ctx) { Devices.screen(ctx) }
     val p = saved.forPc(pc, screen.h, screen.hz)
     val close = remember { FocusRequester() }
+    // The player shows the colour panel over the live game; elsewhere it opens over these settings.
+    var color by remember { mutableStateOf(false) }
     fun set(change: (StreamPrefs) -> StreamPrefs) = store.update(change)
     fun custom(change: (StreamPrefs) -> StreamPrefs) = store.update { change(it.forPc(pc, screen.h, screen.hz)).copy(quality = StreamQuality.CUSTOM) }
 
-    PrismDialog(onDismiss = onDismiss, controllerActive = controllerActive, initialFocus = close) {
+    PrismDialog(onDismiss = onDismiss, controllerActive = controllerActive, initialFocus = close, onOutside = onOutside) {
         if (inPlayer) KeepFullScreen()
         Column(
             Modifier
@@ -158,6 +160,19 @@ fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, o
                 ValueSlider("Proteção contra perda", "Dados a mais para refazer o que a rede perder",
                     FEC, p.fec, { if (it == 0) "Desligada" else "$it%" }) { f -> set { it.copy(fec = f) } }
                 SettingsSwitchRow("Preencher a tela", "Corta as bordas em vez de mostrar faixas pretas", p.fill) { v -> set { it.copy(fill = v) } }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .prismButton(onClick = { if (onColor != null) onColor() else color = true }, shape = RoundedCornerShape(18.dp), invertOnFocus = true, idleTint = Color.Transparent)
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    Arrangement.spacedBy(12.dp), Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Cor neste celular", color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text(p.grade.summary(), color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 11.sp)
+                    }
+                    Icon(MIcons.Rounded.ChevronRight, null, tint = PrismColors.MutedZinc, modifier = Modifier.size(18.dp))
+                }
             }
 
             Group("SOM") {
@@ -219,6 +234,7 @@ fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, o
             }
         }
     }
+    DialogPresence(if (color) Unit else null) { ColorDialog(controllerActive, inPlayer) { color = false } }
 }
 
 private val FEC = (0..30 step 5).toList()
