@@ -71,7 +71,7 @@
             android:launchMode="singleTask"
             android:screenOrientation="sensorLandscape"
             android:taskAffinity="com.prismhub.app.stream"
-            android:windowSoftInputMode="adjustResize" />
+            android:windowSoftInputMode="stateHidden|adjustResize" />
 
         <provider
             android:name="androidx.core.content.FileProvider"
