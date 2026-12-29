@@ -15,6 +15,7 @@ import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
 import android.app.Activity
 import android.content.res.Configuration
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -477,7 +478,14 @@ fun PrismHubAppRoot(
         ) {
             // Background: full-bleed key art in "Destaque", pre-blurred ambient elsewhere
             // The backdrop art is the source the frosted glass buttons blur
-            Box(modifier = Modifier.fillMaxSize().prismBackdropSource(backdrop)) {
+            // It only changes with the focused game: kept as one ready-made layer, so a still backdrop
+            // costs a single copy per frame instead of its full-screen gradients and images again
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .prismBackdropSource(backdrop)
+                    .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+            ) {
                 if (fullBleedStage) {
                     FeaturedBackdrop(entry = focusedItem, artworks = artworks)
                 } else {
