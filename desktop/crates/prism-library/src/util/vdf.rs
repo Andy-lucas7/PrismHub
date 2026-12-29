@@ -47,8 +47,7 @@ pub fn parse_text(src: &str) -> Vdf {
 
 fn parse_map(it: &mut std::iter::Peekable<std::str::Chars>) -> Vdf {
     let mut m = BTreeMap::new();
-    loop {
-        let Some(k) = token(it) else { break };
+    while let Some(k) = token(it) {
         if k == Tok::Close {
             break;
         }
@@ -80,7 +79,7 @@ fn token(it: &mut std::iter::Peekable<std::str::Chars>) -> Option<Tok> {
             it.next();
         } else if c == '/' {
             // comentário //
-            while let Some(c) = it.next() {
+            for c in it.by_ref() {
                 if c == '\n' {
                     break;
                 }

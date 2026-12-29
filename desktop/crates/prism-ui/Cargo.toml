@@ -11,6 +11,9 @@ default = []
 # crate builds and tests without the SDL3 C library.
 sdl3 = ["dep:sdl3", "sdl3/build-from-source-static"]
 
+[lints]
+workspace = true
+
 [dependencies]
 taffy = { version = "0.17", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size"] }
 serde = { version = "1.0", features = ["derive"] }

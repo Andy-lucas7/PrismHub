@@ -171,9 +171,7 @@ impl Fps {
 
     /// FPS e frametime do último segundo do processo alvo (`None` se ele não apresentou nada).
     pub fn sample(&self) -> Option<FrameStats> {
-        if self.trace.is_none() {
-            return None;
-        }
+        self.trace?;
         let mut freq = 0i64;
         unsafe {
             let _ = QueryPerformanceFrequency(&mut freq);

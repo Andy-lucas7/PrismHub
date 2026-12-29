@@ -297,7 +297,7 @@ pub fn analyze_dir(dir: &Path, hint_title: Option<&str>) -> Option<(PathBuf, Ana
                 a.score += 25;
             }
             cracked = true;
-            a.signals.push(format!("{label}"));
+            a.signals.push(label.to_string());
         }
     }
     if !cracked && (has("steam_api64.dll") || has("steam_api.dll")) {
@@ -313,10 +313,8 @@ pub fn analyze_dir(dir: &Path, hint_title: Option<&str>) -> Option<(PathBuf, Ana
     if ["-ofme", "-codex", "-empress", "-tenoke", "-rune", "-flt", "fitgirl", "dodi", "elamigos", "-plaza", "-skidrow", "-gog"]
         .iter()
         .any(|t| folder_l.contains(t))
+        || release
     {
-        a.score += 20;
-        a.signals.push("nome de release".into());
-    } else if release {
         a.score += 20;
         a.signals.push("nome de release".into());
     }
@@ -370,7 +368,7 @@ pub fn analyze_dir(dir: &Path, hint_title: Option<&str>) -> Option<(PathBuf, Ana
     if cands.is_empty() {
         return None;
     }
-    cands.sort_by(|a, b| b.1.cmp(&a.1));
+    cands.sort_by_key(|c| std::cmp::Reverse(c.1));
     cands.truncate(5);
 
     let mut best: Option<(PathBuf, i32, Option<pe::PeInfo>)> = None;
@@ -388,7 +386,7 @@ pub fn analyze_dir(dir: &Path, hint_title: Option<&str>) -> Option<(PathBuf, Ana
                 s += 8;
             }
         }
-        if best.as_ref().map_or(true, |b| s > b.1) {
+        if best.as_ref().is_none_or(|b| s > b.1) {
             best = Some((p, s, info));
         }
     }
@@ -570,7 +568,7 @@ fn strip_version(name: &str) -> String {
         }
     }
     if let Some(i) = l.rfind(" v") {
-        if l[i + 2..].chars().next().map_or(false, |c| c.is_ascii_digit()) {
+        if l[i + 2..].chars().next().is_some_and(|c| c.is_ascii_digit()) {
             cut = cut.min(i);
         }
     }

@@ -3,45 +3,26 @@
 //! a onda é verde-água com um halo que pulsa; com 15% ou menos, vermelha. A onda anda a ~30 fps
 //! só com o hub na frente; parada com "reduzir movimento" ou economia de bateria.
 
-use std::cell::Cell;
 use std::f32::consts::TAU;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use nivra::compositor::{QuadInstance, QuadKind, TextureId};
 use nivra::text::TextAlignment;
 
 use super::handheld::paint::{rgba, Font, Painter, Rect, BODY, IDENTITY};
 
-/// Um tique do temporizador de entrada (~15,6 ms) a menos que dois: sai ~30 fps, como no Android.
-const FRAME: Duration = Duration::from_millis(30);
-
 thread_local! {
-    /// Quando a onda foi desenhada, se ela está andando.
-    static DRAWN: Cell<Option<Instant>> = const { Cell::new(None) };
     /// Relógio da fase.
     static START: Instant = Instant::now();
 }
 
-/// Está na hora do próximo quadro da onda? Vale uma vez por desenho: se a pílula sair da tela,
-/// ninguém pede mais quadros.
-pub fn take_frame_due() -> bool {
-    DRAWN.with(|d| {
-        let due = d.get().is_some_and(|t| t.elapsed() >= FRAME);
-        if due {
-            d.set(None);
-        }
-        due
-    })
-}
-
 /// Desenha a pílula em `r` (40×20 na escala `k`).
-#[allow(clippy::too_many_arguments)]
 pub fn pill(p: &mut Painter<'_>, z: u32, r: Rect, percent: u8, charging: bool, still: bool, k: f32, opacity: f32) {
     let now = Instant::now();
     let phase = if still {
         0.0
     } else {
-        DRAWN.with(|d| d.set(Some(now)));
+        crate::ui::fx::slow_frame();
         let secs = now.duration_since(START.with(|s| *s)).as_secs_f64();
         let speed = if charging { 3.2 } else { 1.6 }; // rad/s
         ((secs * speed) % f64::from(TAU * 8.0)) as f32

@@ -19,6 +19,7 @@ pub mod procedural;
 pub mod search;
 pub mod service;
 pub mod setup;
+pub mod shimmer;
 pub mod stream;
 
 use std::time::{Duration, Instant};
@@ -101,16 +102,24 @@ pub fn focus_hash(parts: &[usize]) -> u64 {
     parts.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, p| (h ^ *p as u64).wrapping_mul(0x0000_0100_0000_01b3))
 }
 
+/// Quanto o aviso leva para sumir.
+const FADE_OUT: Duration = Duration::from_millis(350);
+
 /// Aviso curto no rodapé ("3 jogos adicionados"), some sozinho.
 #[derive(Debug, Default)]
 pub struct Toast {
     text: String,
     until: Option<Instant>,
+    since: Option<Instant>,
 }
 
 impl Toast {
     pub fn show(&mut self, text: impl Into<String>) {
         self.text = text.into();
+        // Trocar o texto de um aviso que já está à mostra não o apaga.
+        if !self.active() {
+            self.since = Some(Instant::now());
+        }
         self.until = Some(Instant::now() + Duration::from_millis(2600));
     }
     /// Texto e opacidade (0..1) para desenhar agora.
@@ -120,10 +129,22 @@ impl Toast {
         if left <= 0.0 {
             return None;
         }
-        Some((&self.text, (left / 0.35).min(1.0)))
+        let shown = self.since.map_or(1.0, |t| t.elapsed().as_secs_f32() / 0.16);
+        Some((&self.text, (left / FADE_OUT.as_secs_f32()).min(shown).min(1.0)))
     }
     pub fn active(&self) -> bool {
         self.current().is_some()
+    }
+
+    /// Entrando ou saindo. Parado à mostra, marca o quadro em que começa a sair.
+    pub fn moving(&self) -> bool {
+        match (self.current(), self.until) {
+            (Some((_, a)), Some(until)) if a >= 1.0 => {
+                fx::frame_at(until - FADE_OUT);
+                false
+            }
+            (shown, _) => shown.is_some(),
+        }
     }
 
     pub fn draw(&self, p: &mut paint::Painter, z: u32, cx: f32, bottom: f32) {

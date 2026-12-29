@@ -20,7 +20,7 @@ fn kv(src: &str) -> Vec<(String, String, String)> {
         if l.starts_with('#') || l.starts_with(';') {
             continue;
         }
-        let Some(i) = l.find(|c| c == '=' || c == ':').filter(|i| {
+        let Some(i) = l.find(['=', ':']).filter(|i| {
             // "C:\..." no valor de YAML não é separador; a chave não tem barra
             !l[..*i].contains('\\') || l.as_bytes()[*i] == b'='
         }) else {

@@ -20,17 +20,20 @@ struct P {
     /// Quadros que faltam registrar um a um depois de uma pausa.
     wake: u8,
     wake_gaps: String,
+    /// Trechos demorados desde o quadro anterior (sai junto do engasgo).
+    notes: String,
 }
 
 thread_local! {
     static P: RefCell<P> = RefCell::new(P {
         on: std::env::var_os("PRISM_PROF").is_some(),
         t0: Instant::now(), last: None, start: Instant::now(), built: Instant::now(),
-        frames: 0, gap_sum: 0.0, gap_max: 0.0, build_sum: 0.0, build_max: 0.0, gpu_sum: 0.0, gpu_max: 0.0, slow: 0, wake: 0, wake_gaps: String::new(),
+        frames: 0, gap_sum: 0.0, gap_max: 0.0, build_sum: 0.0, build_max: 0.0, gpu_sum: 0.0, gpu_max: 0.0, slow: 0, wake: 0, wake_gaps: String::new(), notes: String::new(),
     });
 }
 
-pub fn frame_start(now: Instant) {
+/// `rested`: o quadro anterior não pediu outro, então o intervalo até este é descanso, não atraso.
+pub fn frame_start(now: Instant, rested: bool) {
     P.with(|p| {
         let mut p = p.borrow_mut();
         if !p.on {
@@ -38,12 +41,14 @@ pub fn frame_start(now: Instant) {
         }
         if let Some(l) = p.last {
             let g = now.duration_since(l).as_secs_f32() * 1000.0;
-            // Pausas longas (nada animando) não contam como quadro lento.
-            if g < 250.0 {
+            if !rested {
                 p.gap_sum += g;
                 p.gap_max = p.gap_max.max(g);
                 if g > 25.0 {
                     p.slow += 1;
+                }
+                if g > 30.0 {
+                    eprintln!("[prof] engasgo {g:.1} ms:{}", p.notes);
                 }
                 if p.wake > 0 {
                     p.wake -= 1;
@@ -57,9 +62,26 @@ pub fn frame_start(now: Instant) {
                 p.wake_gaps.clear();
             }
         }
+        p.notes.clear();
         p.last = Some(now);
         p.start = now;
     });
+}
+
+/// Mede um trecho da thread da janela; só o que passa de 5 ms é guardado.
+pub fn span<R>(what: impl std::fmt::Display, f: impl FnOnce() -> R) -> R {
+    if !P.with(|p| p.borrow().on) {
+        return f();
+    }
+    let t = Instant::now();
+    let r = f();
+    let ms = t.elapsed().as_secs_f32() * 1000.0;
+    if ms > 5.0 {
+        P.with(|p| {
+            let _ = std::fmt::Write::write_fmt(&mut p.borrow_mut().notes, format_args!(" {what} {ms:.1};"));
+        });
+    }
+    r
 }
 
 pub fn mark_built() {

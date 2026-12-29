@@ -31,7 +31,7 @@ impl Source for Amazon {
         SourceKind::Amazon
     }
     fn present(&self, _: &Config) -> bool {
-        fsx::env_dir("LOCALAPPDATA").map_or(false, |d| d.join("Amazon Games").is_dir())
+        fsx::env_dir("LOCALAPPDATA").is_some_and(|d| d.join("Amazon Games").is_dir())
     }
     fn fingerprint(&self, _: &Config) -> u64 {
         let mut fp = Fp::default();

@@ -76,13 +76,13 @@ impl Frame {
             self.box_units[1] + h as f32 / self.res,
         ]
     }
-    fn to_px(&self, p: [f32; 2]) -> [f32; 2] {
+    fn px(&self, p: [f32; 2]) -> [f32; 2] {
         [
             (p[0] - self.box_units[0]) * self.res,
             (p[1] - self.box_units[1]) * self.res,
         ]
     }
-    fn to_units(&self, x: f32, y: f32) -> [f32; 2] {
+    fn units(&self, x: f32, y: f32) -> [f32; 2] {
         [
             self.box_units[0] + x / self.res,
             self.box_units[1] + y / self.res,
@@ -144,7 +144,7 @@ pub fn coverage(poly: &[[f32; 2]], frame: Frame) -> (u32, u32, Vec<f32>) {
     const SUB: usize = 5;
     let (w, h) = frame.size();
     let mut cov = vec![0.0f32; (w as usize) * (h as usize)];
-    let pts: Vec<[f32; 2]> = poly.iter().map(|p| frame.to_px(*p)).collect();
+    let pts: Vec<[f32; 2]> = poly.iter().map(|p| frame.px(*p)).collect();
     let mut xs: Vec<f32> = Vec::with_capacity(pts.len());
     let weight = 1.0 / SUB as f32;
     for row in 0..h as usize {
@@ -160,7 +160,7 @@ pub fn coverage(poly: &[[f32; 2]], frame: Frame) -> (u32, u32, Vec<f32>) {
                 }
             }
             xs.sort_by(f32::total_cmp);
-            for pair in xs.chunks_exact(2) {
+            for pair in xs.as_chunks::<2>().0 {
                 add_span(line, pair[0], pair[1], weight);
             }
         }
@@ -225,7 +225,7 @@ pub fn bake_body(poly: &[[f32; 2]], body_box: [f32; 4], frame: Frame) -> Image {
             if a <= 0.0 {
                 continue;
             }
-            let u = frame.to_units(x as f32 + 0.5, y as f32 + 0.5);
+            let u = frame.units(x as f32 + 0.5, y as f32 + 0.5);
             let nx = ((u[0] - body_box[0]) / bw - 0.4) / 0.9;
             let ny = ((u[1] - body_box[1]) / bh - 0.32) / 0.9;
             let t = ((nx * nx + ny * ny).sqrt() - 0.62) / 0.38;
@@ -254,7 +254,7 @@ pub fn bake_ear(poly: &[[f32; 2]], ear_box: [f32; 4], frame: Frame, stroke: f32)
     for y in 0..h {
         for x in 0..w {
             let i = (y * w + x) as usize;
-            let u = frame.to_units(x as f32 + 0.5, y as f32 + 0.5);
+            let u = frame.units(x as f32 + 0.5, y as f32 + 0.5);
             let fill_cov = cov[i].min(1.0);
             let d = edge_distance(poly, u);
             let stroke_cov = ((half - d) / px + 0.5).clamp(0.0, 1.0);

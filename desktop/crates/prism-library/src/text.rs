@@ -170,7 +170,7 @@ pub fn clean_title(raw: &str) -> String {
     }
     while let Some(last) = ws.last() {
         let l = last.to_ascii_lowercase();
-        let is_ver = (l.starts_with('v') && l.len() > 1 && l[1..].chars().next().map_or(false, |c| c.is_ascii_digit()))
+        let is_ver = (l.starts_with('v') && l.len() > 1 && l[1..].chars().next().is_some_and(|c| c.is_ascii_digit()))
             || (l.starts_with("build") && l.len() > 5)
             || matches!(l.as_str(), "repack" | "multi" | "x64" | "win64" | "win" | "pc" | "portable" | "-" | "nsp" | "xci" | "nup");
         if is_ver && ws.len() > 1 {

@@ -7,7 +7,7 @@ use std::path::Path;
 use nivra::compositor::{QuadKind, TextureId};
 use nivra::geom::cover_uv;
 use nivra::text::{TextAlignment, TextLayout};
-use nivra::{Font, GlassLook};
+use nivra::{Font, GlassLook, Need};
 pub use nivra::Rect as R;
 
 /// Fontes do canvas, embutidas no executável (ver `app::register_fonts`).
@@ -62,9 +62,9 @@ impl<'a> Painter<'a> {
     }
 
     /// Imagem cobrindo `r` (`object-fit: cover`, `object-position` = `focus`). `false` se ainda não carregou.
-    #[allow(clippy::too_many_arguments)]
     pub fn image_cover(&mut self, z: u32, path: &Path, r: R, radius: f32, opacity: f32, focus: (f32, f32), clip: Option<(R, f32)>) -> bool {
-        let Some(img) = self.image(path) else { return false };
+        let size = Need::Cover(r.w * self.k, r.h * self.k);
+        let Some(img) = self.image_for(path, size) else { return false };
         let tint = [1.0, 1.0, 1.0, opacity];
         // Fundo de tela cheia com arte pequena ou vertical (só o ícone do exe): o fundo é a própria
         // arte desfocada e a imagem nítida fica num cartão à direita, sem esticar nem pixelar.
@@ -90,7 +90,6 @@ impl<'a> Painter<'a> {
     /// Vidro sobre o fundo `backdrop`, que cobre a tela inteira, com a borda clara do `.glass` do
     /// canvas. Só blur real, tinta e borda plana: sem lente nem luz de canto imitando vidro. Sem
     /// fundo carregado, cai numa placa de tinta sólida.
-    #[allow(clippy::too_many_arguments)]
     pub fn glass(&mut self, z: u32, r: R, radius: f32, backdrop: Option<&Path>, tint: [f32; 4], opacity: f32, focused: bool) {
         if opacity <= 0.001 {
             return;
@@ -116,7 +115,6 @@ impl<'a> Painter<'a> {
     }
 
     /// Tamanho (largura, altura) que `text` ocuparia, sem desenhar.
-    #[allow(clippy::too_many_arguments)]
     pub fn measure(&mut self, slot: &str, s: &str, font: &'static str, size: f32, weight: u16, anchor: Anchor, max_w: f32) -> (f32, f32) {
         let l = self.pen.layout(slot, s, Font::new(font, size, weight), max_w, anchor.align());
         (l.width / self.k, l.height / self.k)
@@ -133,7 +131,6 @@ impl<'a> Painter<'a> {
 
     /// Texto numa linha (ou quebrado em `max_w` > 0). `x` é o ponto de ancoragem; `y` o topo.
     /// Devolve (largura, altura) em unidades de design.
-    #[allow(clippy::too_many_arguments)]
     pub fn text(&mut self, z: u32, slot: &str, s: &str, font: &'static str, size: f32, weight: u16, x: f32, y: f32, anchor: Anchor, color: [f32; 4], max_w: f32) -> (f32, f32) {
         if color[3] <= 0.001 {
             return (0.0, 0.0);

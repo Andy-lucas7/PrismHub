@@ -3,7 +3,7 @@
 //! emuladores), volume por processo (WASAPI), plano de energia, brilho e luz noturna (rampa de
 //! gama) e números do sistema (CPU, RAM, GPU).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use windows::core::{Interface, GUID, PCWSTR, PWSTR};
@@ -167,7 +167,7 @@ pub fn capture(r: RECT) -> Option<Frame> {
                 if ok {
                     let src = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
                     rgba = src.to_vec();
-                    for px in rgba.chunks_exact_mut(4) {
+                    for px in rgba.as_chunks_mut::<4>().0 {
                         px.swap(0, 2);
                         px[3] = 255;
                     }
@@ -185,19 +185,33 @@ pub fn capture(r: RECT) -> Option<Frame> {
 }
 
 impl Frame {
-    pub fn save_png(&self, path: &Path) -> bool {
-        if let Some(d) = path.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        image::RgbaImage::from_raw(self.w, self.h, self.rgba.clone()).is_some_and(|img| img.save(path).is_ok())
+    /// Grava em outra thread (comprimir uma tela cheia leva centenas de ms) e avisa se deu certo.
+    pub fn save_png(&self, path: PathBuf) -> std::sync::mpsc::Receiver<bool> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (w, h, rgba) = (self.w, self.h, self.rgba.clone());
+        std::thread::spawn(move || {
+            if let Some(d) = path.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            let _ = tx.send(image::save_buffer(&path, &rgba, w, h, image::ExtendedColorType::Rgba8).is_ok());
+        });
+        rx
     }
 }
 
-
-/// Pasta das capturas: Imagens\PrismHub.
+/// Pasta das capturas: Imagens\PrismHub, onde quer que o Windows (ou o OneDrive) guarde a Imagens.
 pub fn screenshots_dir() -> PathBuf {
-    let base = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
-    base.join("Pictures").join("PrismHub")
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Pictures, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    let known = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None).ok().and_then(|p| {
+            let path = p.to_string().ok().map(PathBuf::from);
+            CoTaskMemFree(Some(p.0.cast()));
+            path
+        })
+    };
+    let base = known.unwrap_or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("Pictures"));
+    base.join("PrismHub")
 }
 
 // ───────────────────────── Teclas ─────────────────────────
@@ -309,8 +323,13 @@ pub fn set_audio_output(id: &str) -> bool {
         let vtbl = *(this as *const *const usize);
         let set: unsafe extern "system" fn(*mut std::ffi::c_void, PCWSTR, i32) -> windows::core::HRESULT = std::mem::transmute(*vtbl.add(13));
         let wide: Vec<u16> = id.encode_utf16().chain([0]).collect();
-        // Console, multimídia e comunicações: o mesmo que "Definir como padrão".
-        (0..3).fold(false, |ok, role| set(this, PCWSTR(wide.as_ptr()), role).is_ok() || ok)
+        // Console, multimídia e comunicações: o mesmo que "Definir como padrão". Tenta os três,
+        // mesmo que um seja recusado.
+        let mut ok = false;
+        for role in 0..3 {
+            ok |= set(this, PCWSTR(wide.as_ptr()), role).is_ok();
+        }
+        ok
     }
 }
 
@@ -420,9 +439,9 @@ pub fn set_gamma(brightness: f32, warmth: f32) -> bool {
     let w = warmth.clamp(0.0, 1.0);
     let mults = [b, b * (1.0 - 0.18 * w), b * (1.0 - 0.45 * w)];
     let mut ramp = [[0u16; 256]; 3];
-    for (c, m) in mults.iter().enumerate() {
-        for i in 0..256 {
-            ramp[c][i] = ((i as f32 * 257.0 * m).min(65535.0)) as u16;
+    for (channel, m) in ramp.iter_mut().zip(mults) {
+        for (i, v) in channel.iter_mut().enumerate() {
+            *v = (i as f32 * 257.0 * m).min(65535.0) as u16;
         }
     }
     unsafe {

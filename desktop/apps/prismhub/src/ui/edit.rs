@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use super::dialogs::{self, Pick};
 use super::paint::*;
 use super::service::{Cmd, LibraryService, Reply};
-use super::{TextField, Toast};
+use super::{shimmer, TextField, Toast};
 
 pub struct Ctx<'a> {
     pub svc: &'a LibraryService,
@@ -102,6 +102,8 @@ pub struct EditView {
     seq: u64,
     close_f: bool,
     pf: crate::ui::paint::PageFade,
+    /// Baixando a arte escolhida na busca.
+    applying: bool,
 }
 
 impl Default for EditView {
@@ -112,7 +114,7 @@ impl Default for EditView {
 
 impl EditView {
     pub fn new() -> Self {
-        Self { open: false, game: None, page: main_page(0, 0, 0), toast: Toast::default(), appear: Spring::expand(0.0), out: Default::default(), seq: 0, close_f: false, pf: Default::default() }
+        Self { open: false, game: None, page: main_page(0, 0, 0), toast: Toast::default(), appear: Spring::expand(0.0), out: Default::default(), seq: 0, close_f: false, pf: Default::default(), applying: false }
     }
 
     pub fn is_open(&self) -> bool {
@@ -132,6 +134,7 @@ impl EditView {
         self.game = Some(game);
         self.page = main_page(0, 1, 0);
         self.close_f = false;
+        self.applying = false;
         self.open = true;
         self.out.cancel();
         self.appear.snap(0.0);
@@ -205,7 +208,7 @@ impl EditView {
 
     pub fn animating(&mut self, dt: f32) -> bool {
         if self.open {
-            self.appear.step(dt) | self.toast.active()
+            self.appear.step(dt) | self.toast.moving()
         } else {
             self.out.step(dt)
         }
@@ -227,7 +230,10 @@ impl EditView {
                     self.game = Some(g.clone());
                 }
             }
-            Reply::Done(m) if self.open => self.toast.show(m.clone()),
+            Reply::Done(m) if self.open => {
+                self.applying = false;
+                self.toast.show(m.clone());
+            }
             _ => {}
         }
     }
@@ -398,6 +404,7 @@ impl EditView {
                     NavAction::Confirm => {
                         if let Some((m, _)) = results.as_ref().and_then(|v| v.get(*cur)) {
                             cx.svc.send(Cmd::ApplyArt { id: game.id.clone(), choice: m.clone() });
+                            self.applying = true;
                             self.toast.show(format!("Baixando a arte de {}…", m.name));
                             self.page = main_page(2, 2, 0);
                         }
@@ -476,7 +483,6 @@ impl EditView {
         self.toast.draw(p, z + 30, w * 0.5, h - 24.0 * s);
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn draw_main(&self, p: &mut Painter, z: u32, r: Rect, game: &Game, tab: usize, focus: (usize, usize), confirm_hide: bool) {
         let s = p.s;
         p.text(z, "edit.title", &ellipsize(&game.title, 44), Txt::new(28.0 * s, 700, TEXT), r.x, r.y);
@@ -528,6 +534,9 @@ impl EditView {
                             None => {
                                 p.text(z + 2, &format!("{slot}.e"), "Vazio", Txt::new(14.0 * s, 500, fx::mix(TEXT3, gray(0.0, 0.6), lit)).align(Align::Center), v.x + v.w * 0.5, v.y + v.h * 0.5 - 9.0 * s);
                             }
+                        }
+                        if self.applying || shimmer::is_fetching(&game.id) {
+                            shimmer::over(p, z + 3, v, 10.0 * s, 0.2);
                         }
                         p.text(z + 2, &slot, label, Txt::new(17.0 * s, 600, fx::mix(TEXT, BLACK, lit)), b.x + 12.0 * s, b.y + 178.0 * s);
                         p.text(z + 2, &format!("{slot}.u"), use_, Txt::new(12.0 * s, 500, fx::mix(TEXT2, gray(0.0, 0.7), lit)), b.x + 12.0 * s, b.y + 204.0 * s);
@@ -630,7 +639,6 @@ impl EditView {
         p.text(z, "edit.k", &hint, Txt::new(13.0 * s, 600, TEXT3), r.x, r.bottom() - 16.0 * s);
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn draw_art(&self, p: &mut Painter, z: u32, r: Rect, query: &TextField, results: Option<&[(ArtMatch, Option<PathBuf>)]>, cur: usize, in_field: bool) {
         let s = p.s;
         p.text(z, "edit.art.h", "Qual jogo é este?", Txt::new(28.0 * s, 700, TEXT), r.x + 6.0 * s, r.y + 6.0 * s);
@@ -638,22 +646,37 @@ impl EditView {
         draw_field(p, z, "edit.art.f", f, &query.text, "Nome do jogo", in_field);
         p.hot(z + 5, f, 200);
         let grid = Rect::new(r.x, f.bottom() + 20.0 * s, r.w, r.bottom() - f.bottom() - 60.0 * s);
+        // Grade de 2 colunas com a miniatura larga (460×215) e o nome.
+        let cols = 2usize;
+        let gap = 16.0 * s;
+        let cw = (grid.w - gap) / cols as f32;
+        let th = cw * 215.0 / 460.0;
+        let ch = th + 56.0 * s;
+        let vis_rows = (((grid.h + gap) / (ch + gap)).floor() as usize).max(1);
+        let cell = |c: usize, row: usize| Rect::new(grid.x + c as f32 * (cw + gap), grid.y + row as f32 * (ch + gap), cw, ch);
+        let thumb_box = |b: Rect| Rect::new(b.x + 8.0 * s, b.y + 8.0 * s, b.w - 16.0 * s, th - 8.0 * s);
         match results {
             None => {
-                p.text(z, "edit.art.st", "Buscando na Steam…", Txt::new(16.0 * s, 500, TEXT2), grid.x + 6.0 * s, grid.y);
+                let st = Txt::new(16.0 * s, 500, TEXT2);
+                let (tw, lh) = p.measure("edit.art.st", "Buscando na Steam…", st);
+                let x = grid.right() - tw;
+                p.text(z, "edit.art.st", "Buscando na Steam…", st, x, r.y + 16.0 * s);
+                shimmer::sparkles(p, z, [x - 20.0 * s, r.y + 16.0 * s + lh * 0.5], 18.0 * s, TEXT2);
+                // No lugar exato dos resultados, para nada pular quando eles chegam.
+                for i in 0..vis_rows * cols {
+                    let b = cell(i % cols, i / cols);
+                    p.glass(z, b, 20.0 * s);
+                    let ti = thumb_box(b);
+                    shimmer::skeleton(p, z + 1, ti, 14.0 * s);
+                    shimmer::skeleton(p, z + 1, Rect::new(b.x + 14.0 * s, ti.bottom() + 13.0 * s, cw * 0.6, 13.0 * s), 6.5 * s);
+                    shimmer::skeleton(p, z + 1, Rect::new(b.x + 14.0 * s, ti.bottom() + 34.0 * s, cw * 0.3, 9.0 * s), 4.5 * s);
+                }
             }
             Some([]) => {
                 p.text(z, "edit.art.st", "Nada encontrado. Tente o nome em inglês ou sem o subtítulo.", Txt::new(16.0 * s, 500, TEXT2), grid.x + 6.0 * s, grid.y);
             }
             Some(v) => {
-                // Grade de 2 colunas com a miniatura larga (460×215) e o nome.
-                let cols = 2usize;
-                let gap = 16.0 * s;
-                let cw = (grid.w - gap) / cols as f32;
-                let th = cw * 215.0 / 460.0;
-                let ch = th + 56.0 * s;
                 // Lista rolável: a linha do cursor sempre fica à vista.
-                let vis_rows = (((grid.h + gap) / (ch + gap)).floor() as usize).max(1);
                 let total_rows = v.len().div_ceil(cols);
                 let first = (cur / cols + 1).saturating_sub(vis_rows).min(total_rows.saturating_sub(vis_rows));
                 if total_rows > vis_rows {
@@ -666,11 +689,11 @@ impl EditView {
                     if rw < first || rw >= first + vis_rows {
                         continue;
                     }
-                    let b = Rect::new(grid.x + c as f32 * (cw + gap), grid.y + (rw - first) as f32 * (ch + gap), cw, ch);
+                    let b = cell(c, rw - first);
                     let on = !in_field && i == cur;
                     p.hot(z + 5, b, 1000 + i as u32);
                     p.glass(z, b, 20.0 * s);
-                    let ti = Rect::new(b.x + 8.0 * s, b.y + 8.0 * s, b.w - 16.0 * s, th - 8.0 * s);
+                    let ti = thumb_box(b);
                     p.rect(z + 1, ti, 14.0 * s, white(0.05));
                     if let Some(t) = thumb {
                         // Fundo escurecido + imagem inteira (sem cortar o título da arte).

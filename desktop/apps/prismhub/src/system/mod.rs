@@ -13,11 +13,19 @@ pub mod power;
 pub mod radios;
 pub mod wlan;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub use network::{Connection, NetworkStatus};
 pub use power::{Battery, PowerMode};
+
+/// Cópia de teste (`PRISM_TESTE=1`), para medir ao lado do PrismHub instalado: não lê controles e não
+/// mexe em energia, rádios, Wi-Fi, Bluetooth nem na inicialização do Windows.
+pub fn test_copy() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PRISM_TESTE").is_some())
+}
 
 /// Fotografia do estado do aparelho.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -36,17 +44,24 @@ pub fn read_now() -> DeviceStatus {
     DeviceStatus { network: network::read(), battery, power_mode }
 }
 
+/// Entre leituras com o hub dormindo: ninguém está vendo.
+const REST_PERIOD: Duration = Duration::from_secs(60);
+
 /// Estado vivo: uma thread atualiza a cada `period` e chama `on_change` quando algo muda.
 #[derive(Clone)]
 pub struct StatusMonitor {
     shared: Arc<Mutex<DeviceStatus>>,
+    resting: Arc<AtomicBool>,
+    thread: Option<std::thread::Thread>,
 }
 
 impl StatusMonitor {
     pub fn start(period: Duration, on_change: Arc<dyn Fn() + Send + Sync>) -> Self {
         let shared = Arc::new(Mutex::new(DeviceStatus::default()));
         let out = Arc::clone(&shared);
-        let _ = std::thread::Builder::new().name("prismhub-status".into()).spawn(move || {
+        let resting = Arc::new(AtomicBool::new(false));
+        let rest = Arc::clone(&resting);
+        let thread = std::thread::Builder::new().name("prismhub-status".into()).spawn(move || {
             network::init_thread();
             loop {
                 let now = read_now();
@@ -60,10 +75,19 @@ impl StatusMonitor {
                 if changed {
                     on_change();
                 }
-                std::thread::sleep(period);
+                std::thread::park_timeout(if rest.load(Ordering::Relaxed) { REST_PERIOD } else { period });
             }
         });
-        Self { shared }
+        Self { shared, resting, thread: thread.ok().map(|t| t.thread().clone()) }
+    }
+
+    /// Com o hub dormindo quase não lê; ao acordar lê na hora.
+    pub fn rest(&self, on: bool) {
+        if self.resting.swap(on, Ordering::Relaxed) && !on {
+            if let Some(t) = &self.thread {
+                t.unpark();
+            }
+        }
     }
 
     pub fn get(&self) -> DeviceStatus {

@@ -119,7 +119,7 @@ impl FocusGraph {
     }
 
     fn allowed(&self, group: u32) -> bool {
-        self.scopes.last().map_or(true, |s| s.contains(&group))
+        self.scopes.last().is_none_or(|s| s.contains(&group))
     }
 
     fn set_focus(&mut self, f: Focusable) {

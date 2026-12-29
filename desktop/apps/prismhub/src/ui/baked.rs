@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use nivra::bake::{baked_path, BakeRun, Effect, Params, Recipe, RecipeSource, SourceImage};
 use nivra::geom::cover_uv;
-use nivra::images::ImageCache;
+use nivra::images::{ImageCache, Need};
 
 const SHADERS: &str = include_str!("baked.wgsl");
 
@@ -35,7 +35,7 @@ struct Fade(Option<Effect>);
 
 impl Recipe for Fade {
     fn source(&self, args: &str) -> Option<RecipeSource> {
-        Some(RecipeSource { path: PathBuf::from(args), required: true })
+        Some(RecipeSource { path: PathBuf::from(args), need: Need::Cover(320.0, 242.0), required: true })
     }
 
     fn draw(&mut self, run: &mut BakeRun<'_>, _args: &str, source: Option<&SourceImage>) -> Option<(wgpu::TextureView, (u32, u32))> {
@@ -56,7 +56,7 @@ struct Blur;
 
 impl Recipe for Blur {
     fn source(&self, args: &str) -> Option<RecipeSource> {
-        Some(RecipeSource { path: PathBuf::from(args), required: true })
+        Some(RecipeSource { path: PathBuf::from(args), need: Need::Cover(192.0, 64.0), required: true })
     }
 
     fn draw(&mut self, run: &mut BakeRun<'_>, _args: &str, source: Option<&SourceImage>) -> Option<(wgpu::TextureView, (u32, u32))> {
@@ -74,7 +74,7 @@ impl Recipe for Console {
     fn source(&self, args: &str) -> Option<RecipeSource> {
         // Logo que não abre: a arte sai sem ele.
         let logo = args.splitn(5, '|').nth(4).filter(|p| !p.is_empty())?;
-        Some(RecipeSource { path: PathBuf::from(logo), required: false })
+        Some(RecipeSource { path: PathBuf::from(logo), need: Need::Full, required: false })
     }
 
     fn draw(&mut self, run: &mut BakeRun<'_>, args: &str, source: Option<&SourceImage>) -> Option<(wgpu::TextureView, (u32, u32))> {

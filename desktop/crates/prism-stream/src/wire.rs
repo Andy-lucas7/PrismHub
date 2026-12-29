@@ -107,7 +107,7 @@ impl Frame {
         }
         if l.parity > 0 {
             let (d, p) = buf.split_at_mut(l.data * PACKET);
-            for (n, out) in p.chunks_exact_mut(PACKET).enumerate() {
+            for (n, out) in p.as_chunks_mut::<PACKET>().0.iter_mut().enumerate() {
                 let (row, b) = (n / l.blocks, n % l.blocks);
                 for j in 0..l.in_block(b) {
                     let i = b + j * l.blocks;
@@ -124,7 +124,7 @@ impl Frame {
 
     /// Marca a sequência de envio e o tempo gasto no PC logo antes de mandar.
     pub fn stamp(&mut self, seq: &mut u16, host_tenths: u16) {
-        for p in self.buf.chunks_exact_mut(PACKET) {
+        for p in self.buf.as_chunks_mut::<PACKET>().0 {
             p[6..8].copy_from_slice(&seq.to_be_bytes());
             p[26..28].copy_from_slice(&host_tenths.to_be_bytes());
             *seq = seq.wrapping_add(1);
@@ -410,7 +410,7 @@ mod tests {
             assert_eq!(f.count(), l.total());
             let mut got = vec![None; f.count()];
             let mut head = None;
-            for (i, p) in f.buf.chunks_exact(PACKET).enumerate() {
+            for (i, p) in f.buf.as_chunks::<PACKET>().0.iter().enumerate() {
                 let h = read_video(p, 99).unwrap();
                 assert_eq!(h.shard, i);
                 head = Some(h);

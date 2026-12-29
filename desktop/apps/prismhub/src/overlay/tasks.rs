@@ -106,20 +106,20 @@ fn app_name(exe: Option<&Path>, title: &str) -> String {
         return title.to_string();
     }
     // A lista é relida enquanto está na tela: a descrição de cada exe é lida uma vez.
-    thread_local!(static SEEN: std::cell::RefCell<std::collections::HashMap<PathBuf, String>> = Default::default());
+    static SEEN: std::sync::Mutex<std::collections::BTreeMap<PathBuf, String>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
     let Some(exe) = exe else { return title.to_string() };
-    SEEN.with(|seen| {
-        seen.borrow_mut()
-            .entry(exe.to_path_buf())
-            .or_insert_with(|| {
-                prism_library::util::pe::read(exe)
-                    .and_then(|i| i.file_description)
-                    .map(|d| d.trim().to_string())
-                    .filter(|d| !d.is_empty())
-                    .unwrap_or_else(|| exe.file_stem().map_or_else(|| title.to_string(), |s| s.to_string_lossy().into_owned()))
-            })
-            .clone()
-    })
+    if let Some(name) = SEEN.lock().ok().and_then(|seen| seen.get(exe).cloned()) {
+        return name;
+    }
+    let name = prism_library::util::pe::read(exe)
+        .and_then(|i| i.file_description)
+        .map(|d| d.trim().to_string())
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| exe.file_stem().map_or_else(|| title.to_string(), |s| s.to_string_lossy().into_owned()));
+    if let Ok(mut seen) = SEEN.lock() {
+        seen.insert(exe.to_path_buf(), name.clone());
+    }
+    name
 }
 
 pub struct Shot {
@@ -212,10 +212,10 @@ fn print(hwnd: HWND) -> Option<image::RgbaImage> {
         ReleaseDC(HWND::default(), screen);
         let mut rgba = rgba?;
         // Tudo preto: o programa não deixou capturar.
-        if rgba.chunks_exact(4).step_by(97).all(|p| p[0] < 4 && p[1] < 4 && p[2] < 4) {
+        if rgba.as_chunks::<4>().0.iter().step_by(97).all(|p| p[0] < 4 && p[1] < 4 && p[2] < 4) {
             return None;
         }
-        for p in rgba.chunks_exact_mut(4) {
+        for p in rgba.as_chunks_mut::<4>().0 {
             p.swap(0, 2);
             p[3] = 255;
         }
