@@ -42,7 +42,7 @@ import kotlinx.coroutines.delay
 
 private const val DIALOG_EXIT_MS = 120
 
-private val LocalDialogLeaving = compositionLocalOf { false }
+internal val LocalDialogLeaving = compositionLocalOf { false }
 
 /**
  * Shows the dialog of [value] while it is not null and, once it is, keeps the last one just long
