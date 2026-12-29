@@ -146,7 +146,19 @@ pub fn restart_after_gpu_loss(hwnd: isize) {
         return;
     }
     let Ok(exe) = std::env::current_exe() else { return };
-    if std::process::Command::new(exe).env(RESTART_VAR, "1").spawn().is_ok() {
+    let mut again = std::process::Command::new(exe);
+    again.env(RESTART_VAR, "1");
+    // Quem estava na bandeja volta para a bandeja.
+    let h = HWND(hwnd as _);
+    // SAFETY: só consulta a própria janela.
+    let hidden = unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+        !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool()
+    };
+    if hidden {
+        again.arg(crate::system::controls::MINIMIZED_ARG);
+    }
+    if again.spawn().is_ok() {
         crate::tray::remove(HWND(hwnd as _));
         std::process::exit(0);
     }
@@ -178,6 +190,7 @@ fn show_running(minimized: bool) -> bool {
         }
         // Aberto pelo Windows em modo minimizado: a outra fica como está.
         if minimized {
+            crate::startlog::write(format_args!("já havia um aberto: saiu sem mexer nele"));
             return true;
         }
         // A outra pode estar abrindo ainda: espera a janela dela por até 2 s.
@@ -186,6 +199,7 @@ fn show_running(minimized: bool) -> bool {
                 let mut pid = 0u32;
                 GetWindowThreadProcessId(h, Some(&mut pid));
                 let _ = AllowSetForegroundWindow(pid);
+                crate::startlog::write(format_args!("já havia um aberto: pediu para a janela dele aparecer"));
                 let _ = PostMessageW(h, WM_SHOW_HUB, WPARAM(0), LPARAM(0));
                 return true;
             }
@@ -203,6 +217,7 @@ pub fn run() -> Result<(), WindowError> {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
         let _ = START.set(std::time::Instant::now());
+        crate::startlog::opened();
         wait_previous();
         let minimized = std::env::args().any(|a| a == crate::system::controls::MINIMIZED_ARG);
         if show_running(minimized) {
@@ -426,6 +441,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     match msg {
         // Abriram o PrismHub de novo: esta janela aparece no lugar de um segundo processo.
         WM_SHOW_HUB => {
+            crate::startlog::write(format_args!("janela mostrada: outra abertura do PrismHub"));
             with_app(|app| app.show_hub());
             LRESULT(0)
         }
@@ -622,9 +638,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         crate::tray::WM_TRAY => {
             let ev = (lparam.0 & 0xFFFF) as u32;
             match ev {
-                0x0202 | 0x0203 => with_app(|app| app.show_hub()), // WM_LBUTTONUP / DBLCLK
+                0x0202 | 0x0203 => {
+                    // WM_LBUTTONUP / DBLCLK
+                    crate::startlog::write(format_args!("janela mostrada: clique no ícone da bandeja"));
+                    with_app(|app| app.show_hub());
+                }
                 0x0205 => match crate::tray::menu(hwnd) {          // WM_RBUTTONUP
-                    crate::tray::CMD_OPEN => with_app(|app| app.show_hub()),
+                    crate::tray::CMD_OPEN => {
+                        crate::startlog::write(format_args!("janela mostrada: menu da bandeja"));
+                        with_app(|app| app.show_hub());
+                    }
                     crate::tray::CMD_QUIT => {
                         let _ = DestroyWindow(hwnd);
                     }

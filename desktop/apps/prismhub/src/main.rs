@@ -21,6 +21,8 @@ mod saber;
 #[cfg(windows)]
 mod sfx;
 #[cfg(windows)]
+mod startlog;
+#[cfg(windows)]
 mod screens;
 #[cfg(windows)]
 mod system;

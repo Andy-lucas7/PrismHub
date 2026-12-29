@@ -1148,6 +1148,7 @@ impl App {
                     // Pedido do celular: o hub vem para a frente (o jogo herda o foco) e abre direto,
                     // porque escondido na bandeja não há quadro para animar a abertura.
                     (Some(g), _) if remote => {
+                        crate::startlog::write(format_args!("janela mostrada: jogo pedido pelo celular"));
                         self.wake_or_log();
                         let _ = unsafe {
                             use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOW};
@@ -1776,6 +1777,7 @@ impl App {
                 }
             }
             overlay::Out::ShowHub => {
+                crate::startlog::write(format_args!("janela mostrada: pedido da sobreposição"));
                 self.overlay.keep_focus();
                 self.after_overlay_closed();
                 self.show_hub();
@@ -1805,6 +1807,7 @@ impl App {
                 self.mouse = Some(MouseMode { last: Instant::now(), held: [false; 2], acc: (0.0, 0.0) });
             }
             overlay::Out::Suspend => {
+                crate::startlog::write(format_args!("janela mostrada: jogo suspenso pela sobreposição"));
                 self.overlay.keep_focus();
                 // O jogo fica aberto; o hub vem para a frente com o card já em foco.
                 if let Some(r) = self.overlay.running(false) {
