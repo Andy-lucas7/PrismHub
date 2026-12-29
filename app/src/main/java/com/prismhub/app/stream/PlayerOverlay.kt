@@ -86,6 +86,7 @@ internal fun PlayerOverlay(
     ui: StateFlow<PlayerUi>,
     store: StreamStore,
     openMenu: (Boolean) -> Unit,
+    openColor: (Boolean) -> Unit,
     keyboard: (Boolean) -> Unit,
     key: (code: Int, down: Boolean) -> Unit,
     guide: () -> Unit,
@@ -167,7 +168,8 @@ internal fun PlayerOverlay(
     }
 
     if (state.menu) {
-        if (settings) StreamSettingsDialog(controllerActive = true, inPlayer = true) { settings = false }
+        if (state.color) ColorDialog(controllerActive = true, inPlayer = true) { openColor(false) }
+        else if (settings) StreamSettingsDialog(controllerActive = true, inPlayer = true, onColor = { openColor(true) }) { settings = false }
         else PlayerMenu(prefs, store, session, close = { openMenu(false) }, settings = { settings = true }, keyboard = { openMenu(false); keyboard(true) },
             guide = { openMenu(false); guide() }, quit = quit)
     }

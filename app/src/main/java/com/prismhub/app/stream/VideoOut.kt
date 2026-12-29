@@ -51,6 +51,8 @@ internal class VideoOut(
     private val surface: Surface,
     private val smooth: Boolean,
     private val saver: Boolean,
+    /** Null: the decoder writes straight to the screen. */
+    grade: ColorGrade?,
     private val onSize: (w: Int, h: Int) -> Unit
 ) {
     var fps = 60
@@ -89,6 +91,19 @@ internal class VideoOut(
     @Volatile var renderGapMs = 0L
     @Volatile var dropped = 0
     private var renderedAt = 0L
+
+    private val colors = grade?.let { ColorPass.open(surface, it, ::onRendered) }
+
+    fun grade(next: ColorGrade) {
+        colors?.set(next)
+    }
+
+    private fun onRendered(at: Long) {
+        rendered++
+        hasPicture = true
+        if (renderedAt != 0L) renderGapMs = maxOf(renderGapMs, (at - renderedAt) / 1_000_000)
+        renderedAt = at
+    }
 
     /** Takes a whole frame. False = could not use it, a full frame is needed. */
     fun feed(frame: ByteArray, size: Int, isKey: Boolean, nowNs: Long): Boolean = synchronized(lock) {
@@ -235,13 +250,9 @@ internal class VideoOut(
                 late.clear()
                 synchronized(paced) { paced.clear() }
                 c.setCallback(callback, handler)
-                c.configure(f, surface, null, 0)
-                c.setOnFrameRenderedListener({ _, _, at ->
-                    rendered++
-                    hasPicture = true
-                    if (renderedAt != 0L) renderGapMs = maxOf(renderGapMs, (at - renderedAt) / 1_000_000)
-                    renderedAt = at
-                }, handler)
+                c.configure(f, colors?.input ?: surface, null, 0)
+                // With the colour pass, a frame is on screen when the pass says so.
+                if (colors == null) c.setOnFrameRenderedListener({ _, _, at -> onRendered(at) }, handler)
                 c.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT)
                 codec = c
                 broken = false
@@ -270,6 +281,7 @@ internal class VideoOut(
 
     fun close() {
         synchronized(lock) { release() }
+        colors?.close()
         thread.quitSafely()
     }
 

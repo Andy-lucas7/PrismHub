@@ -88,6 +88,8 @@ fun PrismDialog(
     initialFocus: FocusRequester? = null,
     onControllerKey: ((AndroidKeyEvent) -> Boolean)? = null,
     contentAlignment: Alignment = Alignment.Center,
+    /** False leaves what is behind at its real brightness, even for a dialog over another one. */
+    dim: Boolean = true,
     content: @Composable BoxScope.() -> Unit
 ) {
     // A dialog has a window of its own, which would show the system bars the screen under it hid
@@ -117,7 +119,7 @@ fun PrismDialog(
                 window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                 window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
                 // Nested: a light darkening so the dialog underneath recedes
-                window.setDimAmount(if (nested) 0.18f else 0f)
+                window.setDimAmount(if (nested && dim) 0.18f else 0f)
                 if (hidden != 0) WindowCompat.getInsetsController(window, window.decorView).apply {
                     systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                     hide(hidden)
