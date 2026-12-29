@@ -8,7 +8,7 @@
 use std::f32::consts::{PI, TAU};
 
 /// Gato parado, estouro e reunião, em segundos.
-pub const T_CAT: f32 = 0.7;
+pub const T_CAT: f32 = 0.35;
 const T_OUT: f32 = 0.52;
 const T_IN: f32 = 0.95;
 /// Começo das trocas.
