@@ -579,46 +579,25 @@ fn render_fun(sfx: Sfx) -> Vec<f32> {
     }
 }
 
-/// O som da passagem do jogo para o celular: um fôlego enquanto a luz junta (0,28 s), depois um baque
-/// grave, um brilho e ar que somem com a onda. O mesmo em todos os temas, igual ao do Android.
+/// O som da passagem do jogo para o celular: as vozes da intro em outras notas (ré), com um
+/// grave que cai no clarão. Dois segundos, o mesmo em todos os temas, igual ao do Android.
 fn burst() -> Vec<f32> {
-    let rate = f64::from(RATE);
-    let n = (1.6 * rate) as usize;
-    let hit = 0.28;
-    let mut dry = vec![0.0f64; n];
-    let mut seed = 0x2545_F491u64;
-    let (mut air, mut rise, mut low) = (0.0f64, 0.0f64, 0.0f64);
-    for (i, out) in dry.iter_mut().enumerate() {
-        let t = i as f64 / rate;
-        seed = (seed * 1_103_515_245 + 12_345) & 0x7FFF_FFFF;
-        let noise = seed as f64 / 1_073_741_823.5 - 1.0;
-        let u = t - hit;
-        *out = if u < 0.0 {
-            let k = t / hit;
-            rise += (220.0 + 440.0 * k * k) / rate;
-            air += (0.02 + 0.22 * k) * (noise - air);
-            k * k * ((2.0 * PI * rise).sin() * 0.22 + air * 0.35)
-        } else {
-            low += (52.0 + 110.0 * (-u / 0.06).exp()) / rate;
-            let mut v = (2.0 * PI * low).sin() * (-u / 0.22).exp() * 0.9;
-            for (k, hz) in [880.0, 1318.5, 1760.0, 2637.0].into_iter().enumerate() {
-                let w = u - k as f64 * 0.035;
-                if w > 0.0 {
-                    v += ((2.0 * PI * hz * w).sin() + (2.0 * PI * hz * 1.003 * w).sin())
-                        * (w / 0.004).min(1.0)
-                        * (-w / 0.42).exp()
-                        * 0.07
-                        / (1.0 + 0.4 * k as f64);
-                }
-            }
-            air += (0.02 + 0.33 * (-u / 0.25).exp()) * (noise - air);
-            v + air * (-u / 0.3).exp() * 0.45
-        };
+    let pads = [
+        // a luz se juntando
+        pad1(&[73.42, 110.0], 3.0, 0.27, 0.2, (150.0, 1000.0, 400.0), 0.0, 0.9),
+        // o impacto: um grave que desce uma oitava
+        pad1(&[73.42], -12.0, 0.03, 0.45, (900.0, 1400.0, 200.0), 0.27, 2.2),
+        pad1(&[146.83, 220.0], 0.0, 0.03, 0.85, (200.0, 1500.0, 420.0), 0.27, 1.2),
+        pad1(&[293.66, 369.99, 440.0], 1.0, 0.04, 0.65, (300.0, 4200.0, 850.0), 0.28, 1.9),
+        pad1(&[659.25, 880.0], 0.0, 0.16, 0.45, (500.0, 2900.0, 1100.0), 0.45, 0.55),
+    ];
+    let mut out = modern(2.0, 0.36, &pads, 0.0, 1000.0, 1000.0);
+    let fade = (0.45 * f64::from(RATE)) as usize;
+    let len = out.len();
+    for (i, s) in out.iter_mut().enumerate().skip(len - fade) {
+        *s *= (len - i) as f32 / fade as f32;
     }
-    let wet = room_reverb(&dry);
-    let mix: Vec<f64> = dry.iter().zip(&wet).map(|(d, w)| d + w * 0.3).collect();
-    let peak = mix.iter().fold(1e-6f64, |m, v| m.max(v.abs()));
-    finish(&mix, 0.9 / peak)
+    out
 }
 
 /// Amostras de um som da interface, já com o volume do Android.

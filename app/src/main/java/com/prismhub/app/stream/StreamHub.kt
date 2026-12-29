@@ -119,7 +119,7 @@ object StreamHub {
     private fun fly(t: Transfer) {
         incoming.value = t
         PrismSounds.play(Sfx.BURST)
-        AudioOut.hushUntil = t.startedAt + 2400
+        AudioOut.hushUntil = t.startedAt + 2000
     }
 
     fun endTransfer() {

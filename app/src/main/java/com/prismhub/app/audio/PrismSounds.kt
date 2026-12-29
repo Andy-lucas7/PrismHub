@@ -37,7 +37,7 @@ enum class SoundTheme(val label: String, val description: String) {
  */
 object PrismSounds {
     private const val RATE = 44100
-    private const val VERSION = "v9" // bump: regenerates the cached WAVs
+    private const val VERSION = "v10" // bump: regenerates the cached WAVs
 
     @Volatile private var pool: SoundPool? = null
     private var appContext: Context? = null
@@ -193,43 +193,27 @@ object PrismSounds {
     }
 
     /**
-     * The sound of a game crossing from the PC: a breath in while the light gathers (0,28 s), then a deep
-     * thump, a shimmer and air that fade as the wave spreads. The same in every style; the PC renders it too.
+     * The sound of a game crossing from the PC: the intro's own voices on other notes (D), with a
+     * low note falling under the burst of light. Two seconds, the same in every style; the PC renders it too.
      */
     private fun burst(): FloatArray {
-        val n = (1.6 * RATE).toInt()
-        val hit = 0.28
-        val dry = DoubleArray(n)
-        var seed = 0x2545F491L
-        var air = 0.0
-        var rise = 0.0
-        var low = 0.0
-        for (i in 0 until n) {
-            val t = i.toDouble() / RATE
-            seed = (seed * 1103515245L + 12345L) and 0x7FFFFFFFL
-            val noise = seed / 1073741823.5 - 1.0
-            val u = t - hit
-            if (u < 0) {
-                val k = t / hit
-                rise += (220.0 + 440.0 * k * k) / RATE
-                air += (0.02 + 0.22 * k) * (noise - air)
-                dry[i] = k * k * (sin(2 * PI * rise) * 0.22 + air * 0.35)
-            } else {
-                low += (52.0 + 110.0 * exp(-u / 0.06)) / RATE
-                var v = sin(2 * PI * low) * exp(-u / 0.22) * 0.9
-                for ((k, hz) in doubleArrayOf(880.0, 1318.5, 1760.0, 2637.0).withIndex()) {
-                    val w = u - k * 0.035
-                    if (w > 0) v += (sin(2 * PI * hz * w) + sin(2 * PI * hz * 1.003 * w)) *
-                        (w / 0.004).coerceAtMost(1.0) * exp(-w / 0.42) * 0.07 / (1 + 0.4 * k)
-                }
-                air += (0.02 + 0.33 * exp(-u / 0.25)) * (noise - air)
-                dry[i] = v + air * exp(-u / 0.3) * 0.45
-            }
-        }
-        val wet = roomReverb(dry)
-        val mix = DoubleArray(n) { dry[it] + wet[it] * 0.3 }
-        val peak = mix.maxOf { kotlin.math.abs(it) }.coerceAtLeast(1e-6)
-        return finish(mix, 0.9 / peak)
+        val out = modern(2.0, reverb = 0.36, air = 0.0, pads = listOf(
+            // the light gathering
+            Pad(listOf(73.42, 110.0), glideSemis = 3.0, attack = 0.27, decay = 0.2,
+                cutFrom = 150.0, cutPeak = 1000.0, cutTo = 400.0, level = 0.9),
+            // the impact: a low note dropping an octave
+            Pad(listOf(73.42), glideSemis = -12.0, attack = 0.03, decay = 0.45,
+                cutFrom = 900.0, cutPeak = 1400.0, cutTo = 200.0, start = 0.27, level = 2.2),
+            Pad(listOf(146.83, 220.0), attack = 0.03, decay = 0.85,
+                cutFrom = 200.0, cutPeak = 1500.0, cutTo = 420.0, start = 0.27, level = 1.2),
+            Pad(listOf(293.66, 369.99, 440.0), glideSemis = 1.0, attack = 0.04, decay = 0.65,
+                cutFrom = 300.0, cutPeak = 4200.0, cutTo = 850.0, start = 0.28, level = 1.9),
+            Pad(listOf(659.25, 880.0), attack = 0.16, decay = 0.45,
+                cutFrom = 500.0, cutPeak = 2900.0, cutTo = 1100.0, start = 0.45, level = 0.55)
+        ))
+        val fade = (0.45 * RATE).toInt()
+        for (i in out.size - fade until out.size) out[i] *= (out.size - i).toFloat() / fade
+        return out
     }
 
     // ── Moderno: soft triangle/sine voices, slightly detuned (lush, no buzz), a low-pass
