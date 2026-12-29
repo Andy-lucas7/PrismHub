@@ -16,8 +16,11 @@ import com.prismhub.app.R
 import kotlin.math.roundToInt
 import kotlinx.serialization.Serializable
 
-/** MOUSE_MODE is not a button of the pad: it turns the finger on the free screen into the PC's mouse. */
-enum class PadKind { BUTTON, DPAD, STICK_L, STICK_R, MOUSE_MODE }
+/**
+ * The last two are not buttons of the pad: MOUSE_MODE turns the finger on the free screen into the PC's
+ * mouse, and MENU opens the stream's menu.
+ */
+enum class PadKind { BUTTON, DPAD, STICK_L, STICK_R, MOUSE_MODE, MENU }
 
 enum class PadOutline(val label: String) {
     ROUND("Redondo"), SQUARE("Quadrado"), ROUNDED("Arredondado"), SLANT_L("Ombro esq."), SLANT_R("Ombro dir.")
@@ -47,8 +50,6 @@ data class PadElement(
     /** A, B, X and Y are slid over: between two of them both are pressed. */
     val face get() = kind == PadKind.BUTTON && actions.isNotEmpty() &&
         actions.all { it.type == ActionType.PAD && it.code and FACE_BITS != 0 }
-
-    val home get() = label.isBlank() && actions.singleOrNull() == PadAction(ActionType.PAD, PadState.GUIDE)
 
     val title get() = label.ifBlank { actions.joinToString("+") { it.name }.ifEmpty { "?" } }
 
@@ -102,21 +103,19 @@ internal object PadKeys {
 internal val PadAction.name get() = PadKeys.names[this] ?: "?"
 
 /**
- * Home (the pad's guide button) and the mouse toggle, on the top row between the shoulders: Home in the
- * middle, under the menu handle, and the toggle to the right. [cx] and [cy] are in pixels of the screen.
+ * The stream's menu and the mouse toggle, on the top row between the shoulders: the menu in the middle
+ * and the toggle to the right. [cx] and [cy] are in pixels of the screen.
  */
-private fun systemButton(kind: PadKind, cx: Float, cy: Float, width: Float, height: Float) = PadElement(
-    kind, cx / width, cy / height, 40f, 40f,
-    actions = if (kind == PadKind.BUTTON) listOf(PadAction(ActionType.PAD, PadState.GUIDE)) else emptyList()
-)
+private fun systemButton(kind: PadKind, cx: Float, cy: Float, width: Float, height: Float) =
+    PadElement(kind, cx / width, cy / height, 40f, 40f)
 
 /**
- * A layout edited before Home and the mouse toggle were controls gets both, at the place they have on a
- * common phone (their place is kept as parts of the screen, so it fits any of them).
+ * A layout edited before the menu and the mouse toggle were controls gets both, at the place they have on
+ * a common phone (their place is kept as parts of the screen, so it fits any of them).
  */
 internal fun List<PadElement>.withSystemButtons(): List<PadElement> = this +
     listOfNotNull(
-        systemButton(PadKind.BUTTON, .5f, .133f, 1f, 1f).takeIf { none { e -> e.actions.any { it == PadAction(ActionType.PAD, PadState.GUIDE) } } },
+        systemButton(PadKind.MENU, .5f, .072f, 1f, 1f).takeIf { none { e -> e.kind == PadKind.MENU } },
         systemButton(PadKind.MOUSE_MODE, .65f, .072f, 1f, 1f).takeIf { none { e -> e.kind == PadKind.MOUSE_MODE } }
     )
 
@@ -138,8 +137,7 @@ internal fun defaultLayout(width: Float, height: Float, insetL: Int, insetR: Int
     button(r - 24 * u, 92 * u, 44f, 44f, ActionType.PAD, PadState.R3)
     button(width / 2 - 76 * u, 28 * u, 48f, 32f, ActionType.PAD, PadState.BACK)
     button(width / 2 + 76 * u, 28 * u, 48f, 32f, ActionType.PAD, PadState.START)
-    // The handle of the player's menu takes the first 30 dp of the middle, whatever the pad's size.
-    out.add(systemButton(PadKind.BUTTON, width / 2, 30 * dp + 22 * u, width, height))
+    out.add(systemButton(PadKind.MENU, width / 2, 28 * u, width, height))
     out.add(systemButton(PadKind.MOUSE_MODE, width / 2 + 132 * u, 28 * u, width, height))
     val fx = r - 92 * u
     val fy = height - 112 * u
@@ -209,9 +207,9 @@ internal class PadPainter(context: Context) {
         c.drawText(label, x, y - (text.ascent() + text.descent()) / 2, text)
     }
 
-    /** Home: a button with the PrismHub cat. */
-    fun home(c: Canvas, x: Float, y: Float, w: Float, h: Float, outline: PadOutline, on: Boolean) {
-        button(c, x, y, w, h, outline, on, "")
+    /** The stream's menu: a button with the PrismHub cat. */
+    fun menu(c: Canvas, x: Float, y: Float, w: Float, h: Float, on: Boolean) {
+        button(c, x, y, w, h, PadOutline.ROUND, on, "")
         val s = (minOf(w, h) * 0.31f).roundToInt()
         cat.setTint(glyph(on))
         cat.setBounds(x.roundToInt() - s, y.roundToInt() - s, x.roundToInt() + s, y.roundToInt() + s)

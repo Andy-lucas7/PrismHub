@@ -152,9 +152,8 @@ private fun Editor(store: StreamStore, done: () -> Unit) {
                     val eh = e.h * u
                     val on = i == selected
                     when (e.kind) {
-                        PadKind.BUTTON ->
-                            if (e.home) painter.home(c, x, y, ew, eh, e.outline, on)
-                            else painter.button(c, x, y, ew, eh, e.outline, on, e.title)
+                        PadKind.BUTTON -> painter.button(c, x, y, ew, eh, e.outline, on, e.title)
+                        PadKind.MENU -> painter.menu(c, x, y, ew, eh, on)
                         PadKind.MOUSE_MODE -> painter.mouse(c, x, y, ew, eh, on)
                         PadKind.DPAD -> painter.dpad(c, x, y, ew / 2, if (on) PadState.UP or PadState.DOWN or PadState.LEFT or PadState.RIGHT else 0)
                         else -> {
@@ -209,6 +208,7 @@ private fun Editor(store: StreamStore, done: () -> Unit) {
                         PadKind.STICK_L -> "Analógico esquerdo"
                         PadKind.STICK_R -> "Analógico direito"
                         PadKind.MOUSE_MODE -> "Modo mouse"
+                        PadKind.MENU -> "Menu da transmissão"
                     }
                 )
                 val sizes = remember { (28..240 step 4).toList() }
@@ -235,7 +235,8 @@ private fun Editor(store: StreamStore, done: () -> Unit) {
                     ValueSlider("Tamanho", null, sizes, near(element.w), { "$it" }) { v -> change { it.copy(w = v.toFloat(), h = v.toFloat()) } }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Chip("Remover") {
+                    // Without the handle, this button is the pad's way into the menu: it moves but stays.
+                    if (element.kind != PadKind.MENU) Chip("Remover") {
                         val gone = selected
                         selected = -1
                         panel = Panel.NONE

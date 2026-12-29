@@ -94,6 +94,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         blur = VideoBlur(this, picture)
         touch = TouchLayer(this, session.commands)
         touch.onMouse = ::mouse
+        touch.onMenu = { openMenu(true) }
         touch.onMouseMode = { store.update { it.copy(mouseMode = !it.mouseMode) } }
         physical = PhysicalInput(session.commands) { openMenu(true) }
         val overlay = ComposeView(this).apply {

@@ -1,6 +1,5 @@
 package com.prismhub.app
 
-import com.prismhub.app.stream.ActionType
 import com.prismhub.app.stream.PadElement
 import com.prismhub.app.stream.PadKind
 import com.prismhub.app.stream.defaultLayout
@@ -12,15 +11,13 @@ import kotlin.math.abs
 
 class PadLayoutTest {
     @Test
-    fun homeInTheMiddleAndMouseToggleToTheRightCoverNothing() {
+    fun menuInTheMiddleAndMouseToggleToTheRightCoverNothing() {
         // Landscape phones in dp, with and without a camera cutout
         for ((w, h, cut) in listOf(Triple(732f, 360f, 0), Triple(872f, 392f, 34), Triple(960f, 432f, 0))) {
             val all = defaultLayout(w, h, cut, 0, 1f, 1f)
-            val system = all.filter { it.home || it.kind == PadKind.MOUSE_MODE }
+            val system = all.filter { it.kind == PadKind.MENU || it.kind == PadKind.MOUSE_MODE }
             assertEquals(2, system.size)
-            val home = system.single { it.home }
-            assertEquals(.5f, home.x, .001f)
-            assertTrue("under the menu handle at $w x $h", home.y * h - home.h / 2 >= 30f)
+            assertEquals(.5f, system.single { it.kind == PadKind.MENU }.x, .001f)
             val toggle = system.single { it.kind == PadKind.MOUSE_MODE }
             assertEquals(132f, toggle.x * w - w / 2, .5f)
             for (s in system) {
@@ -38,6 +35,6 @@ class PadLayoutTest {
         val once = edited.withSystemButtons()
         assertEquals(3, once.size)
         assertEquals(once, once.withSystemButtons())
-        assertTrue(once.any { it.home && it.actions.single().type == ActionType.PAD })
+        assertTrue(once.any { it.kind == PadKind.MENU })
     }
 }

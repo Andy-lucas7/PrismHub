@@ -116,8 +116,9 @@ internal fun PlayerOverlay(
                 handle = false
             }
         }
-        // Small handle for the menu: thin on the screen, wide for the finger
-        if (!state.menu && handle && transfer == null) Box(
+        // Small handle for the menu: thin on the screen, wide for the finger. Over the live picture the
+        // on-screen pad has its own button for it.
+        if (!state.menu && handle && transfer == null && !(state.padShown && phase == StreamPhase.LIVE)) Box(
             Modifier
                 .align(Alignment.TopCenter)
                 .size(64.dp, 30.dp)

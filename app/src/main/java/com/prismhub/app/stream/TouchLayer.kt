@@ -44,6 +44,8 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
     var onMouse: (MotionEvent) -> Unit = {}
     /** The mouse toggle of the pad was touched. */
     var onMouseMode: () -> Unit = {}
+    /** The pad's menu button was tapped. */
+    var onMenu: () -> Unit = {}
 
     private val dp = resources.displayMetrics.density
     private val state = PadState()
@@ -128,9 +130,8 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
     override fun onDraw(c: Canvas) {
         if (!padVisible) return
         for (i in items) when (i.el.kind) {
-            PadKind.BUTTON ->
-                if (i.el.home) painter.home(c, i.x, i.y, i.w, i.h, i.el.outline, i.on > 0)
-                else painter.button(c, i.x, i.y, i.w, i.h, i.el.outline, i.on > 0, i.el.title)
+            PadKind.BUTTON -> painter.button(c, i.x, i.y, i.w, i.h, i.el.outline, i.on > 0, i.el.title)
+            PadKind.MENU -> painter.menu(c, i.x, i.y, i.w, i.h, i.on > 0)
             PadKind.MOUSE_MODE -> painter.mouse(c, i.x, i.y, i.w, i.h, prefs.mouseMode)
             PadKind.DPAD -> painter.dpad(c, i.x, i.y, i.w / 2, state.buttons)
             else -> painter.stick(c, i.sx, i.sy, i.w / 2, i.dx, i.dy, i.pointer >= 0, i.click)
@@ -193,7 +194,8 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
                 begin(e.getPointerId(i), e.getX(i), e.getY(i), e.eventTime)
             }
             MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) move(e.getPointerId(i), e.getX(i), e.getY(i))
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> finish(e.getPointerId(e.actionIndex), e.eventTime)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP ->
+                finish(e.getPointerId(e.actionIndex), e.getX(e.actionIndex), e.getY(e.actionIndex), e.eventTime)
             // ACTION_CANCEL drops the mouse button too, inside letGo.
             MotionEvent.ACTION_CANCEL -> letGo()
         }
@@ -210,7 +212,7 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
             onMouseMode()
             return
         }
-        val button = items.filter { it.el.kind == PadKind.BUTTON && !it.el.face && it.hit(x, y, slack) }.minByOrNull(::far)
+        val button = items.filter { (it.el.kind == PadKind.BUTTON && !it.el.face || it.el.kind == PadKind.MENU) && it.hit(x, y, slack) }.minByOrNull(::far)
         val f = when {
             button != null -> Finger(Role.KEY, button).also {
                 button.on++
@@ -350,7 +352,7 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
         if (f.bits and before.inv() != 0) tick()
     }
 
-    private fun finish(id: Int, at: Long) {
+    private fun finish(id: Int, x: Float, y: Float, at: Long) {
         val f = fingers.remove(id) ?: return
         for (i in f.faces) i.on--
         if (f.role == Role.MOUSE) {
@@ -372,6 +374,8 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
         if (f.role == Role.KEY) {
             s.on--
             press(s)
+            // As any button of the app, on release over it: sliding away gives up.
+            if (s.el.kind == PadKind.MENU && s.hit(x, y, 8 * dp)) onMenu()
         }
         if (f.role != Role.STICK) return
         // Two quick taps click the stick; the second one can be held.
