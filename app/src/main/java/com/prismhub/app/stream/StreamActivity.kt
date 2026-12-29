@@ -46,7 +46,9 @@ internal data class PlayerUi(
     /** A physical gamepad is connected. */
     val gamepad: Boolean = false,
     /** Counts the touches on the screen. */
-    val touched: Int = 0
+    val touched: Int = 0,
+    /** Asking whether the game closes with the transmission. */
+    val confirmQuit: Boolean = false
 )
 
 /** Full-screen player: picture, touch controls and commands of one [StreamSession]. */
@@ -92,7 +94,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         physical = PhysicalInput(session.commands) { openMenu(true) }
         val overlay = ComposeView(this).apply {
             setContent {
-                PrismHubTheme { PlayerOverlay(session, ui, store, ::openMenu, ::askKeyboard, ::guide, ::quit) }
+                PrismHubTheme { PlayerOverlay(session, ui, store, ::openMenu, ::askKeyboard, ::guide, ::quit, ::end) }
             }
         }
         val full = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -343,7 +345,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
 
     private fun back() {
         val now = System.currentTimeMillis()
-        if (now - backAt < 2500) {
+        // With a game to decide about, the question already guards against a slip.
+        if (session.canCloseGame || now - backAt < 2500) {
             quit()
         } else {
             backAt = now
@@ -352,7 +355,16 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     }
 
     private fun quit() {
-        session.end(quit = true)
+        if (!session.canCloseGame) return end(false)
+        openMenu(false)
+        ui.value = ui.value.copy(confirmQuit = true)
+    }
+
+    /** Null: the person gave up ending it. */
+    private fun end(closeGame: Boolean?) {
+        ui.value = ui.value.copy(confirmQuit = false)
+        if (closeGame == null) return
+        session.end(closeGame)
         finish()
     }
 

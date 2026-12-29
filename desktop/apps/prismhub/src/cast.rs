@@ -278,7 +278,7 @@ impl Cast {
 
     /// Procura o jogo em primeiro plano. O que já foi achado vale enquanto a janela existir.
     fn look(&mut self, ov: &Overlay, own: &[isize]) {
-        if self.playing.as_ref().is_some_and(|p| !sys::window_alive(p.hwnd)) {
+        if self.playing.as_ref().is_some_and(|p| !sys::window_shown(p.hwnd)) {
             self.playing = None;
         }
         let Some(f) = sys::foreground().filter(|f| !own.contains(&f.hwnd)) else { return };
@@ -333,7 +333,7 @@ impl Cast {
     fn follow(&mut self, own: &[isize]) -> bool {
         // Transmitindo um programa fora da biblioteca: a janela dele é a referência.
         if let Some(t) = self.target.as_ref().filter(|t| t.hwnd != 0 && !own.contains(&t.hwnd)) {
-            if sys::window_alive(t.hwnd) {
+            if sys::window_shown(t.hwnd) {
                 self.lost = None;
                 return false;
             }

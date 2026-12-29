@@ -85,7 +85,8 @@ internal fun PlayerOverlay(
     openMenu: (Boolean) -> Unit,
     keyboard: (Boolean) -> Unit,
     guide: () -> Unit,
-    quit: () -> Unit
+    quit: () -> Unit,
+    end: (closeGame: Boolean?) -> Unit
 ) {
     val state by ui.collectAsState()
     val phase by session.phase.collectAsState()
@@ -153,6 +154,7 @@ internal fun PlayerOverlay(
         else PlayerMenu(prefs, store, session, close = { openMenu(false) }, settings = { settings = true }, keyboard = { openMenu(false); keyboard(true) },
             guide = { openMenu(false); guide() }, quit = quit)
     }
+    if (state.confirmQuit) QuitDialog(session, end)
 }
 
 /** Over the video there is no hub to blur, and the picture would show through the options. */

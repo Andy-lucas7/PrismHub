@@ -35,7 +35,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, IsIconic, ShowWindow, SW_RESTORE, GetWindowTextW, GetWindowThreadProcessId, IsWindow, PostMessageW, SetForegroundWindow, WM_CLOSE,
+    GetForegroundWindow, IsIconic, IsWindowVisible, ShowWindow, SW_RESTORE, GetWindowTextW, GetWindowThreadProcessId, IsWindow, PostMessageW, SetForegroundWindow, WM_CLOSE,
 };
 
 // ───────────────────────── Jogo em primeiro plano ─────────────────────────
@@ -91,6 +91,12 @@ fn filetime_to_system(f: FILETIME) -> Option<SystemTime> {
 
 pub fn window_alive(hwnd: isize) -> bool {
     unsafe { IsWindow(HWND(hwnd as _)).as_bool() }
+}
+
+/// A janela existe e está à mostra (minimizada conta). Jogo ou lançador que "fecha" para a bandeja
+/// só esconde a janela, e não está mais aberto para quem olha.
+pub fn window_shown(hwnd: isize) -> bool {
+    unsafe { IsWindowVisible(HWND(hwnd as _)).as_bool() }
 }
 
 /// Devolve o foco ao jogo ("Retomar").
