@@ -26,8 +26,8 @@ const SHAKE: f32 = 0.28;
 const SHAKE_AT: [f32; 6] = [0.0, -9.0, 7.0, -4.5, 2.0, 0.0];
 const MERGE: f32 = 0.34;
 const CHECK_AT: f32 = 0.22;
-/// Do aceite até a tela poder fechar: a fusão, o visto e um instante para ver.
-const ACCEPTED: f32 = 1.0;
+/// Do aceite até o campo poder sair: a fusão e o visto. A conexão e o jogo não esperam por isto.
+const ACCEPTED: f32 = 0.7;
 const BLINK: f32 = 0.5;
 
 #[derive(PartialEq)]

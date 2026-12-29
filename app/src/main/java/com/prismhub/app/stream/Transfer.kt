@@ -76,7 +76,9 @@ data class Transfer(
     val art: Bitmap?,
     val startedAt: Long = SystemClock.uptimeMillis(),
     /** What was pressed, where it was on screen: it is what turns into the card. */
-    val from: Launchpad? = null
+    val from: Launchpad? = null,
+    /** The pairing code just accepted: its check plays over the trip, while the PC connects. */
+    val code: String? = null
 ) {
     /** The hub as it was at the tap: the player keeps the wave running over it until the game is there. */
     internal val backdrop = mutableStateOf<ImageBitmap?>(null)
@@ -431,5 +433,6 @@ internal fun TransferScene(transfer: Transfer, ready: () -> Boolean, onDone: () 
             Icon(WindowsMark, "Do PC", tint = PrismColors.PureWhite, modifier = Modifier.size(13.dp))
         }
         }
+        transfer.code?.let { AcceptedCode(it, ::elapsed, Modifier.align(Alignment.Center)) }
     }
 }

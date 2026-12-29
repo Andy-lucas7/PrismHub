@@ -250,7 +250,8 @@ impl Cast {
         }
 
         // Na rede aparece o jogo do popup ou, com a opção ligada, o que está aberto.
-        if asking.is_some() {
+        // Conectado, o popup só mostra o visto: o alvo já é o que o jogo abriu.
+        if asking.is_some() && !on {
             self.target = asking.clone();
         }
         let offer = match (&asking, &self.playing) {

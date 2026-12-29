@@ -2,9 +2,9 @@ package com.prismhub.app.stream
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FloatSpringSpec
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.keyframes
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -27,6 +28,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -55,20 +57,22 @@ private const val HOLD_MS = 180L
 private const val SHAKE_MS = 280
 private const val MERGE_MS = 340
 private const val CHECK_AT_MS = 220L
+private const val BADGE_FADE_AT_MS = 650L
+private const val BADGE_MS = 900L
+private val MergeEasing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+private val CheckSpring = FloatSpringSpec(PrismMotion.TactileFloatSpring.dampingRatio, PrismMotion.TactileFloatSpring.stiffness)
 
 /**
  * The pairing code with the movement of React Bits' `CodeSlots`, as the PC's field has it: each
- * character rises on a spring in turn, a wrong try shakes them red and drops them from right to
- * left, and the accepted code merges the places into a check.
+ * character rises on a spring in turn, and a wrong try shakes them red and drops them from right
+ * to left.
  */
 @Composable
-internal fun CodeSlots(code: String, tries: Int, accepted: Boolean, modifier: Modifier = Modifier) {
+internal fun CodeSlots(code: String, tries: Int, modifier: Modifier = Modifier) {
     var shown by remember { mutableStateOf("") }
     var bad by remember { mutableStateOf(false) }
     val ink = remember { List(LEN) { Animatable(0f) } }
     val shake = remember { Animatable(0f) }
-    val merge = remember { Animatable(0f) }
-    val check = remember { Animatable(0f) }
 
     LaunchedEffect(code, tries) {
         val refused = shown == code && tries > 0
@@ -100,21 +104,50 @@ internal fun CodeSlots(code: String, tries: Int, accepted: Boolean, modifier: Mo
             }
         }
     }
-    LaunchedEffect(accepted) {
-        if (!accepted) return@LaunchedEffect
-        launch { merge.animateTo(1f, tween(MERGE_MS, easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f))) }
-        delay(CHECK_AT_MS)
-        check.animateTo(1f, PrismMotion.TactileFloatSpring)
-    }
+    val density = LocalDensity.current
+    Slots(
+        shown, bad, ink = { ink[it].value }, merge = { 0f }, check = { 0f },
+        shake = { with(density) { shake.value.dp.toPx() } }, label = code.toList().joinToString(" "), modifier = modifier
+    )
+}
 
+/**
+ * The accepted code: the places merge into a check and fade. A function of [elapsed] alone, so the
+ * hub and then the player draw the same instant of it while the PC is already connecting.
+ */
+@Composable
+internal fun AcceptedCode(code: String, elapsed: () -> Long, modifier: Modifier = Modifier) {
+    Slots(
+        code, bad = false, ink = { 1f },
+        merge = { MergeEasing.transform((elapsed() / MERGE_MS.toFloat()).coerceIn(0f, 1f)) },
+        check = { CheckSpring.getValueFromNanos((elapsed() - CHECK_AT_MS).coerceAtLeast(0L) * 1_000_000L, 0f, 1f, 0f) },
+        shake = { 0f }, label = "Conectado",
+        modifier = modifier
+            .graphicsLayer {
+                alpha = 1f - ((elapsed() - BADGE_FADE_AT_MS) / (BADGE_MS - BADGE_FADE_AT_MS).toFloat()).coerceIn(0f, 1f)
+            }
+            // A dark base as it merges: the check must read over a bright cover.
+            .drawBehind {
+                val m = MergeEasing.transform((elapsed() / MERGE_MS.toFloat()).coerceIn(0f, 1f))
+                drawRoundRect(Color(0xFF15161D), cornerRadius = CornerRadius(12.dp.toPx()), alpha = 0.8f * m)
+            }
+    )
+}
+
+/** All the values are read only while drawing: a frame never recomposes. */
+@Composable
+private fun Slots(
+    shown: String, bad: Boolean, ink: (Int) -> Float, merge: () -> Float, check: () -> Float,
+    shake: () -> Float, label: String, modifier: Modifier
+) {
     Box(
         modifier
             .size(WIDTH, SLOT_H)
-            .graphicsLayer { translationX = shake.value.dp.toPx() }
-            .clearAndSetSemantics { contentDescription = if (accepted) "Conectado" else code.toList().joinToString(" ") }
+            .graphicsLayer { translationX = shake() }
+            .clearAndSetSemantics { contentDescription = label }
     ) {
         Canvas(Modifier.size(WIDTH, SLOT_H)) {
-            val m = merge.value
+            val m = merge()
             val w = SLOT_W.toPx()
             val wide = size.width / LEN
             val radius = CornerRadius(12.dp.toPx())
@@ -139,10 +172,10 @@ internal fun CodeSlots(code: String, tries: Int, accepted: Boolean, modifier: Mo
                 Modifier.offset(x = x).size(SLOT_W, SLOT_H).graphicsLayer {
                     // They sink and fade one after the other under the merged surface.
                     val lag = 0.28f * i / (LEN - 1)
-                    val drop = ((merge.value - lag) / (1f - lag)).coerceIn(0f, 1f)
+                    val drop = ((merge() - lag) / (1f - lag)).coerceIn(0f, 1f)
                     // Unclamped: the spring takes the character a little past its place and back.
-                    translationY = (1f - ink[i].value) * size.height * 0.2f + drop * size.height * 0.36f
-                    alpha = ink[i].value.coerceIn(0f, 1f) * (1f - (drop / 0.6f).coerceAtMost(1f))
+                    translationY = (1f - ink(i)) * size.height * 0.2f + drop * size.height * 0.36f
+                    alpha = ink(i).coerceIn(0f, 1f) * (1f - (drop / 0.6f).coerceAtMost(1f))
                 },
                 contentAlignment = Alignment.Center
             ) {
@@ -155,7 +188,7 @@ internal fun CodeSlots(code: String, tries: Int, accepted: Boolean, modifier: Mo
         Icon(
             MIcons.Rounded.Check, null, tint = PrismColors.PureWhite,
             modifier = Modifier.align(Alignment.Center).size(30.dp).graphicsLayer {
-                val c = check.value
+                val c = check()
                 alpha = c.coerceIn(0f, 1f)
                 translationY = (1f - c) * 6.dp.toPx()
                 scaleX = 0.85f + 0.15f * c.coerceAtLeast(0f)
