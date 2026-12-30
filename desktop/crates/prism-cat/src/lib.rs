@@ -36,7 +36,7 @@ pub mod shape;
 pub mod sound;
 pub mod tutorial;
 
-pub use intro::{title_font_px, HeroFrame, HeroIntro, HERO_SECS};
+pub use intro::{ambient_lights, title_font_px, AmbientLight, HeroFrame, HeroIntro, AMBIENT_LIGHTS, AMBIENT_SECS, HERO_SECS};
 pub use pose::{Cat, CatMode, CatPose, HeroDrive};
 pub use render::{draw_loading_grid, CatAssets, CatPlacement};
 pub use tutorial::Tutorial;

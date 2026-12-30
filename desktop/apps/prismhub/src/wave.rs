@@ -218,13 +218,13 @@ unsafe fn window(r: RECT) -> windows::core::Result<Window> {
     Ok(win)
 }
 
-unsafe fn compile(entry: PCSTR, target: PCSTR) -> windows::core::Result<Vec<u8>> {
-    const SOURCE: &str = include_str!("wave.hlsl");
+/// Compila um ponto de entrada de um HLSL embutido (também usado pela cobertura de privacidade).
+pub(crate) unsafe fn compile(source: &str, entry: PCSTR, target: PCSTR) -> windows::core::Result<Vec<u8>> {
     let (mut code, mut errors): (Option<ID3DBlob>, Option<ID3DBlob>) = (None, None);
     let result = D3DCompile(
-        SOURCE.as_ptr().cast(),
-        SOURCE.len(),
-        s!("wave.hlsl"),
+        source.as_ptr().cast(),
+        source.len(),
+        PCSTR::null(),
         None,
         None,
         entry,
@@ -459,11 +459,12 @@ unsafe fn run(title: &str, cover: Option<PathBuf>, volume: f32, stop: &AtomicBoo
     let art = picture(&d3d, aw, ah, Some(&cover_pixels(cover, aw, ah)), false)?;
     let text = picture(&d3d, layout.w.round() as u32, layout.h.round() as u32, Some(&words(title, layout)?), false)?;
 
-    let vertex_code = compile(s!("vertex"), s!("vs_5_0"))?;
+    const SOURCE: &str = include_str!("wave.hlsl");
+    let vertex_code = compile(SOURCE, s!("vertex"), s!("vs_5_0"))?;
     let mut vertex = None;
     d3d.CreateVertexShader(&vertex_code, None, Some(&mut vertex))?;
     let pixel = |entry: PCSTR| -> windows::core::Result<ID3D11PixelShader> {
-        let code = compile(entry, s!("ps_5_0"))?;
+        let code = compile(SOURCE, entry, s!("ps_5_0"))?;
         let mut shader = None;
         d3d.CreatePixelShader(&code, None, Some(&mut shader))?;
         shader.ok_or_else(windows::core::Error::empty)
