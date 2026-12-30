@@ -507,7 +507,7 @@ impl EditView {
                         if on {
                             p.focus_ring(z + 1, b, 22.0 * s);
                         }
-                        p.text(z + 1, &slot, TABS[t], Txt::new(17.0 * s, 600, fx::mix(TEXT, BLACK, sel)).align(Align::Center), b.x + b.w * 0.5, b.y + 10.0 * s);
+                        p.mid(z + 1, &slot, TABS[t], Txt::new(17.0 * s, 600, fx::mix(TEXT, BLACK, sel)).align(Align::Center), b.x + b.w * 0.5, b.y + b.h * 0.5);
                         p.hot(z + 5, b, id);
                     }
                     Item::Slot(kind) => {
@@ -532,7 +532,7 @@ impl EditView {
                                 p.image_contain(z + 2, path, v, 1.0);
                             }
                             None => {
-                                p.text(z + 2, &format!("{slot}.e"), "Vazio", Txt::new(14.0 * s, 500, fx::mix(TEXT3, gray(0.0, 0.6), lit)).align(Align::Center), v.x + v.w * 0.5, v.y + v.h * 0.5 - 9.0 * s);
+                                p.mid(z + 2, &format!("{slot}.e"), "Vazio", Txt::new(14.0 * s, 500, fx::mix(TEXT3, gray(0.0, 0.6), lit)).align(Align::Center), v.x + v.w * 0.5, v.y + v.h * 0.5);
                             }
                         }
                         if self.applying || shimmer::is_fetching(&game.id) {
@@ -546,12 +546,12 @@ impl EditView {
                         let w = if user { (b.w - 28.0 * s) * 0.5 } else { b.w - 20.0 * s };
                         let go = Rect::new(b.x + 10.0 * s, b.bottom() - 42.0 * s, w, 32.0 * s);
                         p.rect(z + 3, go, 16.0 * s, fx::mix(white(1.0), BLACK, lit));
-                        p.text(z + 4, &format!("{slot}.s"), verb, Txt::new(14.0 * s, 700, fx::mix(BLACK, TEXT, lit)).align(Align::Center), go.x + go.w * 0.5, go.y + 7.0 * s);
+                        p.mid(z + 4, &format!("{slot}.s"), verb, Txt::new(14.0 * s, 700, fx::mix(BLACK, TEXT, lit)).align(Align::Center), go.x + go.w * 0.5, go.y + go.h * 0.5);
                         p.hot(z + 5, b, id);
                         if user {
                             let x = Rect::new(go.right() + 8.0 * s, go.y, w, go.h);
                             p.panel(z + 3, x, 16.0 * s, fx::mix(white(0.09), gray(0.0, 0.08), lit), 1.5 * s, fx::mix(white(0.28), gray(0.0, 0.3), lit));
-                            p.text(z + 4, &format!("{slot}.x"), "Limpar", Txt::new(14.0 * s, 600, fx::mix(TEXT, BLACK, lit)).align(Align::Center), x.x + x.w * 0.5, x.y + 7.0 * s);
+                            p.mid(z + 4, &format!("{slot}.x"), "Limpar", Txt::new(14.0 * s, 600, fx::mix(TEXT, BLACK, lit)).align(Align::Center), x.x + x.w * 0.5, x.y + x.h * 0.5);
                             p.hot(z + 6, x, 150 + k as u32);
                         }
                     }
@@ -589,7 +589,7 @@ impl EditView {
                         };
                         let pill = Rect::new(b.right() - 148.0 * s, b.y + (b.h - 40.0 * s) * 0.5, 128.0 * s, 40.0 * s);
                         p.rect(z + 1, pill, 20.0 * s, fx::mix(white(1.0), BLACK, sel));
-                        p.text(z + 2, &format!("{slot}.b"), verb, Txt::new(15.0 * s, 700, fx::mix(BLACK, TEXT, sel)).align(Align::Center), pill.x + pill.w * 0.5, pill.y + 10.0 * s);
+                        p.mid(z + 2, &format!("{slot}.b"), verb, Txt::new(15.0 * s, 700, fx::mix(BLACK, TEXT, sel)).align(Align::Center), pill.x + pill.w * 0.5, pill.y + pill.h * 0.5);
                         p.text(z + 1, &slot, label, Txt::new(18.0 * s, 600, fg), b.x + 24.0 * s, b.y + 16.0 * s);
                         p.text(z + 1, &format!("{slot}.v"), &ellipsize(&value, 90), Txt::new(14.0 * s, 500, fx::mix(white(0.7), gray(0.0, 0.7), sel)), b.x + 24.0 * s, b.y + 46.0 * s);
                         p.hot(z + 5, b, id);
@@ -619,7 +619,7 @@ impl EditView {
                         } else {
                             b.x + 22.0 * s
                         };
-                        p.text(z + 1, &slot, label, Txt::new(17.0 * s, 600, fg), tx, b.y + 18.0 * s);
+                        p.mid(z + 1, &slot, label, Txt::new(17.0 * s, 600, fg), tx, b.y + b.h * 0.5);
                         if *item == Item::LogoOver {
                             let lit = crate::screens::handheld::logo_overlay(game);
                             let tr = Rect::new(b.right() - 70.0 * s, b.y + 16.0 * s, 52.0 * s, 28.0 * s);
@@ -702,7 +702,7 @@ impl EditView {
                     } else {
                         // Sem miniatura: a inicial do jogo no lugar do card em branco.
                         let ini: String = m.name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
-                        p.text(z + 2, &format!("edit.r.{i}.i"), &ini, Txt::new(54.0 * s, 700, TEXT3).align(Align::Center), ti.x + ti.w * 0.5, ti.y + ti.h * 0.5 - 36.0 * s);
+                        p.mid(z + 2, &format!("edit.r.{i}.i"), &ini, Txt::new(54.0 * s, 700, TEXT3).align(Align::Center), ti.x + ti.w * 0.5, ti.y + ti.h * 0.5);
                     }
                     if on {
                         p.focus_ring(z + 3, b, 20.0 * s);
@@ -734,7 +734,7 @@ pub fn draw_field(p: &mut Painter, z: u32, slot: &str, f: Rect, value: &str, hin
         p.focus_ring(z + 1, f, 16.0 * s);
     }
     let (t, c) = if value.is_empty() { (hint, TEXT3) } else { (value, TEXT) };
-    let (tw, th) = p.text(z + 2, slot, t, Txt::new(19.0 * s, 500, c), f.x + 18.0 * s, f.y + (f.h - 26.0 * s) * 0.5);
+    let (tw, th) = p.mid(z + 2, slot, t, Txt::new(19.0 * s, 500, c), f.x + 18.0 * s, f.y + f.h * 0.5);
     if focus {
         let cx = if value.is_empty() { f.x + 18.0 * s } else { f.x + 20.0 * s + tw };
         let ch = th.max(24.0 * s);

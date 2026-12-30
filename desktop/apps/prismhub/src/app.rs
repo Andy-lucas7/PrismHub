@@ -67,22 +67,6 @@ struct MouseMode {
     acc: (f32, f32),
 }
 
-/// Outfit (títulos) e Inter (corpo) por peso, como no canvas. Instâncias estáticas: o motor de
-/// texto não aplica o eixo `wght` de fontes variáveis.
-const FONTS: [&[u8]; 10] = [
-    include_bytes!("../assets/fonts/outfit-300.ttf"),
-    include_bytes!("../assets/fonts/outfit-400.ttf"),
-    include_bytes!("../assets/fonts/outfit-500.ttf"),
-    include_bytes!("../assets/fonts/outfit-600.ttf"),
-    include_bytes!("../assets/fonts/outfit-700.ttf"),
-    include_bytes!("../assets/fonts/outfit-800.ttf"),
-    include_bytes!("../assets/fonts/inter-400.ttf"),
-    include_bytes!("../assets/fonts/inter-500.ttf"),
-    include_bytes!("../assets/fonts/inter-600.ttf"),
-    include_bytes!("../assets/fonts/inter-700.ttf"),
-];
-
-
 /// Acorda o laço da janela (InvalidateRect) a partir de qualquer thread.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
@@ -435,7 +419,7 @@ impl App {
         self.handheld.gpu_name = gpu.adapter_name().to_string();
         let mut gfx = Renderer::new(gpu, surface.format());
         crate::ui::baked::register(&mut gfx.images);
-        for data in FONTS {
+        for (_, _, data) in crate::ui::ink::FONTS {
             gfx.text.register_font_static(data);
         }
         self.ov = self.ov_handles.and_then(|(h, nh)| {

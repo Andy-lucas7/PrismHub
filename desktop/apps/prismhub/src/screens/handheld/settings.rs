@@ -249,6 +249,8 @@ impl Settings {
 
     fn rows(&self, prefs: &Prefs, dev: &DeviceStatus, games: &[Game]) -> Vec<Row> {
         match self.cat {
+            NETWORK if !self.net.ready(RadioWhich::Wifi) => Vec::new(),
+            BLUETOOTH if !self.net.ready(RadioWhich::Bluetooth) => Vec::new(),
             NETWORK => self.net.wifi_rows(&dev.network),
             BLUETOOTH => self.net.bt_rows(&self.system.shared.pads),
             SOUND => {
@@ -506,6 +508,9 @@ impl Settings {
                     if let Some(first) = rows.iter().position(Row::focusable) {
                         self.in_nav = false;
                         self.go(first, &rows);
+                    } else if rows.is_empty() {
+                        // Ainda lendo: entra mesmo assim, e o `settle` põe o foco quando ela chegar.
+                        self.in_nav = false;
                     }
                 }
                 _ => {}
@@ -515,7 +520,8 @@ impl Settings {
         let rows = self.rows(prefs, dev, games);
         self.settle(&rows);
         let Some(cur) = rows.get(self.row).cloned() else {
-            self.in_nav = true;
+            // Página ainda lendo: só sair funciona.
+            self.in_nav |= !rows.is_empty() || matches!(a, NavAction::Back | NavAction::Move(Direction::Left));
             return Outcome::Stay;
         };
         match a {
@@ -1082,6 +1088,8 @@ impl Settings {
         p.text(zc, "set.h1", heading, Font::new(DISPLAY, s(48.0), 700), [main_x, top - sy], alpha(WHITE, a));
         let sub = self.subtitle();
         p.text_ellipsis(zc, "set.h2", &sub, Font::new(BODY, s(18.0), 500), main_w, [main_x, top + s(66.0) - sy], [0.9, 0.9, 0.93, a]);
+        // A página que esperou uma leitura entra de uma vez, em fade.
+        let a = a * fx::on(("set.body", self.cat), !rows.is_empty());
 
         // Grupos de linhas comuns dentro de um vidro só.
         let mut gi = 0;
@@ -1114,8 +1122,10 @@ impl Settings {
             }
             let focused = !self.in_nav && self.row == *ri;
             let zr = zc + 4;
+            // As animações seguem a linha, e não o lugar dela: uma lista que cresce não pisca.
+            let key = fx::key((self.cat, rows[*ri].key()));
             // Anel de foco: apaga na linha atual e acende na próxima.
-            let fk = fx::on(("set.focus", self.cat, idx), focused);
+            let fk = fx::on(("set.focus", key), focused);
             if rows[*ri].focusable() {
                 p.hit(zr, r, Hit::SetRow(*ri));
             }
@@ -1134,7 +1144,7 @@ impl Settings {
                         let b = Rect::new(x, seg.y + s(6.0), widths[oi], s(56.0));
                         let on = oi == *sel;
                         p.hit(zr + 3, b, Hit::SetOption(*ri, oi));
-                        let k = fx::on(("set.opt", self.cat, idx, oi), on);
+                        let k = fx::on(("set.opt", key, oi), on);
                         if k > 0.0 {
                             p.rect(zr + 2, b, s(26.0), alpha(WHITE, a * k));
                         }
@@ -1151,7 +1161,7 @@ impl Settings {
                     row_text(p, zr, idx, r, title, desc, 0.82, u, a);
                     let track = Rect::new(r.right() - s(28.0 + 72.0), r.center()[1] - s(20.0), s(72.0), s(40.0));
                     let track = if focused { track.scaled(self.press.value) } else { track };
-                    let k = fx::on(("set.sw", self.cat, idx), *on);
+                    let k = fx::on(("set.sw", key), *on);
                     p.rect(zr, track, s(20.0), fx::mix([1.0, 1.0, 1.0, 0.18 * a], alpha(WHITE, a), k));
                     let knob = Rect::new(track.x + lerp(s(4.0), s(36.0), k), track.y + s(4.0), s(32.0), s(32.0));
                     p.rect(zr + 1, knob, s(16.0), fx::mix(alpha(WHITE, a), [0.0, 0.0, 0.0, a], k));
@@ -1196,7 +1206,7 @@ impl Settings {
                         let on = focused && self.bind_col == col;
                         let b = if on { b.scaled(self.press.value) } else { b };
                         p.hit(zr + 3, b, Hit::SetBind(*ri, col));
-                        let k = fx::on(("set.bind", self.cat, idx, col), on);
+                        let k = fx::on(("set.bind", key, col), on);
                         p.panel(zr, b, s(24.0), [1.0, 1.0, 1.0, lerp(0.1, 0.95, k) * a], s(1.0), [1.0, 1.0, 1.0, 0.24 * a]);
                         p.text_centered(zr + 1, &slot, label, bf, b.center(), fx::mix(alpha(WHITE, a), [0.0, 0.0, 0.0, a], k));
                         let kf = Font::new(BODY, s(12.0), 600).caps(0.1);
@@ -1234,7 +1244,7 @@ impl Settings {
                     // Marca de escolha: anel vazio, ou cheio com o visto no que está em uso.
                     let b = Rect::new(r.right() - s(28.0 + 40.0), r.center()[1] - s(20.0), s(40.0), s(40.0));
                     let b = if focused { b.scaled(self.press.value) } else { b };
-                    let k = fx::on(("set.pick", self.cat, idx), *current);
+                    let k = fx::on(("set.pick", key), *current);
                     p.stroke(zr, b, b.h * 0.5, s(2.0), [1.0, 1.0, 1.0, 0.4 * a]);
                     if k > 0.0 {
                         p.rect(zr + 1, b, b.h * 0.5, alpha(WHITE, a * k));
@@ -1272,7 +1282,7 @@ impl Settings {
                 Row::Item { glyph, name, detail, action, forget, on, .. } => {
                     let c = [r.x + s(28.0 + 26.0), r.center()[1]];
                     let disc = Rect::new(c[0] - s(26.0), c[1] - s(26.0), s(52.0), s(52.0));
-                    let k = fx::on(("set.item", name.as_str()), *on);
+                    let k = fx::on(("set.item", key), *on);
                     p.rect(zr, disc, s(26.0), [1.0, 1.0, 1.0, lerp(0.1, 1.0, k) * a]);
                     icon(p, zr + 1, &format!("set.r{idx}.g"), *glyph, s(24.0), c, fx::mix(alpha(WHITE, a), [0.0, 0.0, 0.0, a], k));
                     let bf = Font::new(DISPLAY, s(18.0), 600);
@@ -1285,7 +1295,7 @@ impl Settings {
                         let b = Rect::new(x - wd, r.center()[1] - s(24.0), wd, s(48.0));
                         x = b.x - s(12.0);
                         let lit = focused && self.bind_col == col;
-                        let k = fx::on(("set.itemb", self.cat, idx, col), lit);
+                        let k = fx::on(("set.itemb", key, col), lit);
                         let b = if lit { b.scaled(self.press.value) } else { b };
                         p.panel(zr, b, s(24.0), [1.0, 1.0, 1.0, lerp(0.08, 0.95, k) * a], s(1.0), [1.0, 1.0, 1.0, 0.22 * a]);
                         p.text_centered(zr + 1, &slot, label, bf, b.center(), fx::mix(alpha(WHITE, a), [0.0, 0.0, 0.0, a], k));
@@ -1383,7 +1393,7 @@ impl Settings {
             }
             p.text(zr + 3, &format!("set.r{idx}.o{i}"), n, of, [x0 + icon_w + s(10.0), c.center()[1] - tl.height * 0.5], text_c);
         }
-        let fk = fx::on(("set.focus", self.cat, idx), focused);
+        let fk = fx::on(("set.focus", self.cat, "power"), focused);
         if fk > 0.0 {
             p.stroke(zr + 4, seg.outset(s(5.0)), seg.h * 0.5 + s(5.0), s(3.0), alpha(WHITE, a * fk));
         }

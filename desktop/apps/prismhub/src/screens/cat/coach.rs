@@ -137,11 +137,11 @@ impl Coach {
         let by = card.y + card.h - 24.0 - 48.0;
         let next = R::new(card.x + card.w - 28.0 - 160.0, by, 160.0, 48.0);
         p.rect(CAT_Z + 3, next, 24.0, [1.0, 1.0, 1.0, a]);
-        p.text(CAT_Z + 4, "cat.tut.next", tut.next_label(), TITLE_FONT, 19.0, 700, next.x + next.w * 0.5, by + 12.0, Anchor::Center, [0.0, 0.0, 0.0, a], 0.0);
+        p.mid(CAT_Z + 4, "cat.tut.next", tut.next_label(), TITLE_FONT, 19.0, 700, next.x + next.w * 0.5, by + 24.0, Anchor::Center, [0.0, 0.0, 0.0, a]);
         let back = tut.back_label().map(|label| {
             let r = R::new(next.x - 12.0 - 130.0, by, 130.0, 48.0);
             p.stroke(CAT_Z + 3, r, 24.0, 1.0, [1.0, 1.0, 1.0, 0.4 * a]);
-            p.text(CAT_Z + 4, "cat.tut.back", label, TITLE_FONT, 19.0, 600, r.x + r.w * 0.5, by + 12.0, Anchor::Center, [1.0, 1.0, 1.0, a], 0.0);
+            p.mid(CAT_Z + 4, "cat.tut.back", label, TITLE_FONT, 19.0, 600, r.x + r.w * 0.5, by + 24.0, Anchor::Center, [1.0, 1.0, 1.0, a]);
             r
         });
         let skip = R::new(tx, by, 190.0, 48.0);
@@ -149,7 +149,7 @@ impl Coach {
             Device::Gamepad => "Pular (Start)",
             _ => "Pular tutorial",
         };
-        p.text(CAT_Z + 4, "cat.tut.skip", skip_text, "Inter", 16.0, 500, tx, by + 14.0, Anchor::Start, [1.0, 1.0, 1.0, 0.55 * a], 0.0);
+        p.mid(CAT_Z + 4, "cat.tut.skip", skip_text, "Inter", 16.0, 500, tx, by + 24.0, Anchor::Start, [1.0, 1.0, 1.0, 0.55 * a]);
         self.buttons = [Some(next), back, Some(skip)];
     }
 }

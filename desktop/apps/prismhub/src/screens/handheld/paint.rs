@@ -7,6 +7,8 @@ use nivra::text::{TextAlignment, TextLayout};
 pub use nivra::geom::{basis, lerp, IDENTITY};
 pub use nivra::{Font, Rect};
 
+use crate::ui::ink;
+
 /// Fontes do canvas. Sem elas instaladas, o motor cai na sans do sistema (Segoe UI).
 pub const DISPLAY: &str = "Outfit";
 pub const BODY: &str = "Inter";
@@ -59,6 +61,26 @@ impl<'a> Painter<'a> {
     /// Mede um texto sem desenhar (mesmo slot do desenho: o layout fica em cache).
     pub fn measure(&mut self, slot: &str, text: &str, font: Font, max_w: f32) -> TextLayout {
         self.pen.layout(slot, text, font, max_w, TextAlignment::Start)
+    }
+
+    // Os textos passam pelo `ink`, que tira a folga da textura e centra pelo desenho.
+
+    pub fn text(&mut self, z: u32, slot: &str, text: &str, font: Font, pos: [f32; 2], color: [f32; 4]) -> (f32, f32) {
+        ink::text(&mut self.pen, z, slot, text, font, 0.0, pos, color)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_wrapped(&mut self, z: u32, slot: &str, text: &str, font: Font, max_w: f32, pos: [f32; 2], color: [f32; 4]) -> (f32, f32) {
+        ink::text(&mut self.pen, z, slot, text, font, max_w, pos, color)
+    }
+
+    pub fn text_centered(&mut self, z: u32, slot: &str, text: &str, font: Font, center: [f32; 2], color: [f32; 4]) -> (f32, f32) {
+        ink::centered(&mut self.pen, z, slot, text, font, center, color)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_ellipsis(&mut self, z: u32, slot: &str, text: &str, font: Font, max_w: f32, pos: [f32; 2], color: [f32; 4]) -> (f32, f32) {
+        ink::ellipsis(&mut self.pen, z, slot, text, font, max_w, pos, color)
     }
 
     /// Placa de vidro com o contorno de 1 px do `.glass` do canvas. Sem fundo pronto, cai num véu

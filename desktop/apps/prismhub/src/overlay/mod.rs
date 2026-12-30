@@ -1667,8 +1667,8 @@ impl Overlay {
         let total = tw * TABS.len() as f32 + gap * 4.0;
         let x0 = ((w - total) * 0.5).max(48.0 * s + info_w + 48.0 * s);
         let hint = |a| prism_ui::input::hint(a);
-        p.text(12, "ov.lb", hint(NavAction::TabPrev), Txt::new(13.0 * s, 700, TEXT3).align(Align::End), x0 - 12.0 * s, y + 18.0 * s);
-        p.text(12, "ov.rb", hint(NavAction::TabNext), Txt::new(13.0 * s, 700, TEXT3), x0 + total + 12.0 * s, y + 18.0 * s);
+        p.mid(12, "ov.lb", hint(NavAction::TabPrev), Txt::new(13.0 * s, 700, TEXT3).align(Align::End), x0 - 12.0 * s, y + 28.0 * s);
+        p.mid(12, "ov.rb", hint(NavAction::TabNext), Txt::new(13.0 * s, 700, TEXT3), x0 + total + 12.0 * s, y + 28.0 * s);
         for (i, (label, glyph)) in TABS.iter().enumerate() {
             let r = Rect::new(x0 + i as f32 * (tw + gap), y + 2.0 * s, tw, 52.0 * s);
             p.pill(12, &format!("ov.tab.{i}"), label, Some(*glyph), r, self.tab == i, self.on(Ctl::Tab(i)), 16.0 * s);
@@ -1783,7 +1783,7 @@ impl Overlay {
                 p.icon(23, &format!("ov.q.{i}.i"), ic::APP, 20.0 * s, TEXT2, ir.x + ir.w * 0.5, ir.y + ir.h * 0.5);
             }
             let chars = ((r.w - 72.0 * s) / (9.0 * s)).max(8.0) as usize;
-            p.text(23, &format!("ov.q.{i}.t"), &ellipsize(&app.name, chars), Txt::new(16.0 * s, 600, crate::ui::fx::mix(TEXT, BLACK, lit)), r.x + 56.0 * s, r.y + 15.0 * s);
+            p.mid(23, &format!("ov.q.{i}.t"), &ellipsize(&app.name, chars), Txt::new(16.0 * s, 600, crate::ui::fx::mix(TEXT, BLACK, lit)), r.x + 56.0 * s, r.y + r.h * 0.5);
             p.last = Some(r);
             self.reg(p, ctls, Ctl::Quick(i));
             y += 58.0 * s;
@@ -2066,7 +2066,7 @@ impl Overlay {
         let (t, c) = if self.query.is_empty() { ("Pesquisar apps", TEXT3) } else { (self.query.text.as_str(), TEXT) };
         let t = ellipsize(t, 36);
         let st = Txt::new(19.0 * s, 500, c);
-        p.text(23, "ov.ap.q", &t, st, f.x + 54.0 * s, f.y + 16.0 * s);
+        p.mid(23, "ov.ap.q", &t, st, f.x + 54.0 * s, f.y + f.h * 0.5);
         if !self.query.is_empty() {
             let (tw, _) = p.measure("ov.ap.q", &t, st);
             p.rect(23, Rect::new(f.x + 56.0 * s + tw, f.y + 17.0 * s, 2.0 * s, 22.0 * s), 1.0 * s, white(0.9));
@@ -2100,9 +2100,9 @@ impl Overlay {
                 self.icons_pending |= app.icon.is_some();
                 p.icon(23, &format!("ov.ap.{i}.i"), ic::APP, 20.0 * s, TEXT2, ir.x + ir.w * 0.5, ir.y + ir.h * 0.5);
             }
-            p.text(23, &format!("ov.ap.{i}.t"), &ellipsize(&app.name, 44), Txt::new(17.0 * s, 600, crate::ui::fx::mix(TEXT, BLACK, lit)), r.x + 58.0 * s, r.y + r.h * 0.5 - 12.0 * s);
+            p.mid(23, &format!("ov.ap.{i}.t"), &ellipsize(&app.name, 44), Txt::new(17.0 * s, 600, crate::ui::fx::mix(TEXT, BLACK, lit)), r.x + 58.0 * s, r.y + r.h * 0.5);
             if on {
-                p.text(23, "ov.ap.open", "Abrir", Txt::new(13.0 * s, 600, crate::ui::fx::mix(TEXT2, gray(0.0, 0.7), lit)).align(Align::End), r.right() - 16.0 * s, r.y + r.h * 0.5 - 9.0 * s);
+                p.mid(23, "ov.ap.open", "Abrir", Txt::new(13.0 * s, 600, crate::ui::fx::mix(TEXT2, gray(0.0, 0.7), lit)).align(Align::End), r.right() - 16.0 * s, r.y + r.h * 0.5);
             }
             p.last = Some(r);
             self.reg(p, ctls, Ctl::App(i));

@@ -426,7 +426,7 @@ fn paragraph(p: &mut Painter<'_>, z: u32, slot: &str, text: &str, font: Font, f:
         cut.as_str()
     };
     let l = p.measure(slot, shown, font, width);
-    let c = f.at([-width * 0.5 + l.quad_width * 0.5, top + l.quad_height * 0.5]);
+    let c = f.at([(l.width - width) * 0.5, top + l.height * 0.5]);
     p.text_xf(z, slot, shown, font, width, c, f.b, [1.0, 1.0, 1.0, 0.88]);
     l.height
 }

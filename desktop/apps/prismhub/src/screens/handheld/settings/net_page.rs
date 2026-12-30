@@ -19,9 +19,15 @@ struct Info {
     adapters: Vec<Adapter>,
 }
 
-#[derive(Default)]
 pub struct NetPage {
+    /// O rádio da página aberta.
     pub net: Net,
+    /// O da outra página, com o que ela mostrava.
+    other: Net,
+    /// Páginas (Wi-Fi, Bluetooth) que já leram tudo uma vez e aparecem prontas.
+    ready: [bool; 2],
+    /// Os detalhes da conexão já chegaram.
+    detailed: bool,
     link: Option<Link>,
     adapters: Vec<Adapter>,
     rx: Option<Receiver<Info>>,
@@ -74,7 +80,30 @@ fn details(a: &Adapter, link: Option<&Link>, signal: Option<u8>, internet: bool)
     Row::Details(v)
 }
 
+impl Default for NetPage {
+    fn default() -> Self {
+        Self {
+            net: Net::new(RadioWhich::Wifi),
+            other: Net::new(RadioWhich::Bluetooth),
+            ready: [false; 2],
+            detailed: false,
+            link: None,
+            adapters: Vec::new(),
+            rx: None,
+            since: None,
+            seen: 0,
+            status: NetworkStatus::default(),
+            armed: None,
+        }
+    }
+}
+
 impl NetPage {
+    /// A página tem o que mostrar: ela entra inteira, em vez de se montar aos pedaços.
+    pub fn ready(&self, which: RadioWhich) -> bool {
+        self.net.which == which && self.ready[usize::from(which == RadioWhich::Bluetooth)]
+    }
+
     /// Chamado a cada quadro com a aba em foco (`None` = outra aba). `true` = redesenhar.
     pub fn step(&mut self, want: Option<RadioWhich>, status: &NetworkStatus) -> bool {
         let Some(which) = want else {
@@ -87,6 +116,9 @@ impl NetPage {
         };
         if self.since.is_none_or(|(w, _)| w != which) {
             self.net.close();
+            if self.net.which != which {
+                std::mem::swap(&mut self.net, &mut self.other);
+            }
             self.since = Some((which, Instant::now()));
         }
         let mut moving = false;
@@ -94,7 +126,7 @@ impl NetPage {
             if self.since.is_some_and(|(_, t)| t.elapsed() < LINGER) {
                 return true;
             }
-            self.net.open(which);
+            self.net.resume();
             self.seen = self.net.changes;
             if which == RadioWhich::Wifi {
                 self.read(true);
@@ -125,15 +157,20 @@ impl NetPage {
             match rx.try_recv() {
                 Ok(i) => {
                     self.rx = None;
+                    self.detailed = true;
                     self.adapters = i.adapters;
                     if let Some(l) = i.link {
                         self.link = l;
                     }
                 }
-                Err(TryRecvError::Disconnected) => self.rx = None,
+                Err(TryRecvError::Disconnected) => {
+                    self.rx = None;
+                    self.detailed = true;
+                }
                 Err(TryRecvError::Empty) => {}
             }
         }
+        self.ready[usize::from(which == RadioWhich::Bluetooth)] |= self.net.loaded && self.net.asked_radio && (self.detailed || which == RadioWhich::Bluetooth);
         moving
     }
 
@@ -157,14 +194,13 @@ impl NetPage {
 
     /// O que a página diz embaixo do título.
     pub fn status(&self) -> String {
-        match self.net.which {
-            RadioWhich::Wifi if self.net.on.is_none() && self.net.busy.is_none() && self.net.message.is_empty() => {
-                if self.net.is_open() && self.net.loaded { "Este PC não tem Wi-Fi, ou ele está desativado".into() } else { "Lendo a rede…".into() }
-            }
-            RadioWhich::Bluetooth if self.net.on.is_none() => {
-                if self.net.is_open() && self.net.loaded { "Este PC não tem Bluetooth, ou ele está desativado".into() } else { "Lendo o Bluetooth…".into() }
-            }
-            _ => self.net.status(),
+        let wifi = self.net.which == RadioWhich::Wifi;
+        if !self.ready(self.net.which) {
+            if wifi { "Lendo a rede…".into() } else { "Lendo o Bluetooth…".into() }
+        } else if self.net.on.is_none() && self.net.busy.is_none() && self.net.message.is_empty() {
+            if wifi { "Este PC não tem Wi-Fi, ou ele está desativado".into() } else { "Este PC não tem Bluetooth, ou ele está desativado".into() }
+        } else {
+            self.net.status()
         }
     }
 

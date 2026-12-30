@@ -71,8 +71,7 @@ fn wave(t: f32, i: usize) -> f32 {
 /// Ícone da fonte do Windows centrado em `at`.
 fn glyph(p: &mut Painter, z: u32, slot: &str, g: char, size: f32, color: [f32; 4], (cx, cy): (f32, f32)) {
     let mut buf = [0u8; 4];
-    let pad = super::paint::nivra_text_pad(size);
-    p.text_centered(z, slot, g.encode_utf8(&mut buf), Font::new(icon_font(), size, 400), [cx - pad, cy - pad], color);
+    super::ink::centered(p, z, slot, g.encode_utf8(&mut buf), Font::new(icon_font(), size, 400), [cx, cy], color);
 }
 
 fn sun(p: &mut Painter, z: u32, (cx, cy): (f32, f32), d: f32, t: Option<f32>, color: [f32; 4]) {

@@ -74,6 +74,12 @@ pub struct Net {
     discover_until: Option<Instant>,
     pending: Pending,
     refreshed: Instant,
+    /// O rádio já respondeu uma vez (`on` vale, mesmo sendo `None`).
+    pub asked_radio: bool,
+    /// A leitura em curso é nossa, não um pedido: nada na tela diz "Procurando".
+    quiet: bool,
+    /// Última lista de aparelhos que chegou, ainda incompleta.
+    found: Vec<Device>,
     /// Sobe a cada mudança terminada (conectar, desconectar, ligar o rádio).
     pub changes: u32,
 }
@@ -94,16 +100,35 @@ impl Default for Net {
             discover_until: None,
             pending: Pending::default(),
             refreshed: Instant::now(),
+            asked_radio: false,
+            quiet: false,
+            found: Vec::new(),
             changes: 0,
         }
     }
 }
 
 impl Net {
+    pub fn new(which: RadioWhich) -> Self {
+        Self { which, ..Self::default() }
+    }
+
     pub fn open(&mut self, which: RadioWhich) {
-        *self = Self { which, open: true, ..Self::default() };
+        *self = Self::new(which);
+        self.start_reading();
+    }
+
+    /// Volta a uma página já aberta antes: o que ela mostrava continua, e a releitura não aparece.
+    pub fn resume(&mut self) {
+        self.message.clear();
+        self.start_reading();
+        self.quiet = true;
+    }
+
+    fn start_reading(&mut self) {
+        self.open = true;
         self.pending.radios = Some(radios::read());
-        self.reload(which == RadioWhich::Wifi);
+        self.reload(self.which == RadioWhich::Wifi);
     }
 
     pub fn close(&mut self) {
@@ -111,6 +136,8 @@ impl Net {
         self.pass = None;
         // Largar o canal sem responder recusa o pareamento.
         self.pin = None;
+        self.pending.code = None;
+        self.pending.answer = None;
         self.discover_until = None;
     }
 
@@ -129,12 +156,13 @@ impl Net {
     }
 
     pub fn searching(&self) -> bool {
-        !self.loaded || self.pending.wifi.is_some() || (self.discovering() && self.pending.bt.is_some())
+        !self.loaded || (self.pending.wifi.is_some() && !self.quiet) || (self.discovering() && self.pending.bt.is_some())
     }
 
     /// Lê a lista em segundo plano. `fresh` varre de novo (Wi-Fi) ou procura novos (Bluetooth).
     pub fn reload(&mut self, fresh: bool) {
         self.refreshed = Instant::now();
+        self.quiet = !fresh;
         if fresh && self.on.is_none() && self.pending.radios.is_none() {
             self.pending.radios = Some(radios::read());
         }
@@ -161,6 +189,7 @@ impl Net {
         let mut again = false;
         if let Some(r) = self.pending.radios.as_ref().and_then(|c| c.try_recv().ok()) {
             self.pending.radios = None;
+            self.asked_radio = true;
             self.on = if self.which == RadioWhich::Wifi { r.wifi } else { r.bluetooth };
             again = true;
         }
@@ -182,10 +211,14 @@ impl Net {
                 Ok(r) => {
                     self.loaded = true;
                     self.needs_location = matches!(r, Err(ScanError::NeedsLocation(_)));
-                    self.items = match r {
-                        Ok(v) | Err(ScanError::NeedsLocation(v)) => v.into_iter().map(Item::Net).collect(),
+                    let mut v = match r {
+                        Ok(v) | Err(ScanError::NeedsLocation(v)) => v,
                         Err(ScanError::NoAdapter) => Vec::new(),
                     };
+                    if self.quiet {
+                        keep_order(&mut v, &self.items);
+                    }
+                    self.items = v.into_iter().map(Item::Net).collect();
                     again = true;
                 }
                 Err(TryRecvError::Empty) => break,
@@ -199,12 +232,19 @@ impl Net {
             match c.try_recv() {
                 Ok(v) => {
                     self.loaded = true;
-                    self.items = v.into_iter().map(Item::Dev).collect();
+                    // Os pareados chegam primeiro: os novos já achados esperam a lista inteira.
+                    let old = std::mem::take(&mut self.items).into_iter().filter(|i| match i {
+                        Item::Dev(d) => !d.paired && v.iter().all(|n| n.id != d.id),
+                        Item::Net(_) => false,
+                    });
+                    self.items = v.iter().cloned().map(Item::Dev).chain(old).collect();
+                    self.found = v;
                     again = true;
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     self.pending.bt = None;
+                    self.items = std::mem::take(&mut self.found).into_iter().map(Item::Dev).collect();
                     again = true;
                 }
             }
@@ -444,6 +484,12 @@ impl Net {
             "Seus aparelhos".into()
         }
     }
+}
+
+/// Numa releitura sozinha, as redes que já estavam na tela não trocam de lugar com o sinal.
+fn keep_order(new: &mut [Network], shown: &[Item]) {
+    let at = |n: &Network| shown.iter().position(|i| i.name() == n.ssid).unwrap_or(usize::MAX);
+    new.sort_by_key(|n| (!n.connected, n.profile.is_none(), at(n)));
 }
 
 impl Item {

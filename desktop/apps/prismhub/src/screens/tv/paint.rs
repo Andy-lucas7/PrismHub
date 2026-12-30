@@ -129,6 +129,13 @@ impl<'a> Painter<'a> {
         Some((self.text_texture(slot, &layout)?, layout))
     }
 
+    /// Texto numa linha com o meio da altura em `cy`: rótulo de botão ou selo.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mid(&mut self, z: u32, slot: &str, s: &str, font: &'static str, size: f32, weight: u16, x: f32, cy: f32, anchor: Anchor, color: [f32; 4]) -> (f32, f32) {
+        let h = self.measure(slot, s, font, size, weight, anchor, 0.0).1;
+        self.text(z, slot, s, font, size, weight, x, cy - h * 0.5, anchor, color, 0.0)
+    }
+
     /// Texto numa linha (ou quebrado em `max_w` > 0). `x` é o ponto de ancoragem; `y` o topo.
     /// Devolve (largura, altura) em unidades de design.
     pub fn text(&mut self, z: u32, slot: &str, s: &str, font: &'static str, size: f32, weight: u16, x: f32, y: f32, anchor: Anchor, color: [f32; 4], max_w: f32) -> (f32, f32) {
@@ -138,13 +145,15 @@ impl<'a> Painter<'a> {
         let font = Font::new(font, size, weight).caps(self.letter_em);
         let l = self.pen.layout(slot, s, font, max_w, anchor.align());
         let k = self.k;
-        let (qw, qh) = (l.quad_width, l.quad_height);
-        let left = match anchor {
-            Anchor::Start => x * k,
-            Anchor::Center => x * k - qw * 0.5,
-            Anchor::End => x * k - qw,
-        };
-        self.text_quad(z, slot, &l, [left + qw * 0.5, y * k + qh * 0.5], nivra::geom::IDENTITY, color);
+        if !l.empty {
+            let left = match anchor {
+                Anchor::Start => x * k,
+                Anchor::Center => x * k - l.width * 0.5,
+                Anchor::End => x * k - l.width,
+            };
+            let [dx, dy] = crate::ui::ink::shift(font, s, &l, k, matches!(anchor, Anchor::Center));
+            self.text_quad(z, slot, &l, [left + dx + l.quad_width * 0.5, y * k + dy + l.quad_height * 0.5], nivra::geom::IDENTITY, color);
+        }
         (l.width / k, l.height / k)
     }
 }
