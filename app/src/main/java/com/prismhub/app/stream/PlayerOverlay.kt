@@ -119,7 +119,7 @@ internal fun PlayerOverlay(
             contentAlignment = Alignment.TopCenter
         ) { Box(Modifier.padding(top = 5.dp).size(34.dp, 4.dp).clip(CircleShape).background(Color(0x59FFFFFF))) }
 
-        if (state.typing && !state.menu && transfer == null) FunctionKeys(
+        if (state.typing && !state.menu && !state.editing && transfer == null) FunctionKeys(
             prefs.haptics, key,
             Modifier
                 .align(Alignment.BottomCenter)
