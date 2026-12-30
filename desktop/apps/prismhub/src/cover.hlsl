@@ -1,7 +1,7 @@
 // Privacidade ao transmitir. Luzes: as gaussianas somadas sobre o preto da entrada do app.
 // Mar de pontos: o mar visto de cima. A luz e os pontos seguem o PatternWaves do React Bits (um
 // disco por célula, do tamanho e brilho da luz na onda, levantado pela altura), com cristas finas,
-// espuma macia e brilhos soltos por cima.
+// espuma em renda e brilhos soltos por cima.
 
 struct Light {
     float4 place; // centro a partir do meio do monitor, desvios (frações do menor lado)
@@ -62,6 +62,24 @@ float noise(float2 p, float z, int period) {
     return lerp(near, far, u.z);
 }
 
+// Distância entre os dois pontos mais próximos (bordas de Voronoi): a renda da espuma.
+float lace(float2 p, float t) {
+    int2 i = int2(floor(p));
+    float f1 = 9, f2 = 9;
+    for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+            int2 c = i + int2(dx, dy);
+            float turns = hash(c.x, c.y, 303) < 0.5 ? 3 : 4;
+            float ang = 6.2831853 * (hash(c.x, c.y, 101) + turns * t / LOOP);
+            float2 q = c + 0.5 + 0.38 * float2(cos(ang), sin(ang + 6.28 * hash(c.x, c.y, 202)));
+            float d = length(p - q);
+            f2 = min(f2, max(f1, d));
+            f1 = min(f1, d);
+        }
+    }
+    return f2 - f1;
+}
+
 // Uma célula do mar no instante `t`: quanto de branco ela tem e quanto a onda a levanta. `p` é em
 // alturas de tela a partir do canto, `q` em unidades de onda a partir do meio.
 float2 sea(float2 p, float2 q, int2 cell, float t) {
@@ -94,13 +112,11 @@ float2 sea(float2 p, float2 q, int2 cell, float t) {
         float net = 0;
         float trail = exp(-d / 0.34) * smoothstep(0.0, 0.05, d) * smoothstep(0.24, 0.55, life);
         [branch] if (trail > 0.02) {
-            // Manchas macias, que rareiam quanto mais longe da crista.
             float2 at = (p + fine * 0.10 + warp * 0.06) * 8.5;
-            float puff = 0.65 * noise(at * 1.1 + float2(k * 11, 0), t, 36) + 0.35 * noise(at * 2.4 + float2(0, k * 5), t * 2, 72);
-            float rise = 0.30 + 0.30 * (1 - exp(-d / 0.18));
-            net = smoothstep(rise, rise + 0.30, puff);
+            float width = 0.07 + 0.30 * exp(-d / 0.20);
+            net = 1 - smoothstep(width * 0.35, width, lace(at + float2(k * 11, 0), t));
         }
-        foam = max(foam, gain * max(lip * (0.65 + 0.45 * grain), max(churn, trail * net * (0.55 + 0.45 * grain) * 1.1)));
+        foam = max(foam, gain * max(lip * (0.65 + 0.45 * grain), max(churn, trail * net * (0.45 + 0.75 * grain) * 1.1 * (1 - 0.45 * smoothstep(0.09, 0.24, d)))));
     }
     // Marolas em cima, para o mar não ficar liso entre as cristas: direção, comprimento, altura.
     static const float4 SMALL[2] = { float4(0.342, 0.940, 0.30, 0.13), float4(-0.469, 0.883, 0.21, 0.10) };
