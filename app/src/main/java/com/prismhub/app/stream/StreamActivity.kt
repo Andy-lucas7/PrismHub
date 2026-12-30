@@ -164,6 +164,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         }
         lifecycleScope.launch {
             session.info.filterNotNull().collect { i ->
+                // The size may have arrived before it, when the buffers could not be fixed yet.
+                sizeSurface()
                 matchRate(i.fps)
                 when {
                     !i.pad && ui.value.padShown -> notice("O PC está sem o driver de controle virtual (ViGEmBus). Mouse e teclado funcionam.", 7000)
