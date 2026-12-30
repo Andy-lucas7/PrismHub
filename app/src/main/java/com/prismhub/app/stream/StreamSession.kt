@@ -520,6 +520,7 @@ class StreamSession internal constructor(
             put("preencher", store.prefs.value.fill)
             put("cor", v.colorPass)
             put("decod_abertos", v.opened)
+            put("cor_travou", v.colorStalls)
         })
     }
 

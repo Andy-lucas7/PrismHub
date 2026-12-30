@@ -53,6 +53,8 @@ internal class VideoOut(
     private val saver: Boolean,
     /** Null: the decoder writes straight to the screen. */
     grade: ColorGrade?,
+    /** The colour pass stopped putting frames on screen: this object has to be replaced. */
+    private val onColorStall: () -> Unit,
     private val onSize: (w: Int, h: Int) -> Unit
 ) {
     var fps = 60
@@ -107,7 +109,31 @@ internal class VideoOut(
         colors?.set(next)
     }
 
+    fun redraw() {
+        colors?.redraw()
+    }
+
+    @Volatile var colorStalls = 0
+        private set
+
+    /** When the oldest frame handed to the colour pass, and not yet on screen, was handed to it; 0 if none. */
+    @Volatile private var colorWaitingSince = 0L
+
+    private fun watchColors() {
+        if (colors == null) return
+        val now = System.nanoTime()
+        val since = colorWaitingSince
+        if (since == 0L) colorWaitingSince = now
+        else if (now - since > STUCK_NS) {
+            colorWaitingSince = now
+            colorStalls++
+            Log.w(TAG, "colour pass stopped drawing")
+            onColorStall()
+        }
+    }
+
     private fun onRendered(at: Long) {
+        colorWaitingSince = 0L
         rendered++
         hasPicture = true
         if (renderedAt != 0L) renderGapMs = maxOf(renderGapMs, (at - renderedAt) / 1_000_000)
@@ -217,7 +243,10 @@ internal class VideoOut(
 
     /** Stamped with "now": when two frames fall on the same refresh the screen keeps only the newer one. */
     private fun show(c: MediaCodec, index: Int) {
-        runCatching { c.releaseOutputBuffer(index, System.nanoTime()) }.onSuccess { shown++ }
+        runCatching { c.releaseOutputBuffer(index, System.nanoTime()) }.onSuccess {
+            shown++
+            watchColors()
+        }
     }
 
     // "Mais suave": one frame per refresh, with at most one waiting.

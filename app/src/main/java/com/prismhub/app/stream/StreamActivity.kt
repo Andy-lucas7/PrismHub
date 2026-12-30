@@ -66,6 +66,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     private var video: VideoOut? = null
     /** [video] was made with the colour pass. */
     private var colorPass = false
+    /** Times the colour pass died. After a few, the picture goes on without it rather than freeze. */
+    private var colorStalls = 0
     private var liveAt = 0L
     private var noticeJob: Job? = null
     private var backAt = 0L
@@ -147,7 +149,12 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
 
     private fun watch() {
         devicesChanged()
-        lifecycleScope.launch { session.pictureSize.collect { fit() } }
+        lifecycleScope.launch {
+            session.pictureSize.collect {
+                sizeSurface()
+                fit()
+            }
+        }
         lifecycleScope.launch {
             session.phase.collect {
                 if (it == StreamPhase.ENDED) over()
@@ -259,7 +266,9 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     }
 
     override fun surfaceCreated(h: SurfaceHolder) = remakeVideo()
-    override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, he: Int) {}
+    override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, he: Int) {
+        video?.redraw()
+    }
     override fun surfaceDestroyed(h: SurfaceHolder) = dropVideo()
 
     private fun remakeVideo() {
@@ -267,13 +276,30 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         if (!picture.holder.surface.isValid || session.phase.value == StreamPhase.ENDED) return
         val p = store.prefs.value
         colorPass = needsColorPass()
-        video = VideoOut(picture.holder.surface, p.smooth, p.saver, p.grade.takeIf { colorPass }) { w, h -> session.pictureSize.value = w to h }
-            .also(session::attach)
+        sizeSurface()
+        video = VideoOut(picture.holder.surface, p.smooth, p.saver, p.grade.takeIf { colorPass }, { runOnUiThread(::colorStalled) }) { w, h ->
+            session.pictureSize.value = w to h
+        }.also(session::attach)
         session.info.value?.let { matchRate(it.fps) }
     }
 
     /** Kept while the panel is open, so passing through the neutral values does not restart the decoder. */
-    private fun needsColorPass() = ui.value.color || !store.prefs.value.grade.neutral
+    private fun needsColorPass() = colorStalls < 3 && (ui.value.color || !store.prefs.value.grade.neutral)
+
+    /**
+     * With the colour pass the screen's buffers keep the video's size, as when the decoder writes to them
+     * itself: stretching or fitting only scales them, and nothing is reallocated under the pass.
+     */
+    private fun sizeSurface() {
+        val (w, h) = session.pictureSize.value
+        if (colorPass && session.info.value != null) picture.holder.setFixedSize(w, h)
+        else picture.holder.setSizeFromLayout()
+    }
+
+    private fun colorStalled() {
+        if (++colorStalls == 3) notice("O ajuste de cor falhou neste celular: a imagem segue sem ele.", 7000)
+        remakeVideo()
+    }
 
     private fun applyColor() {
         if (video == null) return
