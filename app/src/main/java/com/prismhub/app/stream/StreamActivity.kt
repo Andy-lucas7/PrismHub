@@ -182,9 +182,21 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
                     !i.ds4 && ui.value.padShown && store.prefs.value.playStationFor(store.game.value) ->
                         notice("O PrismHub do PC é de outra versão: o controle vai como Xbox. Feche-o e abra de novo, ou atualize.", 7000)
                     "fps" in i.limits -> notice("O monitor do PC vai até ${i.fps} Hz: transmitindo a ${i.fps} fps.")
-                    "wide" in i.limits && store.driver.value != "none" ->
+                    "wide" in i.limits && store.driver.value != "none" && store.driver.value != "stale" ->
                         notice("Ultrawide não entrou neste jogo: transmitindo o monitor do PC.", 7000)
                     "height" in i.limits -> notice("O monitor do PC tem ${i.h} linhas: transmitindo em ${i.h}p.")
+                }
+            }
+        }
+        // The panel closes when the install starts: what happens on the PC shows here, over the picture.
+        lifecycleScope.launch {
+            session.driverStep.filterNotNull().collect { s ->
+                when (s.step) {
+                    "downloading" -> notice("O PC está baixando o driver…", 60_000)
+                    "waiting" -> notice("Confirme na tela do PC. A proteção de tela sai enquanto ele espera.", 180_000)
+                    "done" -> notice("Monitor virtual pronto.")
+                    "refused" -> notice("O Windows não liberou. Clique em Sim na tela do PC para instalar.", 7000)
+                    "failed" -> notice(s.why, 9000)
                 }
             }
         }

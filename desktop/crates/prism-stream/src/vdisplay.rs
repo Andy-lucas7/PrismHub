@@ -4,7 +4,6 @@
 //! reinício. Se o app cair, o processo vigia (`--tela`, que só vive enquanto o monitor está ligado) faz a
 //! volta.
 
-use std::io::Write;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -13,14 +12,13 @@ use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::{CloseHandle, BOOL, ERROR_ACCESS_DENIED, HANDLE, HWND, LPARAM, POINTL, RECT};
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
 use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, OpenMutexW, OpenProcess, SetEvent, WaitForMultipleObjects, INFINITE, PROCESS_SYNCHRONIZE,
     SYNCHRONIZATION_SYNCHRONIZE,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::{vdriver, wide};
+use crate::vdriver;
 
 /// Fabricante e produto no EDID do driver.
 const HARDWARE: &str = "MTT1337";
@@ -174,50 +172,37 @@ fn set_mode(device: &[u16; 32], wd: u32, ht: u32, hz: u32) -> bool {
     r == DISP_CHANGE_SUCCESSFUL
 }
 
-fn settings_file() -> PathBuf {
-    let mut buf = [0u16; 260];
-    let mut len = size_of::<[u16; 260]>() as u32;
-    let r = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            w!("SOFTWARE\\MikeTheTech\\VirtualDisplayDriver"),
-            w!("VDDPATH"),
-            RRF_RT_REG_SZ,
-            None,
-            Some(buf.as_mut_ptr().cast()),
-            Some(&mut len),
-        )
-    };
-    let dir = if r.is_ok() {
-        String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)])
-    } else {
-        r"C:\VirtualDisplayDriver".into()
-    };
-    Path::new(&dir).join("vdd_settings.xml")
+/// Resoluções que o monitor oferece agora, sem repetir.
+fn offered(device: &[u16; 32]) -> Vec<(u32, u32)> {
+    let mut list = Vec::new();
+    for i in 0.. {
+        let mut m = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+        if !unsafe { EnumDisplaySettingsW(PCWSTR(device.as_ptr()), ENUM_DISPLAY_SETTINGS_MODE(i), &mut m) }.as_bool() {
+            break;
+        }
+        if !list.contains(&(m.dmPelsWidth, m.dmPelsHeight)) {
+            list.push((m.dmPelsWidth, m.dmPelsHeight));
+        }
+    }
+    list
 }
 
-/// Acrescenta o modo ao driver e o reinicia.
-fn teach(wd: u32, ht: u32) -> Result<(), String> {
-    let file = settings_file();
-    let xml = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let Some(new) = wide::with_mode(&xml, wd, ht) else { return Ok(()) };
-    std::fs::write(&file, new).map_err(|e| format!("sem permissão para gravar {}: {e}", file.display()))?;
-    let cmd: Vec<u8> = "RELOAD_DRIVER".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(r"\\.\pipe\MTTVirtualDisplayPipe")
-        .and_then(|mut p| p.write_all(&cmd))
-        .map_err(|e| format!("o driver não respondeu: {e}"))?;
-    // Tempo de o monitor sair antes de procurar o novo.
-    std::thread::sleep(Duration::from_secs(1));
-    Ok(())
+/// Por que o monitor virtual não abriu.
+pub struct Refused {
+    pub why: String,
+    /// O driver está no ar, mas não oferece essa resolução: reinstalar com ela resolve.
+    pub no_mode: bool,
+}
+
+impl From<String> for Refused {
+    fn from(why: String) -> Self {
+        Self { why, no_mode: false }
+    }
 }
 
 /// Liga, ajusta o modo e torna principal.
-fn raise(wd: u32, ht: u32, hz: u32) -> Result<(), String> {
+fn raise(wd: u32, ht: u32, hz: u32) -> Result<(), Refused> {
     let until = Instant::now() + Duration::from_secs(10);
-    let mut taught = false;
     loop {
         let r = attach().and_then(|()| {
             if mirrored() {
@@ -226,29 +211,25 @@ fn raise(wd: u32, ht: u32, hz: u32) -> Result<(), String> {
                 return Err("o monitor virtual estava duplicando outro".to_string());
             }
             let device = active_virtual().ok_or("o monitor virtual não ligou")?;
-            if set_mode(&device, wd, ht, hz) {
-                Ok(())
-            } else {
-                Err(format!("o monitor virtual não aceitou {wd}x{ht} a {hz} Hz"))
-            }
+            Ok(if set_mode(&device, wd, ht, hz) { None } else { Some(offered(&device)) })
         });
         match r {
-            Ok(()) => break,
-            Err(e) if Instant::now() > until => return Err(e),
-            Err(_) => {
-                if !taught {
-                    taught = true;
-                    teach(wd, ht)?;
-                }
-                std::thread::sleep(Duration::from_millis(250));
+            Ok(None) => break,
+            // A lista já veio e a resolução não está nela: esperar não adianta.
+            Ok(Some(list)) if !list.is_empty() && !list.contains(&(wd, ht)) => {
+                let list: Vec<String> = list.iter().map(|(w, h)| format!("{w}x{h}")).collect();
+                return Err(Refused { why: format!("o monitor virtual não oferece {wd}x{ht} (oferece {})", list.join(", ")), no_mode: true });
             }
+            Ok(Some(_)) if Instant::now() > until => return Err(format!("o monitor virtual não aceitou {wd}x{ht} a {hz} Hz").into()),
+            Err(e) if Instant::now() > until => return Err(e.into()),
+            _ => std::thread::sleep(Duration::from_millis(250)),
         }
     }
     let mut now = query(QDC_ONLY_ACTIVE_PATHS)?;
     if !make_primary(&mut now, is_virtual) {
-        return Err("o monitor virtual não ligou".into());
+        return Err(Refused::from("o monitor virtual não ligou".to_string()));
     }
-    apply(Some(&now), SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES)
+    Ok(apply(Some(&now), SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES)?)
 }
 
 /// Desliga o monitor virtual e salva assim.
@@ -367,9 +348,9 @@ fn monitor_named(device: &[u16; 32]) -> Option<HMONITOR> {
 }
 
 impl Screen {
-    pub fn open(wd: u32, ht: u32, hz: u32, mark: PathBuf) -> Result<Self, String> {
+    pub fn open(wd: u32, ht: u32, hz: u32, mark: PathBuf) -> Result<Self, Refused> {
         if !installed() {
-            return Err("o monitor virtual não está instalado".into());
+            return Err(Refused::from("o monitor virtual não está instalado".to_string()));
         }
         // Instalado por aqui, só a transmissão o usa: sempre volta desligado.
         let detach = active_virtual().is_none() || vdriver::state() == "ours";

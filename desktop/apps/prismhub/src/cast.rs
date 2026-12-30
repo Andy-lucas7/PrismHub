@@ -103,6 +103,8 @@ pub struct Cast {
     elevating: Option<mpsc::Receiver<bool>>,
     /// Andamento da instalação do monitor virtual.
     driver_job: Option<mpsc::Receiver<crate::vdriver_job::Step>>,
+    /// O Windows está esperando um OK na tela do PC.
+    confirming: bool,
     /// Já há uma cópia elevada esperando este processo sair: nada mais é atendido.
     leaving: bool,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -144,6 +146,7 @@ impl Cast {
             resume: std::env::args().skip_while(|a| a != RESUME_ARG).nth(1).and_then(|a| Resume::parse(&a)),
             elevating: None,
             driver_job: None,
+            confirming: false,
             leaving: false,
             wake,
             art: HashMap::new(),
@@ -481,11 +484,17 @@ impl Cast {
             if matches!(step, "done" | "refused" | "failed") {
                 self.driver_job = None;
             }
+            self.confirming = step == "waiting";
         }
         let asked = self.host.take_driver();
-        if let (Some(install), None) = (asked, &self.driver_job) {
-            self.driver_job = Some(crate::vdriver_job::start(install, self.wake.clone()));
+        if let (Some(ask), None) = (asked, &self.driver_job) {
+            self.driver_job = Some(crate::vdriver_job::start(ask, self.wake.clone()));
         }
+    }
+
+    /// Há uma confirmação do Windows (administrador ou driver) possivelmente na tela do PC.
+    pub fn confirming(&self) -> bool {
+        self.confirming
     }
 
     /// Procura o jogo em primeiro plano. O que já foi achado vale enquanto a janela existir.

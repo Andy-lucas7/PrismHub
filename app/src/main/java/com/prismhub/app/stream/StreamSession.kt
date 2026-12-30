@@ -211,7 +211,13 @@ class StreamSession internal constructor(
 
     private fun driver(what: String) {
         driverStep.value = DriverStep("waiting", "")
-        outbox.add(buildJsonObject { put("t", "vdd"); put("do", what) })
+        val screen = Devices.screen(app)
+        outbox.add(buildJsonObject {
+            put("t", "vdd")
+            put("do", what)
+            // The driver only learns modes when it starts: this screen's go in with the install.
+            putJsonObject("screen") { put("w", screen.w); put("h", screen.h) }
+        })
     }
 
     /** Asks the PC to reopen PrismHub as administrator. */

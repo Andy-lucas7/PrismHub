@@ -14,7 +14,7 @@ use windows::Win32::System::Registry::{RegCloseKey, RegQueryValueExW, KEY_QUERY_
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 
-use crate::vdisplay;
+use crate::{vdisplay, wide};
 
 /// Versão travada: um pacote diferente deste não é instalado.
 pub const URL: &str = "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/26.12.3/VirtualDisplayDriver-x64.Driver.Only.zip";
@@ -104,7 +104,7 @@ fn devices() -> Result<(Devices, Vec<SP_DEVINFO_DATA>), String> {
 }
 
 /// Cria o dispositivo "de raiz" (não há hardware que o Windows detecte) e instala o driver nele.
-fn add_device(inf: &Path) -> Result<(), String> {
+fn add_device(inf: &Path) -> Result<bool, String> {
     let fail = |e: windows::core::Error| e.message();
     let id: Vec<u8> = HARDWARE_ID.encode_utf16().chain([0, 0]).flat_map(u16::to_le_bytes).collect();
     unsafe {
@@ -126,6 +126,25 @@ fn add_device(inf: &Path) -> Result<(), String> {
                 let _ = remove_devices();
             }
             return Err(format!("o Windows não instalou o driver: {}", e.message()));
+        }
+        Ok(made)
+    }
+}
+
+/// Reinicia o dispositivo: é quando o driver lê o arquivo de modos.
+fn restart_devices() -> Result<(), String> {
+    let fail = |e: windows::core::Error| format!("o monitor virtual não reiniciou: {}. Reinicie o PC.", e.message());
+    let (set, found) = devices()?;
+    for d in found {
+        let change = SP_PROPCHANGE_PARAMS {
+            ClassInstallHeader: SP_CLASSINSTALL_HEADER { cbSize: size_of::<SP_CLASSINSTALL_HEADER>() as u32, InstallFunction: DIF_PROPERTYCHANGE },
+            StateChange: DICS_PROPCHANGE,
+            Scope: DICS_FLAG_GLOBAL,
+            HwProfile: 0,
+        };
+        unsafe {
+            SetupDiSetClassInstallParamsW(set.0, Some(&d), Some(&change.ClassInstallHeader), size_of::<SP_PROPCHANGE_PARAMS>() as u32).map_err(fail)?;
+            SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, set.0, Some(&d)).map_err(fail)?;
         }
     }
     Ok(())
@@ -156,7 +175,8 @@ fn remove_devices() -> Result<(), String> {
     Ok(())
 }
 
-pub fn install(zip: &Path) -> Result<(), String> {
+/// Instala, ou reinstala para acrescentar `modes` (largura, altura) de outro celular.
+pub fn install(zip: &Path, modes: &[(u32, u32)]) -> Result<(), String> {
     let io = |e: std::io::Error| e.to_string();
     let bytes = std::fs::read(zip).map_err(io)?;
     if !verified(&bytes) {
@@ -173,9 +193,17 @@ pub fn install(zip: &Path) -> Result<(), String> {
     if !settings.exists() {
         std::fs::copy(dir.join("vdd_settings.xml"), &settings).map_err(io)?;
     }
-    // O app comum acrescenta modos aqui. S-1-5-32-545 = grupo Usuários.
-    run("icacls.exe", &[settings.as_os_str(), "/grant".as_ref(), "*S-1-5-32-545:M".as_ref()])?;
-    add_device(&dir.join("MttVDD.inf"))?;
+    let mut xml = std::fs::read_to_string(&settings).map_err(io)?;
+    for &(w, h) in modes {
+        if let Some(new) = wide::with_mode(&xml, w, h) {
+            xml = new;
+        }
+    }
+    std::fs::write(&settings, xml).map_err(io)?;
+    // Criado agora, o dispositivo já lê o arquivo; um que já existia precisa reiniciar.
+    if !add_device(&dir.join("MttVDD.inf"))? {
+        restart_devices()?;
+    }
     let until = Instant::now() + Duration::from_secs(20);
     while !vdisplay::installed() {
         if Instant::now() > until {

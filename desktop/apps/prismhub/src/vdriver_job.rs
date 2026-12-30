@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 
 use prism_library::art::http;
+use prism_stream::session::DriverAsk;
 use prism_stream::vdriver;
 
 use crate::elevation;
@@ -28,7 +29,7 @@ fn package() -> Result<PathBuf, String> {
     Ok(file)
 }
 
-pub fn start(install: bool, wake: Arc<dyn Fn() + Send + Sync>) -> mpsc::Receiver<Step> {
+pub fn start(ask: DriverAsk, wake: Arc<dyn Fn() + Send + Sync>) -> mpsc::Receiver<Step> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let say = |s: &'static str, why: String| {
@@ -36,10 +37,13 @@ pub fn start(install: bool, wake: Arc<dyn Fn() + Send + Sync>) -> mpsc::Receiver
             wake();
         };
         let mut args: Vec<OsString> = vec![vdriver::REMOVE_ARG.into()];
-        if install {
+        if let DriverAsk::Install(modes) = ask {
             say("downloading", String::new());
             match package() {
-                Ok(zip) => args = vec![vdriver::INSTALL_ARG.into(), zip.into()],
+                Ok(zip) => {
+                    let modes: Vec<String> = modes.iter().map(|(w, h)| format!("{w}x{h}")).collect();
+                    args = vec![vdriver::INSTALL_ARG.into(), zip.into(), modes.join(",").into()];
+                }
                 Err(e) => return say("failed", e),
             }
         }
@@ -56,10 +60,15 @@ pub fn start(install: bool, wake: Arc<dyn Fn() + Send + Sync>) -> mpsc::Receiver
     rx
 }
 
-/// A cópia elevada. Argumentos: o pacote (só ao instalar) e o arquivo do motivo.
+fn parse_modes(list: &OsString) -> Vec<(u32, u32)> {
+    let mode = |m: &str| m.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+    list.to_str().unwrap_or_default().split(',').filter_map(mode).collect()
+}
+
+/// A cópia elevada. Argumentos: o pacote e as resoluções (só ao instalar) e o arquivo do motivo.
 pub fn elevated(install: bool, args: &[OsString]) -> i32 {
     let (result, report) = match (install, args) {
-        (true, [zip, report]) => (vdriver::install(Path::new(zip)), report),
+        (true, [zip, modes, report]) => (vdriver::install(Path::new(zip), &parse_modes(modes)), report),
         (false, [report]) => (vdriver::remove(), report),
         _ => return 2,
     };

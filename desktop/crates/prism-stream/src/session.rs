@@ -97,6 +97,13 @@ impl Wish {
     }
 }
 
+/// Pedido do celular sobre o driver do monitor virtual.
+pub enum DriverAsk {
+    /// Instalar, ou reinstalar, oferecendo estas resoluções (largura, altura).
+    Install(Vec<(u32, u32)>),
+    Remove,
+}
+
 struct Live {
     stop: AtomicBool,
     paused: AtomicBool,
@@ -160,8 +167,10 @@ struct Shared {
     game: Mutex<Option<[String; 3]>>,
     /// O celular pediu para o PrismHub reabrir como administrador.
     elevate: AtomicBool,
-    /// Instalar (`true`) ou remover o driver do monitor virtual, a pedido do celular.
-    driver: Mutex<Option<bool>>,
+    /// Instalar ou remover o driver do monitor virtual, a pedido do celular.
+    driver: Mutex<Option<DriverAsk>>,
+    /// Resolução que o driver instalado não ofereceu: entra na próxima instalação.
+    missing: Mutex<Option<(u32, u32)>>,
     /// O celular encerrou pedindo para fechar o jogo que ele abriu.
     close_game: AtomicBool,
     seen: Box<dyn Fn(&str) -> Option<SocketAddr> + Send + Sync>,
@@ -224,6 +233,7 @@ impl Host {
                 game: Mutex::default(),
                 elevate: AtomicBool::new(false),
                 driver: Mutex::default(),
+                missing: Mutex::default(),
                 close_game: AtomicBool::new(false),
                 seen,
                 links: Mutex::new(links),
@@ -384,8 +394,8 @@ impl Host {
         }
     }
 
-    /// Uma vez por pedido do celular: instalar (`true`) ou remover o monitor virtual.
-    pub fn take_driver(&self) -> Option<bool> {
+    /// Uma vez por pedido do celular: instalar ou remover o monitor virtual.
+    pub fn take_driver(&self) -> Option<DriverAsk> {
         self.sh.driver.lock().unwrap().take()
     }
 
@@ -641,7 +651,16 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
                     (sh.wake)();
                 }
                 Some("vdd") => {
-                    *sh.driver.lock().unwrap() = Some(v["do"] != "remove");
+                    let ask = if v["do"] == "remove" {
+                        DriverAsk::Remove
+                    } else {
+                        let side = |k: &str| v["screen"][k].as_u64().unwrap_or(0).min(16_384) as u32;
+                        let (w, h) = (side("w"), side("h"));
+                        let mut modes = wide::modes((w.max(h), w.min(h)));
+                        modes.extend(sh.missing.lock().unwrap().filter(|m| !modes.contains(m)));
+                        DriverAsk::Install(modes)
+                    };
+                    *sh.driver.lock().unwrap() = Some(ask);
                     (sh.wake)();
                 }
                 Some("stats") => {
@@ -842,16 +861,18 @@ struct Virtual {
     /// Último pedido que não deu certo: não se tenta de novo até ele mudar.
     failed: Option<[u32; 3]>,
     hz: u32,
+    /// O driver instalado por aqui não tem a resolução pedida.
+    missing: Option<(u32, u32)>,
 }
 
 impl Virtual {
     fn new(mark: std::path::PathBuf) -> Self {
-        Self { mark, screen: None, physical: None, failed: None, hz: 0 }
+        Self { mark, screen: None, physical: None, failed: None, hz: 0, missing: None }
     }
 
     fn follow(&mut self, wish: &Wish, hwnd: isize, log: &Log) {
         let Some(phone) = wish.wide else {
-            (self.screen, self.failed) = (None, None);
+            (self.screen, self.failed, self.missing) = (None, None, None);
             return;
         };
         if self.screen.is_none() {
@@ -861,7 +882,7 @@ impl Virtual {
         let (w, h) = ((pc.rect.right - pc.rect.left).max(2) as u32, (pc.rect.bottom - pc.rect.top).max(2) as u32);
         let height = wish.height.min(h) & !1;
         let Some(width) = wide::width(height, phone, (w, h)) else {
-            self.screen = None;
+            (self.screen, self.missing) = (None, None);
             return;
         };
         let hz = wide::rate(wish.fps.min(pc.hz), pc.hz);
@@ -874,10 +895,11 @@ impl Virtual {
         match Screen::open(width, height, hz, self.mark.clone()) {
             Ok(s) => {
                 log.line(&format!("ultrawide: monitor virtual {width}x{height} a {hz} Hz"));
-                (self.screen, self.hz, self.failed) = (Some(s), hz, None);
+                (self.screen, self.hz, self.failed, self.missing) = (Some(s), hz, None, None);
             }
             Err(e) => {
-                log.line(&format!("ultrawide indisponível: {e}"));
+                log.line(&format!("ultrawide indisponível: {}", e.why));
+                self.missing = (e.no_mode && vdriver::state() == "ours").then_some((width, height));
                 self.failed = Some(want);
             }
         }
@@ -930,6 +952,7 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
         // Ligar o monitor virtual leva segundos: não conta como vídeo travado.
         l.at(Stage::Idle);
         virt.follow(&wish, hwnd, &l.log);
+        *sh.missing.lock().unwrap() = virt.missing;
         if hwnd == 0 {
             l.at(Stage::Idle);
             say("launching");
@@ -981,7 +1004,7 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
         }
         l.out.send(json!({"t": "stream", "codec": codec.name(), "w": cap.out[0], "h": cap.out[1], "fps": fps,
             "kbps": wish.kbps, "title": *sh.title.lock().unwrap(), "pad": input::has_pad_driver(), "ds4": true, "limits": limits,
-            "monitor": physical.json(), "vdd": vdriver::state()}));
+            "monitor": physical.json(), "vdd": if virt.missing.is_some() { "stale" } else { vdriver::state() }}));
         told.set("");
 
         let gap = Duration::from_secs_f64(1.0 / fps as f64);

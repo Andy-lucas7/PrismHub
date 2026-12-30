@@ -1214,7 +1214,8 @@ impl App {
         if self.cast.streaming() && self.cover.as_ref().is_some_and(|c| c.dismissed() && c.style == self.handheld.prefs.cover) {
             return false;
         }
-        let want = if self.cast.watched() && !waving { self.handheld.prefs.cover } else { Style::Off };
+        // Sai da frente enquanto o Windows pede um OK: a janela ficaria por baixo dela.
+        let want = if self.cast.watched() && !waving && !self.cast.confirming() { self.handheld.prefs.cover } else { Style::Off };
         if self.cover.as_ref().map_or(Style::Off, |c| c.style) != want {
             self.cover = None;
             if want != Style::Off {

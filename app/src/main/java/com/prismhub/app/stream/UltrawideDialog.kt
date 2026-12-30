@@ -22,16 +22,18 @@ import androidx.compose.material.icons.Icons as MIcons
 
 /**
  * Explains the virtual monitor before anything is installed on the PC, and installs it when a session is
- * open ([session]). Without one, turning the option on is all it does: the offer comes back on the PC's
+ * open ([session]), calling [installing] so nothing stays over the video. Without one, turning the option on is all it does: the offer comes back on the PC's
  * first stream. [enable] turns ultrawide on; [dismiss] closes the panel.
  */
 @Composable
-internal fun UltrawideDialog(session: StreamSession?, enable: () -> Unit, dismiss: () -> Unit) {
+internal fun UltrawideDialog(session: StreamSession?, enable: () -> Unit, installing: () -> Unit = {}, dismiss: () -> Unit) {
     val ctx = LocalContext.current
     val store = remember(ctx) { StreamStore.get(ctx) }
     val have by store.driver.collectAsState()
+    // Not installed, or installed without this screen's size: installing (again) adds it.
+    val needed = have == "none" || have == "stale"
     // A "done" left from before a removal does not count.
-    val step = session?.driverStep?.collectAsState()?.value?.takeUnless { it.step == "done" && have == "none" }
+    val step = session?.driverStep?.collectAsState()?.value?.takeUnless { it.step == "done" && needed }
     val first = remember { FocusRequester() }
     val busy = step?.step == "downloading" || step?.step == "waiting"
 
@@ -39,7 +41,7 @@ internal fun UltrawideDialog(session: StreamSession?, enable: () -> Unit, dismis
         Column(Modifier.fillMaxWidth()) {
             Part("O que muda", "O jogo é desenhado no formato da tela deste celular e preenche ela inteira, sem esticar nem cortar. A resolução escolhida continua sendo a altura; a largura cresce junto.")
             Part("Por que precisa instalar algo no PC", "O monitor do PC não tem esse formato. O Virtual Display Driver cria um segundo monitor, só de software, do tamanho certo. O jogo abre nele enquanto você joga, e no fim as telas voltam ao normal. É gratuito, de código aberto e assinado pela SignPath Foundation (cerca de 200 KB).")
-            Part("Na hora de instalar", "O Windows pede permissão na tela do PC, não no celular: alguém precisa estar lá para clicar em Sim. Ele pode perguntar também se confia no software da SignPath Foundation. A tela do PC pode piscar.")
+            Part("Na hora de instalar", "Este painel fecha e a proteção de tela do PC sai da frente. O Windows pede permissão na tela do PC: alguém precisa estar lá para clicar em Sim. Ele pode perguntar também se confia no software da SignPath Foundation. A tela do PC pode piscar.")
             Part("Bom saber", "Alguns jogos só usam o formato largo depois de ativar \"ultrawide\" nas opções deles. Antes de uma atualização grande do driver de vídeo, remova o monitor virtual aqui e instale de novo depois: os dois podem conflitar e deixar a tela preta.")
         }
         val status = when (step?.step) {
@@ -57,10 +59,13 @@ internal fun UltrawideDialog(session: StreamSession?, enable: () -> Unit, dismis
             busy -> Choice("Fechar", null, Color.Transparent, first, dismiss)
             session != null && have.isEmpty() -> Choice("Fechar", null, Color.Transparent, first, dismiss)
             step?.step == "done" -> Choice("Pronto", null, Color(0x1FFFFFFF), first, dismiss)
-            session != null && have == "none" -> {
+            session != null && needed -> {
                 Choice("Instalar no PC", MIcons.Rounded.Download, Color(0x1FFFFFFF), first) {
                     enable()
                     session.installDriver()
+                    // Out of the way: the person may need to see the PC's screen.
+                    dismiss()
+                    installing()
                 }
                 Choice("Agora não", null, Color.Transparent, null, dismiss)
             }

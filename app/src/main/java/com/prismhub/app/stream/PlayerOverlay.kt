@@ -163,7 +163,7 @@ internal fun PlayerOverlay(
     val info by session.info.collectAsState()
     var declined by remember(session) { mutableStateOf(false) }
     var offering by remember(session) { mutableStateOf(false) }
-    val missing = info?.limits?.contains("wide") == true && prefs.wide && driver == "none"
+    val missing = info?.limits?.contains("wide") == true && prefs.wide && (driver == "none" || driver == "stale")
     // Kept once offered: the panel stays to say the install is done.
     LaunchedEffect(missing) { if (missing && !declined) offering = true }
     if (offering && phase == StreamPhase.LIVE && transfer == null && !state.confirmQuit && !state.menu) {

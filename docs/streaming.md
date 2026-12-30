@@ -221,9 +221,9 @@ Mensagens cifradas:
 | `t` | Sentido | Campos |
 |---|---|---|
 | `client` | celular → PC | `game` (opcional), `udp`, `codecs`, `height`, `fps`, `kbps`, `auto`, `fec`, `audio`, `mute`, `pad` (há controle físico no celular), `screen{w,h,hz}`, `wide` (ultrawide, beta) |
-| `stream` | PC → celular | `codec`, `w`, `h`, `fps`, `kbps`, `title`, `monitor{w,h,hz}`, `pad`, `ds4`, `limits[]`, `vdd` (monitor virtual: `none`, `ours`, `other`) |
+| `stream` | PC → celular | `codec`, `w`, `h`, `fps`, `kbps`, `title`, `monitor{w,h,hz}`, `pad`, `ds4`, `limits[]`, `vdd` (monitor virtual: `none`, `ours`, `other`, `stale` = instalado aqui, sem a resolução pedida) |
 | `config` | celular → PC | mesmos campos do `client`, para mudar durante o jogo |
-| `vdd` | celular → PC | `do`: `install` ou `remove` o driver do monitor virtual |
+| `vdd` | celular → PC | `do`: `install` ou `remove` o driver do monitor virtual; `screen{w,h}` no `install` |
 | `vdd` | PC → celular | `s`: `downloading`, `waiting`, `done`, `refused`, `failed`; `why`, `vdd` |
 | `state` | PC → celular | `launching`, `live`, `paused` (tela segura do Windows), `ended` |
 | `game` | PC → celular | `id`, `title`, `platform`: jogo da biblioteca na imagem (`id` vazio: nenhum). O celular escolhe o estilo do controle pela plataforma |
@@ -625,6 +625,9 @@ na proporção do celular. O PC usa o Virtual Display Driver (26.12.3, MIT, assi
 Foundation), que não vem com o PrismHub: é baixado, conferido por SHA-256 e instalado quando o celular
 pede, com a permissão do Windows na tela do PC.
 
+- O driver só lê o arquivo de modos ao iniciar: a instalação grava antes as resoluções do celular que
+  pediu (720, 900 e 1080 linhas). Outro formato de tela reinstala, o que reinicia o dispositivo.
+- Enquanto o Windows espera um OK, a proteção de tela sai e o painel do celular fecha.
 - O monitor virtual fica desligado fora da transmissão. Durante ela é ligado, vira o principal e
   recebe a janela do jogo. A mudança nunca é salva no Windows.
 - A volta acontece no fim da sessão; se o app cair, pelo processo vigia (`--tela`) ou ao abrir de novo.

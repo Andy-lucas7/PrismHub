@@ -15,6 +15,12 @@ pub fn width(height: u32, phone: (u32, u32), pc: (u32, u32)) -> Option<u32> {
     Some((exact + 1) & !1)
 }
 
+/// Modos que o monitor virtual precisa oferecer a este celular: um por altura da transmissão. O driver
+/// só lê o arquivo ao iniciar, por isso todos entram antes de ele nascer.
+pub fn modes(phone: (u32, u32)) -> Vec<(u32, u32)> {
+    [720, 900, 1080].into_iter().filter_map(|h| Some((width(h, phone, (16, 9))?, h))).collect()
+}
+
 /// Hertz do monitor virtual: o maior da lista que o monitor do PC alcança, e nunca menos que o pedido.
 pub fn rate(fps: u32, pc_hz: u32) -> u32 {
     let near = RATES.iter().copied().filter(|r| *r <= pc_hz).max().unwrap_or(RATES[0]);
@@ -48,6 +54,12 @@ mod tests {
         }
         assert_eq!(width(1080, (1920, 1080), (1920, 1080)), None);
         assert_eq!(width(1080, s24, (3440, 1440)), None);
+    }
+
+    #[test]
+    fn modos_do_celular() {
+        assert_eq!(modes((3120, 1440)), [(1560, 720), (1950, 900), (2340, 1080)]);
+        assert!(modes((1920, 1080)).is_empty());
     }
 
     #[test]
