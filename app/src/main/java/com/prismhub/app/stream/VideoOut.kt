@@ -243,10 +243,9 @@ internal class VideoOut(
 
     /** Stamped with "now": when two frames fall on the same refresh the screen keeps only the newer one. */
     private fun show(c: MediaCodec, index: Int) {
-        runCatching { c.releaseOutputBuffer(index, System.nanoTime()) }.onSuccess {
-            shown++
-            watchColors()
-        }
+        // Before handing it over: the pass may draw it before this thread runs again.
+        watchColors()
+        runCatching { c.releaseOutputBuffer(index, System.nanoTime()) }.onSuccess { shown++ }
     }
 
     // "Mais suave": one frame per refresh, with at most one waiting.
@@ -306,6 +305,8 @@ internal class VideoOut(
                 opened++
                 broken = false
                 stuckSince = 0L
+                // Frames of the decoder before this one may never reach the pass.
+                colorWaitingSince = 0L
                 c.start()
                 Log.i(TAG, "decoder ${info.name} $mime ${width}x$height level $level")
                 return c
