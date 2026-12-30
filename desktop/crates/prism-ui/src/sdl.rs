@@ -98,6 +98,11 @@ impl SdlGamepads {
         self.pads.len()
     }
 
+    /// Names of the connected pads.
+    pub fn names(&self) -> Vec<String> {
+        self.pads.iter().map(|p| p.name().unwrap_or_else(|| "Controle".into())).collect()
+    }
+
     /// Name of the first pad (to pick Xbox / PlayStation glyphs).
     pub fn first_name(&self) -> Option<String> {
         self.pads.first().and_then(|p| p.name())

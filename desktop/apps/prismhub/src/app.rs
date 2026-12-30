@@ -231,6 +231,8 @@ pub struct App {
     /// Menu rápido de Wi-Fi/Bluetooth: um só, sobre o hub ou sobre a sobreposição.
     net: crate::ui::netmenu::NetMenu,
     net_was_open: bool,
+    /// As configurações já estavam abertas no quadro anterior.
+    settings_were_open: bool,
     /// Controle movendo o cursor (pedido na sobreposição).
     mouse: Option<MouseMode>,
     cast: crate::cast::Cast,
@@ -378,6 +380,7 @@ impl App {
             stream: StreamView::new(),
             net: Default::default(),
             net_was_open: false,
+            settings_were_open: false,
             mouse: None,
             cast,
             cover: None,
@@ -1834,6 +1837,23 @@ impl App {
         }
     }
 
+    /// Microfone, luz noturna e controles: o estado é do app, a aba Sistema só mostra.
+    fn sync_settings(&mut self) {
+        let open = self.handheld.settings_open();
+        if open {
+            if !self.settings_were_open {
+                self.overlay.read_mic();
+            }
+            let mut shared = self.overlay.system_state();
+            shared.pads = self.pads.as_ref().map(|p| p.names()).unwrap_or_default();
+            self.handheld.sync_system(self.hwnd, shared);
+            if let Some(e) = self.handheld.take_system_error() {
+                self.toast.show(e);
+            }
+        }
+        self.settings_were_open = open;
+    }
+
     pub fn open_net(&mut self, which: RadioWhich) {
         self.net.pad = self.input.last_source() == prism_ui::input::InputSource::Gamepad;
         self.net.open(which);
@@ -2205,6 +2225,7 @@ impl App {
             }
         }
         let views = self.add.step(dt) | self.search.animating(dt) | self.step_portal(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.stream.animating(dt) | (!keys_window && self.keys.step(dt)) | self.toast.moving();
+        self.sync_settings();
         moving |= views | self.handheld.step(dt) | self.handheld.tick_style(dt);
         if !self.overlay.open {
             moving |= self.step_net(dt);
@@ -2643,6 +2664,11 @@ impl App {
                 }
             }
             Some(Command::NetMenu(w)) => self.open_net(w),
+            Some(Command::System(c)) => {
+                if let Some(e) = self.overlay.system_command(c) {
+                    self.toast.show(e);
+                }
+            }
             Some(Command::Rescan) => self.svc.send(Cmd::Refresh),
             Some(Command::Setup) => self.setup.open_settings(&self.svc),
             Some(Command::Add) => self.add.open(&self.svc),

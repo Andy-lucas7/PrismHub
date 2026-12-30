@@ -88,6 +88,8 @@ pub enum Command {
     Quit,
     /// Abrir a lista de redes ou de aparelhos.
     NetMenu(RadioWhich),
+    /// Microfone ou luz noturna, pedidos nas configurações.
+    System(settings::system_page::SysCmd),
 }
 
 /// Teclas cruas além do vocabulário do prism-ui.
@@ -267,6 +269,8 @@ pub enum Hit {
     SetStyle(usize, usize),
     /// Botão de remapeamento: linha e coluna (0 = controle, 1 = teclado).
     SetBind(usize, usize),
+    /// Manter (ou voltar) a mudança de tela em teste.
+    SetTrial(bool),
     /// Botão do topo que passa para o próximo estilo da biblioteca.
     StyleCycle,
     /// Gato do canto superior esquerdo: abre o painel rápido.
@@ -282,6 +286,7 @@ impl Hit {
             Self::Card(i) | Self::Tab(i) | Self::Panel(i) | Self::SetCat(i) | Self::SetRow(i) | Self::SetSlider(i, ..) => (i, 0),
             Self::SetOption(i, j) | Self::SetStyle(i, j) | Self::SetBind(i, j) => (i, j),
             Self::Quick(q) | Self::QuickSlider(q, ..) => (q as usize, 0),
+            Self::SetTrial(keep) => (keep as usize, 0),
             Self::QuickNet(r) => (r as usize, 0),
             _ => (0, 0),
         };
@@ -1173,8 +1178,22 @@ impl Handheld {
     }
 
     /// Relê Wi-Fi e Bluetooth (o menu de rede pode ter mudado).
+    /// Entrega às configurações o que o app mantém. Sem elas abertas, nada.
+    pub fn sync_system(&mut self, hwnd: isize, shared: settings::system_page::Shared) {
+        if let Some(s) = &mut self.settings {
+            s.sync_system(hwnd, shared);
+        }
+    }
+
+    pub fn take_system_error(&mut self) -> Option<&'static str> {
+        self.settings.as_mut()?.system.take_error()
+    }
+
     pub fn refresh_radios(&mut self) {
         self.radios_rx = Some(radios::read());
+        if let Some(s) = &mut self.settings {
+            s.refresh_radios();
+        }
     }
 
     /// Botão do mouse (ou dedo) desceu em (x, y), px da janela.
@@ -1525,7 +1544,7 @@ impl Handheld {
                 self.set_slider(item, (x - tx) / tw.max(1.0));
                 None
             }
-            h @ (Hit::SetClose | Hit::SetCat(_) | Hit::SetRow(_) | Hit::SetOption(..) | Hit::SetStyle(..) | Hit::SetBind(..) | Hit::SetSlider(..)) => self.settings_click(h, x, games),
+            h @ (Hit::SetClose | Hit::SetCat(_) | Hit::SetRow(_) | Hit::SetOption(..) | Hit::SetStyle(..) | Hit::SetBind(..) | Hit::SetSlider(..) | Hit::SetTrial(_)) => self.settings_click(h, x, games),
         }
     }
 
@@ -1553,6 +1572,8 @@ impl Handheld {
                 Some(Command::ExportBackup)
             }
             settings::Outcome::PickBackup => Some(Command::PickBackup),
+            settings::Outcome::Net(w) => Some(Command::NetMenu(w)),
+            settings::Outcome::System(c) => Some(Command::System(c)),
             settings::Outcome::RestoreBackup(p) => Some(Command::RestoreBackup(p)),
             settings::Outcome::PrefsChanged => {
                 self.prefs.save();

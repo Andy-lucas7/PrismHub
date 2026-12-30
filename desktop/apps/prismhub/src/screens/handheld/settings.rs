@@ -8,12 +8,15 @@ use prism_ui::input::{CaptureKind, Captured, NavAction, PadButton};
 use prism_ui::motion::Spring;
 use prism_ui::Direction;
 
+pub mod system_page;
+
 use super::paint::{alpha, lerp, Font, GlassLook, Painter, Rect, BODY, DISPLAY};
 use super::{Hit, LibraryStyle, Prefs};
 use crate::screens::status::cat_mark;
 use crate::system::controls;
 use crate::system::device::{DeviceInfo, Disk};
 use crate::system::radios::{self, RadioWhich, Radios};
+use system_page::{SysCmd, SystemPage};
 use crate::system::{DeviceStatus, PowerMode, StatusMonitor};
 use crate::update;
 
@@ -22,6 +25,8 @@ const SUB: [f32; 4] = [0.706, 0.706, 0.737, 1.0];
 /// Títulos de bloco ("Tamanho da interface"...): quase brancos, para ler bem sobre o vidro escuro.
 const TITLE: [f32; 4] = [0.96, 0.96, 0.98, 1.0];
 
+/// Posição de "Sistema" no trilho.
+const SYSTEM: usize = 3;
 const CATS: [&str; 5] = ["Aparência", "Biblioteca", "Controles", "Sistema", "Sobre o dispositivo"];
 
 pub enum Outcome {
@@ -36,6 +41,10 @@ pub enum Outcome {
     PickBackup,
     /// Restaurar o arquivo já escolhido e confirmado.
     RestoreBackup(std::path::PathBuf),
+    /// Abrir a lista de redes ou de aparelhos.
+    Net(RadioWhich),
+    /// Microfone ou luz noturna.
+    System(SysCmd),
 }
 
 #[derive(Clone, Debug)]
@@ -56,14 +65,18 @@ enum Row {
     Bind { action: NavAction, title: &'static str, pad: String, key: String },
     /// Todos os discos, cada um com a sua barra de uso.
     Disks(Vec<Disk>),
+    /// Título de um grupo de linhas.
+    Header(&'static str),
+    /// Uma opção de subpágina (resolução, saída de som...).
+    Pick { index: usize, title: String, desc: String, current: bool },
 }
 
 impl Row {
     fn focusable(&self) -> bool {
-        !matches!(self, Row::Info { .. } | Row::Disks(_))
+        !matches!(self, Row::Info { .. } | Row::Disks(_) | Row::Header(_))
     }
     fn is_block(&self) -> bool {
-        matches!(self, Row::Choice { .. } | Row::Styles { .. } | Row::Power { .. })
+        matches!(self, Row::Choice { .. } | Row::Styles { .. } | Row::Power { .. } | Row::Header(_))
     }
 }
 
@@ -114,6 +127,8 @@ pub struct Settings {
     capture: Option<Capture>,
     /// Backup escolhido, esperando a confirmação (e quantos jogos tem).
     restore: Option<(std::path::PathBuf, usize)>,
+    /// A aba Sistema (tela, som, energia).
+    pub system: SystemPage,
 }
 
 /// Remapeamento esperando a próxima tecla ou botão (volta sozinho depois de 5 s).
@@ -166,6 +181,7 @@ impl Settings {
             bind_col: 0,
             capture: None,
             restore: None,
+            system: SystemPage::default(),
         }
     }
 
@@ -269,34 +285,7 @@ impl Settings {
                 Row::Info { title: "Adicionar jogos", value: "Ctrl+N ou Insert".into() },
                 Row::Info { title: "Ajuda", value: "F1".into() },
             ],
-            3 => {
-                let mut v = Vec::new();
-                if let Some(vol) = self.volume {
-                    v.push(Row::Slider { id: "volume", title: "Som", value: vol });
-                }
-                if let Some(b) = self.brightness {
-                    v.push(Row::Slider { id: "brightness", title: "Tela · brilho", value: b as f32 / 100.0 });
-                }
-                if let Some(mode) = dev.power_mode {
-                    v.push(Row::Power {
-                        sel: PowerMode::ALL.iter().position(|m| *m == mode).unwrap_or(1),
-                        note: mode.windows_label().to_string(),
-                    });
-                }
-                // Rede e Bluetooth ligam e desligam direto na linha (o mesmo do Windows).
-                match self.radios.wifi {
-                    Some(on) => v.push(Row::Toggle { id: "wifi", title: "Rede (Wi-Fi)", desc: dev.network.describe(), on }),
-                    None => v.push(Row::Info { title: "Rede", value: dev.network.describe() }),
-                }
-                if let Some(on) = self.radios.bluetooth {
-                    v.push(Row::Toggle { id: "bluetooth", title: "Bluetooth", desc: "Controles, fones e outros aparelhos".into(), on });
-                }
-                v.push(Row::Toggle { id: "autostart", title: "Abrir com o Windows", desc: "O PrismHub abre sozinho ao entrar".into(), on: self.autostart });
-                if self.autostart {
-                    v.push(Row::Toggle { id: "autostart_min", title: "Iniciar minimizado", desc: "Ao ligar o PC, fica só no ícone perto do relógio".into(), on: self.autostart_min });
-                }
-                v
-            }
+            3 => self.system.rows(dev, self.radios, self.volume, self.brightness, (self.autostart, self.autostart_min)),
             _ => {
                 let i = &self.info;
                 let mut v = vec![
@@ -332,7 +321,7 @@ impl Settings {
             0 => prefs.style.map_or("Automático", |s| s.label()).into(),
             1 => format!("{} {}", games.len(), if games.len() == 1 { "jogo" } else { "jogos" }),
             2 => "Teclado e controle".into(),
-            3 => "Rede, som, energia".into(),
+            3 => "Rede, som, tela, energia".into(),
             _ => match update::state() {
                 update::State::Available(r) => format!("Nova versão {}", r.version),
                 _ => format!("v{}", self.info.app_version),
@@ -345,6 +334,26 @@ impl Settings {
             return Outcome::Stay; // esperando a tecla ou o botão novo
         }
         self.free_y = None;
+        if let Some(p) = &mut self.system.pending {
+            match a {
+                NavAction::Move(Direction::Left) => p.focus = 0,
+                NavAction::Move(Direction::Right) => p.focus = 1,
+                NavAction::Confirm => {
+                    let keep = p.focus == 1;
+                    self.system.answer(keep);
+                }
+                NavAction::Back => self.system.answer(false),
+                _ => {}
+            }
+            return Outcome::Stay;
+        }
+        if a != NavAction::Confirm {
+            self.system.armed = None;
+        }
+        if self.system.page.is_some() && !self.in_nav && matches!(a, NavAction::Back | NavAction::Move(Direction::Left)) {
+            self.leave_page(prefs, dev, games);
+            return Outcome::Stay;
+        }
         if self.close_f {
             match a {
                 NavAction::Confirm | NavAction::Back | NavAction::Start => return Outcome::Close,
@@ -438,7 +447,22 @@ impl Settings {
                     Row::Bind { action, .. } => self.begin_capture(action),
                     Row::Power { sel, .. } => return self.apply_choice("power", (sel + 1) % 3, prefs, status, dev),
                     Row::Device { id, .. } => self.forget = Some(id),
+                    Row::Pick { index, .. } => self.system.pick(index),
                     Row::Action { id, .. } => {
+                        if id == system_page::BACK {
+                            self.leave_page(prefs, dev, games);
+                            return Outcome::Stay;
+                        }
+                        let was = self.system.page;
+                        if let Some(out) = self.system.action(id) {
+                            if self.system.page != was {
+                                // O foco abre no que está em uso.
+                                let rows = self.rows(prefs, dev, games);
+                                self.row = rows.iter().position(|r| matches!(r, Row::Pick { current: true, .. })).unwrap_or(0);
+                                self.scroll.snap(0.0);
+                            }
+                            return out;
+                        }
                         match id {
                             "reset_binds" => {
                                 prefs.binds = Default::default();
@@ -454,9 +478,6 @@ impl Settings {
                                 _ => update::check_now(),
                             },
                             _ => {}
-                        }
-                        if let Some(page) = id.strip_prefix("open:") {
-                            controls::open_windows_settings(page);
                         }
                     }
                     Row::Choice { id, options, sel, .. } => return self.apply_choice(id, (sel + 1) % options.len(), prefs, status, dev),
@@ -476,6 +497,12 @@ impl Settings {
             prism_ui::input::cancel_capture();
             return Outcome::Stay;
         }
+        if self.system.pending.is_some() {
+            if let Hit::SetTrial(keep) = hit {
+                self.system.answer(keep);
+            }
+            return Outcome::Stay;
+        }
         match hit {
             Hit::SetClose => Outcome::Close,
             Hit::SetCat(i) => {
@@ -487,7 +514,7 @@ impl Settings {
                 self.in_nav = false;
                 self.row = r;
                 match self.rows(prefs, dev, games).get(r) {
-                    Some(Row::Toggle { .. } | Row::Action { .. } | Row::Device { .. }) => self.action(NavAction::Confirm, prefs, status, dev, games),
+                    Some(Row::Toggle { .. } | Row::Action { .. } | Row::Device { .. } | Row::Pick { .. }) => self.action(NavAction::Confirm, prefs, status, dev, games),
                     _ => Outcome::Stay,
                 }
             }
@@ -530,7 +557,7 @@ impl Settings {
     pub fn wheel(&mut self, down: bool, prefs: &mut Prefs, status: &StatusMonitor, dev: &mut DeviceStatus, games: &[Game]) -> Outcome {
         // A roda só rola o conteúdo (o foco não anda): a categoria inteira fica ao alcance.
         let _ = (status, games);
-        if self.capture.is_some() || self.close_f {
+        if self.capture.is_some() || self.system.pending.is_some() || self.close_f {
             return Outcome::Stay;
         }
         let step = if down { 130.0 } else { -130.0 };
@@ -556,9 +583,32 @@ impl Settings {
         self.restore = Some((path, games));
     }
 
+    /// Sai da subpágina com o foco na linha que a abriu.
+    fn leave_page(&mut self, prefs: &Prefs, dev: &DeviceStatus, games: &[Game]) {
+        let Some(page) = self.system.page.take() else { return };
+        let rows = self.rows(prefs, dev, games);
+        self.row = rows.iter().position(|r| matches!(r, Row::Action { title, .. } if *title == page.title())).unwrap_or(0);
+    }
+
+    /// Estado que o app mantém (microfone, luz noturna, controles) e a janela do hub.
+    pub fn sync_system(&mut self, hwnd: isize, shared: system_page::Shared) {
+        self.system.hwnd = hwnd;
+        self.system.shared = shared;
+    }
+
+    pub fn refresh_radios(&mut self) {
+        self.radios_rx = Some(radios::read());
+        self.system.refresh();
+    }
+
     fn set_cat(&mut self, cat: usize) {
         self.restore = None;
+        self.system.page = None;
+        self.system.armed = None;
         self.cat = cat;
+        if cat == SYSTEM && self.system.hwnd != 0 {
+            self.system.refresh();
+        }
         self.free_y = None;
         self.row = 0;
         self.scroll.set_target(0.0);
@@ -579,6 +629,10 @@ impl Settings {
                 crate::sfx::configure(prefs.sound, prefs.sound_volume);
                 crate::sfx::preview(prefs.sound);
                 Outcome::PrefsChanged
+            }
+            "projection" => {
+                self.system.project(sel);
+                Outcome::Stay
             }
             "kbd_combo" => {
                 prefs.kbd_combo = sel.min(crate::ui::keys::COMBOS.len() - 1);
@@ -627,6 +681,7 @@ impl Settings {
                 }
                 return Outcome::Stay;
             }
+            "mic" | "night" | "hdr" => return self.system.toggle(id, on).unwrap_or(Outcome::Stay),
             "autostart_min" => {
                 if controls::set_autostart(true, on) {
                     self.autostart_min = on;
@@ -654,6 +709,11 @@ impl Settings {
                 if controls::set_volume(v) {
                     self.volume = Some(v);
                 }
+            }
+            "warmth" => {
+                let v = v.max(0.1);
+                self.system.shared.warmth = v;
+                return Outcome::System(SysCmd::Warmth((v * 100.0).round() as u8));
             }
             "brightness" => {
                 let b = (v * 100.0).round() as u8;
@@ -711,6 +771,11 @@ impl Settings {
                 moving = true;
             }
         }
+        // Lê o sistema só com a aba aberta.
+        if self.cat == SYSTEM && self.system.hwnd != 0 {
+            self.system.load();
+        }
+        moving |= self.system.step();
         self.nav_y.go(self.cat);
         for s in [&mut self.nav_y.t, &mut self.scroll, &mut self.press, &mut self.power_x] {
             if reduced {
@@ -808,12 +873,15 @@ impl Settings {
                 Row::Styles { .. } => s(13.0 + 16.0 + 220.0),
                 Row::Power { .. } => s(13.0 + 16.0 + 68.0 + 12.0 + 24.0),
                 Row::Disks(d) => s(26.0 + 20.0 + 74.0 * d.len() as f32),
+                Row::Header(_) => s(24.0),
                 _ => s(88.0),
             };
             boxes.push((i, Rect::new(main_x, y, main_w, hgt)));
             y += hgt;
             let next_block = rows.get(i + 1).is_none_or(|n| n.is_block() != row.is_block() || row.is_block());
-            if next_block {
+            if matches!(row, Row::Header(_)) {
+                y += s(16.0);
+            } else if next_block {
                 y += s(if row.is_block() { 40.0 } else { 40.0 + 16.0 });
             }
             i += 1;
@@ -829,7 +897,8 @@ impl Settings {
         }
         let sy = self.scroll.value;
         let a = t;
-        p.text(zc, "set.h1", CATS[self.cat], Font::new(DISPLAY, s(48.0), 700), [main_x, top - sy], alpha(WHITE, a));
+        let heading = self.system.page.map_or(CATS[self.cat], |p| p.title());
+        p.text(zc, "set.h1", heading, Font::new(DISPLAY, s(48.0), 700), [main_x, top - sy], alpha(WHITE, a));
 
         // Grupos de linhas comuns dentro de um vidro só.
         let mut gi = 0;
@@ -952,22 +1021,11 @@ impl Settings {
                 }
                 Row::Action { title, desc, button, .. } => {
                     row_text(p, zr, idx, r, title, desc, u, a);
-                    let bf = Font::new(DISPLAY, s(18.0), 600);
-                    let bl = p.measure(&format!("set.r{idx}.b"), button, bf, 0.0);
-                    let b = Rect::new(r.right() - s(28.0) - bl.width - s(48.0), r.center()[1] - s(24.0), bl.width + s(48.0), s(48.0));
-                    let b = if focused { b.scaled(self.press.value) } else { b };
-                    p.panel(zr, b, s(24.0), [1.0, 1.0, 1.0, lerp(0.08, 0.95, fk) * a], s(1.0), [1.0, 1.0, 1.0, 0.22 * a]);
-                    p.text_centered(zr + 1, &format!("set.r{idx}.b"), button, bf, b.center(), fx::mix(alpha(WHITE, a), [0.0, 0.0, 0.0, a], fk));
+                    row_button(p, zr, idx, r, button, if focused { self.press.value } else { 1.0 }, fk, u, a);
                 }
                 Row::Device { name, desc, .. } => {
-                    let button = "Esquecer";
                     row_text(p, zr, idx, r, name, desc, u, a);
-                    let bf = Font::new(DISPLAY, s(18.0), 600);
-                    let bl = p.measure(&format!("set.r{idx}.b"), button, bf, 0.0);
-                    let b = Rect::new(r.right() - s(28.0) - bl.width - s(48.0), r.center()[1] - s(24.0), bl.width + s(48.0), s(48.0));
-                    let b = if focused { b.scaled(self.press.value) } else { b };
-                    p.panel(zr, b, s(24.0), [1.0, 1.0, 1.0, lerp(0.08, 0.95, fk) * a], s(1.0), [1.0, 1.0, 1.0, 0.22 * a]);
-                    p.text_centered(zr + 1, &format!("set.r{idx}.b"), button, bf, b.center(), fx::mix(alpha(WHITE, a), [0.0, 0.0, 0.0, a], fk));
+                    row_button(p, zr, idx, r, "Esquecer", if focused { self.press.value } else { 1.0 }, fk, u, a);
                 }
                 Row::Bind { title, pad, key, .. } => {
                     row_text(p, zr, idx, r, title, "", u, a);
@@ -1017,6 +1075,14 @@ impl Settings {
                         p.rect(zr + 1, Rect::new(track.x, track.y, (track.w * frac).max(s(12.0)), track.h), s(6.0), col);
                     }
                 }
+                Row::Header(title) => {
+                    p.text(zr, &format!("set.r{idx}.t"), &title.to_uppercase(), Font::new(DISPLAY, s(16.0), 700).caps(0.12), [r.x, r.y], alpha(TITLE, a));
+                }
+                Row::Pick { title, desc, current, .. } => {
+                    let button = if *current { "Em uso" } else { "Usar" };
+                    row_text(p, zr, idx, r, title, desc, u, a);
+                    row_button(p, zr, idx, r, button, if focused { self.press.value } else { 1.0 }, fk.max(if *current { 0.2 } else { 0.0 }), u, a);
+                }
                 Row::Info { title, value } => {
                     let tf = Font::new(DISPLAY, s(22.0), 600);
                     let l = p.measure(&format!("set.r{idx}.t"), title, tf, 0.0);
@@ -1036,6 +1102,9 @@ impl Settings {
         }
         if let Some(c) = &self.capture {
             self.draw_capture(p, zc + 30, c.action, c.kind, c.left, prefs, u, t);
+        }
+        if let Some(pending) = &self.system.pending {
+            draw_trial(p, zc + 30, pending, u, t);
         }
     }
 
@@ -1179,6 +1248,41 @@ fn row_text(p: &mut Painter<'_>, z: u32, idx: usize, r: Rect, title: &str, desc:
     let y = r.center()[1] - total * 0.5;
     p.text(z, &format!("set.r{idx}.t"), title, tf, [r.x + s(28.0), y], alpha(WHITE, a));
     p.text_ellipsis(z, &format!("set.r{idx}.d"), desc, df, r.w * 0.55, [r.x + s(28.0), y + tl.height + s(4.0)], alpha(SUB, a));
+}
+
+/// Botão à direita de uma linha.
+fn row_button(p: &mut Painter<'_>, z: u32, idx: usize, r: Rect, label: &str, press: f32, fk: f32, u: f32, a: f32) {
+    let s = |v: f32| v * u;
+    let bf = Font::new(DISPLAY, s(18.0), 600);
+    let bl = p.measure(&format!("set.r{idx}.b"), label, bf, 0.0);
+    let b = Rect::new(r.right() - s(28.0) - bl.width - s(48.0), r.center()[1] - s(24.0), bl.width + s(48.0), s(48.0)).scaled(press);
+    p.panel(z, b, s(24.0), [1.0, 1.0, 1.0, lerp(0.08, 0.95, fk) * a], s(1.0), [1.0, 1.0, 1.0, 0.22 * a]);
+    p.text_centered(z + 1, &format!("set.r{idx}.b"), label, bf, b.center(), fx::mix(alpha(WHITE, a), [0.0, 0.0, 0.0, a], fk));
+}
+
+/// "Manter esta configuração?": volta sozinho se ninguém responder.
+fn draw_trial(p: &mut Painter<'_>, z: u32, pending: &system_page::Pending, u: f32, t: f32) {
+    let s = |v: f32| v * u;
+    let (w, h) = p.size();
+    p.rect(z, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.5 * t]);
+    p.hit(z + 1, Rect::new(0.0, 0.0, w, h), Hit::Block);
+    let box_ = Rect::new(w * 0.5 - s(280.0), h * 0.5 - s(150.0), s(560.0), s(300.0));
+    p.glass(z + 2, box_, s(32.0), panel_look(u).with_opacity(t));
+    let left = pending.left();
+    p.text_centered(z + 3, "set.try.t", "Manter esta configuração?", Font::new(DISPLAY, s(28.0), 700), [box_.center()[0], box_.y + s(56.0)], alpha(WHITE, t));
+    let sub = format!("{} · volta em {} s", pending.what, left.ceil() as u32);
+    p.text_centered(z + 3, "set.try.s", &sub, Font::new(BODY, s(18.0), 500), [box_.center()[0], box_.y + s(104.0)], alpha(SUB, t));
+    let track = Rect::new(box_.x + s(48.0), box_.y + s(142.0), box_.w - s(96.0), s(8.0));
+    p.rect(z + 3, track, s(4.0), [1.0, 1.0, 1.0, 0.16 * t]);
+    p.rect(z + 4, Rect::new(track.x, track.y, track.w * (left / SystemPage::SECONDS).clamp(0.0, 1.0), track.h), s(4.0), alpha(WHITE, t));
+    let bw = (track.w - s(16.0)) * 0.5;
+    for (i, (label, keep)) in [("Voltar", false), ("Manter", true)].into_iter().enumerate() {
+        let b = Rect::new(track.x + i as f32 * (bw + s(16.0)), box_.y + s(190.0), bw, s(64.0));
+        let k = fx::on(("set.try", i), pending.focus == i);
+        p.panel(z + 3, b, s(32.0), [1.0, 1.0, 1.0, lerp(0.08, 0.95, k) * t], s(1.0), [1.0, 1.0, 1.0, 0.22 * t]);
+        p.text_centered(z + 4, &format!("set.try.{i}"), label, Font::new(DISPLAY, s(20.0), 700), b.center(), fx::mix(alpha(WHITE, t), [0.0, 0.0, 0.0, t], k));
+        p.hit(z + 5, b, Hit::SetTrial(keep));
+    }
 }
 
 /// Todos os estilos: não há mais separação entre modos.
