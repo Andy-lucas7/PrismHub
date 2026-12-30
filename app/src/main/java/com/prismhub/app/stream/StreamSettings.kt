@@ -170,7 +170,7 @@ internal fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean =
                         if (v && driver != "ours" && driver != "other") explain = true else set { it.copy(wide = v) }
                     }
                     // Only what PrismHub installed, and only with the PC listening.
-                    if (session != null && driver == "ours" && !p.wide) {
+                    if (session != null && (driver == "ours" || driver == "stale") && !p.wide) {
                         val step by session.driverStep.collectAsState()
                         val label = when (step?.step) {
                             "waiting" -> "Confirme na tela do PC…"
@@ -252,7 +252,7 @@ internal fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean =
         }
     }
     DialogPresence(if (explain) Unit else null) {
-        UltrawideDialog(session, { set { it.copy(wide = true) } }) { explain = false }
+        UltrawideDialog(session, { set { it.copy(wide = true) } }, installing = onDismiss) { explain = false }
     }
     DialogPresence(if (color) Unit else null) { ColorDialog(controllerActive, inPlayer) { color = false } }
     DialogPresence(if (controls) Unit else null) {

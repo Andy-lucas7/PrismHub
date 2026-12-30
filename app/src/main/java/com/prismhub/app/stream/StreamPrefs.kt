@@ -232,7 +232,7 @@ class StreamStore private constructor(context: Context) {
 
     private val vdd = MutableStateFlow(file.getString("vdd", "").orEmpty())
 
-    /** The virtual monitor on the last PC seen: "none", "ours", "other", or "" while unknown. */
+    /** The virtual monitor on the last PC seen: "none", "ours", "other", "stale" (ours, without this screen's size) or "" while unknown. */
     val driver: StateFlow<String> = vdd.asStateFlow()
 
     fun sawDriver(state: String) {
