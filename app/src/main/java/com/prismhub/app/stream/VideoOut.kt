@@ -63,6 +63,13 @@ internal class VideoOut(
     private val handler = Handler(thread.looper)
     private val lock = Any()
     private var codec: MediaCodec? = null
+    /** Set by [close], under [lock]: the receiving thread may still hold this object for one more frame. */
+    private var closed = false
+    /** Decoders opened on this surface, for the PC's log. */
+    @Volatile var opened = 0
+        private set
+    /** The colour pass is between the decoder and the screen. */
+    val colorPass get() = colors != null
     private var head = ByteArray(0)
     private val free = ArrayDeque<Int>()
 
@@ -109,6 +116,8 @@ internal class VideoOut(
 
     /** Takes a whole frame. False = could not use it, a full frame is needed. */
     fun feed(frame: ByteArray, size: Int, isKey: Boolean, nowNs: Long): Boolean = synchronized(lock) {
+        // Opening a decoder now would take the surface from whoever comes next, and freeze the picture.
+        if (closed) return true
         if (isKey) {
             val h = parameterSets(frame, size)
             if (codec == null || broken || h != null && !h.contentEquals(head)) {
@@ -265,6 +274,7 @@ internal class VideoOut(
                 if (colors == null) c.setOnFrameRenderedListener({ _, _, at -> onRendered(at) }, handler)
                 c.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT)
                 codec = c
+                opened++
                 broken = false
                 stuckSince = 0L
                 c.start()
@@ -291,7 +301,10 @@ internal class VideoOut(
     }
 
     fun close() {
-        synchronized(lock) { release() }
+        synchronized(lock) {
+            closed = true
+            release()
+        }
         colors?.close()
         thread.quitSafely()
     }

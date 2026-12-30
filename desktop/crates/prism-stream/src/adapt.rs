@@ -1,5 +1,5 @@
 //! Bitrate que acompanha a rede: cai quando o celular perde pacotes e volta aos poucos quando a rede
-//! melhora. Só vale quando é o app do celular que escolhe o bitrate (`auto`).
+//! melhora. O bitrate pedido pelo celular, escolhido pelo app ou fixado pela pessoa, é o teto.
 
 /// Perda, em décimos de %, que corta forte, que corta de leve e abaixo da qual a rede está limpa.
 const BAD: u16 = 50;

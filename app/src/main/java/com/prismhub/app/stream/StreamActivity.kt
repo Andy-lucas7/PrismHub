@@ -188,7 +188,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
                 fit()
                 if (p.smooth != old.smooth || p.saver != old.saver) remakeVideo() else applyColor()
                 old = p
-                fun net(x: StreamPrefs) = listOf(x.height, x.fps, x.kbps, x.autoRate, x.fec, x.audio, x.mutePc, x.codec)
+                fun net(x: StreamPrefs) = listOf(x.height, x.fps, x.kbps, x.fec, x.audio, x.mutePc, x.codec)
                 if (net(store.effective()) != net(sent)) {
                     // A slider passes many values: only the one it stops at reaches the PC.
                     delay(250)
@@ -212,8 +212,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
             session.stats.drop(1).filterNotNull().collect { s ->
                 bad = if (s.loss > 5f) bad + 1 else 0
                 if (bad == 3) notice(
-                    "A rede está perdendo ${s.loss.roundToInt()}% dos pacotes. " +
-                        if (store.effective().autoRate) "O bitrate baixa até ela melhorar." else "Baixe o bitrate em Configurações.",
+                    "A rede está perdendo ${s.loss.roundToInt()}% dos pacotes. O bitrate baixa até ela melhorar.",
                     6000
                 )
             }
@@ -341,6 +340,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     private fun openMenu(open: Boolean) {
         if (ui.value.menu == open) return
         ui.value = ui.value.copy(menu = open, color = ui.value.color && open)
+        session.menuOpen = open
         blurJob?.cancel()
         if (open) {
             blurJob = lifecycleScope.launch { blur.run() }
