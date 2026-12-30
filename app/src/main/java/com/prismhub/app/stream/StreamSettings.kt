@@ -171,7 +171,14 @@ internal fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean =
                     }
                     // Only what PrismHub installed, and only with the PC listening.
                     if (session != null && driver == "ours" && !p.wide) {
-                        Choice("Remover o monitor virtual do PC", null, Color.Transparent, null) { session.removeDriver() }
+                        val step by session.driverStep.collectAsState()
+                        val label = when (step?.step) {
+                            "waiting" -> "Confirme na tela do PC…"
+                            "refused" -> "O Windows não liberou. Tentar de novo"
+                            "failed" -> "Não removeu. Tentar de novo"
+                            else -> "Remover o monitor virtual do PC"
+                        }
+                        Choice(label, null, Color.Transparent, null) { if (step?.step != "waiting") session.removeDriver() }
                     }
                 }
                 SettingsSwitchRow("Preencher a tela", "Corta as bordas em vez de mostrar faixas pretas", p.fill) { v -> set { it.copy(fill = v) } }

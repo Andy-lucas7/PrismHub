@@ -1,28 +1,53 @@
 //! Monitor virtual do modo ultrawide, pelo Virtual Display Driver (IddCx, assinado). O driver fica
 //! instalado com o monitor desligado; durante a transmissão ele é ligado, vira o principal e recebe o
 //! jogo. Nada disso é salvo no Windows: voltar é pedir a configuração salva, o que também acontece num
-//! reinício. Se o app cair, o processo vigia (`--tela`) faz a volta.
+//! reinício. Se o app cair, o processo vigia (`--tela`, que só vive enquanto o monitor está ligado) faz a
+//! volta.
 
 use std::io::Write;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use windows::core::{w, PCWSTR};
+use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Devices::Display::*;
-use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, POINTL, RECT};
+use windows::Win32::Foundation::{CloseHandle, BOOL, ERROR_ACCESS_DENIED, HANDLE, HWND, LPARAM, POINTL, RECT};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
-use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE};
+use windows::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, OpenMutexW, OpenProcess, SetEvent, WaitForMultipleObjects, INFINITE, PROCESS_SYNCHRONIZE,
+    SYNCHRONIZATION_SYNCHRONIZE,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::wide;
+use crate::{vdriver, wide};
 
 /// Fabricante e produto no EDID do driver.
 const HARDWARE: &str = "MTT1337";
 pub const GUARD_ARG: &str = "--tela";
 /// Jogo que volta para o monitor físico mais que isto fica lá.
 const TRIES: u8 = 3;
+/// Existe enquanto um processo está com o monitor virtual: some sozinho se ele morrer.
+const OWNER: PCWSTR = w!("Local\\PrismHubTelaDono");
+
+/// O evento que dispensa o vigia deste processo.
+fn dismissal(pid: u32) -> HSTRING {
+    HSTRING::from(format!("Local\\PrismHubTelaVigia{pid}"))
+}
+
+struct Owned(HANDLE);
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        // SAFETY: handle válido e só deste dono.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+// SAFETY: eventos e mutexes do Windows valem em qualquer thread.
+unsafe impl Send for Owned {}
 
 struct Config {
     paths: Vec<DISPLAYCONFIG_PATH_INFO>,
@@ -54,13 +79,13 @@ fn apply(c: Option<&Config>, flags: SET_DISPLAY_CONFIG_FLAGS) -> Result<(), Stri
 }
 
 fn is_virtual(p: &DISPLAYCONFIG_PATH_INFO) -> bool {
-    let mut t = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
-    t.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+    let header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
         r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
         size: size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32,
         adapterId: p.targetInfo.adapterId,
         id: p.targetInfo.id,
     };
+    let mut t = DISPLAYCONFIG_TARGET_DEVICE_NAME { header, ..Default::default() };
     if unsafe { DisplayConfigGetDeviceInfo(&mut t.header) } != 0 {
         return false;
     }
@@ -69,13 +94,13 @@ fn is_virtual(p: &DISPLAYCONFIG_PATH_INFO) -> bool {
 
 /// Nome GDI (`\\.\DISPLAYn`) da origem de um caminho ativo, terminado em zero.
 fn source_name(p: &DISPLAYCONFIG_PATH_INFO) -> Option<[u16; 32]> {
-    let mut s = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
-    s.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+    let header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
         r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
         size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
         adapterId: p.sourceInfo.adapterId,
         id: p.sourceInfo.id,
     };
+    let mut s = DISPLAYCONFIG_SOURCE_DEVICE_NAME { header, ..Default::default() };
     (unsafe { DisplayConfigGetDeviceInfo(&mut s.header) } == 0).then_some(s.viewGdiDeviceName)
 }
 
@@ -108,7 +133,16 @@ fn attach() -> Result<(), String> {
     path.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
     path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
     now.paths.push(path);
-    apply(Some(&now), SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES)
+    // Se o Windows não aceitar o caminho sem modo, "Estender" liga todos (a volta desliga e salva).
+    apply(Some(&now), SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES).or_else(|_| apply(None, SDC_TOPOLOGY_EXTEND))
+}
+
+/// O monitor virtual está duplicando outro: mudar o modo dele mudaria o da pessoa.
+fn mirrored() -> bool {
+    let Ok(c) = query(QDC_ONLY_ACTIVE_PATHS) else { return false };
+    c.paths.iter().filter(|p| is_virtual(p)).any(|v| {
+        c.paths.iter().any(|p| !is_virtual(p) && p.sourceInfo.id == v.sourceInfo.id && p.sourceInfo.adapterId == v.sourceInfo.adapterId)
+    })
 }
 
 /// Põe em (0, 0) a origem que `pick` escolher; o principal do Windows é quem está lá.
@@ -186,6 +220,11 @@ fn raise(wd: u32, ht: u32, hz: u32) -> Result<(), String> {
     let mut taught = false;
     loop {
         let r = attach().and_then(|()| {
+            if mirrored() {
+                // Separa: desliga o virtual e a próxima volta o liga ao lado.
+                detach();
+                return Err("o monitor virtual estava duplicando outro".to_string());
+            }
             let device = active_virtual().ok_or("o monitor virtual não ligou")?;
             if set_mode(&device, wd, ht, hz) {
                 Ok(())
@@ -232,38 +271,55 @@ fn lower(off: bool) {
     }
 }
 
-/// Anotação de que as telas foram mudadas: `pid desligar`.
-fn read_mark(mark: &Path) -> Option<(u32, bool)> {
-    let s = std::fs::read_to_string(mark).ok()?;
-    let (pid, detach) = s.trim().split_once(' ')?;
-    Some((pid.parse().ok()?, detach == "1"))
-}
-
-fn alive(pid: u32) -> bool {
+/// Algum processo vivo está com o monitor virtual.
+fn owned() -> bool {
     unsafe {
-        let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else { return false };
-        let running = WaitForSingleObject(h, 0).0 != 0;
-        let _ = CloseHandle(h);
-        running
-    }
-}
-
-/// Ao abrir o app: desfaz o que um processo que morreu deixou.
-pub fn recover(mark: &Path) {
-    if let Some((pid, detach)) = read_mark(mark) {
-        if !alive(pid) {
-            lower(detach);
-            let _ = std::fs::remove_file(mark);
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, OWNER) {
+            Ok(h) => {
+                let _ = CloseHandle(h);
+                true
+            }
+            // De um PrismHub como administrador: existe, só não se deixa abrir.
+            Err(e) => e.code() == ERROR_ACCESS_DENIED.to_hresult(),
         }
     }
 }
 
-/// O processo vigia: espera o dono morrer e desfaz o que ele não desfez.
+/// Ao abrir o app: desfaz o que um processo que morreu deixou. A anotação (`mark`) diz se o monitor
+/// virtual deve ficar desligado.
+pub fn recover(mark: &Path) {
+    if owned() {
+        return;
+    }
+    match std::fs::read_to_string(mark) {
+        Ok(s) => {
+            lower(s.trim() == "1");
+            let _ = std::fs::remove_file(mark);
+        }
+        // Instalado por aqui e ligado sem transmissão (o Windows faz isso quando os monitores mudam).
+        Err(_) => {
+            if active_virtual().is_some() && vdriver::state() == "ours" {
+                detach();
+            }
+        }
+    }
+}
+
+/// O processo vigia: se o dono morrer com o monitor ligado, desfaz. Dispensado, só sai.
 pub fn guard(pid: u32, mark: &Path) {
     unsafe {
-        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
-            WaitForSingleObject(h, INFINITE);
-            let _ = CloseHandle(h);
+        let Ok(dismissed) = CreateEventW(None, true, false, &dismissal(pid)) else { return };
+        let dismissed = Owned(dismissed);
+        // Já desligado antes de o vigia abrir: não há o que vigiar.
+        if !mark.exists() {
+            return;
+        }
+        if let Ok(owner) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            let owner = Owned(owner);
+            // O primeiro da lista ganha: dispensado e logo depois fechado não mexe em nada.
+            if WaitForMultipleObjects(&[dismissed.0, owner.0], false, INFINITE).0 == 0 {
+                return;
+            }
         }
     }
     recover(mark);
@@ -282,6 +338,8 @@ pub struct Screen {
     mark: PathBuf,
     detach: bool,
     moved: Vec<Moved>,
+    dismiss: Owned,
+    _owner: Owned,
 }
 
 fn monitor_rect(m: HMONITOR) -> Option<RECT> {
@@ -313,11 +371,18 @@ impl Screen {
         if !installed() {
             return Err("o monitor virtual não está instalado".into());
         }
-        let detach = active_virtual().is_none();
+        // Instalado por aqui, só a transmissão o usa: sempre volta desligado.
+        let detach = active_virtual().is_none() || vdriver::state() == "ours";
         let me = std::process::id();
-        std::fs::write(&mark, format!("{me} {}", u8::from(detach))).map_err(|e| e.to_string())?;
+        let fail = |e: windows::core::Error| e.message();
+        let owner = Owned(unsafe { CreateMutexW(None, false, OWNER) }.map_err(fail)?);
+        let dismiss = Owned(unsafe { CreateEventW(None, true, false, &dismissal(me)) }.map_err(fail)?);
+        unsafe {
+            let _ = windows::Win32::System::Threading::ResetEvent(dismiss.0);
+        }
+        std::fs::write(&mark, u8::from(detach).to_string()).map_err(|e| e.to_string())?;
         // Daqui em diante, largar `screen` desfaz o que já foi feito.
-        let screen = Self { size: [wd, ht], mark, detach, moved: Vec::new() };
+        let screen = Self { size: [wd, ht], mark, detach, moved: Vec::new(), dismiss, _owner: owner };
         // O vigia nasce antes da mudança: sem ele não se mexe nas telas.
         use std::os::windows::process::CommandExt;
         const DETACHED_PROCESS: u32 = 0x8;
@@ -345,7 +410,8 @@ impl Screen {
         let Some(target) = self.monitor() else { return false };
         let h = HWND(hwnd as *mut _);
         unsafe {
-            if MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY) == target {
+            let iconic = IsIconic(h).as_bool();
+            if !iconic && MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY) == target {
                 return true;
             }
             let Some(to) = monitor_rect(target) else { return false };
@@ -364,6 +430,13 @@ impl Screen {
                 return false;
             }
             self.moved[at].tries += 1;
+            // Tela cheia exclusiva costuma minimizar quando as telas mudam.
+            if iconic {
+                let _ = ShowWindow(h, SW_RESTORE);
+                if MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY) == target {
+                    return true;
+                }
+            }
             let mut r = RECT::default();
             let mut from = RECT::default();
             if GetWindowRect(h, &mut r).is_err() {
@@ -411,9 +484,18 @@ impl Drop for Screen {
         lower(self.detach);
         let _ = std::fs::remove_file(&self.mark);
         for m in &self.moved {
-            unsafe {
-                let _ = SetWindowPlacement(HWND(m.hwnd as *mut _), &m.place);
+            let mut place = m.place;
+            // Sem esperar um jogo travado, e sem devolvê-lo minimizado.
+            place.flags |= WPF_ASYNCWINDOWPLACEMENT;
+            if place.showCmd == SW_SHOWMINIMIZED.0 as u32 {
+                place.showCmd = SW_SHOWNORMAL.0 as u32;
             }
+            unsafe {
+                let _ = SetWindowPlacement(HWND(m.hwnd as *mut _), &place);
+            }
+        }
+        unsafe {
+            let _ = SetEvent(self.dismiss.0);
         }
     }
 }

@@ -812,7 +812,7 @@ impl Virtual {
 
     fn follow(&mut self, wish: &Wish, hwnd: isize, log: &Log) {
         let Some(phone) = wish.wide else {
-            self.screen = None;
+            (self.screen, self.failed) = (None, None);
             return;
         };
         if self.screen.is_none() {
@@ -882,6 +882,8 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
         if l.retry.swap(false, Relaxed) {
             virt.failed = None;
         }
+        // Ligar o monitor virtual leva segundos: não conta como vídeo travado.
+        l.at(Stage::Idle);
         virt.follow(&wish, hwnd, &l.log);
         if hwnd == 0 {
             l.at(Stage::Idle);

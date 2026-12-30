@@ -30,7 +30,8 @@ internal fun UltrawideDialog(session: StreamSession?, enable: () -> Unit, dismis
     val ctx = LocalContext.current
     val store = remember(ctx) { StreamStore.get(ctx) }
     val have by store.driver.collectAsState()
-    val step = session?.driverStep?.collectAsState()?.value
+    // A "done" left from before a removal does not count.
+    val step = session?.driverStep?.collectAsState()?.value?.takeUnless { it.step == "done" && have == "none" }
     val first = remember { FocusRequester() }
     val busy = step?.step == "downloading" || step?.step == "waiting"
 
