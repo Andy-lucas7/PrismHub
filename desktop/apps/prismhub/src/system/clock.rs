@@ -7,7 +7,7 @@ use windows::Win32::Security::{
     TOKEN_QUERY,
 };
 use windows::Win32::System::Registry::{RegCloseKey, RegLoadMUIStringW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ};
-use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemDirectoryW};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::System::Time::{
     EnumDynamicTimeZoneInformation, GetDynamicTimeZoneInformation, SetDynamicTimeZoneInformation, DYNAMIC_TIME_ZONE_INFORMATION,
@@ -51,8 +51,11 @@ fn display_name(key: &str) -> Option<String> {
     unsafe {
         let mut h = HKEY::default();
         RegOpenKeyExW(HKEY_LOCAL_MACHINE, &path, 0, KEY_READ, &mut h).ok().ok()?;
+        // O valor é "@tzres.dll,-n", sem caminho: sem a pasta do sistema a biblioteca não é achada.
+        let mut dir = [0u16; 261];
+        GetSystemDirectoryW(Some(&mut dir[..260]));
         let mut buf = [0u16; 256];
-        let rc = RegLoadMUIStringW(h, w!("MUI_Display"), PWSTR(buf.as_mut_ptr()), (buf.len() * 2) as u32, None, 0, PCWSTR::null());
+        let rc = RegLoadMUIStringW(h, w!("MUI_Display"), PWSTR(buf.as_mut_ptr()), (buf.len() * 2) as u32, None, 0, PCWSTR(dir.as_ptr()));
         let _ = RegCloseKey(h);
         rc.ok().ok()?;
         let n = buf.iter().position(|c| *c == 0)?;
@@ -106,5 +109,18 @@ pub fn set_zone(key: &str) -> bool {
             let _ = SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(w!("intl").as_ptr() as isize));
         }
         ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Lê o registro do Windows de verdade: cada fuso tem de vir com o nome que ele mostra.
+    #[test]
+    #[ignore = "depende dos nomes do Windows"]
+    fn zones_have_windows_names() {
+        let z = super::zones();
+        assert!(z.current.is_some());
+        let raw: Vec<_> = z.list.iter().filter(|(_, n)| !n.starts_with("(UTC")).collect();
+        assert!(raw.is_empty(), "{raw:?}");
     }
 }

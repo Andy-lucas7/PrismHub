@@ -241,7 +241,7 @@ fn wifi_link() -> Option<(u8, Option<String>)> {
                     signal = quality(*(data as *const i32));
                     WlanFreeMemory(data);
                 }
-                result = Some((signal, network_name(&guid)));
+                result = Some((signal, network_name(&guid).map(|n| super::wlan::without_copy_number(n, &guid))));
             }
             WlanFreeMemory(list as *const c_void);
         }

@@ -49,11 +49,12 @@ fn speed(mbps: u64) -> String {
     }
 }
 
-fn details(a: &Adapter, link: Option<&Link>, internet: bool) -> Row {
+/// `signal`: o mesmo número do cartão da rede conectada (a lista e os detalhes são lidos à parte).
+fn details(a: &Adapter, link: Option<&Link>, signal: Option<u8>, internet: bool) -> Row {
     let mut v = Vec::new();
     row(&mut v, "Internet", if internet { "Com acesso" } else { "Sem acesso" });
     if let Some(l) = link.filter(|_| a.wifi) {
-        row(&mut v, "Sinal", format!("{}%", l.signal));
+        row(&mut v, "Sinal", format!("{}%", signal.unwrap_or(l.signal)));
         row(&mut v, "Rádio", l.radio.clone());
         row(&mut v, "Velocidade", format!("{} ↓  {} ↑ Mbps", l.rates.0, l.rates.1));
         row(&mut v, "Segurança", l.security.clone());
@@ -217,10 +218,14 @@ impl NetPage {
             v.push(super::action("net_scan", "Procurar redes", "Atualiza a lista e o sinal", if looking { "Procurando…" } else { "Procurar" }));
             v.extend(near);
         }
+        let signal = self.net.items.iter().find_map(|i| match i {
+            Item::Net(n) if n.connected => n.signal,
+            _ => None,
+        });
         // Os endereços ficam depois das redes: a lista é o que se procura primeiro.
         for a in wifi.into_iter().chain(self.adapters.iter().filter(|a| !a.wifi)) {
             v.push(Row::Header(if a.wifi { "Detalhes do Wi-Fi" } else { "Detalhes do cabo" }));
-            v.push(details(a, self.link.as_ref(), status.internet));
+            v.push(details(a, self.link.as_ref(), signal, status.internet));
         }
         if self.net.on.is_none() {
             if v.is_empty() {
