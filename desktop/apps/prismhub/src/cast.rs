@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use prism_library::running::STORES;
+use prism_library::running::{is_helper, STORES};
 use prism_library::{Game, Library, Picture};
 use prism_stream::net::Offer;
 use prism_stream::session::{Failure, Host, Item, Status};
@@ -56,6 +56,8 @@ pub enum Event {
     Connected { phone: String, launch: Option<Box<Game>>, remote: bool },
     /// O código foi recusado: as casas tremem e limpam.
     Refused,
+    /// O jogo que o celular esperava não veio: abrir.
+    Launch(Box<Game>),
     Ended(String),
 }
 
@@ -82,6 +84,10 @@ pub struct Cast {
     target: Option<Target>,
     /// Jogo que a transmissão mandou abrir e ainda não tem janela.
     opening: Option<(Game, Instant)>,
+    /// Último jogo que o hub mandou abrir e ainda não mostrou janela: id e quando.
+    launched: Option<(String, Instant)>,
+    /// Pedido do celular por um jogo que já está a caminho: espera a janela em vez de abrir outro.
+    waiting: Option<Game>,
     /// Desde quando a transmissão está sem janela.
     lost: Option<Instant>,
     /// Jogo que o celular abriu pela biblioteca: id, janela (0 até aparecer) e quando foi pedido.
@@ -110,6 +116,8 @@ const GUESS: Duration = Duration::from_secs(8);
 /// Depois disto o chute vale como o jogo.
 const SETTLE: Duration = Duration::from_secs(25);
 const GIVE_UP: Duration = Duration::from_secs(180);
+/// Loja atualizando ou sincronizando: até isto um jogo recém-pedido ainda pode nem ter processo.
+const COMING: Duration = Duration::from_secs(45);
 
 impl Cast {
     pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
@@ -122,6 +130,8 @@ impl Cast {
             playing: None,
             target: None,
             opening: None,
+            launched: None,
+            waiting: None,
             lost: None,
             mine: None,
             closing: false,
@@ -166,7 +176,30 @@ impl Cast {
         self.host.clear_failure();
     }
 
+    /// O hub mandou o Windows abrir este jogo.
+    pub fn launched(&mut self, id: &str) {
+        self.launched = Some((id.to_owned(), Instant::now()));
+    }
+
+    /// O Windows recusou: não há o que esperar.
+    pub fn launch_failed(&mut self) {
+        self.launched = None;
+    }
+
+    /// Sem janela ainda, mas já abrindo: pedido há pouco ou com o processo de pé.
+    fn coming(&self, ov: &Overlay, id: &str) -> bool {
+        self.launched.as_ref().is_some_and(|(x, at)| x == id && at.elapsed() < COMING)
+            || tasks::any_process(|exe, pid| !is_helper(exe) && ov.recognize(exe, pid).is_some_and(|(g, _)| g.id == id))
+    }
+
+    /// O que abrir agora: nada, se o jogo já está a caminho.
+    fn unless_coming(&mut self, ov: &Overlay, game: Option<Game>) -> Option<Game> {
+        self.waiting = game.clone().filter(|g| self.coming(ov, &g.id));
+        game.filter(|_| self.waiting.is_none())
+    }
+
     pub fn stop(&mut self) {
+        self.waiting = None;
         self.opening = None;
         self.host.stop();
     }
@@ -226,7 +259,8 @@ impl Cast {
                 // Aberto mas atrás de outra janela (ou de antes do PrismHub): entra nele, sem abrir de novo.
                 let open = open.or_else(|| self.find_open(ov, &id));
                 // Já aberto no PC não é do celular, a menos que ele mesmo o tenha aberto antes.
-                if open.is_none() {
+                // O que o PC está abrindo sozinho também não.
+                if open.is_none() && !self.coming(ov, &id) {
                     self.mine = Some((id.clone(), 0, Instant::now()));
                 }
                 open.or_else(|| games.iter().find(|g| g.id == id).map(|g| Target { title: g.title.clone(), game: Some(g.clone()), hwnd: 0 }))
@@ -234,8 +268,11 @@ impl Cast {
             match wanted.or_else(|| self.playing()) {
                 Some(t) => {
                     self.host.set_window(t.hwnd);
-                    let launch = if t.hwnd == 0 { t.game.clone() } else { None };
-                    self.opening = launch.clone().map(|g| (g, Instant::now()));
+                    let wanted = t.game.clone().filter(|_| t.hwnd == 0);
+                    // Entrou pela janela do lançador: a do jogo ainda vem, e a transmissão espera por ela.
+                    let launcher = self.playing.as_ref().is_some_and(|p| p.launcher && p.hwnd == t.hwnd);
+                    self.opening = t.game.clone().filter(|_| t.hwnd == 0 || launcher).map(|g| (g, Instant::now()));
+                    let launch = self.unless_coming(ov, wanted);
                     self.lost = None;
                     self.target = Some(t);
                     self.status = status.clone();
@@ -254,6 +291,7 @@ impl Cast {
                     self.host.set_window(t.as_ref().map_or(0, |t| t.hwnd));
                     let launch = t.filter(|t| t.hwnd == 0).and_then(|t| t.game);
                     self.opening = launch.clone().map(|g| (g, Instant::now()));
+                    let launch = self.unless_coming(ov, launch);
                     self.lost = None;
                     event = Some(Event::Connected { phone: phone.clone(), launch: launch.map(Box::new), remote: false });
                 }
@@ -266,6 +304,7 @@ impl Cast {
             }
             if !matches!(status, Status::On { .. }) {
                 self.opening = None;
+                self.waiting = None;
             }
             self.status = status.clone();
         }
@@ -278,6 +317,21 @@ impl Cast {
         if self.checked.elapsed() >= LOOK {
             self.checked = Instant::now();
             self.look(ov, own);
+            if let Some(g) = self.waiting.clone().filter(|_| on) {
+                if let Some(t) = self.find_open(ov, &g.id) {
+                    self.waiting = None;
+                    sys::focus_window(t.hwnd);
+                } else if !self.coming(ov, &g.id) {
+                    self.waiting = None;
+                    self.opening = Some((g.clone(), Instant::now()));
+                    event = Some(Event::Launch(Box::new(g)));
+                }
+            }
+            // A janela do pedido apareceu: fechado depois disto, pode abrir de novo na hora.
+            let shown = self.playing.as_ref().filter(|p| !p.guessed && !p.launcher).and_then(|p| p.game.as_ref());
+            if self.launched.as_ref().is_some_and(|(id, _)| shown.is_some_and(|g| &g.id == id)) {
+                self.launched = None;
+            }
             self.track_mine();
             let blocked = sys::foreground()
                 .filter(|f| on && !own.contains(&f.hwnd) && elevation::above_us(f.pid))

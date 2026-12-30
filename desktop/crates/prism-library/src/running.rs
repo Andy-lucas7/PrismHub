@@ -16,6 +16,13 @@ const SHARED: [&str; 10] = [
     "program files", "program files (x86)", "appdata",
 ];
 
+/// Acompanhantes que moram na pasta do jogo e podem sobrar depois dele: vivos, não dizem que ele está abrindo.
+pub fn is_helper(exe: &Path) -> bool {
+    let name = fold(&exe.to_string_lossy());
+    let name = name.rsplit('\\').next().unwrap_or_default();
+    ["crash", "report", "service", "updat", "anticheat", "helper", "webview", "cefprocess"].iter().any(|h| name.contains(h))
+}
+
 pub struct Found<'a> {
     pub game: &'a Game,
     /// Achado pelo programa que o atalho abre: outro da mesma pasta ainda pode tomar o lugar dele.
@@ -166,6 +173,13 @@ mod tests {
         assert_eq!(id(&m, &games, r"C:\Users\x\Downloads\setup.exe", None), None);
         assert_eq!(id(&m, &games, r"C:\Program Files (x86)\Steam\Steam.exe", None), None);
         assert_eq!(id(&m, &games, r"C:\Windows\System32\cmd.exe", None), None);
+    }
+
+    #[test]
+    fn leftovers_beside_a_game_are_not_the_game() {
+        assert!(is_helper(Path::new(r"D:\Jogos\X\UnityCrashHandler64.exe")));
+        assert!(is_helper(Path::new("d:/jogos/x/GameService.exe")));
+        assert!(!is_helper(Path::new(r"D:\Services\X\game.exe")));
     }
 
     #[test]
