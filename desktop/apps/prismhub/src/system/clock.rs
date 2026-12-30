@@ -51,11 +51,13 @@ fn display_name(key: &str) -> Option<String> {
     unsafe {
         let mut h = HKEY::default();
         RegOpenKeyExW(HKEY_LOCAL_MACHINE, &path, 0, KEY_READ, &mut h).ok().ok()?;
-        // O valor é "@tzres.dll,-n", sem caminho: sem a pasta do sistema a biblioteca não é achada.
+        // O valor é "@tzres.dll,-n", sem caminho: diz onde procurar.
         let mut dir = [0u16; 261];
         GetSystemDirectoryW(Some(&mut dir[..260]));
         let mut buf = [0u16; 256];
-        let rc = RegLoadMUIStringW(h, w!("MUI_Display"), PWSTR(buf.as_mut_ptr()), (buf.len() * 2) as u32, None, 0, PCWSTR(dir.as_ptr()));
+        // Sem o ponteiro do tamanho o Windows recusa a chamada (ERROR_INVALID_PARAMETER).
+        let mut needed = 0u32;
+        let rc = RegLoadMUIStringW(h, w!("MUI_Display"), PWSTR(buf.as_mut_ptr()), (buf.len() * 2) as u32, Some(&mut needed), 0, PCWSTR(dir.as_ptr()));
         let _ = RegCloseKey(h);
         rc.ok().ok()?;
         let n = buf.iter().position(|c| *c == 0)?;
