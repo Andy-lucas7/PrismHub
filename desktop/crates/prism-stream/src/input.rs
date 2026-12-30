@@ -5,10 +5,10 @@ use std::mem::size_of;
 use std::sync::Arc;
 
 use vigem_client::{Client, TargetId, XButtons, XGamepad, Xbox360Wired};
-use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    GetCursorInfo, GetSystemMetrics, CURSORINFO, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
 use crate::wire::{Event, Pad};
@@ -80,6 +80,38 @@ fn mouse(dx: i32, dy: i32, data: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
     }
 }
 
+/// Área de todos os monitores: esquerda, topo, largura e altura.
+fn desktop() -> (i32, i32, i32, i32) {
+    let m = |i| unsafe { GetSystemMetrics(i) };
+    (m(SM_XVIRTUALSCREEN), m(SM_YVIRTUALSCREEN), m(SM_CXVIRTUALSCREEN).max(1), m(SM_CYVIRTUALSCREEN).max(1))
+}
+
+fn move_to(x: i32, y: i32) -> INPUT {
+    let (left, top, w, h) = desktop();
+    let n = |p: i32, from: i32, size: i32| ((p - from) as i64 * 65536 / size as i64 + 1) as i32;
+    mouse(n(x, left, w), n(y, top, h), 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)
+}
+
+/// Onde está o ponteiro, se nenhum jogo o escondeu: com `ShowCursor` some a marca, com `SetCursor` nulo
+/// some o desenho. Depois de um toque na tela o Windows o marca como suprimido, e ele volta no primeiro
+/// movimento.
+fn visible_pointer() -> Option<POINT> {
+    let mut c = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+    (unsafe { GetCursorInfo(&mut c) }.is_ok() && c.flags.0 != 0 && !c.hCursor.is_invalid()).then_some(c.ptScreenPos)
+}
+
+/// Movimento relativo do celular. Com o ponteiro à vista vira posição absoluta: o `SendInput` relativo
+/// passa pela aceleração do Windows ("precisão do ponteiro"), que encolhe os passos de 1 ou 2 pixels
+/// de um arrasto e deixa o cursor lento em qualquer velocidade. Com o ponteiro escondido (câmera de
+/// jogo) o relativo é o que o jogo lê.
+fn shift(pointer: &mut Option<POINT>, dx: i32, dy: i32) -> INPUT {
+    let Some(from) = pointer.or_else(visible_pointer) else { return mouse(dx, dy, 0, MOUSEEVENTF_MOVE) };
+    let (left, top, w, h) = desktop();
+    let to = POINT { x: (from.x + dx).clamp(left, left + w - 1), y: (from.y + dy).clamp(top, top + h - 1) };
+    *pointer = Some(to);
+    move_to(to.x, to.y)
+}
+
 fn send(v: &[INPUT]) {
     if !v.is_empty() {
         unsafe { SendInput(v, size_of::<INPUT>() as i32) };
@@ -144,6 +176,8 @@ impl Injector {
 
     pub fn apply(&mut self, events: Vec<Event>) {
         let mut v = Vec::new();
+        // Onde o ponteiro estará depois do que já está em `v`.
+        let mut pointer = None;
         for e in events {
             match e {
                 Event::Pad(i, p) => self.pad(i, p),
@@ -152,8 +186,12 @@ impl Injector {
                         *p = None;
                     }
                 }
-                Event::MouseMove(x, y) => v.push(mouse(x as i32, y as i32, 0, MOUSEEVENTF_MOVE)),
-                Event::MouseAt(x, y) => v.push(self.at(x, y)),
+                Event::MouseMove(x, y) => v.push(shift(&mut pointer, x as i32, y as i32)),
+                Event::MouseAt(x, y) => {
+                    let (px, py) = self.at(x, y);
+                    pointer = Some(POINT { x: px, y: py });
+                    v.push(move_to(px, py));
+                }
                 Event::MouseButton(b, d) => {
                     if let Some(i) = button_input(b, d) {
                         if d { self.buttons.insert(b) } else { self.buttons.remove(&b) };
@@ -183,14 +221,12 @@ impl Injector {
         send(&v);
     }
 
-    fn at(&self, x: u16, y: u16) -> INPUT {
+    /// Ponto do monitor transmitido, em pixels.
+    fn at(&self, x: u16, y: u16) -> (i32, i32) {
         let s = &self.screen;
         let px = s.left as i64 + (s.right - s.left - 1).max(0) as i64 * x as i64 / 65535;
         let py = s.top as i64 + (s.bottom - s.top - 1).max(0) as i64 * y as i64 / 65535;
-        let m = |i| unsafe { GetSystemMetrics(i) } as i64;
-        let nx = (px - m(SM_XVIRTUALSCREEN)) * 65536 / m(SM_CXVIRTUALSCREEN).max(1) + 1;
-        let ny = (py - m(SM_YVIRTUALSCREEN)) * 65536 / m(SM_CYVIRTUALSCREEN).max(1) + 1;
-        mouse(nx as i32, ny as i32, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)
+        (px as i32, py as i32)
     }
 
     fn pad(&mut self, i: u8, p: Pad) {
