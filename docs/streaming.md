@@ -299,6 +299,7 @@ pacotes gravados.
 | 6 roda | `i16` vertical, horizontal |
 | 7 tecla | `u16` posição física (evdev), `u8` apertada |
 | 8 texto | `u8` tamanho, UTF-8 |
+| 9 tipo do controle | `u8` índice, `u8` 1 = DualShock 4, 0 = Xbox 360 |
 
 A tecla viaja como **posição física**, e não como letra. WASD continua no lugar com qualquer layout.
 
@@ -355,7 +356,8 @@ junto do pacote seguinte. A opção "Silenciar o PC" corta os alto-falantes e de
 
 ### Comandos no PC
 
-- **Controle:** controle virtual de Xbox 360 pelo ViGEmBus, com vibração de volta. Sem o driver, o
+- **Controle:** controle virtual de Xbox 360 pelo ViGEmBus, com vibração de volta; com o estilo PS5 na tela do
+  celular, pode ser um DualShock 4 (o driver não cria DualSense). Sem o driver, o
   celular avisa, com o nome do que falta, e mouse e teclado seguem funcionando.
 - **Mouse e teclado:** `SendInput`. Com o ponteiro à vista, o movimento relativo vira posição absoluta (1 passo =
   1 pixel, sem a aceleração do Windows); com ele escondido vai como relativo, para a câmera dos jogos.

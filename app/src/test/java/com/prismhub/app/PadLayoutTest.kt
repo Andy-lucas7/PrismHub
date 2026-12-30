@@ -56,6 +56,19 @@ class PadLayoutTest {
     }
 
     @Test
+    fun thePcSeesAPlayStationPadOnlyWhenPs5WasPickedByHand() {
+        val ps2 = ShownGame("rom:ps2", "Jogo", "ps2")
+        val prefs = StreamPrefs()
+        assertEquals(PadStyle.PS5, prefs.styleFor(ps2))
+        assertEquals(false, prefs.playStationFor(ps2))
+        val picked = prefs.withStyle(ps2, PadStyle.PS5)
+        assertEquals(true, picked.playStationFor(ps2))
+        assertEquals(false, picked.withPlayStation(ps2, false).playStationFor(ps2))
+        assertEquals(false, picked.playStationFor(null))
+        assertEquals(true, prefs.withStyle(null, PadStyle.PS5).playStationFor(null))
+    }
+
+    @Test
     fun aGameKeepsItsOwnLayout() {
         val game = ShownGame("a", "A", "pc")
         val own = listOf(PadElement(PadKind.DPAD, .2f, .7f, 120f, 120f))

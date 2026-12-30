@@ -90,6 +90,15 @@ internal fun ControlSettingsDialog(
             game?.let { g ->
                 if (p.games[g.id]?.style != null) Action("Voltar ao do console (${PadStyle.ofPlatform(g.platform).label})") { set { it.withStyle(g, null) } }
             }
+            if (style == PadStyle.PS5) {
+                val ds4 = p.playStationFor(game)
+                Pills(
+                    "O PC vê",
+                    if (ds4) "Um DualShock 4. Jogos que só aceitam controle de Xbox não o enxergam: aí escolha Xbox"
+                    else "Um controle de Xbox, que todo jogo e emulador aceita. Só os desenhos são de PS5",
+                    listOf(true, false), ds4, { if (it) "PlayStation" else "Xbox" }
+                ) { v -> set { it.withPlayStation(game, v) } }
+            }
 
             Group("BOTÕES DA TELA") {
                 Pills("Controles na tela", "No automático, somem com controle, mouse ou teclado conectado",

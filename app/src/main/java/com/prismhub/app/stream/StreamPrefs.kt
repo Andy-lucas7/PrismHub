@@ -26,7 +26,7 @@ data class PcScreen(val w: Int, val h: Int, val hz: Int)
 
 /** What one game keeps for itself; null follows the general choice. */
 @Serializable
-data class GamePad(val style: PadStyle? = null, val layout: List<PadElement>? = null)
+data class GamePad(val style: PadStyle? = null, val layout: List<PadElement>? = null, val playStation: Boolean? = null)
 
 /** Places and sizes saved under a name, to be brought into other games. */
 @Serializable
@@ -64,6 +64,8 @@ data class StreamPrefs(
     val padAutoHide: Boolean = true,
     val games: Map<String, GamePad> = emptyMap(),
     val profiles: List<PadProfile> = emptyList(),
+    /** With the PS5 look outside a game: what the PC sees. See [playStationFor]. */
+    val playStation: Boolean? = null,
     /** With the on-screen pad: the right stick stays put and the finger off it is the mouse. */
     val mouseMode: Boolean = false,
     val stats: Boolean = false,
@@ -87,6 +89,20 @@ data class StreamPrefs(
 
     fun styleFor(game: ShownGame?): PadStyle =
         if (game == null) style else games[game.id]?.style ?: PadStyle.ofPlatform(game.platform)
+
+    /**
+     * Whether the PC plugs the on-screen pad as a DualShock 4. Only with the PS5 look; unless said
+     * otherwise, when it was picked by hand. A look that came from the console stays an Xbox pad, which
+     * is what emulators are usually set up for.
+     */
+    fun playStationFor(game: ShownGame?): Boolean {
+        if (styleFor(game) != PadStyle.PS5) return false
+        val g = game?.let { games[it.id] } ?: return if (game == null) playStation ?: true else false
+        return g.playStation ?: (g.style == PadStyle.PS5)
+    }
+
+    fun withPlayStation(game: ShownGame?, on: Boolean) =
+        if (game == null) copy(playStation = on) else withGame(game) { it.copy(playStation = on) }
 
     /** The game's own controls, else the general ones; null = the layout made for the screen. */
     fun layoutFor(game: ShownGame?): List<PadElement>? = game?.let { games[it.id]?.layout } ?: layout

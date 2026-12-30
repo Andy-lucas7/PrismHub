@@ -197,7 +197,12 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
                 if (physical.padCount == 0 && !Devices.hasKeyboard() && (on || !keyboardAsked)) showKeyboard(on)
             }
         }
-        lifecycleScope.launch { store.game.collect { touch.game = it } }
+        lifecycleScope.launch {
+            store.game.collect {
+                touch.game = it
+                refreshPad()
+            }
+        }
         lifecycleScope.launch {
             var old = store.prefs.value
             var sent = store.effective()
@@ -347,7 +352,10 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         }
         touch.padIndex = minOf(physical.padCount, 3)
         touch.padVisible = show
-        if (show) session.commands.padReady(touch.padIndex)
+        if (show) {
+            session.commands.padKind(touch.padIndex, p.playStationFor(store.game.value))
+            session.commands.padReady(touch.padIndex)
+        }
         ui.value = ui.value.copy(padShown = show)
     }
 
