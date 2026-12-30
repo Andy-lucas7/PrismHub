@@ -139,6 +139,8 @@ struct Capture {
 }
 
 const CAPTURE_SECS: f32 = 5.0;
+/// O maior desfoque que o motor aceita (px da fonte); a pirâmide satura um pouco antes.
+const MAX_BLUR: f32 = 240.0;
 
 impl Drop for Settings {
     fn drop(&mut self) {
@@ -798,7 +800,7 @@ impl Settings {
         // Fundo: escurece o que estiver atrás e, se houver arte, o vidro a borra.
         p.rect(z, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.1 * t]);
         p.hit(z, Rect::new(0.0, 0.0, w, h), Hit::Block);
-        p.glass(z + 1, Rect::new(-s(80.0), -s(80.0), w + s(160.0), h + s(160.0)), 0.0, GlassLook { brightness: 1.5, saturation: 1.15, ..GlassLook::backdrop(u * 2.4) }.with_opacity(t));
+        p.glass(z + 1, Rect::new(-s(80.0), -s(80.0), w + s(160.0), h + s(160.0)), 0.0, GlassLook { blur: MAX_BLUR, brightness: 1.5, saturation: 1.15, ..GlassLook::backdrop(u) }.with_opacity(t));
         p.rect(z + 2, Rect::new(0.0, 0.0, w, h), 0.0, [0.0, 0.0, 0.0, 0.3 * t]);
         // Fechar (mouse e toque).
         let cb = Rect::new(w - s(48.0 + 52.0), s(48.0), s(52.0), s(52.0));
@@ -858,7 +860,8 @@ impl Settings {
 
         // Conteúdo.
         let main_x = ox + s(520.0);
-        let main_w = w - main_x - s(96.0);
+        // Folga para o botão de fechar não encostar nos blocos ao rolar.
+        let main_w = w - main_x - s(124.0);
         let top = s(72.0);
         let bottom = h - s(72.0);
         let rows = self.rows(prefs, dev, games);
@@ -1202,8 +1205,9 @@ const BINDABLE_TITLES: [(NavAction, &str); 9] = {
 };
 
 fn panel_look(u: f32) -> GlassLook {
-    // Painéis mais escuros que o vidro padrão, mantendo o blur do que está por trás.
-    GlassLook { veil: 0.84, tint: [0.03, 0.03, 0.04, 1.0], ..GlassLook::chrome(u) }
+    // Painéis um pouco mais escuros que o vidro padrão: o fundo aparece borrado por trás e o texto
+    // branco continua legível sobre capas claras.
+    GlassLook { blur: MAX_BLUR, veil: 0.6, tint: [0.03, 0.03, 0.04, 1.0], ..GlassLook::chrome(u) }
 }
 
 // ───────────────────────── Ícones (desenhados com retângulos e anéis) ─────────────────────────
@@ -1244,7 +1248,8 @@ fn row_text(p: &mut Painter<'_>, z: u32, idx: usize, r: Rect, title: &str, desc:
     let df = Font::new(BODY, s(16.0), 400);
     let tl = p.measure(&format!("set.r{idx}.t"), title, tf, 0.0);
     let dl = p.measure(&format!("set.r{idx}.d"), desc, df, 0.0);
-    let total = tl.height + s(4.0) + dl.height;
+    // Sem descrição o título fica no meio, alinhado com o botão.
+    let total = if desc.is_empty() { tl.height } else { tl.height + s(4.0) + dl.height };
     let y = r.center()[1] - total * 0.5;
     p.text(z, &format!("set.r{idx}.t"), title, tf, [r.x + s(28.0), y], alpha(WHITE, a));
     p.text_ellipsis(z, &format!("set.r{idx}.d"), desc, df, r.w * 0.55, [r.x + s(28.0), y + tl.height + s(4.0)], alpha(SUB, a));
@@ -1390,5 +1395,45 @@ fn vk_name(vk: u32) -> String {
         0x60..=0x69 => format!("Num {}", vk - 0x60),
         0x70..=0x87 => format!("F{}", vk - 0x6F),
         _ => format!("Tecla {vk}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Entrar em "Sistema" e descer até o fim nunca troca de categoria, antes e depois de a
+    /// leitura do sistema chegar.
+    #[test]
+    fn walking_the_system_tab_stays_in_it() {
+        std::env::set_var("PRISM_TESTE", "1");
+        let status = StatusMonitor::start(std::time::Duration::from_secs(60), std::sync::Arc::new(|| {}));
+        let (mut prefs, mut dev) = (Prefs::default(), DeviceStatus::default());
+        let mut s = Settings::new("teste");
+        s.sync_system(1, system_page::Shared { mic_muted: Some(false), ..Default::default() });
+        let press = |s: &mut Settings, a, prefs: &mut Prefs, dev: &mut DeviceStatus| {
+            s.action(a, prefs, &status, dev, &[]);
+            s.step(1.0 / 60.0, true, prefs);
+        };
+        for _ in 0..SYSTEM {
+            press(&mut s, NavAction::Move(Direction::Down), &mut prefs, &mut dev);
+        }
+        assert_eq!((s.cat, s.in_nav), (SYSTEM, true));
+        for enter in [NavAction::Confirm, NavAction::Move(Direction::Right)] {
+            for wait in [0, 3000] {
+                std::thread::sleep(std::time::Duration::from_millis(wait));
+                s.step(1.0 / 60.0, true, &mut prefs);
+                press(&mut s, enter, &mut prefs, &mut dev);
+                assert_eq!((s.cat, s.in_nav), (SYSTEM, false), "{enter:?} não entrou");
+                for _ in 0..40 {
+                    press(&mut s, NavAction::Move(Direction::Down), &mut prefs, &mut dev);
+                    assert_eq!((s.cat, s.in_nav), (SYSTEM, false), "desceu para fora na linha {}", s.row);
+                }
+                while !s.in_nav {
+                    press(&mut s, NavAction::Move(Direction::Up), &mut prefs, &mut dev);
+                }
+                assert_eq!((s.cat, s.in_nav), (SYSTEM, true));
+            }
+        }
     }
 }
