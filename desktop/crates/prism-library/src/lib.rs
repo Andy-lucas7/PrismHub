@@ -28,6 +28,7 @@ pub mod library;
 pub mod menu;
 pub mod model;
 mod par;
+pub mod running;
 pub mod search;
 pub mod sources;
 pub mod store;
