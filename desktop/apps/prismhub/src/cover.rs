@@ -154,7 +154,10 @@ unsafe fn run(style: Style) -> windows::core::Result<()> {
     let hwnd = win.0;
     SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
     // Antes de mostrar: sem isto o celular veria a cobertura no lugar do jogo.
-    SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)?;
+    // No teste ela fica capturável, para conferir o desenho por fora.
+    if !cfg!(test) {
+        SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)?;
+    }
     // Falhando o efeito, fica o preto: a privacidade não depende da GPU.
     let mut glow = None;
     if style != Style::Black {
@@ -510,4 +513,23 @@ unsafe fn plain_black(hwnd: HWND, ex: WINDOW_EX_STYLE) {
     SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex.0 & !WS_EX_NOREDIRECTIONBITMAP.0) as isize);
     let _ = SetWindowPos(hwnd, HWND::default(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     let _ = InvalidateRect(hwnd, None, true);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Cobre a tela de verdade para medir o peso de fora:
+    /// `cargo test --release -p prismhub covers_the_screen -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "cobre a tela por quarenta segundos"]
+    fn covers_the_screen() {
+        for style in [Style::Sea, Style::Glow] {
+            let cover = Cover::start(style, || panic!("o Windows recusou a cobertura")).expect("thread da cobertura");
+            let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+            eprintln!("cobertura {}: no ar em {since}", style.key());
+            std::thread::sleep(std::time::Duration::from_secs(20));
+            drop(cover);
+        }
+    }
 }
