@@ -198,16 +198,9 @@ impl NetPage {
                 }
             }
         }
-        if !current.is_empty() || wifi.is_some() {
+        if !current.is_empty() {
             v.push(Row::Header("Conexão Wi-Fi"));
             v.append(&mut current);
-            if let Some(a) = wifi {
-                v.push(details(a, self.link.as_ref(), status.internet));
-            }
-        }
-        for a in self.adapters.iter().filter(|a| !a.wifi) {
-            v.push(Row::Header("Cabo"));
-            v.push(details(a, None, status.internet));
         }
         if self.net.on == Some(true) {
             let near = self.items(|i| !i.connected());
@@ -223,6 +216,11 @@ impl NetPage {
             let looking = self.net.searching();
             v.push(super::action("net_scan", "Procurar redes", "Atualiza a lista e o sinal", if looking { "Procurando…" } else { "Procurar" }));
             v.extend(near);
+        }
+        // Os endereços ficam depois das redes: a lista é o que se procura primeiro.
+        for a in wifi.into_iter().chain(self.adapters.iter().filter(|a| !a.wifi)) {
+            v.push(Row::Header(if a.wifi { "Detalhes do Wi-Fi" } else { "Detalhes do cabo" }));
+            v.push(details(a, self.link.as_ref(), status.internet));
         }
         if self.net.on.is_none() {
             if v.is_empty() {

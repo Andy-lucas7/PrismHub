@@ -20,8 +20,8 @@ use crate::system::{controls, DeviceStatus, PowerMode};
 const PROJECTIONS: [(&str, &str); 4] = [("Só PC", "/internal"), ("Duplicar", "/clone"), ("Estender", "/extend"), ("Só TV", "/external")];
 /// Linha que sai da subpágina.
 pub const BACK: &str = "pg_back";
-/// Opções de tempo sem uso, em minutos (0 = nunca).
-const IDLE_MINUTES: [u32; 8] = [0, 2, 5, 10, 15, 30, 60, 120];
+/// Opções de tempo sem uso, em minutos (0 = nunca, depois do maior).
+const IDLE_MINUTES: [u32; 8] = [2, 5, 10, 15, 30, 60, 120, 0];
 
 /// Um ajuste com lista de valores.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

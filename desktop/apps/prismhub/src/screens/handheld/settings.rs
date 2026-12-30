@@ -1046,7 +1046,7 @@ impl Settings {
         let rows = self.rows(prefs, dev, games);
         self.settle(&rows);
         // Layout vertical primeiro (para rolar até o item em foco).
-        let mut y = top + s(48.0 + 40.0 + 34.0);
+        let mut y = top + s(48.0 + 40.0 + if rows.first().is_some_and(Row::is_block) { 58.0 } else { 34.0 });
         let mut boxes: Vec<(usize, Rect)> = Vec::with_capacity(rows.len());
         let mut i = 0;
         while i < rows.len() {
@@ -1148,7 +1148,7 @@ impl Settings {
                 }
                 Row::Power { sel, note } => self.draw_power(p, zr, idx, r, *sel, note, focused, u, a, *ri),
                 Row::Toggle { title, desc, on, .. } => {
-                    row_text(p, zr, idx, r, title, desc, u, a);
+                    row_text(p, zr, idx, r, title, desc, 0.82, u, a);
                     let track = Rect::new(r.right() - s(28.0 + 72.0), r.center()[1] - s(20.0), s(72.0), s(40.0));
                     let track = if focused { track.scaled(self.press.value) } else { track };
                     let k = fx::on(("set.sw", self.cat, idx), *on);
@@ -1161,7 +1161,7 @@ impl Settings {
                 }
                 Row::Slider { title, value, .. } => {
                     let pct = format!("{}%", (value * 100.0).round() as i32);
-                    row_text(p, zr, idx, r, title, &pct, u, a);
+                    row_text(p, zr, idx, r, title, &pct, 0.55, u, a);
                     let track = Rect::new(r.right() - s(28.0 + 360.0), r.center()[1] - s(3.0), s(360.0), s(6.0));
                     p.hit(zr + 3, Rect::new(track.x - s(14.0), r.y, track.w + s(28.0), r.h), Hit::SetSlider(*ri, track.x, track.w));
                     p.rect(zr, track, s(3.0), [1.0, 1.0, 1.0, 0.18 * a]);
@@ -1173,15 +1173,15 @@ impl Settings {
                     }
                 }
                 Row::Action { title, desc, button, .. } => {
-                    row_text(p, zr, idx, r, title, desc, u, a);
+                    row_text(p, zr, idx, r, title, desc, 0.74, u, a);
                     row_button(p, zr, idx, r, button, if focused { self.press.value } else { 1.0 }, fk, u, a);
                 }
                 Row::Device { name, desc, .. } => {
-                    row_text(p, zr, idx, r, name, desc, u, a);
+                    row_text(p, zr, idx, r, name, desc, 0.55, u, a);
                     row_button(p, zr, idx, r, "Esquecer", if focused { self.press.value } else { 1.0 }, fk, u, a);
                 }
                 Row::Bind { title, pad, key, .. } => {
-                    row_text(p, zr, idx, r, title, "", u, a);
+                    row_text(p, zr, idx, r, title, "", 0.55, u, a);
                     let bf = Font::new(DISPLAY, s(19.0), 700);
                     let (mut x, bw) = (r.right() - s(28.0), s(0.0));
                     let _ = bw;
@@ -1230,7 +1230,7 @@ impl Settings {
                     p.text(zr, &format!("set.r{idx}.t"), &title.to_uppercase(), Font::new(DISPLAY, s(16.0), 700).caps(0.12), [r.x, r.y], alpha(TITLE, a));
                 }
                 Row::Pick { title, current, .. } => {
-                    row_text(p, zr, idx, r, title, "", u, a);
+                    row_text(p, zr, idx, r, title, "", 0.55, u, a);
                     // Marca de escolha: anel vazio, ou cheio com o visto no que está em uso.
                     let b = Rect::new(r.right() - s(28.0 + 40.0), r.center()[1] - s(20.0), s(40.0), s(40.0));
                     let b = if focused { b.scaled(self.press.value) } else { b };
@@ -1243,7 +1243,7 @@ impl Settings {
                     focus_row(p, zr, r, fk, u, a);
                 }
                 Row::Step { title, desc, value, prev, next, apply, .. } => {
-                    row_text(p, zr, idx, r, title, desc, u, a);
+                    row_text(p, zr, idx, r, title, desc, 0.55, u, a);
                     let mut right = r.right() - s(28.0);
                     if *apply {
                         let label = "Aplicar";
@@ -1483,7 +1483,7 @@ fn focus_row(p: &mut Painter<'_>, z: u32, r: Rect, fk: f32, u: f32, a: f32) {
     }
 }
 
-fn row_text(p: &mut Painter<'_>, z: u32, idx: usize, r: Rect, title: &str, desc: &str, u: f32, a: f32) {
+fn row_text(p: &mut Painter<'_>, z: u32, idx: usize, r: Rect, title: &str, desc: &str, room: f32, u: f32, a: f32) {
     let s = |v: f32| v * u;
     let tf = Font::new(DISPLAY, s(22.0), 600);
     let df = Font::new(BODY, s(16.0), 400);
@@ -1493,7 +1493,7 @@ fn row_text(p: &mut Painter<'_>, z: u32, idx: usize, r: Rect, title: &str, desc:
     let total = if desc.is_empty() { tl.height } else { tl.height + s(4.0) + dl.height };
     let y = r.center()[1] - total * 0.5;
     p.text(z, &format!("set.r{idx}.t"), title, tf, [r.x + s(28.0), y], alpha(WHITE, a));
-    p.text_ellipsis(z, &format!("set.r{idx}.d"), desc, df, r.w * 0.55, [r.x + s(28.0), y + tl.height + s(4.0)], alpha(SUB, a));
+    p.text_ellipsis(z, &format!("set.r{idx}.d"), desc, df, r.w * room, [r.x + s(28.0), y + tl.height + s(4.0)], alpha(SUB, a));
 }
 
 /// Botão à direita de uma linha.
@@ -1549,7 +1549,11 @@ fn draw_dialog(p: &mut Painter<'_>, z: u32, net: &Net, u: f32, t: f32) {
         let eye = Rect::new(field.right() - s(60.0), field.center()[1] - s(24.0), s(48.0), s(48.0));
         icon(p, z + 4, "set.dlg.eye", if pw.show { '\u{ED1A}' } else { '\u{E7B3}' }, s(22.0), eye.center(), alpha(WHITE, t));
         p.hit(z + 6, eye, Hit::SetDialog(dialog::EYE));
-        let note = if net.message.is_empty() { format!("{} mostra a senha", prism_ui::input::hint(NavAction::Favorite)) } else { net.message.clone() };
+        // No teclado essa tecla é letra da senha: ali quem mostra é o olho.
+        let note = match net.message.as_str() {
+            "" if prism_ui::input::pad_in_use() => format!("{} mostra a senha", prism_ui::input::hint(NavAction::Favorite)),
+            m => m.to_string(),
+        };
         p.text_ellipsis(z + 3, "set.dlg.m", &note, Font::new(BODY, s(16.0), 500), inner.w, [inner.x, field.bottom() + s(14.0)], alpha(SUB, t));
         dialog_buttons(p, z + 3, buttons, [("Conectar", dialog::ACCEPT), ("Cancelar", dialog::CANCEL)], pw.focus.checked_sub(1), u, t);
     }

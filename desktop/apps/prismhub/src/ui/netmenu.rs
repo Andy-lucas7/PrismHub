@@ -226,7 +226,7 @@ impl NetMenu {
                 HOT_FIELD => p.focus = 0,
                 HOT_EYE if act => p.show = !p.show,
                 HOT_JOIN if act => self.net.join(),
-                HOT_CANCEL | HOT_SCRIM | HOT_CLOSE if act => self.net.pass = None,
+                HOT_CANCEL | HOT_SCRIM | HOT_CLOSE if act => self.net.cancel_password(),
                 _ => {}
             }
         } else {

@@ -73,18 +73,18 @@ pub struct Screen {
 }
 
 impl Screen {
-    /// Resoluções, da maior para a menor.
+    /// Resoluções, da menor para a maior.
     pub fn resolutions(&self) -> Vec<(u32, u32)> {
         let mut v: Vec<(u32, u32)> = self.modes.iter().map(|m| (m.width, m.height)).collect();
-        v.sort_unstable_by(|a, b| b.cmp(a));
+        v.sort_unstable();
         v.dedup();
         v
     }
 
-    /// Taxas aceitas na resolução atual, da maior para a menor.
+    /// Taxas aceitas na resolução atual, da menor para a maior.
     pub fn rates(&self) -> Vec<u32> {
         let mut v: Vec<u32> = self.modes.iter().filter(|m| (m.width, m.height) == (self.mode.width, self.mode.height)).map(|m| m.hz).collect();
-        v.sort_unstable_by(|a, b| b.cmp(a));
+        v.sort_unstable();
         v.dedup();
         v
     }
@@ -316,8 +316,8 @@ mod tests {
             scale: None,
             hdr: None,
         };
-        assert_eq!(screen.resolutions(), [(2560, 1440), (1920, 1080), (1280, 720)]);
-        assert_eq!(screen.rates(), [144, 60]);
+        assert_eq!(screen.resolutions(), [(1280, 720), (1920, 1080), (2560, 1440)]);
+        assert_eq!(screen.rates(), [60, 144]);
         assert_eq!(screen.with_resolution(2560, 1440), Some(m(2560, 1440, 144)));
         assert_eq!(screen.with_resolution(1280, 720), Some(m(1280, 720, 60)));
     }

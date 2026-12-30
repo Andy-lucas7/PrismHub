@@ -357,7 +357,7 @@ impl Net {
         }
         if let Some(p) = &mut self.pass {
             match a {
-                NavAction::Back | NavAction::Home => self.pass = None,
+                NavAction::Back | NavAction::Home => self.cancel_password(),
                 NavAction::Move(Direction::Down) => p.focus = if p.focus == 0 { 1 } else { p.focus },
                 NavAction::Move(Direction::Up) => p.focus = 0,
                 NavAction::Move(Direction::Left) if p.focus == 2 => p.focus = 1,
@@ -366,13 +366,18 @@ impl Net {
                 NavAction::Start => self.join(),
                 NavAction::Confirm => match p.focus {
                     0 | 1 => self.join(),
-                    _ => self.pass = None,
+                    _ => self.cancel_password(),
                 },
                 _ => {}
             }
             return true;
         }
         false
+    }
+
+    pub fn cancel_password(&mut self) {
+        self.pass = None;
+        self.message.clear();
     }
 
     pub fn click_dialog(&mut self, what: u8) {
@@ -387,7 +392,7 @@ impl Net {
                 dialog::FIELD => p.focus = 0,
                 dialog::EYE => p.show = !p.show,
                 dialog::ACCEPT => self.join(),
-                _ => self.pass = None,
+                _ => self.cancel_password(),
             }
         }
     }
