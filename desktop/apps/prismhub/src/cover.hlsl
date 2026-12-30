@@ -1,7 +1,7 @@
 // Privacidade ao transmitir. Luzes: as gaussianas somadas sobre o preto da entrada do app.
-// Mar de pontos: o mar visto de cima. A luz e os pontos seguem o PatternWaves do React Bits (um
-// disco por célula, do tamanho e brilho da luz na onda, levantado pela altura), com cristas finas,
-// espuma em renda e brilhos soltos por cima.
+// Mar de pontos: ondas vistas de cima. O desenho dos pontos segue o PatternWaves do React Bits (um
+// disco por célula, do tamanho e brilho da onda, levantado pela altura): cristas longas avançando,
+// espuma macia atrás, brilhos nas pontas e vales escuros.
 
 struct Light {
     float4 place; // centro a partir do meio do monitor, desvios (frações do menor lado)
@@ -62,92 +62,44 @@ float noise(float2 p, float z, int period) {
     return lerp(near, far, u.z);
 }
 
-// Distância entre os dois pontos mais próximos (bordas de Voronoi): a renda da espuma.
-float lace(float2 p, float t) {
-    int2 i = int2(floor(p));
-    float f1 = 9, f2 = 9;
-    for (int dy = -1; dy <= 1; dy++) {
-        for (int dx = -1; dx <= 1; dx++) {
-            int2 c = i + int2(dx, dy);
-            float turns = hash(c.x, c.y, 303) < 0.5 ? 3 : 4;
-            float ang = 6.2831853 * (hash(c.x, c.y, 101) + turns * t / LOOP);
-            float2 q = c + 0.5 + 0.38 * float2(cos(ang), sin(ang + 6.28 * hash(c.x, c.y, 202)));
-            float d = length(p - q);
-            f2 = min(f2, max(f1, d));
-            f1 = min(f1, d);
-        }
-    }
-    return f2 - f1;
-}
-
 // Uma célula do mar no instante `t`: quanto de branco ela tem e quanto a onda a levanta. `p` é em
-// alturas de tela a partir do canto, `q` em unidades de onda a partir do meio.
-float2 sea(float2 p, float2 q, int2 cell, float t) {
-    float2 warp = float2(noise(p * 2.3, t / 3, 12), noise(p * 2.3 + float2(31, 17), t / 3, 12)) - 0.5;
-    float2 fine = float2(noise(p * 9, t / 1.5, 24), noise(p * 9 + float2(5, 9), t / 1.5, 24)) - 0.5;
-    float grain = noise(p * 38, t * 2, 72);
-    float foam = 0, swell = 0, height = 0;
-    float2 slope = 0;
-    // Duas ondulações cruzadas: direção, cristas por altura de tela, força da espuma, altura.
-    static const float4 SHAPE[2] = { float4(0.34, 0.94, 1.9, 1.0), float4(-0.50, 0.87, 2.7, 0.62) };
-    static const float TALL[2] = { 0.55, 0.34 };
-    static const int CYCLES[2] = { 4, 6 };
+// alturas de tela a partir do canto.
+float2 sea(float2 p, int2 cell, float t) {
+    float warp = noise(p * 1.4, t / 3, 12) - 0.5;
+    float fine = noise(p * 6, t / 1.5, 24) - 0.5;
+    float foam = 0, lips = 0, height = 0, face = 0;
+    // A ondulação principal e uma cruzada, fraca: direção, cristas por altura de tela, força.
+    static const float4 SWELL[2] = { float4(0.20, 0.98, 2.1, 1.0), float4(-0.42, 0.91, 3.3, 0.38) };
+    static const int CYCLES[2] = { 6, 9 }; // cristas que passam por volta
     for (int k = 0; k < 2; k++) {
-        float2 dir = SHAPE[k].xy;
-        float gain = SHAPE[k].w;
+        float2 dir = SWELL[k].xy;
+        float gain = SWELL[k].w;
         int cycles = CYCLES[k];
         float along = p.x * dir.y - p.y * dir.x;
-        float s = dot(p, dir) * SHAPE[k].z + warp.x * 0.95 + fine.x * 0.16 - cycles * t / LOOP;
-        float ph = 6.2831853 * s;
-        float d = frac(-s); // atrás da crista
-        swell += gain * cos(ph);
-        height += TALL[k] * (cos(ph) + 0.25 * cos(2 * ph));
-        slope -= TALL[k] * (sin(ph) + 0.5 * sin(2 * ph)) * 6.2831853 * SHAPE[k].z * 0.48 * dir;
-        // Trechos de crista que nascem e se desfazem.
+        float s = dot(p, dir) * SWELL[k].z + warp * 0.70 + fine * 0.16 - cycles * t / LOOP + k * 0.37;
+        float d = frac(-s); // 0 na crista, cresce para trás
+        // Trechos da crista que ganham e perdem força.
         int key = ((int(floor(s + 0.5)) % cycles) + cycles) % cycles;
-        float life = noise(float2(along * 2.6 + key * 7.3 + k * 40, key * 3.1), t / 2, 18);
-        float alive = smoothstep(0.34, 0.64, life);
-        float lip = exp(-min(d, (1 - d) * 4) / 0.035) * alive;
-        float churn = exp(-d / 0.06) * alive * smoothstep(0.35, 0.75, grain);
-        float net = 0;
-        float trail = exp(-d / 0.34) * smoothstep(0.0, 0.05, d) * smoothstep(0.24, 0.55, life);
-        [branch] if (trail > 0.02) {
-            float2 at = (p + fine * 0.10 + warp * 0.06) * 8.5;
-            float width = 0.07 + 0.30 * exp(-d / 0.20);
-            net = 1 - smoothstep(width * 0.35, width, lace(at + float2(k * 11, 0), t));
-        }
-        foam = max(foam, gain * max(lip * (0.65 + 0.45 * grain), max(churn, trail * net * (0.45 + 0.75 * grain) * 1.1)));
+        float alive = smoothstep(0.12, 0.52, noise(float2(along * 1.7 + key * 7.3 + k * 40, key * 3.1), t / 2, 18));
+        float lip = exp(-min(d / 0.10, (1 - d) / 0.035)) * (0.45 + 0.65 * alive);
+        float patch = noise(p * 11 + float2(k * 5, 0), t, 36);
+        float wash = exp(-d / 0.30) * smoothstep(0.02, 0.10, d) * alive * (0.20 + 1.15 * smoothstep(0.30, 0.72, patch));
+        foam = max(foam, gain * max(lip, wash * 0.85));
+        lips = max(lips, gain * lip);
+        float c = cos(6.2831853 * s);
+        height += gain * c;
+        face += gain * (0.5 + 0.5 * c) * (0.5 + 0.5 * c);
     }
-    // Marolas em cima, para o mar não ficar liso entre as cristas: direção, comprimento, altura.
-    static const float4 SMALL[2] = { float4(0.342, 0.940, 0.30, 0.13), float4(-0.469, 0.883, 0.21, 0.10) };
-    static const int PASSES[2] = { 11, 15 };
-    for (int i = 0; i < 2; i++) {
-        float2 dir = SMALL[i].xy;
-        float n = 6.2831853 / SMALL[i].z;
-        float group = noise(q * (1.4 + 0.5 * i) + float2(i * 13, i * 7), t / 2, 18);
-        float a = SMALL[i].w * (0.2 + 1.6 * smoothstep(0.2, 0.8, group));
-        float ph = dot(q, dir) * n + warp.x * 5 + fine.x * 1.5 - 6.2831853 * PASSES[i] * t / LOOP + i * 1.7;
-        height += a * sin(ph);
-        slope += a * cos(ph) * n * dir;
-    }
-    // Luz vinda do alto da tela.
-    float3 normal = normalize(float3(-slope * 0.168, 1));
-    float3 light = float3(0.13545, -0.76815, 0.62);
-    float spec = pow(saturate(dot(normal, normalize(light + float3(0, 0, 1)))), 90) * 1.15;
-    float hollow = 0.7 + 0.3 * saturate(height * 0.5 + 0.5);
-    float tone = saturate(saturate(dot(normal, light)) * hollow * 0.78 + spec);
-    tone = saturate((tone - 0.42) * 1.2 + 0.42);
-    // Água sem espuma e brilhos pontuais.
-    float water = 0.04 + 0.11 * smoothstep(0.2, 1.5, swell) * noise(float2(p.x * 14, p.y * 30) + fine * 3, t, 36);
+    // Água entre as cristas, quase apagada.
+    float water = 0.05 + 0.13 * face * (0.7 + 0.6 * noise(float2(p.x * 9, p.y * 16), t, 36));
+    // Brilhos que piscam nas pontas das ondas.
     float g = hash(cell.x, cell.y, 7);
     float glint = 0;
-    [branch] if (g < 0.11) {
-        float tw = pow(max(0, sin(6.2831853 * (hash(cell.x, cell.y, 9) + t * floor(18 + 30 * g) / LOOP))), 14);
-        float face = smoothstep(0.45, 0.8, noise(float2(p.x * 5, p.y * 7) + warp * 2, t / 2, 18)) * smoothstep(-0.2, 0.9, swell);
-        glint = tw * face;
+    [branch] if (g < 0.22) {
+        float tw = pow(max(0, sin(6.2831853 * (hash(cell.x, cell.y, 9) + t * floor(18 + 30 * g) / LOOP))), 8);
+        glint = tw * smoothstep(0.35, 0.8, lips);
     }
-    float white = saturate(max(foam, max(water, glint)) * 1.2);
-    return float2(max(pow(tone, 2.2) * 0.36, white), clamp(height * 0.1764, -0.48, 0.48));
+    return float2(saturate(max(foam * 0.92, max(water, glint * 1.2))), clamp(height * 0.22, -0.4, 0.4));
 }
 
 // Passo 1: um pixel por célula (a primeira fileira fica acima da tela).
@@ -155,7 +107,7 @@ float4 sea_field(float4 at : SV_Position) : SV_Target {
     float2 screen = monitors[count.z].zw;
     int2 cell = int2(at.xy) - int2(0, 1);
     float2 center = (cell + 0.5) * count.y;
-    float2 look = sea(center / screen.y, (center - screen * 0.5) / (0.48 * screen.y), cell, time.x * LOOP);
+    float2 look = sea(center / screen.y, cell, time.x * LOOP);
     return float4(look.x, look.y + 0.5, 0, 1);
 }
 
@@ -179,7 +131,7 @@ Dot dot_vertex(uint id : SV_VertexID, uint instance : SV_InstanceID) {
     float fade = 1 - smoothstep(0.8, 1.45, length(center / screen * 2 - 1));
     center.y += (value.y - 0.5) * size;
     Dot o;
-    o.look = float2(0.45 * size * max(sqrt(value.x), 0.14), fade * (0.22 + 0.78 * value.x));
+    o.look = float2(0.47 * size * max(sqrt(value.x), 0.14), fade * (0.22 + 0.78 * value.x));
     static const float2 CORNER[3] = { float2(0, -2), float2(1.732, 1), float2(-1.732, 1) };
     o.off = CORNER[id] * (o.look.x + 0.5);
     o.at = float4((center + o.off) / screen * float2(2, -2) + float2(-1, 1), 0, 1);
