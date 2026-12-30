@@ -8,7 +8,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -153,8 +153,8 @@ internal class PadPainter(context: Context) {
     private val cat = context.getDrawable(R.drawable.ic_prism_cat_logo)!!.mutate()
     private val touchIcon = Icons.Rounded.TouchApp
     private val touchPath = path(touchIcon)
-    private val layersIcon = Icons.Rounded.Layers
-    private val layersPath = path(layersIcon)
+    private val homeIcon = Icons.Rounded.Home
+    private val homePath = path(homeIcon)
 
     private fun path(v: ImageVector) = Path().apply {
         for (node in v.root) if (node is VectorPath) addPath(node.pathData.toPath().asAndroidPath())
@@ -283,8 +283,8 @@ internal class PadPainter(context: Context) {
         line.strokeJoin = Paint.Join.MITER
     }
 
-    /** The PC's overlay: a button with stacked layers. */
-    fun overlay(c: Canvas, x: Float, y: Float, w: Float, h: Float, on: Boolean) = icon(c, x, y, w, h, on, on, layersIcon, layersPath)
+    /** The PC's overlay: a button with a house, as it is the Home of the pad. */
+    fun overlay(c: Canvas, x: Float, y: Float, w: Float, h: Float, on: Boolean) = icon(c, x, y, w, h, on, on, homeIcon, homePath)
 
     private fun icon(c: Canvas, x: Float, y: Float, w: Float, h: Float, lit: Boolean, on: Boolean, v: ImageVector, p: Path) {
         button(c, x, y, w, h, PadOutline.ROUND, on, "")
