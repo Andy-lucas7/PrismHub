@@ -448,6 +448,16 @@ mod tests {
         assert!(read_events(&[0, 0, 0, 1, 99]).is_none());
     }
 
+    /// Os mesmos bytes que o teste `overlayButtonHoldsHomeWhileTheFingerLeaves` do celular produz.
+    #[test]
+    fn sobreposicao_do_celular() {
+        let home = |x| Event::Pad(0, Pad { buttons: 0x400, lt: 0, rt: 0, axes: [x, 0, 0, 0] });
+        let solto = Event::Pad(0, Pad { buttons: 0, lt: 0, rt: 0, axes: [256, 0, 0, 0] });
+        let hex = "00000002010004000000000000000000000001000400000001000000000000000100000000000100000000000000";
+        let b: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+        assert_eq!(read_events(&b), Some((2, vec![home(0), home(256), solto])));
+    }
+
     #[test]
     fn comando_nem_perde_nem_repete() {
         let ev = |r: std::ops::RangeInclusive<u16>| r.map(|k| Event::Key(k, true)).collect::<Vec<_>>();

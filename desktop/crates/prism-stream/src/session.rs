@@ -834,7 +834,7 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
             limits.push("fps");
         }
         l.out.send(json!({"t": "stream", "codec": codec.name(), "w": cap.out[0], "h": cap.out[1], "fps": fps,
-            "kbps": wish.kbps, "title": *sh.title.lock().unwrap(), "pad": input::has_pad_driver(), "limits": limits,
+            "kbps": wish.kbps, "title": *sh.title.lock().unwrap(), "pad": input::has_pad_driver(), "ds4": true, "limits": limits,
             "monitor": cap.monitor.json()}));
         told.set("");
 
@@ -1030,6 +1030,7 @@ fn listen(l: Arc<Live>, tx: mpsc::Sender<Job>) {
     let mut pkt = Vec::new();
     let mut echo = 0u32;
     let mut held = false;
+    let mut unread = false;
     let mut last_fb = 0u32;
     let mut cut = false;
     let mut stalled = None::<u64>;
@@ -1095,10 +1096,21 @@ fn listen(l: Arc<Live>, tx: mpsc::Sender<Job>) {
                 if let Some((first, ev)) = wire::read_events(body) {
                     let ev = gate.accept(first, ev);
                     if !ev.is_empty() {
+                        if !held {
+                            l.log.line("comandos do celular chegando");
+                        }
                         held = true;
                         inj.screen = *l.screen.lock().unwrap();
+                        let t = Instant::now();
                         inj.apply(ev);
+                        if t.elapsed() > Duration::from_millis(250) {
+                            l.log.line(&format!("comando segurou os seguintes por {} ms", t.elapsed().as_millis()));
+                        }
                     }
+                } else if !unread {
+                    // O celular reenvia o mesmo pacote para sempre: nada depois dele chega.
+                    unread = true;
+                    l.log.line(&format!("comando desconhecido depois do {}: comandos parados", gate.last));
                 }
             }
             wire::T_FEEDBACK if n > last_fb => {

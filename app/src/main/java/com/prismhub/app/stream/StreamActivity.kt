@@ -176,8 +176,11 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
                 // The size may have arrived before it, when the buffers could not be fixed yet.
                 sizeSurface()
                 matchRate(i.fps)
+                refreshPad()
                 when {
                     !i.pad && ui.value.padShown -> notice("O PC está sem o driver de controle virtual (ViGEmBus). Mouse e teclado funcionam.", 7000)
+                    !i.ds4 && ui.value.padShown && store.prefs.value.playStationFor(store.game.value) ->
+                        notice("O PrismHub do PC é de outra versão: o controle vai como Xbox. Feche-o e abra de novo, ou atualize.", 7000)
                     "fps" in i.limits -> notice("O monitor do PC vai até ${i.fps} Hz: transmitindo a ${i.fps} fps.")
                     "height" in i.limits -> notice("O monitor do PC tem ${i.h} linhas: transmitindo em ${i.h}p.")
                 }
@@ -453,13 +456,16 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         }
     }
 
+    /** Home opens the PC's overlay. Held apart from the pad: the finger leaving the button sends the pad's state too. */
     private fun guide() {
         val slot = touch.padIndex
-        val s = PadState().apply { buttons = PadState.GUIDE }
         lifecycleScope.launch {
-            session.commands.pad(slot, s)
-            delay(120)
-            session.commands.pad(slot, PadState())
+            session.commands.hold(slot, PadState.GUIDE)
+            try {
+                delay(120)
+            } finally {
+                session.commands.hold(slot, 0)
+            }
         }
     }
 

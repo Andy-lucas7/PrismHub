@@ -219,7 +219,7 @@ Mensagens cifradas:
 | `t` | Sentido | Campos |
 |---|---|---|
 | `client` | celular → PC | `game` (opcional), `udp`, `codecs`, `height`, `fps`, `kbps`, `auto`, `fec`, `audio`, `mute`, `pad` (há controle físico no celular), `screen{w,h,hz}` |
-| `stream` | PC → celular | `codec`, `w`, `h`, `fps`, `kbps`, `title`, `monitor{w,h,hz}`, `pad`, `limits[]` |
+| `stream` | PC → celular | `codec`, `w`, `h`, `fps`, `kbps`, `title`, `monitor{w,h,hz}`, `pad`, `ds4`, `limits[]` |
 | `config` | celular → PC | mesmos campos do `client`, para mudar durante o jogo |
 | `state` | PC → celular | `launching`, `live`, `paused` (tela segura do Windows), `ended` |
 | `game` | PC → celular | `id`, `title`, `platform`: jogo da biblioteca na imagem (`id` vazio: nenhum). O celular escolhe o estilo do controle pela plataforma |
@@ -300,6 +300,9 @@ pacotes gravados.
 | 7 tecla | `u16` posição física (evdev), `u8` apertada |
 | 8 texto | `u8` tamanho, UTF-8 |
 | 9 tipo do controle | `u8` índice, `u8` 1 = DualShock 4, 0 = Xbox 360 |
+
+O PC para no primeiro evento que não conhece e nunca o confirma, e tudo o que vem depois fica preso. Por isso o
+celular só manda um tipo novo quando o PC diz em `stream` que o entende: o 9 depende de `ds4`.
 
 A tecla viaja como **posição física**, e não como letra. WASD continua no lugar com qualquer layout.
 
