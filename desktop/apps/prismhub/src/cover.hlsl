@@ -89,9 +89,9 @@ float2 sea(float2 p, float2 q, int2 cell, float t) {
     float foam = 0, swell = 0, height = 0;
     float2 slope = 0;
     // Duas ondulações cruzadas: direção, cristas por altura de tela, força da espuma, altura.
-    static const float4 SHAPE[2] = { float4(0.34, 0.94, 2.3, 1.0), float4(-0.50, 0.87, 3.4, 0.62) };
+    static const float4 SHAPE[2] = { float4(0.34, 0.94, 1.9, 1.0), float4(-0.50, 0.87, 2.7, 0.62) };
     static const float TALL[2] = { 0.55, 0.34 };
-    static const int CYCLES[2] = { 5, 8 };
+    static const int CYCLES[2] = { 4, 6 };
     for (int k = 0; k < 2; k++) {
         float2 dir = SHAPE[k].xy;
         float gain = SHAPE[k].w;
@@ -112,16 +112,16 @@ float2 sea(float2 p, float2 q, int2 cell, float t) {
         float net = 0;
         float trail = exp(-d / 0.34) * smoothstep(0.0, 0.05, d) * smoothstep(0.24, 0.55, life);
         [branch] if (trail > 0.02) {
-            float2 at = (p + fine * 0.10 + warp * 0.06) * 11;
+            float2 at = (p + fine * 0.10 + warp * 0.06) * 8.5;
             float width = 0.07 + 0.30 * exp(-d / 0.20);
             net = 1 - smoothstep(width * 0.35, width, lace(at + float2(k * 11, 0), t));
         }
         foam = max(foam, gain * max(lip * (0.65 + 0.45 * grain), max(churn, trail * net * (0.45 + 0.75 * grain) * 1.1)));
     }
     // Marolas em cima, para o mar não ficar liso entre as cristas: direção, comprimento, altura.
-    static const float4 SMALL[3] = { float4(0.342, 0.940, 0.30, 0.13), float4(-0.469, 0.883, 0.21, 0.10), float4(0.616, 0.788, 0.14, 0.06) };
-    static const int PASSES[3] = { 11, 15, 19 };
-    for (int i = 0; i < 3; i++) {
+    static const float4 SMALL[2] = { float4(0.342, 0.940, 0.30, 0.13), float4(-0.469, 0.883, 0.21, 0.10) };
+    static const int PASSES[2] = { 11, 15 };
+    for (int i = 0; i < 2; i++) {
         float2 dir = SMALL[i].xy;
         float n = 6.2831853 / SMALL[i].z;
         float group = noise(q * (1.4 + 0.5 * i) + float2(i * 13, i * 7), t / 2, 18);

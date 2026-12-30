@@ -223,7 +223,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 /// Linhas do menor monitor no quadro das luzes: são gaussianas largas, a ampliação não aparece.
 const GLOW_LINES: f32 = 360.0;
 /// Fileiras de pontos do mar na altura do menor monitor.
-const SEA_ROWS: f32 = 72.0;
+const SEA_ROWS: f32 = 54.0;
 const NIGHT: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 /// Um quadro a cada tanto (24 por segundo), em unidades de 100 ns.
 const FRAME: i64 = 416_667;
