@@ -72,6 +72,8 @@ class StreamSession internal constructor(
     internal val commands = CommandQueue()
     @Volatile private var over = false
     @Volatile private var video: VideoOut? = null
+    /** What the player's screen is doing, to match the PC's log with what the person saw. */
+    @Volatile internal var menuOpen = false
     private val udp = DatagramSocket(null).apply {
         receiveBufferSize = 8 shl 20
         // Voice class: goes ahead of other traffic on Wi-Fi.
@@ -514,6 +516,10 @@ class StreamSession internal constructor(
             put("rede_ms", s.netMs.toInt())
             put("perda", s.loss)
             put("tela_hz", screenHz())
+            put("menu", menuOpen)
+            put("preencher", store.prefs.value.fill)
+            put("cor", v.colorPass)
+            put("decod_abertos", v.opened)
         })
     }
 

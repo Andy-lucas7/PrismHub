@@ -340,6 +340,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     private fun openMenu(open: Boolean) {
         if (ui.value.menu == open) return
         ui.value = ui.value.copy(menu = open, color = ui.value.color && open)
+        session.menuOpen = open
         blurJob?.cancel()
         if (open) {
             blurJob = lifecycleScope.launch { blur.run() }
