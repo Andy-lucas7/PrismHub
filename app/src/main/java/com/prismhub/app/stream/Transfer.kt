@@ -17,6 +17,9 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.animation.core.FloatSpringSpec
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.derivedStateOf
 import android.graphics.Bitmap
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
@@ -95,6 +98,9 @@ private const val GATHER_MS = 280L
 private const val WAVE_MS = 2500L
 /** By now the cover fills the screen: from here the stream takes its place the moment there is a picture. */
 private const val ARRIVE_MS = 950L
+/** Still no picture by then: the cover sinks into black and the cat loads over it, as on the PC. */
+private const val VEIL_MS = 320L
+private const val LEAVE_MS = 200
 
 /**
  * The growth of the cover: the damping of the app's expand spring, a little softer so it rides the front of
@@ -265,7 +271,8 @@ fun HubTransfer() {
  * [Transfer.startedAt], so the player picks it up exactly where the hub left it: it swells with the light,
  * bursts, and its picture grows over the whole screen on the front of the wave while its name travels to the
  * bottom. Once the screen is covered and [ready] says the game is there, it calls [onDone] and the stream is
- * on screen, with nothing in between. With [overBackdrop] it also draws the hub it left behind.
+ * on screen. A game that takes longer is waited for on black, with the PC's cat loader, and the black fades
+ * into the picture. With [overBackdrop] it also draws the hub it left behind.
  */
 @Composable
 internal fun TransferScene(transfer: Transfer, ready: () -> Boolean, onDone: () -> Unit, overBackdrop: Boolean = false) {
@@ -276,14 +283,16 @@ internal fun TransferScene(transfer: Transfer, ready: () -> Boolean, onDone: () 
     val isReady = rememberUpdatedState(ready)
 
     val now = remember(transfer.startedAt) { mutableLongStateOf(SystemClock.uptimeMillis()) }
+    val leaving = remember(transfer.startedAt) { Animatable(0f) }
     LaunchedEffect(transfer.startedAt) {
-        // No second transition: the full cover is the door to the stream, and it just opens
         var there = false
         // The time of the frame, not of this callback: evenly shown frames move by even steps
         while (!there) withFrameMillis { t ->
             now.longValue = t
             there = t - transfer.startedAt >= ARRIVE_MS && isReady.value()
         }
+        // A picture that came in time opens straight from the cover; after the black it fades in
+        if (now.longValue - transfer.startedAt > ARRIVE_MS + VEIL_MS / 2) leaving.animateTo(1f, tween(LEAVE_MS))
         done.value()
     }
 
@@ -296,6 +305,7 @@ internal fun TransferScene(transfer: Transfer, ready: () -> Boolean, onDone: () 
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
+            .graphicsLayer { alpha = 1f - leaving.value }
             .pointerInput(Unit) {
                 awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
             }
@@ -396,6 +406,16 @@ internal fun TransferScene(transfer: Transfer, ready: () -> Boolean, onDone: () 
                 if (image != null) Image(image, transfer.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = BiasAlignment(0f, -0.35f))
                 else Image(painterResource(R.drawable.ic_prism_cat_logo), null, Modifier.fillMaxSize(0.6f), colorFilter = ColorFilter.tint(Color.White))
             }
+        }
+        // The cover, cut to the shape of the screen, is not a place to stay: black once the flight is over
+        val waiting by remember(transfer.startedAt) { derivedStateOf { elapsed() > ARRIVE_MS } }
+        if (waiting) {
+            Box(
+                Modifier.fillMaxSize()
+                    .graphicsLayer { alpha = ((elapsed() - ARRIVE_MS) / VEIL_MS.toFloat()).coerceIn(0f, 1f) }
+                    .background(PrismColors.PureBlack)
+            )
+            CatLoader({ (elapsed() - ARRIVE_MS - VEIL_MS).coerceAtLeast(0L) / 1000f })
         }
         // Darkens the foot of the picture for the name to be read
         Box(
