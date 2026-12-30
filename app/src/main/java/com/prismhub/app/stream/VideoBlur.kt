@@ -51,6 +51,8 @@ internal class VideoBlur(context: Context, private val video: SurfaceView) : Ima
                 turn = 1 - turn
                 if (!shown) {
                     shown = true
+                    // A menu closed just before this one may have hidden it meanwhile.
+                    visibility = VISIBLE
                     animate().alpha(1f).setDuration(180).start()
                 }
             }

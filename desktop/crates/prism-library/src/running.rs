@@ -168,7 +168,7 @@ mod tests {
     fn a_shortcut_never_claims_a_shared_folder_or_a_store() {
         let games = [game("a", exe(r"C:\a.lnk"), None), game("b", exe(r"C:\b.lnk"), None), game("c", exe(r"C:\c.lnk"), None)];
         let targets = [("a", r"C:\Users\x\Downloads\a.exe"), ("b", r"C:\Program Files (x86)\Steam\Steam.exe"), ("c", r"C:\Windows\System32\cmd.exe")];
-        let m = Matcher::from_targets(targets.iter().map(|(i, t)| (i.to_string().into(), t.to_string())));
+        let m = Matcher::from_targets(targets.iter().map(|(i, t)| (i.to_string(), t.to_string())));
         assert_eq!(id(&m, &games, r"C:\Users\x\Downloads\a.exe", None), Some(("a".into(), false)));
         assert_eq!(id(&m, &games, r"C:\Users\x\Downloads\setup.exe", None), None);
         assert_eq!(id(&m, &games, r"C:\Program Files (x86)\Steam\Steam.exe", None), None);

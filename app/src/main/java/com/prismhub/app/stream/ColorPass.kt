@@ -140,14 +140,16 @@ internal class ColorPass private constructor(
                 fresh.getTransformMatrix(transform)
                 hasFrame = true
             }
-            EGL14.eglQuerySurface(display, window, EGL14.EGL_WIDTH, size, 0)
-            val w = size[0]
-            EGL14.eglQuerySurface(display, window, EGL14.EGL_HEIGHT, size, 0)
-            GLES20.glViewport(0, 0, w, size[0])
             // The screen's buffers take turns: one presented without being drawn shows an old picture again,
             // and a few of them loop. So it is cleared first and only presented when the drawing worked.
             while (GLES20.glGetError() != GLES20.GL_NO_ERROR) Unit
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            // Asked only now: clearing takes the next buffer, and right after a resize the one before it still had
+            // the old size, which would leave the picture cut.
+            EGL14.eglQuerySurface(display, window, EGL14.EGL_WIDTH, size, 0)
+            val w = size[0]
+            EGL14.eglQuerySurface(display, window, EGL14.EGL_HEIGHT, size, 0)
+            GLES20.glViewport(0, 0, w, size[0])
             GLES20.glUniformMatrix4fv(uTransform, 1, false, transform, 0)
             GLES20.glUniform1f(uSaturation, grade.saturation / 100f)
             GLES20.glUniform1f(uContrast, grade.contrast / 100f)

@@ -122,10 +122,23 @@ class StreamSession internal constructor(
     fun pause() {
         say("pause")
         alarm.removeCallbacksAndMessages(null)
-        alarm.postDelayed({ end() }, 60_000)
+        away = true
+        if (!editing) alarm.postDelayed({ end() }, 60_000)
     }
 
+    private var away = false
+
+    /** The editor of the on-screen controls is open over the player: it takes as long as it needs. */
+    internal var editing = false
+        set(on) {
+            field = on
+            if (!away || phase.value == StreamPhase.ENDED) return
+            alarm.removeCallbacksAndMessages(null)
+            if (!on) alarm.postDelayed({ end() }, 60_000)
+        }
+
     fun resume() {
+        away = false
         alarm.removeCallbacksAndMessages(null)
         say("resume")
         askKey = true

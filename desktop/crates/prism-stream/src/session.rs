@@ -1033,18 +1033,26 @@ fn listen(l: Arc<Live>, tx: mpsc::Sender<Job>) {
     let mut last_fb = 0u32;
     let mut cut = false;
     let mut stalled = None::<u64>;
+    // Quanto o vídeo está parado com este processo andando, e quando isso foi somado pela última vez.
+    let (mut frozen, mut tick) = (0u64, l.ms());
     while !l.over() {
+        // Um salto grande é o PC inteiro engasgado (sem memória), e não o vídeo: conta só um passo.
+        let now = l.ms();
+        let step = (now - tick).min(250);
+        tick = now;
         match l.watch.stuck(l.ms()) {
             Some((what, since)) if stalled != Some(since) => {
                 stalled = Some(since);
+                frozen = (l.ms() - since).min(2_000);
                 l.log.line(&format!("vídeo parado há {} ms: {what}; {}", l.ms() - since, memory()));
             }
             None if stalled.take().is_some() => l.log.line("vídeo voltou a andar"),
-            _ => {}
+            Some(_) => frozen += step,
+            None => {}
         }
         // Chamada que não volta não dá para interromper: encerra e diz por quê, em vez de deixar a imagem
         // parada com os comandos passando.
-        if stalled.is_some_and(|since| l.ms().saturating_sub(since) > GIVE_UP_MS) {
+        if stalled.is_some() && frozen > GIVE_UP_MS {
             l.log.line("vídeo travado: transmissão encerrada");
             l.out.send(json!({"t": "state", "s": "ended", "why": "O vídeo travou no PC e a transmissão foi encerrada."}));
             l.stop.store(true, Relaxed);

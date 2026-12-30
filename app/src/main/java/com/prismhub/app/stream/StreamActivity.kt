@@ -70,6 +70,9 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     private var colorPass = false
     /** Times the colour pass died. After a few, the picture goes on without it rather than freeze. */
     private var colorStalls = 0
+    /** The surface is being replaced: it comes back as soon as the old one is gone. */
+    private var renewing = false
+    private var renewedAt = 0L
     private var liveAt = 0L
     private var noticeJob: Job? = null
     private var backAt = 0L
@@ -170,6 +173,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         }
         lifecycleScope.launch {
             session.info.filterNotNull().collect { i ->
+                // The size may have arrived before it, when the buffers could not be fixed yet.
+                sizeSurface()
                 matchRate(i.fps)
                 when {
                     !i.pad && ui.value.padShown -> notice("O PC está sem o driver de controle virtual (ViGEmBus). Mouse e teclado funcionam.", 7000)
@@ -276,7 +281,13 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, he: Int) {
         video?.redraw()
     }
-    override fun surfaceDestroyed(h: SurfaceHolder) = dropVideo()
+    override fun surfaceDestroyed(h: SurfaceHolder) {
+        dropVideo()
+        if (renewing) {
+            renewing = false
+            picture.post { picture.visibility = View.VISIBLE }
+        }
+    }
 
     private fun remakeVideo() {
         dropVideo()
@@ -284,7 +295,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         val p = store.prefs.value
         colorPass = needsColorPass()
         sizeSurface()
-        video = VideoOut(picture.holder.surface, p.smooth, p.saver, p.grade.takeIf { colorPass }, { runOnUiThread(::colorStalled) }) { w, h ->
+        video = VideoOut(picture.holder.surface, p.smooth, p.saver, p.grade.takeIf { colorPass }, { color -> runOnUiThread { stalled(color) } }) { w, h ->
             session.pictureSize.value = w to h
         }.also(session::attach)
         session.info.value?.let { matchRate(it.fps) }
@@ -303,9 +314,14 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         else picture.holder.setSizeFromLayout()
     }
 
-    private fun colorStalled() {
-        if (++colorStalls == 3) notice("O ajuste de cor falhou neste celular: a imagem segue sem ele.", 7000)
-        remakeVideo()
+    /** What leaving the player and coming back does, by itself: a new surface, which nobody holds yet. */
+    private fun stalled(color: Boolean) {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (video == null || renewing || now - renewedAt < 3000) return
+        renewedAt = now
+        if (color && ++colorStalls == 3) notice("O ajuste de cor falhou neste celular: a imagem segue sem ele.", 7000)
+        renewing = true
+        picture.visibility = View.INVISIBLE
     }
 
     private fun applyColor() {

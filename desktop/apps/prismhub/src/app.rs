@@ -1159,7 +1159,7 @@ impl App {
                     (Some(g), _) => {
                         self.launch_game(&g);
                     }
-                    (None, Some(t)) if !from_overlay => overlay::sys::focus_window(t.hwnd),
+                    (None, Some(t)) if !from_overlay && !self.cast.awaiting() => overlay::sys::focus_window(t.hwnd),
                     _ => {}
                 }
                 self.start_wave();
