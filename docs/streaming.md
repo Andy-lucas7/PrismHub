@@ -352,7 +352,8 @@ junto do pacote seguinte. A opção "Silenciar o PC" corta os alto-falantes e de
 
 - **Controle:** controle virtual de Xbox 360 pelo ViGEmBus, com vibração de volta. Sem o driver, o
   celular avisa, com o nome do que falta, e mouse e teclado seguem funcionando.
-- **Mouse e teclado:** `SendInput`. Movimento relativo vai como relativo, para a câmera dos jogos.
+- **Mouse e teclado:** `SendInput`. Com o ponteiro à vista, o movimento relativo vira posição absoluta (1 passo =
+  1 pixel, sem a aceleração do Windows); com ele escondido vai como relativo, para a câmera dos jogos.
 - **Limite do Windows:** jogos abertos como administrador ignoram mouse e teclado simulados por um
   programa comum. O controle virtual funciona neles.
 
@@ -406,6 +407,8 @@ A regra é "Automático". As configurações também têm "Sempre" e "Nunca". A 
 
 - Analógico esquerdo **flutuante**: nasce onde o polegar encosta, na metade esquerda.
 - Lado direito: A, B, X, Y em losango. O espaço livre da metade direita é o analógico direito.
+- No modo mouse, o analógico direito fica parado no lugar e responde só ao dedo sobre ele; o resto da
+  metade direita é o mouse.
 - Direcional, LB, RB, LT, RT, Menu, Exibir, L3 (toque duplo no analógico esquerdo) e R3.
 - Vários dedos ao mesmo tempo. Deslizar entre A e B aperta os dois na passagem.
 - Área de toque maior que o desenho, vibração curta ao apertar, tamanho e opacidade ajustáveis.

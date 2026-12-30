@@ -87,7 +87,7 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
     private class Finger(val role: Role, val item: Item?) {
         var bits = 0
         var faces = emptyList<Item>()
-        // Mouse mode: where the finger is and was born
+        // Where a mouse finger is, and where a mouse or stick finger was born
         var x = 0f
         var y = 0f
         var startX = 0f
@@ -254,26 +254,30 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
             else -> {
                 val dpad = items.filter { it.el.kind == PadKind.DPAD && far(it) < it.w / 2 * 1.3f }.minByOrNull(::far)
                 if (dpad != null) Finger(Role.DPAD, dpad) else {
-                    // In mouse mode the right stick stays where it is and answers to nothing: the finger on
-                    // it, or anywhere else on that half, is the mouse.
-                    val sticks = items.filter { it.el.kind == PadKind.STICK_L || it.el.kind == PadKind.STICK_R && !prefs.mouseMode }
+                    // In mouse mode the right stick stays where it is: it answers only to a finger on it, and
+                    // the rest of that half is the mouse.
+                    fun fixed(i: Item) = prefs.mouseMode && i.el.kind == PadKind.STICK_R
+                    val sticks = items.filter { it.el.kind == PadKind.STICK_L || it.el.kind == PadKind.STICK_R }
                     // On a stick, that one; elsewhere, the one of this half of the screen.
                     val half = if (x < width / 2f) PadKind.STICK_L else PadKind.STICK_R
                     val s = sticks.filter { far(it) < it.w / 2 * 1.2f }.minByOrNull(::far)
-                        ?: sticks.firstOrNull { it.el.kind == half }
+                        ?: sticks.firstOrNull { it.el.kind == half && !fixed(it) }
                         ?: if (prefs.mouseMode) null else return
                     if (s == null) mouseDown(x, y, at) ?: return
                     else {
                         if (s.pointer >= 0) return
                         s.pointer = id
-                        // The stick is born under the thumb.
-                        s.sx = x
-                        s.sy = y
+                        // A floating stick is born under the thumb.
+                        s.sx = if (fixed(s)) s.x else x
+                        s.sy = if (fixed(s)) s.y else y
                         s.moved = false
                         s.downAt = at
                         s.click = at - s.tapAt < 280
                         if (s.click) tick()
-                        Finger(Role.STICK, s)
+                        Finger(Role.STICK, s).also {
+                            it.startX = x
+                            it.startY = y
+                        }
                     }
                 }
             }
@@ -357,7 +361,8 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
                 var dx = (x - s.sx) / (s.w / 2)
                 var dy = (y - s.sy) / (s.w / 2)
                 val d = hypot(dx, dy)
-                if (d > 0.18f) s.moved = true
+                // From where the finger landed: on a fixed stick that can be far from its middle.
+                if (hypot(x - f.startX, y - f.startY) > s.w / 2 * 0.18f) s.moved = true
                 if (d > 1f) {
                     dx /= d
                     dy /= d
