@@ -57,6 +57,10 @@ internal class CommandQueue {
     private val padDirty = BooleanArray(4)
     /** Slots the PC was told to plug as a DualShock 4. */
     private val playStation = BooleanArray(4)
+    /** Buttons held by something other than the pad's own state. See [hold]. */
+    private val held = IntArray(4)
+    /** The PC said it knows [padKind]. One that does not stops at it for good, with everything after it. */
+    @Volatile var padKinds = false
     private var moveX = 0f
     private var moveY = 0f
 
@@ -87,11 +91,24 @@ internal class CommandQueue {
     /** Xbox or DualShock 4 on the PC. The state goes again, so the new pad is born as the old one was. */
     fun padKind(i: Int, ds4: Boolean) {
         if (i !in 0..3) return
+        val want = ds4 && padKinds
         synchronized(lock) {
-            if (playStation[i] == ds4) return
-            playStation[i] = ds4
-            add(byteArrayOf(9, i.toByte(), if (ds4) 1 else 0))
+            if (playStation[i] == want) return
+            playStation[i] = want
+            add(byteArrayOf(9, i.toByte(), if (want) 1 else 0))
             pads[i]?.let { add(padBytes(i, it)) }
+        }
+        wake()
+    }
+
+    /** Holds [buttons] on a pad until the next call, whatever its own state does meanwhile. 0 lets go. */
+    fun hold(i: Int, buttons: Int) {
+        if (i !in 0..3) return
+        synchronized(lock) {
+            if (held[i] == buttons) return
+            held[i] = buttons
+            val s = pads[i] ?: PadState().also { pads[i] = it }
+            add(padBytes(i, s))
         }
         wake()
     }
@@ -169,7 +186,7 @@ internal class CommandQueue {
     private fun padBytes(i: Int, s: PadState) = ByteArray(14).also {
         it[0] = 1
         it[1] = i.toByte()
-        it.putShort(2, s.buttons)
+        it.putShort(2, s.buttons or held[i])
         it[4] = s.lt.toByte()
         it[5] = s.rt.toByte()
         for (a in 0 until 4) it.putShort(6 + a * 2, s.axes[a])

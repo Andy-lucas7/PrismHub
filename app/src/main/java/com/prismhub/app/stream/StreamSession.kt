@@ -27,7 +27,7 @@ enum class StreamPhase { LAUNCHING, LIVE, PAUSED, RECONNECTING, ENDED }
 
 data class StreamInfo(
     val codec: String, val w: Int, val h: Int, val fps: Int, val kbps: Int, val pad: Boolean, val limits: List<String>,
-    /** This PC knows the command that picks the kind of pad. One that does not would stop at it for good. */
+    /** This PC knows the command that picks the kind of pad. */
     val ds4: Boolean = false
 )
 
@@ -314,6 +314,7 @@ class StreamSession internal constructor(
                     (m["limits"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty(),
                     m.bool("ds4")
                 )
+                commands.padKinds = i.ds4
                 store.sawPc(m.pcScreen())
                 video?.let { it.fps = i.fps; it.width = i.w; it.height = i.h }
                 pictureSize.value = i.w to i.h

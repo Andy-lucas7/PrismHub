@@ -431,6 +431,9 @@ mod tests {
         assert!(r.buttons.contains(ds4::Ds4ButtonFlags::CROSS | ds4::Ds4ButtonFlags::TRIGGER_LEFT));
         assert!(!r.buttons.contains(ds4::Ds4ButtonFlags::CIRCLE));
         assert_eq!((r.thumb_lx, r.thumb_ly, r.thumb_rx), (255, 0, 0));
+        // O botão da sobreposição chega como Home e sai como PS.
+        let home = ds4_report(&Pad { buttons: XButtons::GUIDE, lt: 0, rt: 0, axes: [0; 4] });
+        assert!(home.special.contains(ds4::Ds4SpecialButton::PS));
     }
 
     #[test]

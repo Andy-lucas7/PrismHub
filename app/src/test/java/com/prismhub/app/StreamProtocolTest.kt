@@ -218,6 +218,52 @@ class StreamProtocolTest {
         assertFalse(q.pending)
     }
 
+    private fun CommandQueue.sent(): ByteArray {
+        val out = ByteArray(1300)
+        var all = ByteArray(0)
+        write(1200, out) { all += out.copyOfRange(4, it) }
+        return all
+    }
+
+    private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
+
+    /** The PC's test `sobreposicao_do_celular` reads these same bytes. */
+    @Test
+    fun overlayButtonHoldsHomeWhileTheFingerLeaves() {
+        val q = CommandQueue()
+        q.padReady(0)
+        q.confirm(1)
+        // The tap: Home goes down, and the finger leaving sends the pad's own state, which has no Home.
+        q.hold(0, PadState.GUIDE)
+        q.pad(0, PadState())
+        assertEquals("0100040000000000000000000000", q.sent().hex())
+        // A stick moved meanwhile does not let go of it either.
+        q.pad(0, PadState().apply { axes[0] = 256 })
+        q.hold(0, 0)
+        assertEquals(
+            "0100040000000000000000000000" + "0100040000000100000000000000" + "0100000000000100000000000000",
+            q.sent().hex()
+        )
+    }
+
+    /** An older PC never confirms a command it does not know, and everything after it would wait forever. */
+    @Test
+    fun anOlderPcNeverGetsAnUnknownCommand() {
+        val old = CommandQueue()
+        old.padKind(0, true)
+        old.padReady(0)
+        old.mouseButton(1, true)
+        assertEquals("0100000000000000000000000000" + "050101", old.sent().hex())
+
+        val new = CommandQueue()
+        new.padKind(0, true)
+        new.padReady(0)
+        // Known only when the stream's details arrive: the pad already there changes kind.
+        new.padKinds = true
+        new.padKind(0, true)
+        assertEquals("0100000000000000000000000000" + "090001" + "0100000000000000000000000000", new.sent().hex())
+    }
+
     @Test
     fun linkKeyMatchesThePc() {
         val k = linkKey(ByteArray(16) { 9 })

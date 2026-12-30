@@ -356,7 +356,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         touch.padIndex = minOf(physical.padCount, 3)
         touch.padVisible = show
         if (show) {
-            session.commands.padKind(touch.padIndex, session.info.value?.ds4 == true && p.playStationFor(store.game.value))
+            session.commands.padKind(touch.padIndex, p.playStationFor(store.game.value))
             session.commands.padReady(touch.padIndex)
         }
         ui.value = ui.value.copy(padShown = show)
@@ -456,13 +456,16 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         }
     }
 
+    /** Home opens the PC's overlay. Held apart from the pad: the finger leaving the button sends the pad's state too. */
     private fun guide() {
         val slot = touch.padIndex
-        val s = PadState().apply { buttons = PadState.GUIDE }
         lifecycleScope.launch {
-            session.commands.pad(slot, s)
-            delay(120)
-            session.commands.pad(slot, PadState())
+            session.commands.hold(slot, PadState.GUIDE)
+            try {
+                delay(120)
+            } finally {
+                session.commands.hold(slot, 0)
+            }
         }
     }
 
