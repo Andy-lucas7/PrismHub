@@ -176,8 +176,11 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
                 // The size may have arrived before it, when the buffers could not be fixed yet.
                 sizeSurface()
                 matchRate(i.fps)
+                refreshPad()
                 when {
                     !i.pad && ui.value.padShown -> notice("O PC está sem o driver de controle virtual (ViGEmBus). Mouse e teclado funcionam.", 7000)
+                    !i.ds4 && ui.value.padShown && store.prefs.value.playStationFor(store.game.value) ->
+                        notice("O PrismHub do PC é de outra versão: o controle vai como Xbox. Feche-o e abra de novo, ou atualize.", 7000)
                     "fps" in i.limits -> notice("O monitor do PC vai até ${i.fps} Hz: transmitindo a ${i.fps} fps.")
                     "height" in i.limits -> notice("O monitor do PC tem ${i.h} linhas: transmitindo em ${i.h}p.")
                 }
@@ -353,7 +356,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         touch.padIndex = minOf(physical.padCount, 3)
         touch.padVisible = show
         if (show) {
-            session.commands.padKind(touch.padIndex, p.playStationFor(store.game.value))
+            session.commands.padKind(touch.padIndex, session.info.value?.ds4 == true && p.playStationFor(store.game.value))
             session.commands.padReady(touch.padIndex)
         }
         ui.value = ui.value.copy(padShown = show)

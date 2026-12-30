@@ -25,7 +25,11 @@ import kotlinx.serialization.json.putJsonObject
 
 enum class StreamPhase { LAUNCHING, LIVE, PAUSED, RECONNECTING, ENDED }
 
-data class StreamInfo(val codec: String, val w: Int, val h: Int, val fps: Int, val kbps: Int, val pad: Boolean, val limits: List<String>)
+data class StreamInfo(
+    val codec: String, val w: Int, val h: Int, val fps: Int, val kbps: Int, val pad: Boolean, val limits: List<String>,
+    /** This PC knows the command that picks the kind of pad. One that does not would stop at it for good. */
+    val ds4: Boolean = false
+)
 
 data class StreamStats(
     val received: Int, val shown: Int, val mbps: Float, val hostMs: Float, val netMs: Float,
@@ -307,7 +311,8 @@ class StreamSession internal constructor(
                 val i = StreamInfo(
                     m.str("codec"), m.int("w").coerceIn(16, 8192), m.int("h").coerceIn(16, 8192), m.int("fps").coerceIn(1, 240),
                     m.int("kbps"), m.bool("pad"),
-                    (m["limits"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
+                    (m["limits"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty(),
+                    m.bool("ds4")
                 )
                 store.sawPc(m.pcScreen())
                 video?.let { it.fps = i.fps; it.width = i.w; it.height = i.h }

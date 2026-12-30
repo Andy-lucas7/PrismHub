@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::mem::size_of;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use vigem_client::{Client, TargetId, XButtons, XGamepad, Xbox360Wired};
 use vigem_rust as ds4;
@@ -21,12 +22,17 @@ pub fn has_pad_driver() -> bool {
     Client::connect().is_ok()
 }
 
+/// Espera antes de tentar ligar de novo um controle que falhou.
+const RETRY: Duration = Duration::from_secs(5);
+
 pub struct Injector {
     client: Option<Arc<Client>>,
     pads: [Option<Virtual>; 4],
     /// Quais índices o celular quer como DualShock 4.
     playstation: [bool; 4],
     ds4: Option<ds4::Client>,
+    /// Quando cada índice falhou ao ligar.
+    failed: [Option<Instant>; 4],
     keys: BTreeSet<u16>,
     buttons: BTreeSet<u8>,
     rumble: Rumble,
@@ -173,6 +179,7 @@ impl Injector {
             pads: Default::default(),
             playstation: [false; 4],
             ds4: None,
+            failed: [None; 4],
             keys: BTreeSet::new(),
             buttons: BTreeSet::new(),
             rumble,
@@ -196,6 +203,7 @@ impl Injector {
                     let Some(want) = self.playstation.get_mut(i as usize) else { continue };
                     if *want != ps {
                         *want = ps;
+                        self.failed[i as usize] = None;
                         // Sai o antigo antes de o próximo estado criar o novo: nunca há dois.
                         self.pads[i as usize] = None;
                     }
@@ -249,7 +257,14 @@ impl Injector {
             return;
         }
         if self.pads[n].is_none() {
-            self.pads[n] = if self.playstation[n] { self.plug_ds4(i) } else { self.plug_xbox(i) };
+            // Cada tentativa pode levar segundos nesta mesma thread, que também aplica mouse e teclado.
+            if self.failed[n].is_some_and(|t| t.elapsed() < RETRY) {
+                return;
+            }
+            // Um DualShock 4 que não liga não deixa a pessoa sem controle.
+            let ds4 = if self.playstation[n] { self.plug_ds4(i) } else { None };
+            self.pads[n] = ds4.or_else(|| self.plug_xbox(i));
+            self.failed[n] = self.pads[n].is_none().then(Instant::now);
         }
         match &mut self.pads[n] {
             Some(Virtual::Xbox(t)) => {
