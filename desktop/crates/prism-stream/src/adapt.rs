@@ -1,5 +1,5 @@
-//! Bitrate que acompanha a rede: cai quando o celular perde pacotes e volta aos poucos quando a rede
-//! melhora. O bitrate pedido pelo celular, escolhido pelo app ou fixado pela pessoa, é o teto.
+//! Bitrate que acompanha a rede: cai quando ela não dá conta (pacotes perdidos, envio represado no PC ou
+//! quadros chegando atrasados) e volta aos poucos quando melhora. O bitrate pedido pelo celular, escolhido pelo app ou fixado pela pessoa, é o teto.
 
 /// Perda, em décimos de %, que corta forte, que corta de leve e abaixo da qual a rede está limpa.
 const BAD: u16 = 50;
@@ -10,6 +10,29 @@ const FLOOR_KBPS: u32 = 3_000;
 /// Segundos limpos antes de subir, e o máximo depois de subidas que não se sustentaram.
 const CALM: u32 = 3;
 const CALM_MAX: u32 = 24;
+
+/// Milissegundos de cada segundo que o PC passou esperando o envio do quadro anterior.
+const BLOCKED_BAD: u32 = 250;
+const BLOCKED_MILD: u32 = 100;
+/// Atraso de rede visto pelo celular, em ms. Numa rede local com folga fica em poucos milissegundos.
+const LATE_BAD: u32 = 150;
+const LATE_MILD: u32 = 60;
+const LATE_HOLD: u32 = 40;
+
+/// Junta os três sinais na escala da perda (décimos de %). Sinal fraco de Wi-Fi quase não perde pacote,
+/// porque o rádio insiste até entregar: o que aparece é fila, no PC ou no caminho.
+pub fn pressure(loss: u16, blocked_ms: u32, late_ms: u32) -> u16 {
+    let queue = if blocked_ms >= BLOCKED_BAD || late_ms >= LATE_BAD {
+        BAD
+    } else if blocked_ms >= BLOCKED_MILD || late_ms >= LATE_MILD {
+        MILD
+    } else if late_ms >= LATE_HOLD {
+        CLEAN
+    } else {
+        0
+    };
+    loss.max(queue)
+}
 
 pub struct Adapt {
     /// Fração do teto em uso, em milésimos.
@@ -79,6 +102,18 @@ mod tests {
             a.second(0, 60_000);
         }
         assert_eq!(a.kbps(60_000), 60_000);
+    }
+
+    #[test]
+    fn fila_sem_perda_tambem_corta() {
+        assert_eq!(pressure(0, 0, 8), 0);
+        assert_eq!(pressure(0, 0, 45), CLEAN);
+        assert_eq!(pressure(0, 120, 0), MILD);
+        assert_eq!(pressure(0, 0, 200), BAD);
+        assert_eq!(pressure(80, 0, 0), 80);
+        let mut a = Adapt::default();
+        a.second(pressure(0, 600, 0), 60_000);
+        assert_eq!(a.kbps(60_000), 42_000);
     }
 
     #[test]
