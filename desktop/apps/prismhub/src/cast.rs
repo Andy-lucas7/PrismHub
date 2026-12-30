@@ -88,6 +88,8 @@ pub struct Cast {
     launched: Option<(String, Instant)>,
     /// Pedido do celular por um jogo que já está a caminho: espera a janela em vez de abrir outro.
     waiting: Option<Game>,
+    /// Foi o celular que escolheu esse jogo: se for preciso abri-lo, ele é do celular.
+    picked: bool,
     /// Desde quando a transmissão está sem janela.
     lost: Option<Instant>,
     /// Jogo que o celular abriu pela biblioteca: id, janela (0 até aparecer) e quando foi pedido.
@@ -132,6 +134,7 @@ impl Cast {
             opening: None,
             launched: None,
             waiting: None,
+            picked: false,
             lost: None,
             mine: None,
             closing: false,
@@ -198,6 +201,11 @@ impl Cast {
         game.filter(|_| self.waiting.is_none())
     }
 
+    /// O jogo pedido ainda está a caminho: a janela que está aberta agora é de outro.
+    pub fn awaiting(&self) -> bool {
+        self.waiting.is_some()
+    }
+
     pub fn stop(&mut self) {
         self.waiting = None;
         self.opening = None;
@@ -254,6 +262,7 @@ impl Cast {
         let called = matches!(status, Status::On { .. }).then(|| self.host.take_called()).flatten();
         if let (Some(asked), Status::On { phone, .. }) = (called, &status) {
             self.closing = false;
+            self.picked = asked.is_some();
             let wanted = asked.and_then(|id| {
                 let open = self.playing().filter(|t| t.game.as_ref().is_some_and(|g| g.id == id));
                 // Aberto mas atrás de outra janela (ou de antes do PrismHub): entra nele, sem abrir de novo.
@@ -288,6 +297,7 @@ impl Cast {
             match (&self.status, &status) {
                 (Status::Idle | Status::Pairing | Status::Failed(_), Status::On { phone, .. }) => {
                     let t = self.target.clone();
+                    self.picked = false;
                     self.host.set_window(t.as_ref().map_or(0, |t| t.hwnd));
                     let launch = t.filter(|t| t.hwnd == 0).and_then(|t| t.game);
                     self.opening = launch.clone().map(|g| (g, Instant::now()));
@@ -324,6 +334,9 @@ impl Cast {
                 } else if !self.coming(ov, &g.id) {
                     self.waiting = None;
                     self.opening = Some((g.clone(), Instant::now()));
+                    if self.picked {
+                        self.mine = Some((g.id.clone(), 0, Instant::now()));
+                    }
                     event = Some(Event::Launch(Box::new(g)));
                 }
             }
