@@ -330,7 +330,7 @@ impl NetMenu {
             p.hot(z + 3, row, HOT_ROW + i as u32);
             let forget = item.known();
             let right = row.right() - if forget { 58.0 * s } else { 16.0 * s };
-            p.text(z + 3, &format!("nm.{slot}.a"), action, Txt::new(14.0 * s, 700, fg).align(Align::End), right, row.y + rh * 0.5 - 9.0 * s);
+            p.mid(z + 3, &format!("nm.{slot}.a"), action, Txt::new(14.0 * s, 700, fg).align(Align::End), right, row.y + rh * 0.5);
             if forget {
                 let b = Rect::new(row.right() - 48.0 * s, row.y + rh * 0.5 - 18.0 * s, 36.0 * s, 36.0 * s);
                 // Só o ícone; vira botão branco, sem borda, sob o mouse.
@@ -398,7 +398,8 @@ impl NetMenu {
         p.hot(z + 1, field, HOT_FIELD);
         let shown = if pw.show { pw.text.clone() } else { "•".repeat(pw.text.chars().count()) };
         let (shown, color) = if shown.is_empty() { ("Digite a senha".to_string(), TEXT3) } else { (format!("{shown}|"), TEXT) };
-        p.text_ellipsis(z + 1, "nm.pw.v", &shown, nivra::Font::new(FONT, 20.0 * s, 500), iw - 80.0 * s, [field.x + 18.0 * s, field.y + 17.0 * s], color);
+        let vh = p.measure("nm.pw.v", &shown, Txt::new(20.0 * s, 500, color)).1;
+        p.text_ellipsis(z + 1, "nm.pw.v", &shown, nivra::Font::new(FONT, 20.0 * s, 500), iw - 80.0 * s, [field.x + 18.0 * s, field.y + (field.h - vh) * 0.5], color);
         let eye = Rect::new(field.right() - 52.0 * s, field.y + 10.0 * s, 40.0 * s, 40.0 * s);
         self.round(p, z + 1, "nm.pw.eye", if pw.show { '\u{ED1A}' } else { '\u{E7B3}' }, eye, false, s);
         p.hot(z + 3, eye, HOT_EYE);

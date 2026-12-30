@@ -12,6 +12,7 @@ pub mod dialogs;
 pub mod edit;
 pub mod fx;
 pub mod goo;
+pub mod ink;
 pub mod keys;
 pub mod knob;
 pub mod net;
@@ -157,6 +158,6 @@ impl Toast {
         let (tw, _) = p.measure("toast", text, st);
         let r = Rect::new(cx - tw * 0.5 - 22.0 * s, bottom - 52.0 * s, tw + 44.0 * s, 44.0 * s);
         p.panel(z, r, 22.0 * s, rgba(28.0 / 255.0, 28.0 / 255.0, 34.0 / 255.0, 0.92 * a), 1.0 * s, white(0.14 * a));
-        p.text(z + 1, "toast", text, st, r.x + 22.0 * s, r.y + 12.0 * s);
+        p.mid(z + 1, "toast", text, st, r.x + 22.0 * s, r.y + r.h * 0.5);
     }
 }

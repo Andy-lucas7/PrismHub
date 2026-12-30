@@ -553,7 +553,7 @@ impl AddMenuView {
                 let bw = (tw + 18.0 * s).max(28.0 * s);
                 let br = Rect::new(b.right() - bw - 16.0 * s, b.y + b.h * 0.5 - 14.0 * s, bw, 28.0 * s);
                 p.rect(z + 2, br, 14.0 * s, if on { BLACK } else { white(1.0) });
-                p.text(z + 3, &format!("add.sec.{i}.n"), &label, st.align(Align::Center), br.x + bw * 0.5, br.y + 5.0 * s);
+                p.mid(z + 3, &format!("add.sec.{i}.n"), &label, st.align(Align::Center), br.x + bw * 0.5, br.y + br.h * 0.5);
             }
             y += 86.0 * s;
         }
@@ -645,7 +645,7 @@ impl AddMenuView {
                 let (tw, _) = p.measure(&format!("add.it.{slot}.n"), &label, st);
                 let br = Rect::new(b.right() - tw - 36.0 * s, b.y + row_h * 0.5 - 14.0 * s, tw + 20.0 * s, 28.0 * s);
                 p.rect(z + 3, br, 14.0 * s, if on { BLACK } else { white(1.0) });
-                p.text(z + 4, &format!("add.it.{slot}.n"), &label, st, br.x + 10.0 * s, br.y + 5.0 * s);
+                p.mid(z + 4, &format!("add.it.{slot}.n"), &label, st, br.x + 10.0 * s, br.y + br.h * 0.5);
             }
         }
         scrollbar(p, z + 2, card, self.top, visible, sec.items.len());
@@ -714,10 +714,10 @@ impl AddMenuView {
                 }
                 p.text(z + 2, &format!("add.c.{slot}.d"), &ellipsize(&meta, 84), Txt::new(13.0 * s, 500, subc), b.x + 56.0 * s, b.y + 37.0 * s);
                 if c.in_library {
-                    p.text(z + 2, &format!("add.c.{slot}.l"), "Já na biblioteca", Txt::new(13.0 * s, 600, subc).align(Align::End), b.right() - 18.0 * s, b.y + 22.0 * s);
+                    p.mid(z + 2, &format!("add.c.{slot}.l"), "Já na biblioteca", Txt::new(13.0 * s, 600, subc).align(Align::End), b.right() - 18.0 * s, b.y + row_h * 0.5);
                 } else if c.game.confidence < 100 {
                     let conf = format!("{}%", c.game.confidence);
-                    p.text(z + 2, &format!("add.c.{slot}.l"), &conf, Txt::new(13.0 * s, 600, subc).align(Align::End), b.right() - 18.0 * s, b.y + 22.0 * s);
+                    p.mid(z + 2, &format!("add.c.{slot}.l"), &conf, Txt::new(13.0 * s, 600, subc).align(Align::End), b.right() - 18.0 * s, b.y + row_h * 0.5);
                 }
             }
             scrollbar(p, z + 2, card, *top, visible, v.len());
@@ -728,12 +728,12 @@ impl AddMenuView {
         let addr = Rect::new(r.x, by, 240.0 * s, 52.0 * s);
         p.pill(z + 1, "add.btn.add", &label, Some(ic::ADD), addr, n_pick > 0, false, 16.0 * s);
         p.hot(z + 5, addr, 20);
-        p.text(z + 1, "add.btn.addk", hint(NavAction::Options), Txt::new(13.0 * s, 700, TEXT3), r.x + 252.0 * s, by + 17.0 * s);
+        p.mid(z + 1, "add.btn.addk", hint(NavAction::Options), Txt::new(13.0 * s, 700, TEXT3), r.x + 252.0 * s, by + 26.0 * s);
         if matches!(target, BrowseTarget::Folder(_)) {
             let wr = Rect::new(r.x + 290.0 * s, by, 260.0 * s, 52.0 * s);
             p.pill(z + 1, "add.btn.watch", "Vigiar esta pasta", Some(ic::FOLDER), wr, false, false, 16.0 * s);
             p.hot(z + 5, wr, 21);
-            p.text(z + 1, "add.btn.watchk", hint(NavAction::Start), Txt::new(13.0 * s, 700, TEXT3), r.x + 562.0 * s, by + 17.0 * s);
+            p.mid(z + 1, "add.btn.watchk", hint(NavAction::Start), Txt::new(13.0 * s, 700, TEXT3), r.x + 562.0 * s, by + 26.0 * s);
         }
     }
 
@@ -762,7 +762,7 @@ impl AddMenuView {
                 p.focus_ring(z + 2, b, 16.0 * s);
             }
             let (text, color) = if value.is_empty() { (hint.to_string(), TEXT3) } else { (value.to_string(), TEXT) };
-            let (tw, _) = p.text(z + 2, &format!("add.uri.{i}.v"), &ellipsize(&text, 70), Txt::new(18.0 * s, 500, color), b.x + 18.0 * s, b.y + 15.0 * s);
+            let (tw, _) = p.mid(z + 2, &format!("add.uri.{i}.v"), &ellipsize(&text, 70), Txt::new(18.0 * s, 500, color), b.x + 18.0 * s, b.y + b.h * 0.5);
             if i == *field {
                 let cx = if value.is_empty() { b.x + 18.0 * s } else { b.x + 20.0 * s + tw };
                 p.rect(z + 3, Rect::new(cx, b.y + 14.0 * s, 2.0 * s, 28.0 * s), 1.0 * s, white(1.0));

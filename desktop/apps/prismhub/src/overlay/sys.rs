@@ -31,10 +31,11 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::ColorSystem::SetDeviceGammaRamp;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY,
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOUSEEVENTF_MOVE,
+    MOUSEINPUT, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, IsIconic, IsWindowVisible, ShowWindow, SW_RESTORE, GetWindowTextW, GetWindowThreadProcessId, IsWindow, PostMessageW, SetForegroundWindow, WM_CLOSE,
+    AllowSetForegroundWindow, ASFW_ANY, GetForegroundWindow, IsIconic, IsWindowVisible, ShowWindow, SW_RESTORE, GetWindowTextW, GetWindowThreadProcessId, IsWindow, PostMessageW, SetForegroundWindow, WM_CLOSE,
 };
 
 // ───────────────────────── Jogo em primeiro plano ─────────────────────────
@@ -126,6 +127,19 @@ pub fn focus_window(hwnd: isize) {
             let _ = ShowWindow(HWND(hwnd as _), SW_RESTORE);
         }
         let _ = SetForegroundWindow(HWND(hwnd as _));
+    }
+}
+
+/// Libera o primeiro plano para o que for aberto agora, sem mostrar janela. Um processo em segundo plano
+/// não tem esse direito; quem gerou a última entrada tem, e um movimento de zero pixel basta.
+pub fn allow_foreground() {
+    let nudge = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: MOUSEEVENTF_MOVE, ..Default::default() } },
+    };
+    unsafe {
+        SendInput(&[nudge], std::mem::size_of::<INPUT>() as i32);
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
 }
 
@@ -546,7 +560,6 @@ pub fn mute_mics(on: bool, mut levels: std::collections::HashMap<String, f32>) -
 }
 
 fn mouse(flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT_MOUSE, MOUSEINPUT};
     let i = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, mouseData: data as u32, dwFlags: flags, time: 0, dwExtraInfo: 0 } } };
     unsafe {
         SendInput(&[i], std::mem::size_of::<INPUT>() as i32);
@@ -554,7 +567,7 @@ fn mouse(flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS, 
 }
 
 pub fn mouse_move(dx: i32, dy: i32) {
-    mouse(windows::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_MOVE, dx, dy, 0);
+    mouse(MOUSEEVENTF_MOVE, dx, dy, 0);
 }
 
 pub fn mouse_button(right: bool, down: bool) {

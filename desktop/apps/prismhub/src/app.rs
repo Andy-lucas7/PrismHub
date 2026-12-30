@@ -67,22 +67,6 @@ struct MouseMode {
     acc: (f32, f32),
 }
 
-/// Outfit (títulos) e Inter (corpo) por peso, como no canvas. Instâncias estáticas: o motor de
-/// texto não aplica o eixo `wght` de fontes variáveis.
-const FONTS: [&[u8]; 10] = [
-    include_bytes!("../assets/fonts/outfit-300.ttf"),
-    include_bytes!("../assets/fonts/outfit-400.ttf"),
-    include_bytes!("../assets/fonts/outfit-500.ttf"),
-    include_bytes!("../assets/fonts/outfit-600.ttf"),
-    include_bytes!("../assets/fonts/outfit-700.ttf"),
-    include_bytes!("../assets/fonts/outfit-800.ttf"),
-    include_bytes!("../assets/fonts/inter-400.ttf"),
-    include_bytes!("../assets/fonts/inter-500.ttf"),
-    include_bytes!("../assets/fonts/inter-600.ttf"),
-    include_bytes!("../assets/fonts/inter-700.ttf"),
-];
-
-
 /// Acorda o laço da janela (InvalidateRect) a partir de qualquer thread.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
@@ -313,6 +297,7 @@ impl App {
         svc.send(Cmd::Menu); // pré-carrega o menu de Adicionar: abre na hora
         svc.send(Cmd::Refresh);
         crate::update::watch(Arc::clone(&waker));
+        crate::wave::warm();
 
         let status_waker = Arc::clone(&waker);
         let monitor = StatusMonitor::start(Duration::from_secs(3), Arc::new(move || status_waker()));
@@ -434,7 +419,7 @@ impl App {
         self.handheld.gpu_name = gpu.adapter_name().to_string();
         let mut gfx = Renderer::new(gpu, surface.format());
         crate::ui::baked::register(&mut gfx.images);
-        for data in FONTS {
+        for (_, _, data) in crate::ui::ink::FONTS {
             gfx.text.register_font_static(data);
         }
         self.ov = self.ov_handles.and_then(|(h, nh)| {
@@ -1225,9 +1210,12 @@ impl App {
         use std::sync::atomic::Ordering::Relaxed;
         // A cobertura espera a onda acabar: por baixo dela a onda ficaria escondida.
         let waving = self.wave.as_ref().is_some_and(|w| w.playing());
-        // Sai da frente enquanto o Windows pede um OK: a janela ficaria por baixo dela.
-        let want = if self.cast.streaming() && !waving && !self.cast.confirming() { self.handheld.prefs.cover } else { Style::Off };
         // Dispensada por Ctrl+Shift+P, continua assim até a transmissão acabar ou o ajuste mudar.
+        if self.cast.streaming() && self.cover.as_ref().is_some_and(|c| c.dismissed() && c.style == self.handheld.prefs.cover) {
+            return false;
+        }
+        // Sai da frente enquanto o Windows pede um OK: a janela ficaria por baixo dela.
+        let want = if self.cast.watched() && !waving && !self.cast.confirming() { self.handheld.prefs.cover } else { Style::Off };
         if self.cover.as_ref().map_or(Style::Off, |c| c.style) != want {
             self.cover = None;
             if want != Style::Off {
@@ -2441,16 +2429,15 @@ impl App {
         self.portal = Some(Portal { art, from, t: 0.0, fade: 0.0 });
     }
 
-    /// Pedido do celular: o hub vem para a frente (o jogo herda o foco) e abre direto, porque escondido
-    /// na bandeja não há quadro para animar a abertura.
+    /// Pedido do celular. Com o hub aberto ele vem para a frente (o jogo herda o foco); na bandeja continua
+    /// lá, sem criar janela nem GPU: só a onda aparece, e o foco é liberado direto para o jogo.
     fn launch_for_phone(&mut self, g: &Game) {
-        crate::startlog::write(format_args!("janela mostrada: jogo pedido pelo celular"));
-        self.wake_or_log();
-        let _ = unsafe {
-            use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOW};
-            ShowWindow(HWND(self.hwnd as _), SW_SHOW)
-        };
-        overlay::sys::focus_window(self.hwnd);
+        if overlay::sys::window_shown(self.hwnd) {
+            self.wake_or_log();
+            overlay::sys::focus_window(self.hwnd);
+        } else {
+            overlay::sys::allow_foreground();
+        }
         self.launch_now(g);
     }
 

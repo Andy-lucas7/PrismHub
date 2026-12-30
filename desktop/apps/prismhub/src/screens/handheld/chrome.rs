@@ -243,7 +243,9 @@ fn sheet(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     p.stroke(zi + 1, b, f.s(14.0), f.s(1.5), ink(lb, inner));
     p.text_centered(zi + 1, "hh.sh.b", prism_ui::input::hint(prism_ui::input::NavAction::Back), Font::new(BODY, f.s(13.0), 700), b.center(), ink(lb, inner));
     p.hit(zi, back, Hit::SheetBack);
-    p.text(zi + 1, "hh.sh.back", "Recolher", Font::new(BODY, f.s(15.0), 500), [b.right() + f.s(8.0), back.center()[1] - f.s(10.0)], ink(lb, inner));
+    let bf = Font::new(BODY, f.s(15.0), 500);
+    let bh = p.measure("hh.sh.back", "Recolher", bf, 0.0).height;
+    p.text(zi + 1, "hh.sh.back", "Recolher", bf, [b.right() + f.s(8.0), back.center()[1] - bh * 0.5], ink(lb, inner));
 
     // Logo do jogo (ou o nome).
     let logo_box = Rect::new(r.x + f.s(40.0), r.y + f.s(250.0), f.s(420.0), f.s(110.0));
@@ -434,7 +436,7 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
                 let d = f.s(32.0);
                 p.rect(zi + 1, Rect::new(mid[0] - d * 0.5, mid[1] - d * 0.5, d, d), d * 0.5, alpha(chip, h * op));
             }
-            icon(p, zi + 2, &format!("hh.q.n{i}"), "\u{E76C}", f.s(14.0), [mid[0], mid[1] - f.s(2.0)], alpha(lerp4(fg, ink_on, h), op));
+            icon(p, zi + 2, &format!("hh.q.n{i}"), "\u{E76C}", f.s(14.0), mid, alpha(lerp4(fg, ink_on, h), op));
         }
         p.text_ellipsis(zi + 1, &format!("hh.q.s{i}"), &state, Font::new(BODY, f.s(13.0), 400), r.w - side, [r.x + f.s(16.0), r.y + f.s(40.0)], alpha(fg, 0.75 * op));
         if toggle {
@@ -572,8 +574,7 @@ fn ink(lit: f32, a: f32) -> [f32; 4] {
 }
 
 fn icon(p: &mut Painter<'_>, z: u32, slot: &str, glyph: &str, size: f32, center: [f32; 2], color: [f32; 4]) {
-    let pad = crate::ui::paint::nivra_text_pad(size);
-    p.text_centered(z, slot, glyph, Font::new(crate::ui::paint::icon_font(), size, 400), [center[0] - pad, center[1] - pad], color);
+    p.text_centered(z, slot, glyph, Font::new(crate::ui::paint::icon_font(), size, 400), center, color);
 }
 
 /// Rodapé: botão redondo de fechar o hub e o de desligar (ambos esticam ao passar o mouse),
@@ -631,7 +632,9 @@ fn footer(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame, panel: Rect, zi: u3
                 p.rect(zi + 7, r, f.s(16.0), alpha(WHITE, lit * a));
             }
             icon(p, zi + 8, &format!("hh.q.pi{k}"), glyph, f.s(18.0), [r.x + f.s(24.0), r.center()[1]], ink(lit, a));
-            p.text(zi + 8, &format!("hh.q.pn{k}"), name, Font::new(BODY, f.s(15.0), 600), [r.x + f.s(50.0), r.center()[1] - f.s(10.0)], ink(lit, a));
+            let slot = format!("hh.q.pn{k}");
+            let h = p.measure(&slot, name, label, 0.0).height;
+            p.text(zi + 8, &slot, name, label, [r.x + f.s(50.0), r.center()[1] - h * 0.5], ink(lit, a));
         }
     }
     // Seta '^' piscando em fade (some quando o botão abre).

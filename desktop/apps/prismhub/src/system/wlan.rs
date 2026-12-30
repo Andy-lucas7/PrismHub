@@ -457,11 +457,8 @@ pub fn list(fresh: bool) -> mpsc::Receiver<Result<Vec<Network>, ScanError>> {
             return;
         };
         if fresh {
-            if let Ok(known) = c.list() {
-                if !known.is_empty() {
-                    let _ = tx.send(Ok(known));
-                }
-            }
+            // O que o Windows já sabe sai na hora; a varredura chega depois.
+            let _ = tx.send(c.list());
             c.scan();
             std::thread::sleep(Duration::from_millis(3500));
         }

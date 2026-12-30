@@ -714,7 +714,7 @@ impl SetupView {
                 let cy = yy + sdy * 0.5;
                 let c = Rect::new(sg.x + pad, cy + 2.0 * s, 34.0 * s, 34.0 * s);
                 p.rect(z + 1, c, 17.0 * s, white(0.14 * sa));
-                p.text(z + 2, &format!("setup.sg.n{n}"), &(n + 1).to_string(), Txt::new(17.0 * s, 700, fa(TEXT, sa)).align(Align::Center), c.x + c.w * 0.5, c.y + 6.0 * s);
+                p.mid(z + 2, &format!("setup.sg.n{n}"), &(n + 1).to_string(), Txt::new(17.0 * s, 700, fa(TEXT, sa)).align(Align::Center), c.x + c.w * 0.5, c.y + c.h * 0.5);
                 p.text(z + 1, &format!("setup.sg.s{n}.t"), t, Txt::new(18.0 * s, 600, fa(TEXT, sa)), c.right() + 16.0 * s, cy);
                 p.text(z + 1, &format!("setup.sg.s{n}.d"), d, Txt::new(14.0 * s, 500, fa(TEXT2, sa)).wrap(sg.w - 2.0 * pad - 52.0 * s), c.right() + 16.0 * s, cy + 26.0 * s);
                 yy += 66.0 * s;
@@ -737,7 +737,7 @@ impl SetupView {
                 let shown = if n > 8 { format!("{}…{}", k.chars().take(4).collect::<String>(), k.chars().skip(n - 4).collect::<String>()) } else { "•".repeat(n) };
                 (shown, TEXT)
             };
-            let (tw2, _) = p.text(z + 2, "setup.sg.f", &t, Txt::new(18.0 * s, 500, c), f.x + 18.0 * s, f.y + 15.0 * s);
+            let (tw2, _) = p.mid(z + 2, "setup.sg.f", &t, Txt::new(18.0 * s, 500, c), f.x + 18.0 * s, f.y + f.h * 0.5);
             if fi == self.focus {
                 let cx = if self.key.text.is_empty() { f.x + 18.0 * s } else { f.x + 20.0 * s + tw2 };
                 p.rect(z + 3, Rect::new(cx, f.y + 14.0 * s, 2.0 * s, 28.0 * s), 1.0 * s, white(1.0));

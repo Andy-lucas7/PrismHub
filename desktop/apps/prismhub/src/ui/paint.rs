@@ -29,12 +29,6 @@ pub const TEXT2: [f32; 4] = [0.706, 0.706, 0.737, 1.0];
 pub const TEXT3: [f32; 4] = [0.557, 0.557, 0.588, 1.0];
 pub const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
-/// Folga que o `text`/`text_centered` da Nivra deixa à esquerda e acima das letras (ela desenha o
-/// texto deslocado disso). Quem centra ícone por lá desconta.
-pub fn nivra_text_pad(size: f32) -> f32 {
-    (size * 0.08).ceil().max(2.0)
-}
-
 /// Fonte de ícones do Windows 11 (cai para a do Windows 10).
 pub fn icon_font() -> &'static str {
     static F: OnceLock<&'static str> = OnceLock::new();
@@ -105,6 +99,9 @@ impl Txt {
     }
     pub fn icon(size: f32, color: [f32; 4]) -> Self {
         Self { size, weight: 400, color, max_w: 0.0, align: Align::Start, icon: true }
+    }
+    fn font(&self, spacing_em: f32) -> Font {
+        Font::new(if self.icon { icon_font() } else { FONT }, self.size, self.weight).caps(spacing_em)
     }
     pub fn wrap(mut self, w: f32) -> Self {
         self.max_w = w;
@@ -385,8 +382,7 @@ impl Painter<'_> {
     }
 
     fn layout_txt(&mut self, slot: &str, text: &str, st: Txt, spacing_em: f32) -> TextLayout {
-        let font = Font::new(if st.icon { icon_font() } else { FONT }, st.size, st.weight).caps(spacing_em);
-        self.pen.layout(slot, text, font, st.max_w, TextAlignment::Start)
+        self.pen.layout(slot, text, st.font(spacing_em), st.max_w, TextAlignment::Start)
     }
 
     /// Tamanho (largura, altura) que o texto terá, sem desenhar.
@@ -404,27 +400,36 @@ impl Painter<'_> {
     /// Como `text`, com espaçamento entre letras (em).
     pub fn text_spaced(&mut self, z: u32, slot: &str, text: &str, st: Txt, spacing_em: f32, x: f32, y: f32) -> (f32, f32) {
         let layout = self.layout_txt(slot, text, st, spacing_em);
+        if layout.empty {
+            return (layout.width, layout.height);
+        }
         let x0 = match st.align {
             Align::Start => x,
             Align::Center => x - layout.width * 0.5,
             Align::End => x - layout.width,
         };
-        // A textura tem uma folga em volta das letras: sem descontar, texto e ícones saíam
-        // deslocados dela para baixo e para a direita.
-        let pad = (layout.quad_height - layout.height.ceil()).max(0.0) * 0.5;
-        let center = [x0 - pad + layout.quad_width * 0.5, y - pad + layout.quad_height * 0.5];
+        let [dx, dy] = super::ink::shift(st.font(spacing_em), text, &layout, 1.0, matches!(st.align, Align::Center));
+        let center = [x0 + dx + layout.quad_width * 0.5, y + dy + layout.quad_height * 0.5];
         self.text_quad(z, slot, &layout, center, nivra::geom::IDENTITY, st.color);
         (layout.width, layout.height)
+    }
+
+    /// Texto numa linha com o meio da altura em `cy`: rótulo de botão, campo ou selo.
+    pub fn mid(&mut self, z: u32, slot: &str, text: &str, st: Txt, x: f32, cy: f32) -> (f32, f32) {
+        let h = self.measure(slot, text, st).1;
+        self.text(z, slot, text, st, x, cy - h * 0.5)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_ellipsis(&mut self, z: u32, slot: &str, text: &str, font: Font, max_w: f32, pos: [f32; 2], color: [f32; 4]) -> (f32, f32) {
+        super::ink::ellipsis(&mut self.pen, z, slot, text, font, max_w, pos, color)
     }
 
     /// Ícone (um caractere da fonte de ícones) centrado em `(cx, cy)`.
     pub fn icon(&mut self, z: u32, slot: &str, glyph: char, size: f32, color: [f32; 4], cx: f32, cy: f32) {
         let mut buf = [0u8; 4];
         let s = glyph.encode_utf8(&mut buf);
-        let st = Txt::icon(size, color).align(Align::Center);
-        // O desenho é quadrado, mas a caixa do texto é a altura da linha: centraliza por ela.
-        let h = self.measure(slot, s, st).1;
-        self.text(z, slot, s, st, cx, cy - h * 0.5);
+        self.mid(z, slot, s, Txt::icon(size, color).align(Align::Center), cx, cy);
     }
 
     /// Rótulo de seção do canvas ("cap"): 12px, 600, maiúsculas, espaçado, cinza.

@@ -172,7 +172,7 @@ pub(super) fn placeholder(p: &mut Painter<'_>, z: u32, slot: &str, g: &Game, cen
     let font = Font::new(DISPLAY, 26.0 * u, 700);
     let max_w = (half[0] * 2.0 - 40.0 * u).max(40.0);
     let l = p.measure(slot, title, font, max_w);
-    let local = [-half[0] + 20.0 * u + l.quad_width * 0.5, half[1] - 24.0 * u - l.height + l.quad_height * 0.5];
+    let local = [-half[0] + 20.0 * u + l.width * 0.5, half[1] - 24.0 * u - l.height * 0.5];
     let c = [center[0] + xf[0] * local[0] + xf[2] * local[1], center[1] + xf[1] * local[0] + xf[3] * local[1]];
     p.text_xf(z, slot, title, font, max_w, c, xf, [op, op, op, op]);
 }
@@ -219,7 +219,7 @@ pub(super) fn card_label(p: &mut Painter<'_>, z: u32, slot: &str, g: &Game, cent
         let font = Font::new(DISPLAY, 26.0 * u, 700);
         let max_w = (half[0] * 2.0 - 40.0 * u).max(40.0);
         let ll = p.measure(slot, &g.title, font, max_w);
-        let local = [-half[0] + 20.0 * u + ll.quad_width * 0.5, half[1] - 24.0 * u - ll.height + ll.quad_height * 0.5];
+        let local = [-half[0] + 20.0 * u + ll.width * 0.5, half[1] - 24.0 * u - ll.height * 0.5];
         p.text_xf(z + 1, slot, &g.title, font, max_w, at(local), xf, [op, op, op, op]);
     }
 }
@@ -535,7 +535,7 @@ fn orbit(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             let max_w = cw * 0.8;
             let slot = format!("hh.o.{k}");
             let ll = p.measure(&slot, &g.title, font, max_w);
-            let local = [-half[0] + f.s(20.0) + ll.quad_width * 0.5, half[1] - f.s(18.0) - ll.height + ll.quad_height * 0.5];
+            let local = [-half[0] + f.s(20.0) + ll.width * 0.5, half[1] - f.s(18.0) - ll.height * 0.5];
             let c = [center[0] + xf[0] * local[0] + xf[2] * local[1], center[1] + xf[1] * local[0] + xf[3] * local[1]];
             p.text_xf(z + 1, &slot, &g.title, font, max_w, c, xf, [op, op, op, op]);
         }

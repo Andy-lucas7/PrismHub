@@ -1176,7 +1176,7 @@ impl TvScreen {
         // Relógio e rede, à direita.
         let cx = w - EDGE;
         let (cw, _) = p.measure("tv.clock", clock, HEAD, 25.0, 600, Anchor::Start, 0.0);
-        p.text(20, "tv.clock", clock, HEAD, 25.0, 600, cx, mid - 17.0, Anchor::End, rgb(0xe4e4ea, 1.0), 0.0);
+        p.mid(20, "tv.clock", clock, HEAD, 25.0, 600, cx, mid, Anchor::End, rgb(0xe4e4ea, 1.0));
         let nx = cx - cw - 18.0 - 26.0;
         crate::screens::status::network_icon(
             p,
@@ -1296,7 +1296,7 @@ impl TvScreen {
             let q = p.shape(r).kind(nivra::compositor::QuadKind::Texture).uv([0.0, 0.0, 1.0, 1.0]).color([c[0], c[1], c[2], 1.0]);
             p.push(41, if fav { full } else { line }, q);
         }
-        p.text(41, "tv.more", "⋯", SYM, 28.0, 700, more.x + 33.0, more.y + 13.0, Anchor::Center, ink(lm, 1.0), 0.0);
+        p.mid(41, "tv.more", "⋯", SYM, 28.0, 700, more.x + 33.0, more.y + 33.0, Anchor::Center, ink(lm, 1.0));
         self.hits.push((favr, Hit::Fav));
         self.hits.push((more, Hit::More));
     }
@@ -1381,8 +1381,8 @@ impl TvScreen {
         let play = R::new(EDGE, buttons_y, 196.0, 66.0);
         let pg = grow(play, 5.0 * self.lit(Hit::Play));
         p.rect(40, pg, pg.h * 0.5, white(1.0));
-        play_icon(p, 41, play.x + 46.0, play.y + 24.0, 18.0, [0.0, 0.0, 0.0, 1.0]);
-        p.text(41, "tv.play", "Jogar", HEAD, 24.0, 700, play.x + 78.0, play.y + 16.0, Anchor::Start, [0.0, 0.0, 0.0, 1.0], 0.0);
+        play_icon(p, 41, play.x + 46.0, play.y + play.h * 0.5, 18.0, [0.0, 0.0, 0.0, 1.0]);
+        p.mid(41, "tv.play", "Jogar", HEAD, 24.0, 700, play.x + 78.0, play.y + play.h * 0.5, Anchor::Start, [0.0, 0.0, 0.0, 1.0]);
         self.hits.push((play, Hit::Play));
         let favr = R::new(play.x + play.w + 16.0, buttons_y, 66.0, 66.0);
         p.glass(40, favr, 33.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], 1.0, false);
@@ -1405,7 +1405,7 @@ impl TvScreen {
         if lm > 0.0 {
             p.rect(40, more, 33.0, white(lm));
         }
-        p.text(41, "tv.more", "⋯", SYM, 28.0, 700, more.x + 33.0, more.y + 13.0, Anchor::Center, ink(lm, 1.0), 0.0);
+        p.mid(41, "tv.more", "⋯", SYM, 28.0, 700, more.x + 33.0, more.y + 33.0, Anchor::Center, ink(lm, 1.0));
         self.hits.push((more, Hit::More));
     }
 
@@ -1438,13 +1438,13 @@ impl TvScreen {
                 p.rect(41, R::new(tag_x + dx * (sz + gap), base_y - 36.0 + dy * (sz + gap), sz, sz), 1.5, white(1.0));
             }
         } else {
-            let (tw, _) = p.text(41, &slot("tag"), &tag, BODY, 13.0, 600, tag_x + 12.0, base_y - 26.0, Anchor::Start, white(1.0), 0.0);
+            let (tw, _) = p.mid(41, &slot("tag"), &tag, BODY, 13.0, 600, tag_x + 12.0, base_y - 16.0, Anchor::Start, white(1.0));
             p.stroke(41, R::new(tag_x, base_y - 32.0, tw + 24.0, 32.0), 8.0, 1.5, white(0.55));
         }
         if fav {
             let r = R::new(EDGE, logo_box.y - 24.0 - 34.0, 136.0, 34.0);
             p.glass(41, r, 9.0, self.bg_cur.as_deref(), [0.11, 0.11, 0.13, 0.42], p.opacity, false);
-            p.text(42, &slot("favchip"), "★  FAVORITO", SYM, 13.0, 600, r.x + 12.0, r.y + 8.0, Anchor::Start, white(1.0), 0.0);
+            p.mid(42, &slot("favchip"), "★  FAVORITO", SYM, 13.0, 600, r.x + r.w * 0.5, r.y + r.h * 0.5, Anchor::Center, white(1.0));
         }
     }
 
@@ -1485,8 +1485,8 @@ impl TvScreen {
             p.rect(z, col, 24.0, white(lc * a));
         }
         p.stroke(z + 1, R::new(col.x + 10.0, col.y + 9.0, 30.0, 30.0), 15.0, 1.5, ink(lc, a));
-        p.text(z + 1, "tv.pg.b", prism_ui::input::hint(NavAction::Back), BODY, 14.0, 700, col.x + 25.0, col.y + 15.0, Anchor::Center, ink(lc, a), 0.0);
-        p.text(z + 1, "tv.pg.col", "Recolher", BODY, 17.0, 500, col.x + 50.0, col.y + 13.0, Anchor::Start, ink(lc, a), 0.0);
+        p.mid(z + 1, "tv.pg.b", prism_ui::input::hint(NavAction::Back), BODY, 14.0, 700, col.x + 25.0, col.y + 24.0, Anchor::Center, ink(lc, a));
+        p.mid(z + 1, "tv.pg.col", "Recolher", BODY, 17.0, 500, col.x + 50.0, col.y + 24.0, Anchor::Start, ink(lc, a));
         self.hits.push((col, Hit::Collapse));
         p.text(z, "tv.pg.clock", clock, HEAD, 22.0, 600, ox + r.w - 72.0, oy + 50.0, Anchor::End, white(a), 0.0);
 
@@ -1502,8 +1502,8 @@ impl TvScreen {
         let play = R::new(ox + 72.0, by, 184.0, 62.0);
         let pg = grow(play, 5.0 * self.lit(Hit::Play));
         p.rect(z, pg, pg.h * 0.5, white(a));
-        play_icon(p, z + 1, play.x + 42.0, play.y + 23.0, 16.0, [0.0, 0.0, 0.0, a]);
-        p.text(z + 1, "tv.pg.play", "Jogar", HEAD, 22.0, 700, play.x + 72.0, play.y + 15.0, Anchor::Start, [0.0, 0.0, 0.0, a], 0.0);
+        play_icon(p, z + 1, play.x + 42.0, play.y + play.h * 0.5, 16.0, [0.0, 0.0, 0.0, a]);
+        p.mid(z + 1, "tv.pg.play", "Jogar", HEAD, 22.0, 700, play.x + 72.0, play.y + play.h * 0.5, Anchor::Start, [0.0, 0.0, 0.0, a]);
         self.hits.push((play, Hit::Play));
         // Favoritar e editar ao lado do Jogar.
         let fav = self.fav.contains(&g.id);
@@ -1595,10 +1595,10 @@ impl TvScreen {
         p.text(z + 2, "tv.sp.s", &sub, BODY, 19.0, 400, w * 0.5, cy + 124.0, Anchor::Center, [0.706, 0.706, 0.737, op], 0.0);
         // B Cancelar.
         let (lw, _) = measure("Cancelar", 17.0);
-        p.text(z + 2, "tv.sp.c", "Cancelar", BODY, 17.0, 500, w - 96.0 - lw, h - 48.0 - 26.0, Anchor::Start, [0.604, 0.604, 0.635, op], 0.0);
+        p.mid(z + 2, "tv.sp.c", "Cancelar", BODY, 17.0, 500, w - 96.0 - lw, h - 48.0 - 15.0, Anchor::Start, [0.604, 0.604, 0.635, op]);
         let bx = w - 96.0 - lw - 10.0 - 30.0;
         p.stroke(z + 2, R::new(bx, h - 48.0 - 30.0, 30.0, 30.0), 15.0, 1.5, [0.604, 0.604, 0.635, op]);
-        p.text(z + 3, "tv.sp.b", prism_ui::input::hint(NavAction::Back), BODY, 13.0, 700, bx + 15.0, h - 48.0 - 24.0, Anchor::Center, [0.604, 0.604, 0.635, op], 0.0);
+        p.mid(z + 3, "tv.sp.b", prism_ui::input::hint(NavAction::Back), BODY, 13.0, 700, bx + 15.0, h - 48.0 - 15.0, Anchor::Center, [0.604, 0.604, 0.635, op]);
         self.hits.push((R::new(bx, h - 90.0, w - bx, 90.0), Hit::CancelSplash));
     }
 }
@@ -1647,7 +1647,6 @@ fn measure(s: &str, size: f32) -> (f32, f32) {
     (s.chars().count() as f32 * size * 0.56, size * 1.3)
 }
 
-/// Triângulo de "play" feito de três quads finos girados não existe no motor: usa o glifo.
 /// Cor do conteúdo de um botão: branco parado, preto quando o botão acende.
 fn ink(lit: f32, a: f32) -> [f32; 4] {
     let v = 1.0 - lit;
@@ -1658,8 +1657,9 @@ fn grow(r: R, by: f32) -> R {
     R::new(r.x - by, r.y - by, r.w + 2.0 * by, r.h + 2.0 * by)
 }
 
+/// Triângulo de "play" (o glifo, que o motor não tem triângulos) centrado em `(x, y)`.
 fn play_icon(p: &mut Painter, z: u32, x: f32, y: f32, size: f32, color: [f32; 4]) {
-    p.text(z, &format!("tv.playicon.{}", size as u32), "▶", SYM, size, 400, x, y - size * 0.25, Anchor::Center, color, 0.0);
+    p.mid(z, &format!("tv.playicon.{}", size as u32), "▶", SYM, size, 400, x, y, Anchor::Center, color);
 }
 
 /// Texturas do gato para a marca do cabeçalho (preenchidas pelo app ao criar a GPU).

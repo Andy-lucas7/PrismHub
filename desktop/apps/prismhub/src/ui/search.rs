@@ -250,7 +250,7 @@ impl SearchView {
         let color = if self.query.text.is_empty() { TEXT3 } else { TEXT };
         // Texto maior que o campo: aparece o final, onde se está digitando.
         let shown = tail(p, shown, Txt::new(22.0 * s, 500, color), f.w - 58.0 * s - 28.0 * s);
-        let (tw, th) = p.text(z + 3, "search.q", &shown, Txt::new(22.0 * s, 500, color), f.x + 58.0 * s, f.y + 19.0 * s);
+        let (tw, th) = p.mid(z + 3, "search.q", &shown, Txt::new(22.0 * s, 500, color), f.x + 58.0 * s, f.y + f.h * 0.5);
         let cx = if self.query.text.is_empty() { f.x + 58.0 * s } else { f.x + 60.0 * s + tw };
         if self.query.sel && !self.query.text.is_empty() {
             p.rect(z + 2, Rect::new(f.x + 56.0 * s, f.y + 16.0 * s, tw + 6.0 * s, th.max(30.0 * s) + 4.0 * s), 6.0 * s, [0.35, 0.55, 1.0, 0.45]);
@@ -311,7 +311,7 @@ impl SearchView {
                 }
                 p.text(z + 2, &format!("search.r.{slot}.d"), &meta, Txt::new(14.0 * s, 500, sub), th.right() + 18.0 * s, b.y + 47.0 * s);
                 if on {
-                    p.text(z + 2, "search.play", &format!("{}  Jogar", prism_ui::input::hint(NavAction::Confirm)), Txt::new(14.0 * s, 700, BLACK).align(Align::End), b.right() - 22.0 * s, b.y + 32.0 * s);
+                    p.mid(z + 2, "search.play", &format!("{}  Jogar", prism_ui::input::hint(NavAction::Confirm)), Txt::new(14.0 * s, 700, BLACK).align(Align::End), b.right() - 22.0 * s, b.y + b.h * 0.5);
                 }
             }
             super::add_menu::scrollbar(p, z + 2, area, self.top, visible, self.hits.len());

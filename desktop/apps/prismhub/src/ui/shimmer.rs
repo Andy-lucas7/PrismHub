@@ -130,7 +130,7 @@ pub fn cover(p: &mut Painter<'_>, z: u32, slot: &str, card: &Card) {
     let left = -w * 0.5 + 10.0 * k;
     sparkles_xf(p, z, at(left + icon * 0.5, y), xf, icon / 1.5, white(op));
     if let Some(t) = text {
-        let x = left + icon + 6.0 * k + t.quad_width * 0.5;
-        p.text_xf(z, slot, "Buscando capa", font, 0.0, at(x, y + (t.quad_height - t.height) * 0.5), xf, [op; 4]);
+        let x = left + icon + 6.0 * k + t.width * 0.5;
+        p.text_xf(z, slot, "Buscando capa", font, 0.0, at(x, y), xf, [op; 4]);
     }
 }
