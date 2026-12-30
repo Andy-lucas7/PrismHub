@@ -100,6 +100,10 @@ impl Wish {
 struct Live {
     stop: AtomicBool,
     paused: AtomicBool,
+    /// Quando a pessoa saiu do app no celular (ms desde `born`); zero enquanto está nele.
+    left: AtomicU64,
+    /// O controle caiu e o celular ainda não deu prova de vida.
+    down: AtomicBool,
     keys: Keys,
     out: Outbox,
     sock: UdpSocket,
@@ -344,6 +348,11 @@ impl Host {
         matches!(self.status(), Status::On { .. })
     }
 
+    /// Há alguém olhando no celular: fora do app ou sem conexão, o PC não fica coberto.
+    pub fn watching(&self) -> bool {
+        self.sh.live.lock().unwrap().as_ref().is_some_and(|l| l.left.load(Relaxed) == 0 && !l.down.load(Relaxed))
+    }
+
     /// Janela a transmitir. Nula mostra "abrindo" no celular.
     pub fn set_window(&self, hwnd: isize) {
         self.sh.window.store(hwnd, Relaxed);
@@ -532,6 +541,8 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
     let live = Arc::new(Live {
         stop: AtomicBool::new(false),
         paused: AtomicBool::new(false),
+        left: AtomicU64::new(0),
+        down: AtomicBool::new(false),
         out: Outbox::new(&tcp, keys.control_down.clone()),
         keys,
         sock,
@@ -574,8 +585,8 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
         std::thread::Builder::new().name(name.into()).spawn(f).unwrap()
     };
     sh.close_game.store(false, Relaxed);
-    let (l, tx2) = (live.clone(), tx.clone());
-    let hear = spawn("stream-in", Box::new(move || listen(l, tx2)));
+    let (l, tx2, s) = (live.clone(), tx.clone(), sh.clone());
+    let hear = spawn("stream-in", Box::new(move || listen(l, tx2, &s.close_game, &s.wake)));
     let l = live.clone();
     let send = spawn("stream-out", Box::new(move || deliver(l, rx)));
     let l = live.clone();
@@ -594,13 +605,28 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
 
     // Esta thread segue como a leitora do controle, inclusive reconectando.
     let _ = tcp.set_read_timeout(None);
+    // Desde quando o controle está fora, e quando voltou pela última vez.
+    let mut lost = None::<Instant>;
+    let mut resumed = Instant::now();
     while !live.over() {
-        match net::read_control(&mut tcp, &live.keys.control_up, &mut last) {
+        let read = net::read_control(&mut tcp, &live.keys.control_up, &mut last);
+        if read.is_ok() {
+            lost = None;
+            live.down.store(false, Relaxed);
+        }
+        match read {
             Ok(v) => match v["t"].as_str() {
                 Some("config") => reconfigure(&live, Wish::read(&v)),
-                Some("pause") => live.paused.store(true, Relaxed),
+                Some("pause") => {
+                    live.paused.store(true, Relaxed);
+                    // Sem `left` é o editor de controles: a pessoa continua no app.
+                    let left = if v["left"] == true { live.ms().max(1) } else { 0 };
+                    live.left.store(left, Relaxed);
+                    (sh.wake)();
+                }
                 Some("resume") => {
                     live.paused.store(false, Relaxed);
+                    live.left.store(0, Relaxed);
                     live.idr.store(true, Relaxed);
                 }
                 Some("bye") => {
@@ -627,21 +653,29 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
             Err(_) if live.over() => break,
             Err(e) => {
                 live.log.line(&format!("conexão de controle caiu: {e}"));
+                live.down.store(true, Relaxed);
                 live.out.replace(None);
-                let gone = Instant::now();
+                (sh.wake)();
+                // Celular que já encerrou atende e desliga na hora: só uma volta que durou zera o prazo,
+                // senão ele seria discado para sempre.
+                if resumed.elapsed() > SETTLED {
+                    lost = None;
+                }
+                let gone = *lost.get_or_insert_with(Instant::now);
                 let back = loop {
-                    if live.over() || gone.elapsed() > Duration::from_secs(60) {
+                    if live.over() || gone.elapsed() > AWAY {
                         break None;
                     }
+                    std::thread::sleep(Duration::from_millis(500));
                     // O celular pode ter voltado ao Wi-Fi com outro IP.
                     let addr = (sh.seen)(&phone.id).unwrap_or(phone.addr);
                     if let Ok(s) = net::resume(addr, live.keys.session) {
                         let _ = live.sock.connect(SocketAddr::new(addr.ip(), udp));
                         break Some(s);
                     }
-                    std::thread::sleep(Duration::from_millis(500));
                 };
                 let Some(s) = back else { break };
+                resumed = Instant::now();
                 tcp = s;
                 let _ = tcp.set_read_timeout(None);
                 live.out.replace(Some(&tcp));
@@ -788,6 +822,11 @@ fn admin_message(blocked: Option<&str>, refused: bool) -> Value {
     json!({"t": "admin", "on": blocked.is_some(), "game": blocked.unwrap_or_default(), "refused": refused})
 }
 
+/// Quanto se espera por um celular que sumiu ou saiu do app (o mesmo minuto do Android).
+const AWAY: Duration = Duration::from_secs(60);
+/// Conexão de volta que durou isto voltou de verdade.
+const SETTLED: Duration = Duration::from_secs(5);
+
 /// Vídeo parado há mais que isto não volta sozinho.
 const GIVE_UP_MS: u64 = 8_000;
 
@@ -876,6 +915,12 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
     let mut blocked = Duration::ZERO;
     let mut virt = Virtual::new(sh.log.with_file_name("tela-virtual.txt"));
     while !l.over() {
+        // Sem celular do outro lado, nem captura nem monitor virtual são refeitos.
+        if l.down.load(Relaxed) {
+            l.at(Stage::Idle);
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
         let hwnd = sh.window.load(Relaxed);
         let wish = l.wish.lock().unwrap().clone();
         // Antes de o jogo abrir: com o monitor virtual já principal, ele nasce lá.
@@ -954,7 +999,7 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
             if l.over() || l.rebuild.load(Relaxed) != gen {
                 break;
             }
-            if l.paused.load(Relaxed) {
+            if l.paused.load(Relaxed) || l.down.load(Relaxed) {
                 l.at(Stage::Idle);
                 std::thread::sleep(Duration::from_millis(20));
                 continue;
@@ -1114,7 +1159,7 @@ fn deliver(l: Arc<Live>, rx: mpsc::Receiver<Job>) {
 }
 
 /// Recebe comandos e retorno do celular.
-fn listen(l: Arc<Live>, tx: mpsc::Sender<Job>) {
+fn listen(l: Arc<Live>, tx: mpsc::Sender<Job>, close: &AtomicBool, wake: &Waker) {
     boost(false);
     let me = l.clone();
     // O driver avisa mesmo sem mudança.
@@ -1142,6 +1187,18 @@ fn listen(l: Arc<Live>, tx: mpsc::Sender<Job>) {
         let now = l.ms();
         let step = (now - tick).min(250);
         tick = now;
+        // Saiu do app e não voltou: encerra e fecha o jogo que ele abriu. Vale aqui porque o Android
+        // congela o app em segundo plano, e o relógio de lá pode nunca tocar.
+        let left = l.left.load(Relaxed);
+        if left > 0 && now.saturating_sub(left) > AWAY.as_millis() as u64 {
+            l.log.line("celular fora do app: transmissão encerrada");
+            close.store(true, Relaxed);
+            l.out.send(json!({"t": "bye"}));
+            l.stop.store(true, Relaxed);
+            l.out.close();
+            wake();
+            break;
+        }
         match l.watch.stuck(l.ms()) {
             Some((what, since)) if stalled != Some(since) => {
                 stalled = Some(since);
@@ -1177,7 +1234,7 @@ fn listen(l: Arc<Live>, tx: mpsc::Sender<Job>) {
                     held = false;
                     inj.release();
                 }
-                if quiet > 60_000 {
+                if quiet > AWAY.as_millis() as u64 {
                     l.stop.store(true, Relaxed);
                     l.out.close();
                 }
@@ -1192,6 +1249,7 @@ fn listen(l: Arc<Live>, tx: mpsc::Sender<Job>) {
             continue;
         };
         l.heard.store(l.born.elapsed().as_millis() as u64, Relaxed);
+        l.down.store(false, Relaxed);
         match kind {
             wire::T_INPUT => {
                 if let Some((first, ev)) = wire::read_events(body) {
@@ -1264,9 +1322,9 @@ fn sound(l: Arc<Live>) {
             let w = l.wish.lock().unwrap();
             l.over() || !w.audio
         };
-        let mute = || l.wish.lock().unwrap().mute && !l.paused.load(Relaxed);
+        let mute = || l.wish.lock().unwrap().mute && !l.paused.load(Relaxed) && !l.down.load(Relaxed);
         audio::run(on, mute, |pcm| {
-            if l.paused.load(Relaxed) {
+            if l.paused.load(Relaxed) || l.down.load(Relaxed) {
                 return;
             }
             seq += 1;

@@ -81,7 +81,9 @@ Depois do primeiro pareamento pelo código, o PC e o celular se reconhecem (seç
 - No celular: botão voltar duas vezes, ou menu do player › **Encerrar transmissão**.
 - No PC: menu rápido, ou menu de sobreposição › **Parar transmissão**.
 - Fechar o jogo no PC encerra a transmissão. O jogo continua aberto quando só a transmissão acaba.
-- App em segundo plano no celular: o vídeo pausa e a sessão espera 60 segundos.
+- App em segundo plano no celular: o vídeo pausa, o PC fica descoberto e a sessão espera 60 segundos.
+  Passado o minuto, a transmissão acaba e o jogo aberto pelo celular fecha. O editor de controles não
+  conta como saída, e queda de rede não fecha o jogo.
 
 ---
 
@@ -227,7 +229,8 @@ Mensagens cifradas:
 | `game` | PC → celular | `id`, `title`, `platform`: jogo da biblioteca na imagem (`id` vazio: nenhum). O celular escolhe o estilo do controle pela plataforma |
 | `rumble` | PC → celular | `pad`, `low`, `high` |
 | `text` | PC → celular | `on`: há um campo de texto em foco no PC |
-| `pause`, `resume`, `bye` | os dois | |
+| `pause` | celular → PC | `left`: a pessoa saiu do app (falso no editor de controles) |
+| `resume`, `bye` | os dois | `bye` com `close`: fechar o jogo que o celular abriu |
 
 Sem nenhum pacote do celular por 5 s, o PC solta todas as teclas e botões. Por 60 s, encerra.
 
