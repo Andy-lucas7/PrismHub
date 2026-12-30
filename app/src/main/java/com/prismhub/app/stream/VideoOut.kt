@@ -71,6 +71,8 @@ internal class VideoOut(
     private val late = ArrayDeque<Late>()
 
     @Volatile private var broken = false
+    /** Since when frames wait for the decoder without it giving any picture back; 0 while it does. */
+    @Volatile private var stuckSince = 0L
 
     /** Counters for the performance panel, read once a second. */
     @Volatile var shown = 0
@@ -120,6 +122,13 @@ internal class VideoOut(
         val pts = nowNs / 1000
         val i = if (late.isEmpty()) free.removeFirstOrNull() else null
         if (i != null) return put(c, i, frame, size, pts)
+        // A decoder can stop answering without reporting an error: the next full frame opens a new one.
+        if (stuckSince == 0L) stuckSince = nowNs
+        else if (nowNs - stuckSince > STUCK_NS) {
+            Log.w(TAG, "decoder stopped answering")
+            broken = true
+            return false
+        }
         // The decoder is behind: more than three waiting frames would only grow the delay.
         if (late.size >= 3) {
             dropped += late.size + 1
@@ -173,6 +182,7 @@ internal class VideoOut(
         }
 
         override fun onOutputBufferAvailable(c: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
+            stuckSince = 0L
             decodeUs += System.nanoTime() / 1000 - info.presentationTimeUs
             decoded++
             if (smooth) {
@@ -256,6 +266,7 @@ internal class VideoOut(
                 c.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT)
                 codec = c
                 broken = false
+                stuckSince = 0L
                 c.start()
                 Log.i(TAG, "decoder ${info.name} $mime ${width}x$height level $level")
                 return c
@@ -287,6 +298,7 @@ internal class VideoOut(
 
     private companion object {
         const val TAG = "PrismStream"
+        const val STUCK_NS = 1_000_000_000L
         val VENDOR_LOW_LATENCY = listOf(
             "vendor.qti-ext-dec-low-latency.enable",
             "vendor.qti-ext-dec-picture-order.enable",

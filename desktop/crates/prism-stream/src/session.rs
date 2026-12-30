@@ -596,8 +596,16 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
     }
     live.stop.store(true, Relaxed);
     live.out.close();
-    for t in [video, send, hear, sound] {
+    for t in [send, hear, sound] {
         let _ = t.join();
+    }
+    // A de vídeo pode estar presa numa chamada ao driver: a sessão não espera por ela para acabar.
+    let until = Instant::now() + Duration::from_secs(1);
+    while !video.is_finished() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if video.is_finished() {
+        let _ = video.join();
     }
     let mut g = sh.live.lock().unwrap();
     if g.as_ref().is_some_and(|l| Arc::ptr_eq(l, &live)) {
@@ -718,6 +726,9 @@ impl Drop for GpuFirst {
 fn admin_message(blocked: Option<&str>, refused: bool) -> Value {
     json!({"t": "admin", "on": blocked.is_some(), "game": blocked.unwrap_or_default(), "refused": refused})
 }
+
+/// Vídeo parado há mais que isto não volta sozinho.
+const GIVE_UP_MS: u64 = 8_000;
 
 /// Um vídeo por vez no processo.
 static SCREEN: Mutex<()> = Mutex::new(());
@@ -997,6 +1008,14 @@ fn listen(l: Arc<Live>, tx: mpsc::Sender<Job>) {
             }
             None if stalled.take().is_some() => l.log.line("vídeo voltou a andar"),
             _ => {}
+        }
+        // Chamada que não volta não dá para interromper: encerra e diz por quê, em vez de deixar a imagem
+        // parada com os comandos passando.
+        if stalled.is_some_and(|since| l.ms().saturating_sub(since) > GIVE_UP_MS) {
+            l.log.line("vídeo travado: transmissão encerrada");
+            l.out.send(json!({"t": "state", "s": "ended", "why": "O vídeo travou no PC e a transmissão foi encerrada."}));
+            l.stop.store(true, Relaxed);
+            l.out.close();
         }
         // O Wi-Fi que caiu deixa o TCP aberto e mudo: sem notícia do celular, derruba para discar de novo.
         let heard = l.heard.load(Relaxed);
