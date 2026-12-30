@@ -3,8 +3,9 @@
 //! o que o celular manda chega ao jogo por baixo. Ctrl+Shift+P no PC descobre a tela.
 //!
 //! O modo Luzes é a dança de luzes da entrada do app (`prism_cat::ambient_lights`), num shader
-//! (`cover.hlsl`) que desenha 30 quadros pequenos por segundo; o compositor do Windows amplia. O mar
-//! de pontos desenha no tamanho real, um disco por célula, com a espuma calculada no vértice.
+//! (`cover.hlsl`) que desenha 24 quadros por segundo, pequenos nas luzes; o compositor do Windows amplia. O mar
+//! de pontos calcula espuma e luz uma vez por célula numa textura minúscula e desenha um disco por
+//! célula no tamanho real.
 
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -12,7 +13,7 @@ use std::time::Instant;
 use prism_cat::{ambient_lights, AMBIENT_LIGHTS, AMBIENT_SECS};
 use windows::core::{s, w, Interface, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, BOOL, COLORREF, HANDLE, HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, RECT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM};
-use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP};
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
@@ -222,11 +223,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 /// Linhas do menor monitor no quadro das luzes: são gaussianas largas, a ampliação não aparece.
 const GLOW_LINES: f32 = 360.0;
 /// Fileiras de pontos do mar na altura do menor monitor.
-const SEA_ROWS: f32 = 120.0;
-/// Água sem espuma.
-const NIGHT: [f32; 4] = [3.0 / 255.0, 7.0 / 255.0, 14.0 / 255.0, 1.0];
-/// Um quadro a cada tanto (30 por segundo), em unidades de 100 ns.
-const FRAME: i64 = 333_333;
+const SEA_ROWS: f32 = 72.0;
+const NIGHT: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+/// Um quadro a cada tanto (24 por segundo), em unidades de 100 ns.
+const FRAME: i64 = 416_667;
 const MONITORS: usize = 4;
 
 #[repr(C)]
@@ -258,6 +258,24 @@ unsafe extern "system" fn add_monitor(_: HMONITOR, _: HDC, r: *mut RECT, list: L
     true.into()
 }
 
+/// Colunas e fileiras de um monitor no mar; uma fileira a mais em cima e outra embaixo, porque a
+/// onda levanta os pontos.
+fn sea_grid(width: f32, height: f32, cell: u32) -> (u32, u32) {
+    ((width as u32).div_ceil(cell), (height as u32).div_ceil(cell) + 2)
+}
+
+/// O que só o mar usa: a textura com uma célula por pixel e os dois passos.
+struct Sea {
+    field: ID3D11RenderTargetView,
+    cells: ID3D11ShaderResourceView,
+    full: ID3D11VertexShader,
+    shade: ID3D11PixelShader,
+    dots: ID3D11VertexShader,
+    ink: ID3D11PixelShader,
+    /// Onde um ponto levantado cruza o vizinho vale o mais claro.
+    brightest: ID3D11BlendState,
+}
+
 /// As luzes da entrada do app, desenhadas pequenas numa cadeia de troca que o compositor amplia.
 struct Glow {
     ctx: ID3D11DeviceContext,
@@ -268,6 +286,7 @@ struct Glow {
     began: Instant,
     /// Destino de cada desenho do mar: um por monitor.
     views: Vec<D3D11_VIEWPORT>,
+    sea: Option<Sea>,
     _composition: IDCompositionDesktopDevice,
     _target: IDCompositionTarget,
     _visual: IDCompositionVisual2,
@@ -305,10 +324,61 @@ impl Glow {
         }
 
         const SOURCE: &str = include_str!("cover.hlsl");
-        let (mut vertex, mut pixel) = (None, None);
-        let (vs, ps) = if sea { (s!("dot_vertex"), s!("dot_pixel")) } else { (s!("vertex"), s!("main")) };
-        d3d.CreateVertexShader(&compile(SOURCE, vs, s!("vs_5_0"))?, None, Some(&mut vertex))?;
-        d3d.CreatePixelShader(&compile(SOURCE, ps, s!("ps_5_0"))?, None, Some(&mut pixel))?;
+        let vertex_shader = |entry| -> windows::core::Result<ID3D11VertexShader> {
+            let mut shader = None;
+            d3d.CreateVertexShader(&compile(SOURCE, entry, s!("vs_5_0"))?, None, Some(&mut shader))?;
+            shader.ok_or_else(windows::core::Error::empty)
+        };
+        let pixel_shader = |entry| -> windows::core::Result<ID3D11PixelShader> {
+            let mut shader = None;
+            d3d.CreatePixelShader(&compile(SOURCE, entry, s!("ps_5_0"))?, None, Some(&mut shader))?;
+            shader.ok_or_else(windows::core::Error::empty)
+        };
+        let vertex = vertex_shader(s!("vertex"))?;
+        let pixel = pixel_shader(s!("main"))?;
+        let sea_pass = if sea {
+            let (cols, rows) = frame.monitors[..screens.len()].iter().map(|m| sea_grid(m[2], m[3], cell)).fold((1, 1), |a, b| (a.0.max(b.0), a.1.max(b.1)));
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: cols,
+                Height: rows,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+                ..Default::default()
+            };
+            let mut texture = None;
+            d3d.CreateTexture2D(&desc, None, Some(&mut texture))?;
+            let texture = texture.ok_or_else(windows::core::Error::empty)?;
+            let (mut field, mut cells, mut brightest) = (None, None, None);
+            d3d.CreateRenderTargetView(&texture, None, Some(&mut field))?;
+            d3d.CreateShaderResourceView(&texture, None, Some(&mut cells))?;
+            let mut blend = D3D11_BLEND_DESC::default();
+            blend.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+                BlendEnable: true.into(),
+                SrcBlend: D3D11_BLEND_ONE,
+                DestBlend: D3D11_BLEND_ONE,
+                BlendOp: D3D11_BLEND_OP_MAX,
+                SrcBlendAlpha: D3D11_BLEND_ONE,
+                DestBlendAlpha: D3D11_BLEND_ONE,
+                BlendOpAlpha: D3D11_BLEND_OP_MAX,
+                RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+            };
+            d3d.CreateBlendState(&blend, Some(&mut brightest))?;
+            Some(Sea {
+                field: field.ok_or_else(windows::core::Error::empty)?,
+                cells: cells.ok_or_else(windows::core::Error::empty)?,
+                full: vertex.clone(),
+                shade: pixel_shader(s!("sea_field"))?,
+                dots: vertex_shader(s!("dot_vertex"))?,
+                ink: pixel_shader(s!("dot_pixel"))?,
+                brightest: brightest.ok_or_else(windows::core::Error::empty)?,
+            })
+        } else {
+            None
+        };
         let mut constants = None;
         d3d.CreateBuffer(
             &D3D11_BUFFER_DESC {
@@ -348,9 +418,9 @@ impl Glow {
         target.SetRoot(&visual)?;
         composition.cast::<IDCompositionDevice2>()?.Commit()?;
 
-        ctx.VSSetShader(vertex.as_ref(), None);
-        ctx.PSSetShader(pixel.as_ref(), None);
-        ctx.IASetPrimitiveTopology(if sea { D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP } else { D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST });
+        ctx.VSSetShader(&vertex, None);
+        ctx.PSSetShader(&pixel, None);
+        ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ctx.VSSetConstantBuffers(0, Some(&[Some(constants.clone())]));
         ctx.PSSetConstantBuffers(0, Some(&[Some(constants.clone())]));
         let view = |x: f32, y: f32, w: f32, h: f32| D3D11_VIEWPORT { TopLeftX: x, TopLeftY: y, Width: w, Height: h, MinDepth: 0.0, MaxDepth: 1.0 };
@@ -360,7 +430,7 @@ impl Glow {
             vec![view(0.0, 0.0, width as f32, height as f32)]
         };
 
-        Ok(Self { ctx, d3d, chain, constants, frame, began: Instant::now(), views, _composition: composition, _target: target, _visual: visual })
+        Ok(Self { ctx, d3d, chain, constants, frame, began: Instant::now(), views, sea: sea_pass, _composition: composition, _target: target, _visual: visual })
     }
 
     unsafe fn draw(&mut self) -> windows::core::Result<()> {
@@ -377,21 +447,36 @@ impl Glow {
         let mut target = None;
         self.d3d.CreateRenderTargetView(&back, None, Some(&mut target))?;
         let target = target.ok_or_else(windows::core::Error::empty)?;
-        self.ctx.OMSetRenderTargets(Some(&[Some(target.clone())]), None);
         let cell = self.frame.count[1];
-        if cell > 0 {
+        if self.sea.is_some() {
             self.ctx.ClearRenderTargetView(&target, &NIGHT);
         }
         for (m, view) in self.views.iter().enumerate() {
             self.frame.count[2] = m as u32;
             self.ctx.UpdateSubresource(&self.constants, 0, None, (&raw const self.frame).cast(), 0, 0);
-            self.ctx.RSSetViewports(Some(&[*view]));
-            if cell > 0 {
-                let dots = (view.Width as u32).div_ceil(cell) * (view.Height as u32).div_ceil(cell);
-                self.ctx.DrawInstanced(4, dots, 0, 0);
-            } else {
+            let Some(sea) = &self.sea else {
+                self.ctx.OMSetRenderTargets(Some(&[Some(target.clone())]), None);
+                self.ctx.RSSetViewports(Some(&[*view]));
                 self.ctx.Draw(3, 0);
-            }
+                continue;
+            };
+            let (cols, rows) = sea_grid(view.Width, view.Height, cell);
+            // Passo 1: espuma e luz, um pixel por célula.
+            self.ctx.VSSetShaderResources(0, Some(&[None]));
+            self.ctx.OMSetRenderTargets(Some(&[Some(sea.field.clone())]), None);
+            self.ctx.OMSetBlendState(None, None, u32::MAX);
+            self.ctx.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: cols as f32, Height: rows as f32, MaxDepth: 1.0, ..Default::default() }]));
+            self.ctx.VSSetShader(&sea.full, None);
+            self.ctx.PSSetShader(&sea.shade, None);
+            self.ctx.Draw(3, 0);
+            // Passo 2: os pontos.
+            self.ctx.OMSetRenderTargets(Some(&[Some(target.clone())]), None);
+            self.ctx.OMSetBlendState(&sea.brightest, None, u32::MAX);
+            self.ctx.RSSetViewports(Some(&[*view]));
+            self.ctx.VSSetShaderResources(0, Some(&[Some(sea.cells.clone())]));
+            self.ctx.VSSetShader(&sea.dots, None);
+            self.ctx.PSSetShader(&sea.ink, None);
+            self.ctx.DrawInstanced(3, cols * rows, 0, 0);
         }
         self.chain.Present(0, DXGI_PRESENT(0)).ok()
     }
