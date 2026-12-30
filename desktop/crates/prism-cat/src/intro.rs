@@ -228,7 +228,7 @@ impl HeroIntro {
         if self.t >= HERO_SECS {
             self.enter();
         }
-        self.ambient = (self.ambient + dt) % 36.0;
+        self.ambient = (self.ambient + dt) % AMBIENT_SECS;
         if let Some(p) = self.portal_t.as_mut() {
             *p = (*p + dt).min(PORTAL_SECS);
         }
@@ -509,121 +509,143 @@ impl HeroIntro {
         if fade <= 0.0 {
             return;
         }
-        let a = if self.reduced_motion {
-            0.0
-        } else {
-            self.ambient / 36.0 * std::f32::consts::TAU
-        };
+        let secs = if self.reduced_motion { 0.0 } else { self.ambient };
         let center = frame.title_center;
         let off = self.light_pos;
-        let to_px = |u: [f32; 2]| {
-            [
-                center[0] + (u[0] + off[0]) * min_dim,
-                center[1] + (u[1] + off[1]) * min_dim,
-            ]
-        };
-        let drift = a.sin();
-        let mix3 = |x: [f32; 3], y: [f32; 3], t: f32| {
-            [
-                lerp(x[0], y[0], t),
-                lerp(x[1], y[1], t),
-                lerp(x[2], y[2], t),
-            ]
-        };
-        let cyan = mix3([0.0, 0.84, 1.0], [0.10, 0.70, 1.0], 0.5 + 0.5 * drift);
-        let violet = mix3([0.56, 0.34, 0.96], [0.70, 0.30, 0.95], 0.5 - 0.5 * drift);
-        let magenta = mix3(
-            [0.92, 0.24, 0.50],
-            [0.98, 0.32, 0.62],
-            0.5 + 0.5 * (a * 2.0).sin(),
-        );
-        let blue = mix3(
-            [0.22, 0.48, 0.98],
-            [0.30, 0.40, 1.00],
-            0.5 - 0.5 * (a * 2.0).sin(),
-        );
-        // (ângulo, eixos da órbita, σ longo, σ cruzado, cor, peso, pulso)
-        let lights = [
-            (
-                a * 4.0,
-                [
-                    0.32 * (1.0 + 0.14 * (a * 2.0).sin()),
-                    0.13 * (1.0 + 0.14 * (a * 2.0).sin()),
-                ],
-                0.36,
-                0.16,
-                cyan,
-                0.32,
-                0.80 + 0.28 * (a * 6.0).sin(),
-            ),
-            (
-                -a * 3.0 + 2.1,
-                [
-                    0.36 * (1.0 + 0.12 * (a * 3.0 + 1.3).sin()),
-                    0.15 * (1.0 + 0.12 * (a * 3.0 + 1.3).sin()),
-                ],
-                0.40,
-                0.18,
-                violet,
-                0.32,
-                0.80 + 0.28 * (a * 5.0 + 1.7).sin(),
-            ),
-            (
-                a * 5.0 + 4.2,
-                [
-                    0.28 * (1.0 + 0.16 * (a * 2.0 + 2.6).sin()),
-                    0.11 * (1.0 + 0.16 * (a * 2.0 + 2.6).sin()),
-                ],
-                0.34,
-                0.15,
-                magenta,
-                0.28,
-                0.80 + 0.28 * (a * 7.0 + 3.1).sin(),
-            ),
-            (
-                -a * 2.0 + 5.2,
-                [
-                    0.38 * (1.0 + 0.10 * (a + 4.0).sin()),
-                    0.16 * (1.0 + 0.10 * (a + 4.0).sin()),
-                ],
-                0.42,
-                0.19,
-                blue,
-                0.28,
-                0.80 + 0.28 * (a * 4.0 + 4.6).sin(),
-            ),
-        ];
-        for (ang, axis, sl, sc, color, weight, pulse) in lights {
-            let (c, s) = (ang.cos(), ang.sin());
-            let orb = [c * axis[0], s * axis[1]];
-            let bd = [-orb[0] + s * 0.14, -orb[1] - c * 0.14];
-            let bl = (bd[0] * bd[0] + bd[1] * bd[1]).sqrt().max(1e-4);
-            let beam_angle = (bd[1] / bl).atan2(bd[0] / bl);
-            let k = weight * pulse * fade;
-            assets.light(
-                canvas,
-                z,
-                to_px(orb),
-                [sl * min_dim, sc * min_dim],
-                beam_angle,
-                color,
-                0.85 * k,
-            );
-            let hs = sc * 1.3416 * min_dim;
-            assets.light(canvas, z, to_px(orb), [hs, hs], 0.0, color, 0.40 * k);
+        for l in ambient_lights(secs) {
+            let pos = [
+                center[0] + (l.pos[0] + off[0]) * min_dim,
+                center[1] + (l.pos[1] + off[1]) * min_dim,
+            ];
+            let sigma = [l.sigma[0] * min_dim, l.sigma[1] * min_dim];
+            assets.light(canvas, z, pos, sigma, l.angle, l.color, l.strength * fade);
         }
-        let core = 0.1225 * min_dim;
-        let breathe = 0.10 + 0.07 * (a * 3.0 + 0.5).sin();
-        assets.light(
-            canvas,
-            z,
-            to_px([0.0, 0.0]),
-            [core, core],
-            0.0,
-            [0.62, 0.70, 1.0],
-            breathe * fade,
-        );
     }
+}
+
+/// Uma luz do fundo num instante: centro (a partir do nome) e desvios da gaussiana em frações do
+/// menor lado da tela, rotação em radianos, cor e força somada à cena.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AmbientLight {
+    pub pos: [f32; 2],
+    pub sigma: [f32; 2],
+    pub angle: f32,
+    pub color: [f32; 3],
+    pub strength: f32,
+}
+
+/// Segundos de uma volta completa das luzes (sem emenda).
+pub const AMBIENT_SECS: f32 = 36.0;
+
+/// Quatro feixes, o halo de cada um e o miolo.
+pub const AMBIENT_LIGHTS: usize = 9;
+
+/// A dança das luzes da entrada no instante `secs`: a mesma na entrada e na cobertura de privacidade.
+pub fn ambient_lights(secs: f32) -> [AmbientLight; AMBIENT_LIGHTS] {
+    let a = secs / AMBIENT_SECS * std::f32::consts::TAU;
+    let drift = a.sin();
+    let mix3 = |x: [f32; 3], y: [f32; 3], t: f32| {
+        [
+            lerp(x[0], y[0], t),
+            lerp(x[1], y[1], t),
+            lerp(x[2], y[2], t),
+        ]
+    };
+    let cyan = mix3([0.0, 0.84, 1.0], [0.10, 0.70, 1.0], 0.5 + 0.5 * drift);
+    let violet = mix3([0.56, 0.34, 0.96], [0.70, 0.30, 0.95], 0.5 - 0.5 * drift);
+    let magenta = mix3(
+        [0.92, 0.24, 0.50],
+        [0.98, 0.32, 0.62],
+        0.5 + 0.5 * (a * 2.0).sin(),
+    );
+    let blue = mix3(
+        [0.22, 0.48, 0.98],
+        [0.30, 0.40, 1.00],
+        0.5 - 0.5 * (a * 2.0).sin(),
+    );
+    // (ângulo, eixos da órbita, σ longo, σ cruzado, cor, peso, pulso)
+    let lights = [
+        (
+            a * 4.0,
+            [
+                0.32 * (1.0 + 0.14 * (a * 2.0).sin()),
+                0.13 * (1.0 + 0.14 * (a * 2.0).sin()),
+            ],
+            0.36,
+            0.16,
+            cyan,
+            0.32,
+            0.80 + 0.28 * (a * 6.0).sin(),
+        ),
+        (
+            -a * 3.0 + 2.1,
+            [
+                0.36 * (1.0 + 0.12 * (a * 3.0 + 1.3).sin()),
+                0.15 * (1.0 + 0.12 * (a * 3.0 + 1.3).sin()),
+            ],
+            0.40,
+            0.18,
+            violet,
+            0.32,
+            0.80 + 0.28 * (a * 5.0 + 1.7).sin(),
+        ),
+        (
+            a * 5.0 + 4.2,
+            [
+                0.28 * (1.0 + 0.16 * (a * 2.0 + 2.6).sin()),
+                0.11 * (1.0 + 0.16 * (a * 2.0 + 2.6).sin()),
+            ],
+            0.34,
+            0.15,
+            magenta,
+            0.28,
+            0.80 + 0.28 * (a * 7.0 + 3.1).sin(),
+        ),
+        (
+            -a * 2.0 + 5.2,
+            [
+                0.38 * (1.0 + 0.10 * (a + 4.0).sin()),
+                0.16 * (1.0 + 0.10 * (a + 4.0).sin()),
+            ],
+            0.42,
+            0.19,
+            blue,
+            0.28,
+            0.80 + 0.28 * (a * 4.0 + 4.6).sin(),
+        ),
+    ];
+    let mut out = [AmbientLight::default(); AMBIENT_LIGHTS];
+    for (i, (ang, axis, sl, sc, color, weight, pulse)) in lights.into_iter().enumerate() {
+        let (c, s) = (ang.cos(), ang.sin());
+        let orb = [c * axis[0], s * axis[1]];
+        let bd = [-orb[0] + s * 0.14, -orb[1] - c * 0.14];
+        let bl = (bd[0] * bd[0] + bd[1] * bd[1]).sqrt().max(1e-4);
+        let beam_angle = (bd[1] / bl).atan2(bd[0] / bl);
+        let k = weight * pulse;
+        out[i * 2] = AmbientLight {
+            pos: orb,
+            sigma: [sl, sc],
+            angle: beam_angle,
+            color,
+            strength: 0.85 * k,
+        };
+        let hs = sc * 1.3416;
+        out[i * 2 + 1] = AmbientLight {
+            pos: orb,
+            sigma: [hs, hs],
+            angle: 0.0,
+            color,
+            strength: 0.40 * k,
+        };
+    }
+    out[AMBIENT_LIGHTS - 1] = AmbientLight {
+        pos: [0.0, 0.0],
+        sigma: [0.1225, 0.1225],
+        angle: 0.0,
+        color: [0.62, 0.70, 1.0],
+        strength: 0.10 + 0.07 * (a * 3.0 + 0.5).sin(),
+    };
+    out
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
