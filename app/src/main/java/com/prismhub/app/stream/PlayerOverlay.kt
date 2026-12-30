@@ -34,7 +34,6 @@ import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.SportsEsports
-import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -77,7 +76,6 @@ import com.prismhub.app.ui.theme.prismButton
 import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
 import kotlin.math.roundToInt
-import kotlinx.coroutines.delay
 import androidx.compose.material.icons.Icons as MIcons
 
 @Composable
@@ -86,6 +84,7 @@ internal fun PlayerOverlay(
     ui: StateFlow<PlayerUi>,
     store: StreamStore,
     openMenu: (Boolean) -> Unit,
+    openColor: (Boolean) -> Unit,
     keyboard: (Boolean) -> Unit,
     key: (code: Int, down: Boolean) -> Unit,
     guide: () -> Unit,
@@ -108,42 +107,16 @@ internal fun PlayerOverlay(
         if (prefs.stats) Stats(session, store, state.padShown)
         transfer?.let { TransferScene(it, pictureReady, StreamHub::endTransfer, overBackdrop = true) }
 
-        // With a gamepad the handle leaves after 3 s and comes back with a touch on the screen.
-        var handle by remember { mutableStateOf(true) }
-        LaunchedEffect(state.gamepad, state.touched, state.menu) {
-            handle = true
-            if (state.gamepad) {
-                delay(3000)
-                handle = false
-            }
-        }
-        // Small handle for the menu: thin on the screen, wide for the finger
-        if (!state.menu && handle && transfer == null) Box(
+        // Small handle for the menu: thin on the screen, wide for the finger. Over the live picture the
+        // on-screen pad, or a physical one, has the cat button for it.
+        val cat = phase == StreamPhase.LIVE && (state.padShown || state.gamepad)
+        if (!state.menu && !cat && transfer == null) Box(
             Modifier
                 .align(Alignment.TopCenter)
                 .size(64.dp, 30.dp)
                 .clickable(remember { MutableInteractionSource() }, indication = null) { openMenu(true) },
             contentAlignment = Alignment.TopCenter
         ) { Box(Modifier.padding(top = 5.dp).size(34.dp, 4.dp).clip(CircleShape).background(Color(0x59FFFFFF))) }
-
-        // Mouse mode, under the handle (the pad has its own buttons on both sides): only with the pad.
-        if (state.padShown && !state.menu && transfer == null) Box(
-            Modifier
-                .align(Alignment.TopCenter)
-                .offset(y = 30.dp)
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(if (prefs.mouseMode) Color(0xE6FFFFFF) else Color(0x40FFFFFF))
-                .clickable(remember { MutableInteractionSource() }, indication = null) {
-                    store.update { it.copy(mouseMode = !it.mouseMode) }
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                MIcons.Rounded.TouchApp, "Modo mouse",
-                tint = if (prefs.mouseMode) PrismColors.PureBlack else PrismColors.PureWhite, modifier = Modifier.size(19.dp)
-            )
-        }
 
         if (state.typing && !state.menu && transfer == null) FunctionKeys(
             prefs.haptics, key,
@@ -166,8 +139,11 @@ internal fun PlayerOverlay(
         }
     }
 
+    // A tap beside any of the menu's panels goes straight back to the game.
+    val resume = { settings = false; openMenu(false) }
     if (state.menu) {
-        if (settings) StreamSettingsDialog(controllerActive = true, inPlayer = true) { settings = false }
+        if (state.color) ColorDialog(controllerActive = true, inPlayer = true, onOutside = resume) { openColor(false) }
+        else if (settings) StreamSettingsDialog(controllerActive = true, inPlayer = true, onColor = { openColor(true) }, onOutside = resume) { settings = false }
         else PlayerMenu(prefs, store, session, close = { openMenu(false) }, settings = { settings = true }, keyboard = { openMenu(false); keyboard(true) },
             guide = { openMenu(false); guide() }, quit = quit)
     }
@@ -200,7 +176,7 @@ private fun PlayerMenu(
 ) {
     val first = remember { FocusRequester() }
     val info by session.info.collectAsState()
-    PrismDialog(onDismiss = close, controllerActive = true, initialFocus = first, contentAlignment = Alignment.CenterEnd) {
+    PrismDialog(onDismiss = close, controllerActive = true, initialFocus = first, contentAlignment = Alignment.CenterEnd, onOutside = close) {
         KeepFullScreen()
         Column(
             Modifier

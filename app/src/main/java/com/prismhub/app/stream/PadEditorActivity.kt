@@ -110,7 +110,7 @@ private fun Editor(store: StreamStore, done: () -> Unit) {
             abs(p.x - e.x * w) <= e.w * u / 2 + 6 * dp && abs(p.y - e.y * h) <= e.h * u / 2 + 6 * dp
         }.minByOrNull { now[it].w * now[it].h } ?: -1
 
-        val painter = remember { PadPainter(dp) }
+        val painter = LocalContext.current.let { context -> remember { PadPainter(context) } }
         Canvas(
             Modifier
                 .fillMaxSize()
@@ -153,6 +153,8 @@ private fun Editor(store: StreamStore, done: () -> Unit) {
                     val on = i == selected
                     when (e.kind) {
                         PadKind.BUTTON -> painter.button(c, x, y, ew, eh, e.outline, on, e.title)
+                        PadKind.MENU -> painter.menu(c, x, y, ew, eh, on)
+                        PadKind.MOUSE_MODE -> painter.mouse(c, x, y, ew, eh, on)
                         PadKind.DPAD -> painter.dpad(c, x, y, ew / 2, if (on) PadState.UP or PadState.DOWN or PadState.LEFT or PadState.RIGHT else 0)
                         else -> {
                             painter.stick(c, x, y, ew / 2, 0f, 0f, on, on)
@@ -191,6 +193,7 @@ private fun Editor(store: StreamStore, done: () -> Unit) {
                     add(PadElement(PadKind.BUTTON, 0.5f, 0.5f, 60f, 60f))
                     panel = Panel.ACTIONS
                 }
+                if (elements.none { it.kind == PadKind.MOUSE_MODE }) Chip("Modo mouse") { add(PadElement(PadKind.MOUSE_MODE, 0.5f, 0.5f, 40f, 40f)) }
                 for ((kind, name) in listOf(PadKind.DPAD to "Direcional", PadKind.STICK_L to "Analógico esquerdo", PadKind.STICK_R to "Analógico direito")) {
                     if (elements.none { it.kind == kind }) Chip(name) { add(PadElement(kind, 0.5f, 0.5f, 120f, 120f)) }
                 }
@@ -204,6 +207,8 @@ private fun Editor(store: StreamStore, done: () -> Unit) {
                         PadKind.DPAD -> "Direcional"
                         PadKind.STICK_L -> "Analógico esquerdo"
                         PadKind.STICK_R -> "Analógico direito"
+                        PadKind.MOUSE_MODE -> "Modo mouse"
+                        PadKind.MENU -> "Menu da transmissão"
                     }
                 )
                 val sizes = remember { (28..240 step 4).toList() }
@@ -230,7 +235,8 @@ private fun Editor(store: StreamStore, done: () -> Unit) {
                     ValueSlider("Tamanho", null, sizes, near(element.w), { "$it" }) { v -> change { it.copy(w = v.toFloat(), h = v.toFloat()) } }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Chip("Remover") {
+                    // Without the handle, this button is the pad's way into the menu: it moves but stays.
+                    if (element.kind != PadKind.MENU) Chip("Remover") {
                         val gone = selected
                         selected = -1
                         panel = Panel.NONE

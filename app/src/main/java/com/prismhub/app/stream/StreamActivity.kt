@@ -47,10 +47,10 @@ internal data class PlayerUi(
     val typing: Boolean = false,
     /** A physical gamepad is connected. */
     val gamepad: Boolean = false,
-    /** Counts the touches on the screen. */
-    val touched: Int = 0,
     /** Asking whether the game closes with the transmission. */
-    val confirmQuit: Boolean = false
+    val confirmQuit: Boolean = false,
+    /** The colour panel is open over the live picture. */
+    val color: Boolean = false
 )
 
 /** Full-screen player: picture, touch controls and commands of one [StreamSession]. */
@@ -64,6 +64,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     private lateinit var physical: PhysicalInput
     private val ui = MutableStateFlow(PlayerUi())
     private var video: VideoOut? = null
+    /** [video] was made with the colour pass. */
+    private var colorPass = false
     private var liveAt = 0L
     private var noticeJob: Job? = null
     private var backAt = 0L
@@ -94,10 +96,12 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         blur = VideoBlur(this, picture)
         touch = TouchLayer(this, session.commands)
         touch.onMouse = ::mouse
+        touch.onMenu = { openMenu(true) }
+        touch.onMouseMode = { store.update { it.copy(mouseMode = !it.mouseMode) } }
         physical = PhysicalInput(session.commands) { openMenu(true) }
         val overlay = ComposeView(this).apply {
             setContent {
-                PrismHubTheme { PlayerOverlay(session, ui, store, ::openMenu, ::askKeyboard, touch.typist::hold, ::guide, ::quit, ::pictureReady, ::end) }
+                PrismHubTheme { PlayerOverlay(session, ui, store, ::openMenu, ::openColor, ::askKeyboard, touch.typist::hold, ::guide, ::quit, ::pictureReady, ::end) }
             }
         }
         val full = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -145,7 +149,11 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         devicesChanged()
         lifecycleScope.launch { session.pictureSize.collect { fit() } }
         lifecycleScope.launch {
-            session.phase.collect { if (it == StreamPhase.ENDED) over() }
+            session.phase.collect {
+                if (it == StreamPhase.ENDED) over()
+                // The waiting screen covered it: its 3 s start with the picture.
+                if (it == StreamPhase.LIVE) showMenuButton()
+            }
         }
         lifecycleScope.launch {
             session.info.filterNotNull().collect { i ->
@@ -178,7 +186,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
                 touch.prefs = p
                 refreshPad()
                 fit()
-                if (p.smooth != old.smooth || p.saver != old.saver) remakeVideo()
+                if (p.smooth != old.smooth || p.saver != old.saver) remakeVideo() else applyColor()
                 old = p
                 fun net(x: StreamPrefs) = listOf(x.height, x.fps, x.kbps, x.autoRate, x.fec, x.audio, x.mutePc, x.codec)
                 if (net(store.effective()) != net(sent)) {
@@ -258,9 +266,19 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     private fun remakeVideo() {
         dropVideo()
         if (!picture.holder.surface.isValid || session.phase.value == StreamPhase.ENDED) return
-        video = VideoOut(picture.holder.surface, store.prefs.value.smooth, store.prefs.value.saver) { w, h -> session.pictureSize.value = w to h }
+        val p = store.prefs.value
+        colorPass = needsColorPass()
+        video = VideoOut(picture.holder.surface, p.smooth, p.saver, p.grade.takeIf { colorPass }) { w, h -> session.pictureSize.value = w to h }
             .also(session::attach)
         session.info.value?.let { matchRate(it.fps) }
+    }
+
+    /** Kept while the panel is open, so passing through the neutral values does not restart the decoder. */
+    private fun needsColorPass() = ui.value.color || !store.prefs.value.grade.neutral
+
+    private fun applyColor() {
+        if (video == null) return
+        if (needsColorPass() != colorPass) remakeVideo() else video?.grade(store.prefs.value.grade)
     }
 
     private fun dropVideo() {
@@ -285,11 +303,25 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         ui.value = ui.value.copy(padShown = show)
     }
 
+    private var menuButtonJob: Job? = null
+
+    /** With a physical gamepad the screen stays clean: the menu button leaves after 3 s. */
+    private fun showMenuButton() {
+        menuButtonJob?.cancel()
+        val show = ui.value.gamepad && !ui.value.menu
+        touch.menuShown = show
+        if (show) menuButtonJob = lifecycleScope.launch {
+            delay(3000)
+            touch.menuShown = false
+        }
+    }
+
     private fun devicesChanged() {
         physical.sync()
         session.padPlugged(physical.padCount > 0)
         refreshPad()
         ui.value = ui.value.copy(gamepad = physical.padCount > 0)
+        showMenuButton()
         capture()
     }
 
@@ -308,7 +340,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
 
     private fun openMenu(open: Boolean) {
         if (ui.value.menu == open) return
-        ui.value = ui.value.copy(menu = open)
+        ui.value = ui.value.copy(menu = open, color = ui.value.color && open)
         blurJob?.cancel()
         if (open) {
             blurJob = lifecycleScope.launch { blur.run() }
@@ -317,9 +349,19 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         } else {
             blur.hide()
             touch.requestFocus()
+            applyColor()
         }
         refreshPad()
+        showMenuButton()
         capture()
+    }
+
+    /** The menu's blur gives way to the live picture while its colour is being chosen. */
+    private fun openColor(open: Boolean) {
+        ui.value = ui.value.copy(color = open)
+        blurJob?.cancel()
+        if (open) blur.hide() else if (ui.value.menu) blurJob = lifecycleScope.launch { blur.run() }
+        applyColor()
     }
 
     private fun askKeyboard(on: Boolean) {
@@ -390,8 +432,10 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     }
 
     override fun dispatchTouchEvent(e: MotionEvent): Boolean {
-        if (e.actionMasked == MotionEvent.ACTION_DOWN && ui.value.gamepad) ui.value = ui.value.copy(touched = ui.value.touched + 1)
-        return super.dispatchTouchEvent(e)
+        val used = super.dispatchTouchEvent(e)
+        // After it: the touch that brings the button back does not also press it.
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) showMenuButton()
+        return used
     }
 
     @SuppressLint("RestrictedApi")

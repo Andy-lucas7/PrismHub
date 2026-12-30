@@ -39,9 +39,23 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
             invalidate()
         }
 
+    /** Without the pad, its menu button alone: what a physical gamepad leaves on the screen. */
+    var menuShown = false
+        set(v) {
+            if (field == v) return
+            field = v
+            invalidate()
+        }
+    /** The lone menu button under the finger: it owns that gesture, even if it hides meanwhile. */
+    private var menuHeld: Item? = null
+
     /** Number of the on-screen pad: after the physical ones. */
     var padIndex = 0
     var onMouse: (MotionEvent) -> Unit = {}
+    /** The mouse toggle of the pad was touched. */
+    var onMouseMode: () -> Unit = {}
+    /** The pad's menu button was tapped. */
+    var onMenu: () -> Unit = {}
 
     private val dp = resources.displayMetrics.density
     private val state = PadState()
@@ -115,18 +129,19 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
             letGo()
             items = next
         }
-        painter.alpha = prefs.padAlpha
         invalidate()
     }
 
     // ---- Drawing
 
-    private val painter = PadPainter(dp)
+    private val painter = PadPainter(context)
 
     override fun onDraw(c: Canvas) {
-        if (!padVisible) return
-        for (i in items) when (i.el.kind) {
+        painter.alpha = if (padVisible) prefs.padAlpha else prefs.menuAlpha
+        for (i in items) if (padVisible || menuShown && i.el.kind == PadKind.MENU) when (i.el.kind) {
             PadKind.BUTTON -> painter.button(c, i.x, i.y, i.w, i.h, i.el.outline, i.on > 0, i.el.title)
+            PadKind.MENU -> painter.menu(c, i.x, i.y, i.w, i.h, i.on > 0)
+            PadKind.MOUSE_MODE -> painter.mouse(c, i.x, i.y, i.w, i.h, prefs.mouseMode)
             PadKind.DPAD -> painter.dpad(c, i.x, i.y, i.w / 2, state.buttons)
             else -> painter.stick(c, i.sx, i.sy, i.w / 2, i.dx, i.dy, i.pointer >= 0, i.click)
         }
@@ -136,6 +151,8 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
 
     /** Releases everything: the pad left the screen, or a menu opened over it. */
     fun letGo() {
+        menuHeld?.on = 0
+        menuHeld = null
         fingers.clear()
         for (i in items) {
             i.on = 0
@@ -179,6 +196,7 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
         }
         if (e.actionMasked == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(e)
         if (!padVisible) {
+            if (loneMenu(e)) return true
             if (prefs.touch == TouchMode.DIRECT) direct(e) else trackpad(e)
             return true
         }
@@ -188,7 +206,8 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
                 begin(e.getPointerId(i), e.getX(i), e.getY(i), e.eventTime)
             }
             MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) move(e.getPointerId(i), e.getX(i), e.getY(i))
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> finish(e.getPointerId(e.actionIndex), e.eventTime)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP ->
+                finish(e.getPointerId(e.actionIndex), e.getX(e.actionIndex), e.getY(e.actionIndex), e.eventTime)
             // ACTION_CANCEL drops the mouse button too, inside letGo.
             MotionEvent.ACTION_CANCEL -> letGo()
         }
@@ -196,10 +215,35 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
         return true
     }
 
+    private fun loneMenu(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            menuHeld = if (menuShown) items.firstOrNull { it.el.kind == PadKind.MENU && it.hit(e.x, e.y, 8 * dp) } else null
+            menuHeld?.let {
+                it.on = 1
+                tick()
+                invalidate()
+            }
+        }
+        val held = menuHeld ?: return false
+        if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
+            menuHeld = null
+            held.on = 0
+            invalidate()
+            if (e.actionMasked == MotionEvent.ACTION_UP && held.hit(e.x, e.y, 8 * dp)) onMenu()
+        }
+        return true
+    }
+
     private fun begin(id: Int, x: Float, y: Float, at: Long) {
         val slack = 8 * dp
         fun far(i: Item) = hypot(i.x - x, i.y - y)
-        val button = items.filter { it.el.kind == PadKind.BUTTON && !it.el.face && it.hit(x, y, slack) }.minByOrNull(::far)
+        // It takes no finger with it: the change of mode lets go of everything.
+        if (items.any { it.el.kind == PadKind.MOUSE_MODE && it.hit(x, y, slack) }) {
+            tick()
+            onMouseMode()
+            return
+        }
+        val button = items.filter { (it.el.kind == PadKind.BUTTON && !it.el.face || it.el.kind == PadKind.MENU) && it.hit(x, y, slack) }.minByOrNull(::far)
         val f = when {
             button != null -> Finger(Role.KEY, button).also {
                 button.on++
@@ -339,7 +383,7 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
         if (f.bits and before.inv() != 0) tick()
     }
 
-    private fun finish(id: Int, at: Long) {
+    private fun finish(id: Int, x: Float, y: Float, at: Long) {
         val f = fingers.remove(id) ?: return
         for (i in f.faces) i.on--
         if (f.role == Role.MOUSE) {
@@ -361,6 +405,8 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
         if (f.role == Role.KEY) {
             s.on--
             press(s)
+            // As any button of the app, on release over it: sliding away gives up.
+            if (s.el.kind == PadKind.MENU && s.hit(x, y, 8 * dp)) onMenu()
         }
         if (f.role != Role.STICK) return
         // Two quick taps click the stick; the second one can be held.

@@ -43,6 +43,8 @@ data class StreamPrefs(
     val pad: PadShow = PadShow.AUTO,
     val padScale: Float = 1f,
     val padAlpha: Float = 0.55f,
+    /** The cat button while a physical gamepad plays; with the on-screen pad it follows [padAlpha]. */
+    val menuAlpha: Float = 0.55f,
     val haptics: Boolean = true,
     val touch: TouchMode = TouchMode.TRACKPAD,
     val cursor: Float = 1f,
@@ -56,8 +58,16 @@ data class StreamPrefs(
     val statsCompact: Boolean = false,
     /** The on-screen controls as edited; null = the layout made for the screen. */
     val layout: List<PadElement>? = null,
-    val discover: Boolean = true
+    /** [layout] already had its chance to receive the menu and mouse buttons. */
+    val systemButtons: Boolean = false,
+    val discover: Boolean = true,
+    /** Colour of the picture on this phone, in percent; the PC's own picture is not touched. */
+    val saturation: Int = 100,
+    val contrast: Int = 100,
+    val gamma: Int = 100
 ) {
+    internal val grade: ColorGrade get() = ColorGrade(saturation, contrast, gamma)
+
     val kbps: Int get() = if (mbps > 0) mbps * 1000 else autoMbps(height, fps, codec == "h264") * 1000
 
     /** The app chose the bitrate (automatic or a preset): [kbps] is the most it will use. */
@@ -133,7 +143,8 @@ class StreamStore private constructor(context: Context) {
     private val file: SharedPreferences = context.applicationContext.getSharedPreferences("stream", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
     private val state = MutableStateFlow(
-        file.getString("prefs", null)?.let { runCatching { json.decodeFromString<StreamPrefs>(it) }.getOrNull() } ?: StreamPrefs()
+        (file.getString("prefs", null)?.let { runCatching { json.decodeFromString<StreamPrefs>(it) }.getOrNull() } ?: StreamPrefs())
+            .let { if (it.systemButtons) it else it.copy(layout = it.layout?.withSystemButtons(), systemButtons = true) }
     )
     val prefs: StateFlow<StreamPrefs> = state.asStateFlow()
 
