@@ -8,9 +8,9 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use prism_cat::sound::{sfx_samples, to_wav, Sfx, Theme};
 use windows::core::{factory, s, w, Interface, PCSTR, PCWSTR};
@@ -29,6 +29,9 @@ use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFA
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+use windows::Win32::System::Threading::{
+    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_HIGHEST,
+};
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -242,6 +245,30 @@ pub(crate) unsafe fn compile(source: &str, entry: PCSTR, target: PCSTR) -> windo
     Ok(bytes(&code.ok_or_else(windows::core::Error::empty)?))
 }
 
+/// Vértice, redução, desfoque e desenho, compilados uma vez por execução: compilar na hora da onda
+/// disputava o processador com o jogo abrindo.
+fn shaders() -> windows::core::Result<&'static [Vec<u8>; 4]> {
+    static CODE: OnceLock<windows::core::Result<[Vec<u8>; 4]>> = OnceLock::new();
+    CODE.get_or_init(|| {
+        const SOURCE: &str = include_str!("wave.hlsl");
+        let ps = |entry: PCSTR| unsafe { compile(SOURCE, entry, s!("ps_5_0")) };
+        let vertex = unsafe { compile(SOURCE, s!("vertex"), s!("vs_5_0")) }?;
+        Ok([vertex, ps(s!("shrink"))?, ps(s!("blur"))?, ps(s!("main"))?])
+    })
+    .as_ref()
+    .map_err(Clone::clone)
+}
+
+/// Adianta a compilação quando o hub abre. Se falhar, a onda registra o erro na hora dela.
+pub fn warm() {
+    let _ = std::thread::Builder::new().name("onda-shaders".into()).spawn(|| {
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        }
+        let _ = shaders();
+    });
+}
+
 /// Textura que o shader lê; com `target`, também onde ele desenha.
 struct Picture {
     texture: ID3D11Texture2D,
@@ -422,8 +449,20 @@ impl Drop for Silence {
     }
 }
 
-/// Toca a onda no monitor principal. Devolve quantos quadros desenhou.
-unsafe fn run(title: &str, cover: Option<PathBuf>, volume: f32, stop: &AtomicBool) -> windows::core::Result<u32> {
+/// O que a onda custou: quadros, preparo até o primeiro deles e o maior intervalo entre dois.
+#[derive(Default)]
+struct Stats {
+    frames: u32,
+    setup: Duration,
+    worst: Duration,
+}
+
+/// Toca a onda no monitor principal.
+unsafe fn run(title: &str, cover: Option<PathBuf>, volume: f32, stop: &AtomicBool) -> windows::core::Result<Stats> {
+    let began = Instant::now();
+    // O jogo está carregando ao mesmo tempo: sem prioridade a onda perde quadros. O laço dorme no
+    // `Present`, então não tira o processador dele.
+    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     RoInitialize(RO_INIT_MULTITHREADED)?;
     let _apartment = Apartment;
 
@@ -445,6 +484,7 @@ unsafe fn run(title: &str, cover: Option<PathBuf>, volume: f32, stop: &AtomicBoo
     )?;
     let (d3d, ctx): (ID3D11Device, ID3D11DeviceContext) = (d3d.unwrap(), ctx.unwrap());
     let dxgi: IDXGIDevice = d3d.cast()?;
+    let _ = dxgi.SetGPUThreadPriority(7);
 
     let (capture, width, height) = Capture::monitor(monitor, &dxgi)?;
     let layout = Layout::new(width, height);
@@ -459,17 +499,15 @@ unsafe fn run(title: &str, cover: Option<PathBuf>, volume: f32, stop: &AtomicBoo
     let art = picture(&d3d, aw, ah, Some(&cover_pixels(cover, aw, ah)), false)?;
     let text = picture(&d3d, layout.w.round() as u32, layout.h.round() as u32, Some(&words(title, layout)?), false)?;
 
-    const SOURCE: &str = include_str!("wave.hlsl");
-    let vertex_code = compile(SOURCE, s!("vertex"), s!("vs_5_0"))?;
+    let [vertex_code, shrink_code, blur_code, main_code] = shaders()?;
     let mut vertex = None;
-    d3d.CreateVertexShader(&vertex_code, None, Some(&mut vertex))?;
-    let pixel = |entry: PCSTR| -> windows::core::Result<ID3D11PixelShader> {
-        let code = compile(SOURCE, entry, s!("ps_5_0"))?;
+    d3d.CreateVertexShader(vertex_code, None, Some(&mut vertex))?;
+    let pixel = |code: &[u8]| -> windows::core::Result<ID3D11PixelShader> {
         let mut shader = None;
-        d3d.CreatePixelShader(&code, None, Some(&mut shader))?;
+        d3d.CreatePixelShader(code, None, Some(&mut shader))?;
         shader.ok_or_else(windows::core::Error::empty)
     };
-    let (shrink, blur, main) = (pixel(s!("shrink"))?, pixel(s!("blur"))?, pixel(s!("main"))?);
+    let (shrink, blur, main) = (pixel(shrink_code)?, pixel(blur_code)?, pixel(main_code)?);
 
     let mut constants = None;
     d3d.CreateBuffer(
@@ -548,7 +586,8 @@ unsafe fn run(title: &str, cover: Option<PathBuf>, volume: f32, stop: &AtomicBoo
     let _silence = Silence;
     let mut started: Option<Instant> = None;
     let waiting = Instant::now();
-    let mut frames = 0;
+    let mut stats = Stats::default();
+    let mut last: Option<Instant> = None;
     let mut msg = MSG::default();
     while !stop.load(Relaxed) {
         while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
@@ -594,15 +633,20 @@ unsafe fn run(title: &str, cover: Option<PathBuf>, volume: f32, stop: &AtomicBoo
         let views = [Some(screen.view.clone()), Some(small[0].view.clone()), Some(art.view.clone()), Some(text.view.clone())];
         draw(&main, &view, width, height, &views, &c);
         chain.Present(1, DXGI_PRESENT(0)).ok()?;
-        frames += 1;
-        if frames == 1 {
+        let now = Instant::now();
+        if let Some(before) = last.replace(now) {
+            stats.worst = stats.worst.max(now - before);
+        }
+        stats.frames += 1;
+        if stats.frames == 1 {
+            stats.setup = now - began;
             let _ = ShowWindow(win.0, SW_SHOWNOACTIVATE);
             if let Some(wav) = &sound {
                 let _ = PlaySoundW(PCWSTR(wav.as_ptr().cast()), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
             }
         }
     }
-    Ok(frames)
+    Ok(stats)
 }
 
 #[cfg(test)]
@@ -626,10 +670,12 @@ mod tests {
     #[test]
     #[ignore = "mostra a onda na tela por quatro segundos"]
     fn plays() {
-        let began = Instant::now();
-        let frames = unsafe { run("Crimson Desert", None, 1.0, &AtomicBool::new(false)) }.expect("a onda tocou");
-        let secs = began.elapsed().as_secs_f32();
-        eprintln!("onda: {frames} quadros em {secs:.2} s ({:.0} fps)", frames as f32 / END);
-        assert!(frames > 60);
+        // Duas vezes: a primeira paga a compilação dos shaders, a segunda é o que o jogador vê.
+        for round in 1..=2 {
+            let s = unsafe { run("Crimson Desert", None, 1.0, &AtomicBool::new(false)) }.expect("a onda tocou");
+            let fps = s.frames as f32 / (END - s.setup.as_secs_f32().min(1.0));
+            eprintln!("onda {round}: preparo {:?}, {} quadros (~{fps:.0} fps), pior intervalo {:?}", s.setup, s.frames, s.worst);
+            assert!(s.frames > 60);
+        }
     }
 }

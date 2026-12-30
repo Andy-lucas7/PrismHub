@@ -313,6 +313,7 @@ impl App {
         svc.send(Cmd::Menu); // pré-carrega o menu de Adicionar: abre na hora
         svc.send(Cmd::Refresh);
         crate::update::watch(Arc::clone(&waker));
+        crate::wave::warm();
 
         let status_waker = Arc::clone(&waker);
         let monitor = StatusMonitor::start(Duration::from_secs(3), Arc::new(move || status_waker()));
@@ -2440,16 +2441,15 @@ impl App {
         self.portal = Some(Portal { art, from, t: 0.0, fade: 0.0 });
     }
 
-    /// Pedido do celular: o hub vem para a frente (o jogo herda o foco) e abre direto, porque escondido
-    /// na bandeja não há quadro para animar a abertura.
+    /// Pedido do celular. Com o hub aberto ele vem para a frente (o jogo herda o foco); na bandeja continua
+    /// lá, sem criar janela nem GPU: só a onda aparece, e o foco é liberado direto para o jogo.
     fn launch_for_phone(&mut self, g: &Game) {
-        crate::startlog::write(format_args!("janela mostrada: jogo pedido pelo celular"));
-        self.wake_or_log();
-        let _ = unsafe {
-            use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOW};
-            ShowWindow(HWND(self.hwnd as _), SW_SHOW)
-        };
-        overlay::sys::focus_window(self.hwnd);
+        if overlay::sys::window_shown(self.hwnd) {
+            self.wake_or_log();
+            overlay::sys::focus_window(self.hwnd);
+        } else {
+            overlay::sys::allow_foreground();
+        }
         self.launch_now(g);
     }
 
