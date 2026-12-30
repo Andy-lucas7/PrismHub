@@ -4,7 +4,7 @@
 //!
 //! O modo Luzes é a dança de luzes da entrada do app (`prism_cat::ambient_lights`), num shader
 //! (`cover.hlsl`) que desenha 30 quadros pequenos por segundo; o compositor do Windows amplia. O mar
-//! de pixels usa o mesmo caminho, com ampliação inteira e sem filtro para os quadrados ficarem nítidos.
+//! de pontos desenha no tamanho real, um disco por célula, com a espuma calculada no vértice.
 
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -12,7 +12,7 @@ use std::time::Instant;
 use prism_cat::{ambient_lights, AMBIENT_LIGHTS, AMBIENT_SECS};
 use windows::core::{s, w, Interface, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, BOOL, COLORREF, HANDLE, HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, RECT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM};
-use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST};
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
@@ -43,7 +43,7 @@ impl Style {
         match self {
             Style::Off => "Desligada",
             Style::Glow => "Luzes",
-            Style::Sea => "Mar de pixels",
+            Style::Sea => "Mar de pontos",
             Style::Black => "Tela preta",
         }
     }
@@ -221,10 +221,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 
 /// Linhas do menor monitor no quadro das luzes: são gaussianas largas, a ampliação não aparece.
 const GLOW_LINES: f32 = 360.0;
-/// Linhas mínimas no mar de pixels, que só amplia por fator inteiro (1080 linhas desenham inteiras).
-const SEA_LINES: f32 = 720.0;
-/// Fileiras de pixels do mar na altura do menor monitor.
-const SEA_ROWS: f32 = 60.0;
+/// Fileiras de pontos do mar na altura do menor monitor.
+const SEA_ROWS: f32 = 120.0;
+/// Água sem espuma.
+const NIGHT: [f32; 4] = [3.0 / 255.0, 7.0 / 255.0, 14.0 / 255.0, 1.0];
 /// Um quadro a cada tanto (30 por segundo), em unidades de 100 ns.
 const FRAME: i64 = 333_333;
 const MONITORS: usize = 4;
@@ -246,7 +246,7 @@ struct Constants {
     /// Cada monitor no quadro reduzido: x, y, largura, altura.
     monitors: [[f32; 4]; MONITORS],
     lights: [Light; AMBIENT_LIGHTS],
-    /// Monitores, lado da célula do mar (0 = luzes).
+    /// Monitores, lado da célula do mar (0 = luzes), monitor sendo desenhado.
     count: [u32; 4],
     /// Fração da volta (0..1).
     time: [f32; 4],
@@ -266,6 +266,8 @@ struct Glow {
     constants: ID3D11Buffer,
     frame: Constants,
     began: Instant,
+    /// Destino de cada desenho do mar: um por monitor.
+    views: Vec<D3D11_VIEWPORT>,
     _composition: IDCompositionDesktopDevice,
     _target: IDCompositionTarget,
     _visual: IDCompositionVisual2,
@@ -293,9 +295,9 @@ impl Glow {
         screens.truncate(MONITORS);
         let lines = screens.iter().map(|m| m.bottom - m.top).min().unwrap_or(r.bottom - r.top);
         let sea = style == Style::Sea;
-        let shrink = if sea { (lines as f32 / SEA_LINES).floor() } else { lines as f32 / GLOW_LINES }.max(1.0);
-        // Célula par, para os quadrados ficarem centrados em pixels inteiros.
-        let cell = if sea { ((lines as f32 / shrink / SEA_ROWS / 2.0).round() as u32 * 2).max(8) } else { 0 };
+        // Os pontos são desenhados no tamanho real; as luzes, pequenas.
+        let shrink = if sea { 1.0 } else { (lines as f32 / GLOW_LINES).max(1.0) };
+        let cell = if sea { ((lines as f32 / SEA_ROWS).round() as u32).max(5) } else { 0 };
         let (width, height) = (((r.right - r.left) as f32 / shrink).ceil() as u32, ((r.bottom - r.top) as f32 / shrink).ceil() as u32);
         let mut frame = Constants { count: [screens.len() as u32, cell, 0, 0], ..Default::default() };
         for (slot, m) in frame.monitors.iter_mut().zip(&screens) {
@@ -304,8 +306,9 @@ impl Glow {
 
         const SOURCE: &str = include_str!("cover.hlsl");
         let (mut vertex, mut pixel) = (None, None);
-        d3d.CreateVertexShader(&compile(SOURCE, s!("vertex"), s!("vs_5_0"))?, None, Some(&mut vertex))?;
-        d3d.CreatePixelShader(&compile(SOURCE, s!("main"), s!("ps_5_0"))?, None, Some(&mut pixel))?;
+        let (vs, ps) = if sea { (s!("dot_vertex"), s!("dot_pixel")) } else { (s!("vertex"), s!("main")) };
+        d3d.CreateVertexShader(&compile(SOURCE, vs, s!("vs_5_0"))?, None, Some(&mut vertex))?;
+        d3d.CreatePixelShader(&compile(SOURCE, ps, s!("ps_5_0"))?, None, Some(&mut pixel))?;
         let mut constants = None;
         d3d.CreateBuffer(
             &D3D11_BUFFER_DESC {
@@ -340,18 +343,24 @@ impl Glow {
         let target = composition.CreateTargetForHwnd(hwnd, true)?;
         let visual = composition.CreateVisual()?;
         visual.SetContent(&chain)?;
-        visual.SetBitmapInterpolationMode(if sea { DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR } else { DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR })?;
+        visual.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
         visual.SetTransform2(&windows::Foundation::Numerics::Matrix3x2 { M11: shrink, M12: 0.0, M21: 0.0, M22: shrink, M31: 0.0, M32: 0.0 })?;
         target.SetRoot(&visual)?;
         composition.cast::<IDCompositionDevice2>()?.Commit()?;
 
         ctx.VSSetShader(vertex.as_ref(), None);
         ctx.PSSetShader(pixel.as_ref(), None);
-        ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx.IASetPrimitiveTopology(if sea { D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP } else { D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST });
+        ctx.VSSetConstantBuffers(0, Some(&[Some(constants.clone())]));
         ctx.PSSetConstantBuffers(0, Some(&[Some(constants.clone())]));
-        ctx.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: width as f32, Height: height as f32, MaxDepth: 1.0, ..Default::default() }]));
+        let view = |x: f32, y: f32, w: f32, h: f32| D3D11_VIEWPORT { TopLeftX: x, TopLeftY: y, Width: w, Height: h, MinDepth: 0.0, MaxDepth: 1.0 };
+        let views = if sea {
+            frame.monitors[..screens.len()].iter().map(|&[x, y, w, h]| view(x, y, w, h)).collect()
+        } else {
+            vec![view(0.0, 0.0, width as f32, height as f32)]
+        };
 
-        Ok(Self { ctx, d3d, chain, constants, frame, began: Instant::now(), _composition: composition, _target: target, _visual: visual })
+        Ok(Self { ctx, d3d, chain, constants, frame, began: Instant::now(), views, _composition: composition, _target: target, _visual: visual })
     }
 
     unsafe fn draw(&mut self) -> windows::core::Result<()> {
@@ -364,12 +373,26 @@ impl Glow {
                 color: [l.color[0], l.color[1], l.color[2], l.strength],
             };
         }
-        self.ctx.UpdateSubresource(&self.constants, 0, None, (&raw const self.frame).cast(), 0, 0);
         let back: ID3D11Texture2D = self.chain.GetBuffer(0)?;
-        let mut view = None;
-        self.d3d.CreateRenderTargetView(&back, None, Some(&mut view))?;
-        self.ctx.OMSetRenderTargets(Some(&[view]), None);
-        self.ctx.Draw(3, 0);
+        let mut target = None;
+        self.d3d.CreateRenderTargetView(&back, None, Some(&mut target))?;
+        let target = target.ok_or_else(windows::core::Error::empty)?;
+        self.ctx.OMSetRenderTargets(Some(&[Some(target.clone())]), None);
+        let cell = self.frame.count[1];
+        if cell > 0 {
+            self.ctx.ClearRenderTargetView(&target, &NIGHT);
+        }
+        for (m, view) in self.views.iter().enumerate() {
+            self.frame.count[2] = m as u32;
+            self.ctx.UpdateSubresource(&self.constants, 0, None, (&raw const self.frame).cast(), 0, 0);
+            self.ctx.RSSetViewports(Some(&[*view]));
+            if cell > 0 {
+                let dots = (view.Width as u32).div_ceil(cell) * (view.Height as u32).div_ceil(cell);
+                self.ctx.DrawInstanced(4, dots, 0, 0);
+            } else {
+                self.ctx.Draw(3, 0);
+            }
+        }
         self.chain.Present(0, DXGI_PRESENT(0)).ok()
     }
 }
