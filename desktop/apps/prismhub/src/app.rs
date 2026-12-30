@@ -1155,16 +1155,7 @@ impl App {
                 match (launch, self.cast.playing()) {
                     // Pedido do celular: o hub vem para a frente (o jogo herda o foco) e abre direto,
                     // porque escondido na bandeja não há quadro para animar a abertura.
-                    (Some(g), _) if remote => {
-                        crate::startlog::write(format_args!("janela mostrada: jogo pedido pelo celular"));
-                        self.wake_or_log();
-                        let _ = unsafe {
-                            use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOW};
-                            ShowWindow(HWND(self.hwnd as _), SW_SHOW)
-                        };
-                        overlay::sys::focus_window(self.hwnd);
-                        self.launch_now(&g);
-                    }
+                    (Some(g), _) if remote => self.launch_for_phone(&g),
                     (Some(g), _) => {
                         self.launch_game(&g);
                     }
@@ -1173,6 +1164,7 @@ impl App {
                 }
                 self.start_wave();
             }
+            Some(Event::Launch(g)) => self.launch_for_phone(&g),
             Some(Event::Ended(why)) => self.toast.show(why),
             _ => {}
         }
@@ -2400,9 +2392,23 @@ impl App {
         self.portal = Some(Portal { art, from, t: 0.0, fade: 0.0 });
     }
 
+    /// Pedido do celular: o hub vem para a frente (o jogo herda o foco) e abre direto, porque escondido
+    /// na bandeja não há quadro para animar a abertura.
+    fn launch_for_phone(&mut self, g: &Game) {
+        crate::startlog::write(format_args!("janela mostrada: jogo pedido pelo celular"));
+        self.wake_or_log();
+        let _ = unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOW};
+            ShowWindow(HWND(self.hwnd as _), SW_SHOW)
+        };
+        overlay::sys::focus_window(self.hwnd);
+        self.launch_now(g);
+    }
+
     /// Pede o jogo ao Windows e volta na hora; a resposta chega em `watch_launch`.
     fn launch_now(&mut self, g: &Game) {
         self.overlay.launched(g);
+        self.cast.launched(&g.id);
         self.input.reset();
         self.waiting = Some(LaunchWait::start(g, Arc::clone(&self.waker)));
         self.game_pid = None;
@@ -2413,6 +2419,7 @@ impl App {
         let Some(wait) = &mut self.waiting else { return false };
         if let Some(e) = wait.failed() {
             self.waiting = None;
+            self.cast.launch_failed();
             self.portal = None;
             self.toast.show(format!("Não abriu: {e}"));
             self.tv.dismiss_launch();
