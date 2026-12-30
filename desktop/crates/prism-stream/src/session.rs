@@ -65,8 +65,6 @@ struct Wish {
     height: u32,
     fps: u32,
     kbps: u32,
-    /// O celular deixou o bitrate por conta do app: `kbps` é o teto.
-    auto: bool,
     fec: u32,
     audio: bool,
     mute: bool,
@@ -84,7 +82,6 @@ impl Wish {
             height: n("height", 1080, 144, 4320),
             fps: n("fps", 60, 10, 240),
             kbps: n("kbps", 40_000, 500, 300_000),
-            auto: v["auto"].as_bool().unwrap_or(false),
             fec: n("fec", 10, 0, 30),
             audio: v["audio"].as_bool().unwrap_or(true),
             mute: v["mute"].as_bool().unwrap_or(false),
@@ -790,7 +787,7 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
         let priority = GpuFirst::new(&cap.dev);
         l.log.line(&format!("prioridade na placa: {}", priority.name()));
         let fps = wish.fps.min(cap.monitor.hz);
-        let start_kbps = if wish.auto { adapt.kbps(wish.kbps) } else { wish.kbps };
+        let start_kbps = adapt.kbps(wish.kbps);
         l.at(Stage::OpenEncoder);
         let (mut enc, codec) = Encoder::open(&cap, &wish.codecs, fps, start_kbps)?;
         l.log.line(&format!("captura {}x{} {} a {fps} fps, monitor {} Hz", cap.out[0], cap.out[1], codec.name(), cap.monitor.hz));
@@ -866,11 +863,11 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
                 let w = l.wish.lock().unwrap();
                 if sampled.elapsed() >= Duration::from_secs(1) {
                     sampled = now;
-                    if w.auto {
-                        adapt.second(l.loss.load(Relaxed) as u16, w.kbps);
-                    }
+                    // Vale também para o número fixo: acima do que a rede leva, os quadros não chegam
+                    // inteiros, o celular só pede quadros completos e a imagem congela.
+                    adapt.second(l.loss.load(Relaxed) as u16, w.kbps);
                 }
-                (if w.auto { adapt.kbps(w.kbps) } else { w.kbps }, w.fec)
+                (adapt.kbps(w.kbps), w.fec)
             };
             if want != kbps {
                 kbps = want;
