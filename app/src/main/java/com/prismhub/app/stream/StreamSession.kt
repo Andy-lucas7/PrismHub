@@ -130,14 +130,14 @@ class StreamSession internal constructor(
     fun pause() {
         away = true
         sayPause()
-        wait()
+        countdown()
     }
 
     /** [left] tells the PC the person is gone, not just in the editor of the controls. */
     private fun sayPause() = outbox.add(buildJsonObject { put("t", "pause"); put("left", !editing) })
 
     /** A minute away ends the transmission and closes the game this phone opened. */
-    private fun wait() {
+    private fun countdown() {
         alarm.removeCallbacksAndMessages(null)
         if (!editing) alarm.postDelayed({ end(canCloseGame) }, 60_000)
     }
@@ -150,7 +150,7 @@ class StreamSession internal constructor(
             field = on
             if (!away || phase.value == StreamPhase.ENDED) return
             sayPause()
-            wait()
+            countdown()
         }
 
     fun resume() {
