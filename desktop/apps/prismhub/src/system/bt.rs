@@ -35,6 +35,20 @@ pub enum Kind {
     Other,
 }
 
+impl Kind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Audio => "Áudio",
+            Kind::Controller => "Controle",
+            Kind::Keyboard => "Teclado",
+            Kind::Mouse => "Mouse",
+            Kind::Phone => "Celular",
+            Kind::Computer => "Computador",
+            Kind::Other => "",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
     pub id: String,

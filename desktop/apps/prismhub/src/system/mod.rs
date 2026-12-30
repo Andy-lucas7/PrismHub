@@ -5,12 +5,16 @@
 //! As leituras de rede e Wi-Fi podem levar dezenas de ms, então rodam numa thread que acorda a
 //! cada poucos segundos; a UI só lê o último `DeviceStatus` (sem travar o quadro).
 
+pub mod audio;
 pub mod bt;
+pub mod clock;
 pub mod controls;
 pub mod device;
+pub mod display;
 pub mod network;
 pub mod power;
 pub mod radios;
+pub mod trial;
 pub mod wlan;
 
 use std::sync::atomic::{AtomicBool, Ordering};

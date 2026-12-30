@@ -6,7 +6,7 @@ use std::sync::mpsc;
 
 use windows::core::w;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
+use windows::Win32::Media::Audio::{eCapture, eConsole, eRender, EDataFlow, IMMDeviceEnumerator, MMDeviceEnumerator};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Power::SetSuspendState;
 use windows::Win32::System::Registry::{
@@ -18,43 +18,60 @@ const RUN_VALUE: windows::core::PCWSTR = w!("PrismHub");
 /// Argumento da entrada do Windows: abre sem janela, só com o ícone na bandeja.
 pub const MINIMIZED_ARG: &str = "--minimizado";
 
-/// Volume mestre (0.0..=1.0) do dispositivo de saída padrão.
-fn endpoint() -> Option<IAudioEndpointVolume> {
+/// Controle de volume do aparelho padrão (saída ou microfone).
+fn endpoint(flow: EDataFlow) -> Option<IAudioEndpointVolume> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-        let dev = en.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+        let dev = en.GetDefaultAudioEndpoint(flow, eConsole).ok()?;
         dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok()
     }
 }
 
+type Endpoint = std::cell::RefCell<Option<IAudioEndpointVolume>>;
+
 thread_local! {
     /// Achar o dispositivo custa várias chamadas COM; arrastar o deslizador escreve a cada
     /// movimento do mouse, então a escrita reaproveita o que a última leitura abriu.
-    static ENDPOINT: std::cell::RefCell<Option<IAudioEndpointVolume>> = const { std::cell::RefCell::new(None) };
+    static OUTPUT: Endpoint = const { std::cell::RefCell::new(None) };
+    static INPUT: Endpoint = const { std::cell::RefCell::new(None) };
 }
 
-/// Lê o volume. Reabre o dispositivo: a saída padrão pode ter mudado desde a última vez.
+/// Lê o nível (0 a 1). Reabre o dispositivo: o padrão pode ter mudado desde a última vez.
+fn read_level(cell: &Endpoint, flow: EDataFlow) -> Option<f32> {
+    let v = endpoint(flow);
+    let level = v.as_ref().and_then(|v| unsafe { v.GetMasterVolumeLevelScalar() }.ok());
+    *cell.borrow_mut() = v;
+    level
+}
+
+fn write_level(cell: &Endpoint, flow: EDataFlow, level: f32) -> bool {
+    let level = level.clamp(0.0, 1.0);
+    let write = |v: &IAudioEndpointVolume| unsafe { v.SetMasterVolumeLevelScalar(level, std::ptr::null()) }.is_ok();
+    let mut c = cell.borrow_mut();
+    if c.as_ref().is_some_and(write) {
+        return true;
+    }
+    *c = endpoint(flow);
+    c.as_ref().is_some_and(write)
+}
+
+/// Volume da saída padrão.
 pub fn volume() -> Option<f32> {
-    ENDPOINT.with(|c| {
-        let v = endpoint();
-        let level = v.as_ref().and_then(|v| unsafe { v.GetMasterVolumeLevelScalar() }.ok());
-        *c.borrow_mut() = v;
-        level
-    })
+    OUTPUT.with(|c| read_level(c, eRender))
 }
 
 pub fn set_volume(level: f32) -> bool {
-    let level = level.clamp(0.0, 1.0);
-    let write = |v: &IAudioEndpointVolume| unsafe { v.SetMasterVolumeLevelScalar(level, std::ptr::null()) }.is_ok();
-    ENDPOINT.with(|c| {
-        let mut c = c.borrow_mut();
-        if c.as_ref().is_some_and(write) {
-            return true;
-        }
-        *c = endpoint();
-        c.as_ref().is_some_and(write)
-    })
+    OUTPUT.with(|c| write_level(c, eRender, level))
+}
+
+/// Volume do microfone padrão.
+pub fn mic_level() -> Option<f32> {
+    INPUT.with(|c| read_level(c, eCapture))
+}
+
+pub fn set_mic_level(level: f32) -> bool {
+    !super::test_copy() && INPUT.with(|c| write_level(c, eCapture, level))
 }
 
 /// Brilho da tela integrada (WMI) e dos monitores externos (DDC/CI).
@@ -177,11 +194,6 @@ fn hidden(cmd: &mut Command) -> &mut Command {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     cmd.creation_flags(CREATE_NO_WINDOW)
-}
-
-/// Abre uma página do app Configurações do Windows (`ms-settings:bluetooth`, ...).
-pub fn open_windows_settings(page: &str) {
-    let _ = Command::new("explorer").arg(format!("ms-settings:{page}")).spawn();
 }
 
 /// O PrismHub abre junto com o Windows?

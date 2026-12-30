@@ -35,6 +35,7 @@ use prism_ui::Direction;
 use crate::cast::{Air, Target};
 use crate::ui::code::{self, CodeBox};
 use crate::ui::paint::*;
+use crate::screens::handheld::settings::system_page::{Shared, SysCmd};
 use crate::system::controls;
 use crate::system::radios::{self, RadioWhich, Radios};
 use crate::ui::knob;
@@ -478,7 +479,8 @@ impl Overlay {
         self.closing_tasks.clear();
         // Guarda o nome de cada programa antes de a aba Apps precisar deles.
         self.sensor.ask(Ask::Tasks);
-        (self.outputs, self.output) = sys::audio_outputs();
+        let out = crate::system::audio::outputs();
+        (self.outputs, self.output) = (out.list, out.current);
         self.radios_read = Some(radios::read());
         self.read_brightness();
         self.appear.snap(0.0);
@@ -597,16 +599,7 @@ impl Overlay {
             self.say(if ok { "Captura salva em Imagens\\PrismHub" } else { "Não deu para gravar a captura" });
             again = true;
         }
-        if let Some(done) = self.mic_set.as_ref().and_then(|c| c.try_recv().ok()) {
-            self.mic_set = None;
-            self.mic = done.muted;
-            self.settings.mic_levels = done.levels;
-            self.settings.save();
-            if !done.ok {
-                self.say("Um microfone não aceitou o comando");
-            }
-            again = true;
-        }
+        again |= self.poll_mic();
         if let Some(b) = self.brightness_read.as_ref().and_then(|c| c.try_recv().ok()) {
             self.brightness = b.map(|b| b as f32 / 100.0);
             self.brightness_read = None;
@@ -1096,6 +1089,60 @@ impl Overlay {
         self.brightness_read = Some(rx);
     }
 
+    /// Termina o mudo em andamento. `true` = mudou.
+    fn poll_mic(&mut self) -> bool {
+        let Some(done) = self.mic_set.as_ref().and_then(|c| c.try_recv().ok()) else { return false };
+        self.mic_set = None;
+        self.mic = done.muted;
+        self.settings.mic_levels = done.levels;
+        self.settings.save();
+        if !done.ok {
+            self.say("Um microfone não aceitou o comando");
+        }
+        true
+    }
+
+    /// Lê o microfone agora (ao abrir as configurações).
+    pub fn read_mic(&mut self) {
+        if self.mic_set.is_none() {
+            self.mic = sys::mic_muted();
+        }
+    }
+
+    /// O que as configurações mostram do que é guardado aqui.
+    pub fn system_state(&mut self) -> Shared {
+        self.poll_mic();
+        Shared { mic_muted: self.mic, night: self.settings.night_light, warmth: self.settings.night_warmth, pads: Vec::new() }
+    }
+
+    /// Microfone ou luz noturna pedidos pelas configurações. Devolve o aviso de erro.
+    pub fn system_command(&mut self, cmd: SysCmd) -> Option<&'static str> {
+        match cmd {
+            SysCmd::MicToggle => {
+                let on = self.mic?;
+                if self.mic_set.is_none() {
+                    self.mic = Some(!on);
+                    self.mic_set = Some(sys::mute_mics(!on, self.settings.mic_levels.clone()));
+                }
+                None
+            }
+            SysCmd::Night(on) => {
+                self.settings.night_light = on;
+                self.night_changed()
+            }
+            SysCmd::Warmth(v) => {
+                self.settings.night_warmth = (f32::from(v) / 100.0).clamp(0.1, 1.0);
+                self.night_changed()
+            }
+        }
+    }
+
+    fn night_changed(&mut self) -> Option<&'static str> {
+        self.settings.save();
+        let w = if self.settings.night_light { self.settings.night_warmth } else { 0.0 };
+        (!crate::system::test_copy() && !sys::set_gamma(1.0, w)).then_some("Este monitor não aceita a luz noturna pelo Windows")
+    }
+
     /// Reaplica a luz noturna salva (ao abrir o hub).
     pub fn restore_gamma(&mut self) {
         if self.settings.night_light {
@@ -1358,7 +1405,7 @@ impl Overlay {
                     Power::Balanced => sys::POWER_BALANCED,
                     Power::Turbo => sys::POWER_HIGH,
                 };
-                if sys::set_power_scheme(&g) {
+                if crate::system::power::set_plan(&g) {
                     if self.per_game_on() {
                         let id = self.game.as_ref().map(|g| g.id.clone()).unwrap_or_default();
                         self.settings.game_mut(&id).power = Some(p);
@@ -1425,7 +1472,7 @@ impl Overlay {
             Ctl::Output => {
                 if self.outputs.len() > 1 {
                     let next = (self.output + 1) % self.outputs.len();
-                    if sys::set_audio_output(&self.outputs[next].0) {
+                    if crate::system::audio::set_default(&self.outputs[next].0) {
                         self.output = next;
                         self.sys_vol = sys::system_volume().unwrap_or(self.sys_vol);
                     } else {

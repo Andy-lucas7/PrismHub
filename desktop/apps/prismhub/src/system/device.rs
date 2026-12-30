@@ -1,8 +1,7 @@
-//! "Sobre o dispositivo": processador, placa de vídeo, memória, armazenamento, tela, Windows.
+//! "Sobre o dispositivo": processador, placa de vídeo, memória, armazenamento, Windows.
 //! Lido uma vez (é tudo estático durante a sessão), fora do quadro.
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS};
 use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -26,7 +25,6 @@ pub struct DeviceInfo {
     pub ram_gb: f32,
     /// Disco do sistema: (livre, total) em GB.
     pub disk_gb: Option<(f32, f32)>,
-    pub display: String,
     pub windows: String,
     pub app_version: &'static str,
 }
@@ -43,7 +41,6 @@ impl DeviceInfo {
             ram_gb: ram_gb(),
             disk_gb: disk_gb(),
             disks: disks(),
-            display: display(),
             windows: windows_version(),
             app_version: env!("CARGO_PKG_VERSION"),
         }
@@ -121,15 +118,6 @@ fn disks() -> Vec<Disk> {
     }
     out.sort_by_key(|d| d.letter != system);
     out
-}
-
-fn display() -> String {
-    let mut mode = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
-    if unsafe { EnumDisplaySettingsW(PCWSTR::null(), ENUM_CURRENT_SETTINGS, &mut mode) }.as_bool() {
-        format!("{} × {} · {} Hz", mode.dmPelsWidth, mode.dmPelsHeight, mode.dmDisplayFrequency)
-    } else {
-        "Desconhecida".into()
-    }
 }
 
 fn windows_version() -> String {

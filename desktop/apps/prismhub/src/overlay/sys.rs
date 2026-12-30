@@ -16,16 +16,14 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
-    eConsole, eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, DEVICE_STATE_ACTIVE,
+    eConsole, eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, DEVICE_STATE_ACTIVE,
     MMDeviceEnumerator,
 };
-use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 use windows::Win32::System::Performance::{
     PdhAddEnglishCounterW, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW, PDH_FMT_COUNTERVALUE_ITEM_W,
     PDH_FMT_DOUBLE,
 };
-use windows::Win32::System::Power::PowerSetActiveScheme;
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{
     GetProcessTimes, GetSystemTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
@@ -286,74 +284,6 @@ fn key_event(vk: u16, up: bool) {
     }
 }
 
-// ───────────────────────── COM sem binding ─────────────────────────
-
-/// Ponteiro de uma interface COM sem binding no crate `windows`, chamada pela vtable.
-unsafe fn raw_interface(clsid: GUID, iid: GUID) -> Option<windows::core::IUnknown> {
-    let unk: windows::core::IUnknown = CoCreateInstance(&clsid, None, CLSCTX_ALL).ok()?;
-    let mut out = std::ptr::null_mut();
-    unk.query(&iid, &mut out).ok().ok()?;
-    (!out.is_null()).then(|| windows::core::IUnknown::from_raw(out))
-}
-
-// ───────────────────────── Saída de áudio ─────────────────────────
-
-/// Saídas ativas (id, nome) e qual é a padrão.
-pub fn audio_outputs() -> (Vec<(String, String)>, usize) {
-    let mut out = Vec::new();
-    let mut current = 0;
-    unsafe {
-        let Some(en) = enumerator() else { return (out, current) };
-        let default = en.GetDefaultAudioEndpoint(eRender, eConsole).ok().and_then(|d| device_id(&d));
-        let Ok(list) = en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return (out, current) };
-        for i in 0..list.GetCount().unwrap_or(0) {
-            let Ok(dev) = list.Item(i) else { continue };
-            let Some(id) = device_id(&dev) else { continue };
-            let name = dev
-                .OpenPropertyStore(STGM_READ)
-                .and_then(|s| s.GetValue(&PKEY_Device_FriendlyName))
-                .map(|v| v.to_string())
-                .unwrap_or_else(|_| "Saída".into());
-            if Some(&id) == default.as_ref() {
-                current = out.len();
-            }
-            out.push((id, name));
-        }
-    }
-    (out, current)
-}
-
-unsafe fn device_id(d: &IMMDevice) -> Option<String> {
-    let p = d.GetId().ok()?;
-    let s = p.to_string().ok();
-    CoTaskMemFree(Some(p.0 as *const _));
-    s
-}
-
-/// Torna `id` a saída padrão do Windows. Usa a `IPolicyConfig` (a mesma do painel de som, sem
-/// binding público): `SetDefaultEndpoint` é o 14º método da vtable.
-pub fn set_audio_output(id: &str) -> bool {
-    unsafe {
-        let Some(cfg) = raw_interface(
-            GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9),
-            GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8),
-        ) else {
-            return false;
-        };
-        let this = cfg.as_raw();
-        let vtbl = *(this as *const *const usize);
-        let set: unsafe extern "system" fn(*mut std::ffi::c_void, PCWSTR, i32) -> windows::core::HRESULT = std::mem::transmute(*vtbl.add(13));
-        let wide: Vec<u16> = id.encode_utf16().chain([0]).collect();
-        // Console, multimídia e comunicações: o mesmo que "Definir como padrão". Tenta os três,
-        // mesmo que um seja recusado.
-        let mut ok = false;
-        for role in 0..3 {
-            ok |= set(this, PCWSTR(wide.as_ptr()), role).is_ok();
-        }
-        ok
-    }
-}
-
 pub mod vk {
     pub const SHIFT: u16 = 0x10;
     pub const CTRL: u16 = 0x11;
@@ -445,11 +375,6 @@ pub fn set_app_volume(pid: u32, v: f32) -> bool {
 pub const POWER_SAVER: GUID = GUID::from_u128(0xa1841308_3541_4fab_bc81_f71556f20b4a);
 pub const POWER_BALANCED: GUID = GUID::from_u128(0x381b4222_f694_41f0_9685_ff5bb260df2e);
 pub const POWER_HIGH: GUID = GUID::from_u128(0x8c5e7fda_e8bf_4a96_9a85_a6e23a8c635c);
-
-/// Troca o plano. `false` se o plano não existe neste PC (ex.: notebooks com só "Equilibrado").
-pub fn set_power_scheme(g: &GUID) -> bool {
-    unsafe { PowerSetActiveScheme(None, Some(g)).0 == 0 }
-}
 
 // ───────────────────────── Brilho e luz noturna ─────────────────────────
 

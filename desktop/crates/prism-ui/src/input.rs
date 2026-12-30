@@ -539,6 +539,11 @@ impl<K: Copy + PartialEq> StickMux<K> {
 /// Aparelho em uso, para os ícones de botão: 0 teclado, 1..=4 famílias de controle; bit 7 = A/B trocados.
 static DEVICE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
+/// O último aparelho usado foi um controle?
+pub fn pad_in_use() -> bool {
+    DEVICE.load(std::sync::atomic::Ordering::Relaxed) & 0x7F != 0
+}
+
 /// Rótulo do botão (ou tecla) de `a` no aparelho usado por último. As legendas chamam na pintura.
 pub fn hint(a: NavAction) -> &'static str {
     let d = DEVICE.load(std::sync::atomic::Ordering::Relaxed);

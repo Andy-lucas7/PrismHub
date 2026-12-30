@@ -14,6 +14,7 @@ pub mod fx;
 pub mod goo;
 pub mod keys;
 pub mod knob;
+pub mod net;
 pub mod netmenu;
 pub mod paint;
 pub mod procedural;

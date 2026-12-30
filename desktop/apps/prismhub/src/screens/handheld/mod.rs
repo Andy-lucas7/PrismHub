@@ -88,6 +88,8 @@ pub enum Command {
     Quit,
     /// Abrir a lista de redes ou de aparelhos.
     NetMenu(RadioWhich),
+    /// Microfone ou luz noturna, pedidos nas configurações.
+    System(settings::system_page::SysCmd),
 }
 
 /// Teclas cruas além do vocabulário do prism-ui.
@@ -264,9 +266,12 @@ pub enum Hit {
     SetClose,
     SetRow(usize),
     SetOption(usize, usize),
-    SetStyle(usize, usize),
-    /// Botão de remapeamento: linha e coluna (0 = controle, 1 = teclado).
+    /// Botão de uma coluna: linha e coluna (remapeamento, conectar e esquecer).
     SetBind(usize, usize),
+    /// Aviso da senha ou do pareamento (`ui::net::dialog`).
+    SetDialog(u8),
+    /// Manter (ou voltar) a mudança de tela em teste.
+    SetTrial(bool),
     /// Botão do topo que passa para o próximo estilo da biblioteca.
     StyleCycle,
     /// Gato do canto superior esquerdo: abre o painel rápido.
@@ -280,8 +285,10 @@ impl Hit {
     pub fn key(self) -> u64 {
         let which = match self {
             Self::Card(i) | Self::Tab(i) | Self::Panel(i) | Self::SetCat(i) | Self::SetRow(i) | Self::SetSlider(i, ..) => (i, 0),
-            Self::SetOption(i, j) | Self::SetStyle(i, j) | Self::SetBind(i, j) => (i, j),
+            Self::SetOption(i, j) | Self::SetBind(i, j) => (i, j),
             Self::Quick(q) | Self::QuickSlider(q, ..) => (q as usize, 0),
+            Self::SetDialog(w) => (w as usize, 0),
+            Self::SetTrial(keep) => (keep as usize, 0),
             Self::QuickNet(r) => (r as usize, 0),
             _ => (0, 0),
         };
@@ -293,6 +300,7 @@ impl Hit {
 struct Drag {
     start: [f32; 2],
     last_x: f32,
+    last_y: f32,
     last_t: Instant,
     /// Velocidade horizontal (px/s), suavizada: decide o swipe.
     vel: f32,
@@ -477,7 +485,7 @@ impl Handheld {
         self.open_settings_at(0);
     }
 
-    /// Abre as configurações numa categoria (1 = Biblioteca).
+    /// Abre as configurações numa categoria.
     pub fn open_settings_at(&mut self, cat: usize) {
         if self.settings.is_none() {
             self.settings = Some(Settings::new(&self.gpu_name).with_cat(cat));
@@ -1049,11 +1057,18 @@ impl Handheld {
                     QuickItem::Wifi => match self.radios.wifi {
                         Some(true) => self.open_confirm(PowerAct::WifiOff),
                         Some(false) => self.toggle_radio(RadioWhich::Wifi, true),
-                        None => controls::open_windows_settings("network-wifi"),
+                        // Sem Wi-Fi, a página de rede mostra o cabo.
+                        None => {
+                            self.set_quick(false);
+                            self.open_settings_at(settings::NETWORK);
+                        }
                     },
                     QuickItem::Bluetooth => match self.radios.bluetooth {
                         Some(on) => self.toggle_radio(RadioWhich::Bluetooth, !on),
-                        None => controls::open_windows_settings("bluetooth"),
+                        None => {
+                            self.set_quick(false);
+                            self.open_settings_at(settings::BLUETOOTH);
+                        }
                     },
                     QuickItem::Stream => {
                         self.set_quick(false);
@@ -1173,6 +1188,17 @@ impl Handheld {
     }
 
     /// Relê Wi-Fi e Bluetooth (o menu de rede pode ter mudado).
+    /// Entrega às configurações o que o app mantém. Sem elas abertas, nada.
+    pub fn sync_system(&mut self, hwnd: isize, shared: settings::system_page::Shared) {
+        if let Some(s) = &mut self.settings {
+            s.sync_system(hwnd, shared);
+        }
+    }
+
+    pub fn take_system_error(&mut self) -> Option<&'static str> {
+        self.settings.as_mut()?.system.take_error()
+    }
+
     pub fn refresh_radios(&mut self) {
         self.radios_rx = Some(radios::read());
     }
@@ -1180,7 +1206,7 @@ impl Handheld {
     /// Botão do mouse (ou dedo) desceu em (x, y), px da janela.
     pub fn pointer_down(&mut self, x: f32, y: f32, hits: &[(u32, paint::Rect, Hit)], games: &[Game]) -> Option<Command> {
         let hit = Self::topmost(hits, x, y);
-        self.drag = Some(Drag { start: [x, y], last_x: x, last_t: Instant::now(), vel: 0.0, hit, moved: false, pos0: self.pos.value, turn: None });
+        self.drag = Some(Drag { start: [x, y], last_x: x, last_y: y, last_t: Instant::now(), vel: 0.0, hit, moved: false, pos0: self.pos.value, turn: None });
         // Sliders respondem já no toque e seguem o dedo.
         match hit {
             Some(Hit::QuickSlider(item, tx, tw)) => self.set_slider(item, (x - tx) / tw.max(1.0)),
@@ -1243,6 +1269,7 @@ impl Handheld {
         let dt = now.duration_since(d.last_t).as_secs_f32().max(1e-3);
         d.vel = d.vel * 0.6 + (x - d.last_x) / dt * 0.4;
         d.last_x = x;
+        let step_y = y - std::mem::replace(&mut d.last_y, y);
         d.last_t = now;
         let (dx, dy) = (x - d.start[0], y - d.start[1]);
         if !d.moved && dx.hypot(dy) > 10.0 {
@@ -1270,6 +1297,14 @@ impl Handheld {
                 None
             }
             Some(h @ Hit::SetSlider(..)) => self.settings_click(h, x, games),
+            _ if self.settings.is_some() => {
+                if d.moved {
+                    if let Some(s) = &mut self.settings {
+                        s.drag(step_y);
+                    }
+                }
+                None
+            }
             Some(Hit::Card(_)) | None if !modal && d.moved && !self.list.is_empty() => {
                 // A fileira segue o dedo (com resistência nas pontas).
                 let max = (self.list.len() - 1) as f32;
@@ -1525,7 +1560,7 @@ impl Handheld {
                 self.set_slider(item, (x - tx) / tw.max(1.0));
                 None
             }
-            h @ (Hit::SetClose | Hit::SetCat(_) | Hit::SetRow(_) | Hit::SetOption(..) | Hit::SetStyle(..) | Hit::SetBind(..) | Hit::SetSlider(..)) => self.settings_click(h, x, games),
+            h @ (Hit::SetClose | Hit::SetCat(_) | Hit::SetRow(_) | Hit::SetOption(..) | Hit::SetBind(..) | Hit::SetSlider(..) | Hit::SetTrial(_) | Hit::SetDialog(_)) => self.settings_click(h, x, games),
         }
     }
 
@@ -1553,6 +1588,7 @@ impl Handheld {
                 Some(Command::ExportBackup)
             }
             settings::Outcome::PickBackup => Some(Command::PickBackup),
+            settings::Outcome::System(c) => Some(Command::System(c)),
             settings::Outcome::RestoreBackup(p) => Some(Command::RestoreBackup(p)),
             settings::Outcome::PrefsChanged => {
                 self.prefs.save();
@@ -1701,7 +1737,7 @@ impl Handheld {
             }
         }
         if let Some(st) = &mut self.settings {
-            moving |= st.step(dt, rm, &mut self.prefs);
+            moving |= st.step(dt, rm, &mut self.prefs, &self.dev);
         } else if self.settings_t.value <= 0.01 {
             self.settings_out = None;
         }
@@ -1781,7 +1817,7 @@ impl Handheld {
                     let button = matches!(
                         h,
                         Hit::Tab(_) | Hit::Fav | Hit::More | Hit::Panel(_) | Hit::Edit | Hit::StyleCycle | Hit::Menu | Hit::SheetBack
-                            | Hit::ConfirmYes | Hit::ConfirmNo | Hit::SetCat(_) | Hit::SetClose | Hit::SetRow(_) | Hit::SetOption(..) | Hit::SetStyle(..)
+                            | Hit::ConfirmYes | Hit::ConfirmNo | Hit::SetCat(_) | Hit::SetClose | Hit::SetRow(_) | Hit::SetOption(..)
                     );
                     // Fechar e desligar têm o próprio efeito (esticam, o X fica vermelho).
                     let own = matches!(h, Hit::Quick(QuickItem::Close | QuickItem::Shutdown));
@@ -1841,7 +1877,6 @@ impl Handheld {
             Some(Hit::Quick(_)) => 20.0 * fu,
             // Blocos quadrados: a curva do próprio bloco (nada de virar pílula ou círculo).
             Some(Hit::Panel(_)) => 18.0 * fu,
-            Some(Hit::SetStyle(..)) => r.h * (24.0 / 220.0),
             Some(Hit::SetCat(_)) => r.h * (20.0 / 64.0),
             Some(Hit::SetRow(_)) => 14.0 * u,
             // O resto é redondo ou pílula.

@@ -32,6 +32,7 @@ windows = { workspace = true, features = [
     "Devices_Bluetooth",
     "Devices_Enumeration",
     "Devices_Radios",
+    "Devices_WiFi",
     "Foundation",
     "Foundation_Collections",
     "Foundation_Numerics",

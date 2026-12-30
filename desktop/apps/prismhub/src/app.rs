@@ -231,6 +231,8 @@ pub struct App {
     /// Menu rápido de Wi-Fi/Bluetooth: um só, sobre o hub ou sobre a sobreposição.
     net: crate::ui::netmenu::NetMenu,
     net_was_open: bool,
+    /// As configurações já estavam abertas no quadro anterior.
+    settings_were_open: bool,
     /// Controle movendo o cursor (pedido na sobreposição).
     mouse: Option<MouseMode>,
     cast: crate::cast::Cast,
@@ -378,6 +380,7 @@ impl App {
             stream: StreamView::new(),
             net: Default::default(),
             net_was_open: false,
+            settings_were_open: false,
             mouse: None,
             cast,
             cover: None,
@@ -629,9 +632,10 @@ impl App {
     /// Alguma tela quer o teclado como texto (busca, endereço, nota, chave).
     fn wants_text(&self) -> bool {
         if self.net.is_open() {
-            return self.net.wants_text();
+            return self.net.net.wants_text();
         }
         self.overlay.wants_text()
+            || (!self.overlay.open && !self.any_view_open() && self.handheld.settings.as_ref().is_some_and(|s| s.wants_text()))
             || (!self.overlay.open
                 && (self.setup.wants_text()
                     || self.edit.wants_text()
@@ -639,6 +643,14 @@ impl App {
                     || (self.search.wants_text() && !self.edit.is_open())
                     || self.add.wants_text()
                     || self.stream.wants_text()))
+    }
+
+    /// Campo de senha aberto nas configurações.
+    fn settings_field(&mut self) -> Option<&mut crate::ui::net::Net> {
+        if self.overlay.open || self.any_view_open() {
+            return None;
+        }
+        self.handheld.settings.as_mut()?.text_field()
     }
 
     fn any_view_open(&self) -> bool {
@@ -709,12 +721,11 @@ impl App {
 
     /// Caractere digitado (WM_CHAR). Ctrl+N abre o menu de adicionar, Ctrl+F a busca.
     pub fn char_in(&mut self, c: char) {
-        let svc = &self.svc;
         if self.net.is_open() {
             // O Enter físico já chega como Confirm.
             if c != '\r' {
                 let h = self.ov.as_ref().filter(|_| self.overlay.open).map_or(self.hwnd, |o| o.hwnd);
-                self.net.char_in(c, h);
+                self.net.net.char_in(c, h);
             }
             return;
         }
@@ -726,6 +737,14 @@ impl App {
         if self.cat.intro_active() || self.cat.tutorial_active() {
             return;
         }
+        let hwnd = self.hwnd;
+        if let Some(net) = self.settings_field() {
+            if c != '\r' {
+                net.char_in(c, hwnd);
+            }
+            return;
+        }
+        let svc = &self.svc;
         match c {
             '\u{0E}' if !self.any_view_open() => return self.add.open(svc),
             '\u{06}' if !self.any_view_open() => return self.search.open(),
@@ -750,9 +769,11 @@ impl App {
 
     fn backspace(&mut self, word: bool) {
         if self.net.is_open() {
-            self.net.backspace(word);
+            self.net.net.backspace(word);
         } else if self.overlay.open {
             self.overlay.backspace(word);
+        } else if let Some(net) = self.settings_field() {
+            net.backspace(word);
         } else if self.setup.is_open() {
             self.setup.backspace(word);
         } else if self.edit.is_open() {
@@ -1016,6 +1037,12 @@ impl App {
                 self.net.nav(NavAction::Start);
                 self.keys.hide();
             }
+            KeyPress::Enter if self.settings_field().is_some() => {
+                if let Some(net) = self.settings_field() {
+                    net.nav_dialog(NavAction::Start);
+                }
+                self.keys.hide();
+            }
             // Na pesquisa o OK só fecha o teclado; o resultado se escolhe na lista.
             KeyPress::Enter if self.overlay.searching() => self.keys.hide(),
             KeyPress::Enter if self.overlay.open => self.char_in('\r'),
@@ -1035,10 +1062,13 @@ impl App {
     /// Campo do hub onde o teclado abre sozinho.
     fn text_opens(&self) -> bool {
         if self.net.is_open() {
-            return self.net.wants_text();
+            return self.net.net.wants_text();
         }
         if self.overlay.open {
             return self.overlay.wants_keyboard();
+        }
+        if !self.any_view_open() && self.handheld.settings.as_ref().is_some_and(|s| s.wants_text()) {
+            return true;
         }
         !self.setup.is_open() && (self.edit.wants_text() || self.add.wants_text() || (!self.edit.is_open() && self.search.wants_text()))
     }
@@ -1834,6 +1864,23 @@ impl App {
         }
     }
 
+    /// Microfone, luz noturna e controles: o estado é do app, a aba Sistema só mostra.
+    fn sync_settings(&mut self) {
+        let open = self.handheld.settings_open();
+        if open {
+            if !self.settings_were_open {
+                self.overlay.read_mic();
+            }
+            let mut shared = self.overlay.system_state();
+            shared.pads = self.pads.as_ref().map(|p| p.names()).unwrap_or_default();
+            self.handheld.sync_system(self.hwnd, shared);
+            if let Some(e) = self.handheld.take_system_error() {
+                self.toast.show(e);
+            }
+        }
+        self.settings_were_open = open;
+    }
+
     pub fn open_net(&mut self, which: RadioWhich) {
         self.net.pad = self.input.last_source() == prism_ui::input::InputSource::Gamepad;
         self.net.open(which);
@@ -1958,7 +2005,7 @@ impl App {
                     matches!(
                         h,
                         Hit::Tab(_) | Hit::Fav | Hit::More | Hit::Edit | Hit::StyleCycle | Hit::Menu | Hit::Panel(_) | Hit::SheetBack
-                            | Hit::SetCat(_) | Hit::SetClose | Hit::SetOption(..) | Hit::ConfirmYes | Hit::ConfirmNo | Hit::PowerExpand
+                            | Hit::SetCat(_) | Hit::SetClose | Hit::SetOption(..) | Hit::SetBind(..) | Hit::SetDialog(_) | Hit::SetTrial(_) | Hit::ConfirmYes | Hit::ConfirmNo | Hit::PowerExpand
                             | Hit::Quick(Q::Close | Q::Shutdown | Q::Suspend | Q::Hibernate | Q::Lock | Q::Restart)
                     )
                 })
@@ -2205,6 +2252,7 @@ impl App {
             }
         }
         let views = self.add.step(dt) | self.search.animating(dt) | self.step_portal(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.stream.animating(dt) | (!keys_window && self.keys.step(dt)) | self.toast.moving();
+        self.sync_settings();
         moving |= views | self.handheld.step(dt) | self.handheld.tick_style(dt);
         if !self.overlay.open {
             moving |= self.step_net(dt);
@@ -2643,6 +2691,11 @@ impl App {
                 }
             }
             Some(Command::NetMenu(w)) => self.open_net(w),
+            Some(Command::System(c)) => {
+                if let Some(e) = self.overlay.system_command(c) {
+                    self.toast.show(e);
+                }
+            }
             Some(Command::Rescan) => self.svc.send(Cmd::Refresh),
             Some(Command::Setup) => self.setup.open_settings(&self.svc),
             Some(Command::Add) => self.add.open(&self.svc),
