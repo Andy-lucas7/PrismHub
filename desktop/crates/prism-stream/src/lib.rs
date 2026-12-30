@@ -5,6 +5,7 @@ pub mod crypto;
 pub mod fec;
 pub mod links;
 pub mod meter;
+pub mod wide;
 pub mod wire;
 
 pub mod net;
@@ -25,6 +26,10 @@ mod mft;
 pub mod nvenc;
 #[cfg(windows)]
 pub mod session;
+#[cfg(windows)]
+pub mod vdisplay;
+#[cfg(windows)]
+pub mod vdriver;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Codec {

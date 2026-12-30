@@ -1,6 +1,6 @@
 ; Instalador do PrismHub para Windows. Por usuário, sem pedir administrador.
 ; Compilar (depois de `cargo build --release -p prismhub`):
-;   makensis /INPUTCHARSET UTF8 /DVERSION=0.1.4 /DEXE=caminho\PrismHub.exe /DOUT=caminho\PrismHub-Setup.exe prismhub.nsi
+;   makensis /INPUTCHARSET UTF8 /DVERSION=0.1.5 /DEXE=caminho\PrismHub.exe /DOUT=caminho\PrismHub-Setup.exe prismhub.nsi
 Unicode true
 SetCompressor /SOLID lzma
 RequestExecutionLevel user

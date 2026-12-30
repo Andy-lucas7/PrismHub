@@ -17,7 +17,7 @@ use windows::Win32::System::Threading::{
     CREATE_PROCESS_LOGON_FLAGS, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
     STARTUPINFOW,
 };
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::Shell::{ShellExecuteExW, ShellExecuteW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId, SW_SHOWNORMAL};
 
 /// Handle do Windows fechado ao sair do escopo.
@@ -115,6 +115,33 @@ pub fn reopen_as_admin(args: &[OsString]) -> bool {
     // SAFETY: os textos vivem até o fim da chamada.
     let r = unsafe { ShellExecuteW(HWND::default(), w!("runas"), &file, &params, PCWSTR::null(), SW_SHOWNORMAL) };
     r.0 as isize > 32
+}
+
+/// Roda outra cópia deste programa como administrador e espera o código de saída. `None`: a permissão
+/// foi recusada (ou ninguém respondeu à pergunta do Windows).
+pub fn run_as_admin(args: &[OsString]) -> Option<u32> {
+    let exe = std::env::current_exe().ok()?;
+    let file = HSTRING::from(exe.as_os_str());
+    let params = HSTRING::from(command_line(args.iter().map(OsString::as_os_str)).as_os_str());
+    let mut run = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(params.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: os textos vivem até o fim da chamada; o handle devolvido é fechado por `Owned`.
+    unsafe {
+        ShellExecuteExW(&mut run).ok()?;
+        let process = Owned(run.hProcess);
+        let mut code = 1u32;
+        if WaitForSingleObject(process.0, 180_000) == WAIT_OBJECT_0 {
+            let _ = GetExitCodeProcess(process.0, &mut code);
+        }
+        Some(code)
+    }
 }
 
 /// Roda este programa com o token do Explorer (o usuário comum) e devolve o código de saída.

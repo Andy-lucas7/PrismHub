@@ -218,9 +218,11 @@ Mensagens cifradas:
 
 | `t` | Sentido | Campos |
 |---|---|---|
-| `client` | celular → PC | `game` (opcional), `udp`, `codecs`, `height`, `fps`, `kbps`, `auto`, `fec`, `audio`, `mute`, `pad` (há controle físico no celular), `screen{w,h,hz}` |
-| `stream` | PC → celular | `codec`, `w`, `h`, `fps`, `kbps`, `title`, `monitor{w,h,hz}`, `pad`, `ds4`, `limits[]` |
+| `client` | celular → PC | `game` (opcional), `udp`, `codecs`, `height`, `fps`, `kbps`, `auto`, `fec`, `audio`, `mute`, `pad` (há controle físico no celular), `screen{w,h,hz}`, `wide` (ultrawide, beta) |
+| `stream` | PC → celular | `codec`, `w`, `h`, `fps`, `kbps`, `title`, `monitor{w,h,hz}`, `pad`, `ds4`, `limits[]`, `vdd` (monitor virtual: `none`, `ours`, `other`) |
 | `config` | celular → PC | mesmos campos do `client`, para mudar durante o jogo |
+| `vdd` | celular → PC | `do`: `install` ou `remove` o driver do monitor virtual |
+| `vdd` | PC → celular | `s`: `downloading`, `waiting`, `done`, `refused`, `failed`; `why`, `vdd` |
 | `state` | PC → celular | `launching`, `live`, `paused` (tela segura do Windows), `ended` |
 | `game` | PC → celular | `id`, `title`, `platform`: jogo da biblioteca na imagem (`id` vazio: nenhum). O celular escolhe o estilo do controle pela plataforma |
 | `rumble` | PC → celular | `pad`, `low`, `high` |
@@ -612,3 +614,16 @@ Rede de verdade, decodificação e tela do celular somam a isso e só saem com o
 
 HDR e 10 bits, AV1, jogo fora de casa (internet), microfone do celular no PC, mais de um celular ao
 mesmo tempo, monitor virtual para passar do limite do monitor real e ligar o PC pela rede.
+
+## Ultrawide (beta)
+
+Com `wide` e a tela do celular mais larga que o monitor do PC, o quadro tem a altura pedida e a largura
+na proporção do celular. O PC usa o Virtual Display Driver (26.12.3, MIT, assinado pela SignPath
+Foundation), que não vem com o PrismHub: é baixado, conferido por SHA-256 e instalado quando o celular
+pede, com a permissão do Windows na tela do PC.
+
+- O monitor virtual fica desligado fora da transmissão. Durante ela é ligado, vira o principal e
+  recebe a janela do jogo. A mudança nunca é salva no Windows.
+- A volta acontece no fim da sessão; se o app cair, pelo processo vigia (`--tela`) ou ao abrir de novo.
+  Um reinício do PC também volta.
+- Jogo que não vai para o monitor virtual é transmitido do monitor onde está, como sem a opção.

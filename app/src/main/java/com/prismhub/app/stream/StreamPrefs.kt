@@ -46,6 +46,8 @@ data class StreamPrefs(
     val saver: Boolean = false,
     val fec: Int = 10,
     val fill: Boolean = false,
+    /** Beta: the PC draws the game on a virtual monitor shaped like this screen. */
+    val wide: Boolean = false,
     val audio: Boolean = true,
     val mutePc: Boolean = false,
     val pad: PadShow = PadShow.AUTO,
@@ -128,6 +130,13 @@ data class StreamPrefs(
     }
 
     val kbps: Int get() = if (mbps > 0) mbps * 1000 else autoMbps(height, fps, codec == "h264") * 1000
+
+    /** Whether ultrawide adds anything on this screen: it has to be wider than 16:9. */
+    fun widens(w: Int, h: Int) = wide && w * 9 > h * 16
+
+    /** With ultrawide the automatic bitrate grows with the picture, so each pixel keeps its share. */
+    fun kbpsFor(w: Int, h: Int): Int =
+        if (mbps == 0 && widens(w, h)) (kbps.toLong() * w * 9 / (h * 16)).toInt().coerceAtMost(MAX_MBPS * 1000) else kbps
 
     /** The presets write the same three values the custom screen edits. */
     fun with(q: StreamQuality, screenHeight: Int, screenHz: Int, pc: PcScreen? = null): StreamPrefs = when (q) {
@@ -220,6 +229,17 @@ class StreamStore private constructor(context: Context) {
     }
 
     private val app = context.applicationContext
+
+    private val vdd = MutableStateFlow(file.getString("vdd", "").orEmpty())
+
+    /** The virtual monitor on the last PC seen: "none", "ours", "other", or "" while unknown. */
+    val driver: StateFlow<String> = vdd.asStateFlow()
+
+    fun sawDriver(state: String) {
+        if (state.isEmpty() || state == vdd.value) return
+        vdd.value = state
+        file.edit().putString("vdd", state).apply()
+    }
 
     private val listOfPcs = kotlinx.serialization.builtins.ListSerializer(PairedPc.serializer())
     private val links = MutableStateFlow(

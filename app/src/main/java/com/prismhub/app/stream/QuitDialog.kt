@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.prismhub.app.ui.components.PrismDialog
@@ -72,14 +73,14 @@ internal fun AdminDialog(session: StreamSession, game: String, refused: Boolean)
 
 /** A question over the video, with its answers below. */
 @Composable
-private fun Question(title: String, text: String, initial: FocusRequester, dismiss: () -> Unit, choices: @Composable () -> Unit) {
+internal fun Question(title: String, text: String, initial: FocusRequester, dismiss: () -> Unit, width: Dp = 360.dp, choices: @Composable () -> Unit) {
     val shape = RoundedCornerShape(30.dp)
     PrismDialog(onDismiss = dismiss, controllerActive = true, initialFocus = initial) {
         KeepFullScreen()
         Column(
             Modifier
                 .padding(16.dp)
-                .widthIn(max = 360.dp)
+                .widthIn(max = width)
                 .fillMaxWidth()
                 .clip(shape)
                 .background(Color(0xF2101016))
@@ -90,7 +91,7 @@ private fun Question(title: String, text: String, initial: FocusRequester, dismi
             Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally
         ) {
             Text(title, color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-            Text(
+            if (text.isNotEmpty()) Text(
                 text, color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 12.sp, textAlign = TextAlign.Center,
                 modifier = Modifier.padding(bottom = 6.dp)
             )

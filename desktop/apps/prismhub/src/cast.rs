@@ -101,6 +101,8 @@ pub struct Cast {
     resume: Option<Resume>,
     /// Resposta do pedido de administrador ao Windows.
     elevating: Option<mpsc::Receiver<bool>>,
+    /// Andamento da instalação do monitor virtual.
+    driver_job: Option<mpsc::Receiver<crate::vdriver_job::Step>>,
     /// Já há uma cópia elevada esperando este processo sair: nada mais é atendido.
     leaving: bool,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -141,6 +143,7 @@ impl Cast {
             checked: Instant::now(),
             resume: std::env::args().skip_while(|a| a != RESUME_ARG).nth(1).and_then(|a| Resume::parse(&a)),
             elevating: None,
+            driver_job: None,
             leaving: false,
             wake,
             art: HashMap::new(),
@@ -240,6 +243,7 @@ impl Cast {
             self.adopt(r, games);
         }
         self.elevation();
+        self.driver();
         // Sem atender mais nada: quem responde o celular daqui em diante é a cópia elevada.
         if self.leaving {
             return (true, None);
@@ -463,6 +467,20 @@ impl Cast {
             wake();
         });
         self.elevating = Some(rx);
+    }
+
+    /// Instalação ou remoção do monitor virtual do ultrawide, fora da thread da tela.
+    fn driver(&mut self) {
+        while let Some((step, why)) = self.driver_job.as_ref().and_then(|j| j.try_recv().ok()) {
+            self.host.driver_report(step, &why);
+            if matches!(step, "done" | "refused" | "failed") {
+                self.driver_job = None;
+            }
+        }
+        let asked = self.host.take_driver();
+        if let (Some(install), None) = (asked, &self.driver_job) {
+            self.driver_job = Some(crate::vdriver_job::start(install, self.wake.clone()));
+        }
     }
 
     /// Procura o jogo em primeiro plano. O que já foi achado vale enquanto a janela existir.
