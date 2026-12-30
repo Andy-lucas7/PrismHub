@@ -11,6 +11,7 @@ use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::HiDpi::{GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext};
+use windows::Win32::System::ProcessStatus::EnumProcesses;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
@@ -54,6 +55,18 @@ pub fn list() -> Vec<Task> {
         let _ = EnumWindows(Some(each), LPARAM(std::ptr::from_mut(&mut out) as isize));
     }
     out
+}
+
+/// Há um processo deste tipo, mesmo sem janela ainda?
+pub fn any_process(mut is: impl FnMut(&Path, u32) -> bool) -> bool {
+    let mut ids = [0u32; 2048];
+    let mut used = 0u32;
+    unsafe {
+        if EnumProcesses(ids.as_mut_ptr(), std::mem::size_of_val(&ids) as u32, &mut used).is_err() {
+            return false;
+        }
+        ids.iter().take(used as usize / 4).any(|&pid| exe_of(pid).is_some_and(|e| is(&e, pid)))
+    }
 }
 
 unsafe fn task(hwnd: HWND) -> Option<Task> {

@@ -8,8 +8,10 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.VectorPath
 import androidx.compose.ui.graphics.vector.toPath
 import com.prismhub.app.R
@@ -17,10 +19,10 @@ import kotlin.math.roundToInt
 import kotlinx.serialization.Serializable
 
 /**
- * The last two are not buttons of the pad: MOUSE_MODE turns the finger on the free screen into the PC's
- * mouse, and MENU opens the stream's menu.
+ * The last three are not buttons of the pad: MOUSE_MODE turns the finger on the free screen into the PC's
+ * mouse, MENU opens the stream's menu and OVERLAY opens the PC's overlay.
  */
-enum class PadKind { BUTTON, DPAD, STICK_L, STICK_R, MOUSE_MODE, MENU }
+enum class PadKind { BUTTON, DPAD, STICK_L, STICK_R, MOUSE_MODE, MENU, OVERLAY }
 
 enum class PadOutline(val label: String) {
     ROUND("Redondo"), SQUARE("Quadrado"), ROUNDED("Arredondado"), SLANT_L("Ombro esq."), SLANT_R("Ombro dir.")
@@ -50,21 +52,6 @@ data class PadElement(
     /** A, B, X and Y are slid over: between two of them both are pressed. */
     val face get() = kind == PadKind.BUTTON && actions.isNotEmpty() &&
         actions.all { it.type == ActionType.PAD && it.code and FACE_BITS != 0 }
-
-    val title get() = label.ifBlank { actions.joinToString("+") { it.name }.ifEmpty { "?" } }
-
-    /** Nintendo's order swaps what each place sends. */
-    fun swapped() = copy(actions = actions.map { a ->
-        if (a.type != ActionType.PAD) a else a.copy(
-            code = when (a.code) {
-                PadState.A -> PadState.B
-                PadState.B -> PadState.A
-                PadState.X -> PadState.Y
-                PadState.Y -> PadState.X
-                else -> a.code
-            }
-        )
-    })
 }
 
 private const val FACE_BITS = PadState.A or PadState.B or PadState.X or PadState.Y
@@ -103,8 +90,8 @@ internal object PadKeys {
 internal val PadAction.name get() = PadKeys.names[this] ?: "?"
 
 /**
- * The stream's menu and the mouse toggle, on the top row between the shoulders: the menu in the middle
- * and the toggle to the right. [cx] and [cy] are in pixels of the screen.
+ * The stream's menu, the mouse toggle and the PC's overlay, on the top row between the shoulders: the menu
+ * in the middle, the toggle to its right and the overlay mirrored to its left. [cx] and [cy] are in pixels.
  */
 private fun systemButton(kind: PadKind, cx: Float, cy: Float, width: Float, height: Float) =
     PadElement(kind, cx / width, cy / height, 40f, 40f)
@@ -118,6 +105,10 @@ internal fun List<PadElement>.withSystemButtons(): List<PadElement> = this +
         systemButton(PadKind.MENU, .5f, .072f, 1f, 1f).takeIf { none { e -> e.kind == PadKind.MENU } },
         systemButton(PadKind.MOUSE_MODE, .65f, .072f, 1f, 1f).takeIf { none { e -> e.kind == PadKind.MOUSE_MODE } }
     )
+
+/** The same for a layout edited before the PC's overlay had a button of its own. */
+internal fun List<PadElement>.withOverlayButton(): List<PadElement> =
+    if (any { it.kind == PadKind.OVERLAY }) this else this + systemButton(PadKind.OVERLAY, .35f, .072f, 1f, 1f)
 
 /** The layout made for this screen, used until the person edits it. Sizes are in pixels on the way in. */
 internal fun defaultLayout(width: Float, height: Float, insetL: Int, insetR: Int, dp: Float, scale: Float): List<PadElement> {
@@ -139,6 +130,7 @@ internal fun defaultLayout(width: Float, height: Float, insetL: Int, insetR: Int
     button(width / 2 + 76 * u, 28 * u, 48f, 32f, ActionType.PAD, PadState.START)
     out.add(systemButton(PadKind.MENU, width / 2, 28 * u, width, height))
     out.add(systemButton(PadKind.MOUSE_MODE, width / 2 + 132 * u, 28 * u, width, height))
+    out.add(systemButton(PadKind.OVERLAY, width / 2 - 132 * u, 28 * u, width, height))
     val fx = r - 92 * u
     val fy = height - 112 * u
     val s = 54 * u
@@ -157,10 +149,15 @@ internal fun defaultLayout(width: Float, height: Float, insetL: Int, insetR: Int
 internal class PadPainter(context: Context) {
     private val dp = context.resources.displayMetrics.density
     var alpha = 0.55f
+    var style = PadStyle.XBOX
     private val cat = context.getDrawable(R.drawable.ic_prism_cat_logo)!!.mutate()
     private val touchIcon = Icons.Rounded.TouchApp
-    private val touchPath = android.graphics.Path().apply {
-        for (node in touchIcon.root) if (node is VectorPath) addPath(node.pathData.toPath().asAndroidPath())
+    private val touchPath = path(touchIcon)
+    private val layersIcon = Icons.Rounded.Layers
+    private val layersPath = path(layersIcon)
+
+    private fun path(v: ImageVector) = Path().apply {
+        for (node in v.root) if (node is VectorPath) addPath(node.pathData.toPath().asAndroidPath())
     }
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -174,7 +171,19 @@ internal class PadPainter(context: Context) {
 
     private fun white(a: Float) = ((255 * a * alpha).toInt().coerceIn(0, 255) shl 24) or 0xffffff
 
-    fun button(c: Canvas, x: Float, y: Float, w: Float, h: Float, outline: PadOutline, on: Boolean, label: String) {
+    /** A button of the layout, printed as the chosen controller prints it. */
+    fun control(c: Canvas, x: Float, y: Float, w: Float, h: Float, el: PadElement, on: Boolean) {
+        val g = el.face(style)
+        val symbol = g.symbol
+        if (symbol == null) {
+            button(c, x, y, w, h, el.outline, on, g.text, g.color)
+        } else {
+            button(c, x, y, w, h, el.outline, on, "")
+            symbol(c, symbol, x, y, minOf(w, h), glyph(on))
+        }
+    }
+
+    fun button(c: Canvas, x: Float, y: Float, w: Float, h: Float, outline: PadOutline, on: Boolean, label: String, color: Int = 0) {
         box.set(x - w / 2, y - h / 2, x + w / 2, y + h / 2)
         fill.color = if (on) white(1.6f) else white(0.22f)
         line.color = white(0.6f)
@@ -200,8 +209,9 @@ internal class PadPainter(context: Context) {
                 c.drawRoundRect(box, r, r, line)
             }
         }
-        text.color = glyph(on)
-        text.textSize = minOf(h * 0.38f, 20 * dp)
+        // A colored letter keeps its color, also over the white of a pressed button.
+        text.color = if (color == 0) glyph(on) else (glyph(false) and 0xff000000.toInt()) or color
+        text.textSize = minOf(h * if (color == 0) 0.38f else 0.46f, 24 * dp)
         val wide = text.measureText(label)
         if (wide > w * 0.86f) text.textSize *= w * 0.86f / wide
         c.drawText(label, x, y - (text.ascent() + text.descent()) / 2, text)
@@ -216,17 +226,79 @@ internal class PadPainter(context: Context) {
         cat.draw(c)
     }
 
-    /** The mouse toggle: a button with a touching finger, lit while the mode is on. */
-    fun mouse(c: Canvas, x: Float, y: Float, w: Float, h: Float, on: Boolean) {
+    private fun symbol(c: Canvas, s: PadSymbol, x: Float, y: Float, side: Float, color: Int) {
+        val r = side * 0.19f
+        line.color = color
+        line.strokeWidth = side * 0.045f
+        line.strokeCap = Paint.Cap.ROUND
+        line.strokeJoin = Paint.Join.ROUND
+        fun seg(x0: Float, y0: Float, x1: Float, y1: Float) = c.drawLine(x + x0 * r, y + y0 * r, x + x1 * r, y + y1 * r, line)
+        path.reset()
+        when (s) {
+            PadSymbol.CROSS -> {
+                seg(-.9f, -.9f, .9f, .9f)
+                seg(-.9f, .9f, .9f, -.9f)
+            }
+            PadSymbol.CIRCLE -> c.drawCircle(x, y, r * 1.1f, line)
+            PadSymbol.SQUARE -> c.drawRect(x - r * .95f, y - r * .95f, x + r * .95f, y + r * .95f, line)
+            PadSymbol.TRIANGLE -> {
+                path.moveTo(x, y - r * 1.15f)
+                path.lineTo(x + r * 1.15f, y + r * .85f)
+                path.lineTo(x - r * 1.15f, y + r * .85f)
+                path.close()
+                c.drawPath(path, line)
+            }
+            PadSymbol.VIEW -> {
+                c.drawRect(x - r * .25f, y - r * .2f, x + r * .9f, y + r * .75f, line)
+                path.moveTo(x - r * .25f, y + r * .3f)
+                path.lineTo(x - r * .9f, y + r * .3f)
+                path.lineTo(x - r * .9f, y - r * .7f)
+                path.lineTo(x + r * .3f, y - r * .7f)
+                path.lineTo(x + r * .3f, y - r * .2f)
+                c.drawPath(path, line)
+            }
+            PadSymbol.LINES -> for (i in -1..1) seg(-.8f, i * .55f, .8f, i * .55f)
+            PadSymbol.CREATE -> {
+                seg(0f, -.75f, 0f, .35f)
+                seg(-.85f, -.55f, -.45f, .45f)
+                seg(.85f, -.55f, .45f, .45f)
+            }
+            PadSymbol.MINUS -> seg(-.9f, 0f, .9f, 0f)
+            PadSymbol.PLUS -> {
+                seg(-.9f, 0f, .9f, 0f)
+                seg(0f, -.9f, 0f, .9f)
+            }
+            PadSymbol.HOME -> {
+                path.moveTo(x - r, y - r * .05f)
+                path.lineTo(x, y - r * .95f)
+                path.lineTo(x + r, y - r * .05f)
+                path.moveTo(x - r * .65f, y - r * .25f)
+                path.lineTo(x - r * .65f, y + r * .85f)
+                path.lineTo(x + r * .65f, y + r * .85f)
+                path.lineTo(x + r * .65f, y - r * .25f)
+                c.drawPath(path, line)
+            }
+        }
+        line.strokeCap = Paint.Cap.BUTT
+        line.strokeJoin = Paint.Join.MITER
+    }
+
+    /** The PC's overlay: a button with stacked layers. */
+    fun overlay(c: Canvas, x: Float, y: Float, w: Float, h: Float, on: Boolean) = icon(c, x, y, w, h, on, on, layersIcon, layersPath)
+
+    private fun icon(c: Canvas, x: Float, y: Float, w: Float, h: Float, lit: Boolean, on: Boolean, v: ImageVector, p: Path) {
         button(c, x, y, w, h, PadOutline.ROUND, on, "")
         val side = minOf(w, h) * 0.56f
-        fill.color = glyph(on)
+        fill.color = glyph(lit)
         c.save()
         c.translate(x - side / 2, y - side / 2)
-        c.scale(side / touchIcon.viewportWidth, side / touchIcon.viewportHeight)
-        c.drawPath(touchPath, fill)
+        c.scale(side / v.viewportWidth, side / v.viewportHeight)
+        c.drawPath(p, fill)
         c.restore()
     }
+
+    /** The mouse toggle: a button with a touching finger, lit while the mode is on. */
+    fun mouse(c: Canvas, x: Float, y: Float, w: Float, h: Float, on: Boolean) = icon(c, x, y, w, h, on, on, touchIcon, touchPath)
 
     private fun glyph(on: Boolean) = if (on) 0xff000000.toInt() else white(1.7f)
 

@@ -53,6 +53,8 @@ internal class VideoOut(
     private val saver: Boolean,
     /** Null: the decoder writes straight to the screen. */
     grade: ColorGrade?,
+    /** No picture gets through any more: this object and the surface have to be replaced. */
+    private val onStall: (color: Boolean) -> Unit,
     private val onSize: (w: Int, h: Int) -> Unit
 ) {
     var fps = 60
@@ -62,7 +64,14 @@ internal class VideoOut(
     private val thread = HandlerThread("stream-decoder", Process.THREAD_PRIORITY_URGENT_DISPLAY).apply { start() }
     private val handler = Handler(thread.looper)
     private val lock = Any()
-    private var codec: MediaCodec? = null
+    @Volatile private var codec: MediaCodec? = null
+    /** Set by [close], under [lock]: the receiving thread may still hold this object for one more frame. */
+    private var closed = false
+    /** Decoders opened on this surface, for the PC's log. */
+    @Volatile var opened = 0
+        private set
+    /** The colour pass is between the decoder and the screen. */
+    val colorPass get() = colors != null
     private var head = ByteArray(0)
     private val free = ArrayDeque<Int>()
 
@@ -71,6 +80,12 @@ internal class VideoOut(
     private val late = ArrayDeque<Late>()
 
     @Volatile private var broken = false
+    /** Decoders opened, or refused, since the last picture one gave back. */
+    @Volatile private var fruitless = 0
+    /** Room for one compressed frame; grows when a larger one shows up. */
+    private var inputSize = 2 shl 20
+    /** Since when frames wait for the decoder without it giving any picture back; 0 while it does. */
+    @Volatile private var stuckSince = 0L
 
     /** Counters for the performance panel, read once a second. */
     @Volatile var shown = 0
@@ -98,7 +113,31 @@ internal class VideoOut(
         colors?.set(next)
     }
 
+    fun redraw() {
+        colors?.redraw()
+    }
+
+    @Volatile var colorStalls = 0
+        private set
+
+    /** When the oldest frame handed to the colour pass, and not yet on screen, was handed to it; 0 if none. */
+    @Volatile private var colorWaitingSince = 0L
+
+    private fun watchColors() {
+        if (colors == null) return
+        val now = System.nanoTime()
+        val since = colorWaitingSince
+        if (since == 0L) colorWaitingSince = now
+        else if (now - since > STUCK_NS) {
+            colorWaitingSince = now
+            colorStalls++
+            Log.w(TAG, "colour pass stopped drawing")
+            onStall(true)
+        }
+    }
+
     private fun onRendered(at: Long) {
+        colorWaitingSince = 0L
         rendered++
         hasPicture = true
         if (renderedAt != 0L) renderGapMs = maxOf(renderGapMs, (at - renderedAt) / 1_000_000)
@@ -107,6 +146,8 @@ internal class VideoOut(
 
     /** Takes a whole frame. False = could not use it, a full frame is needed. */
     fun feed(frame: ByteArray, size: Int, isKey: Boolean, nowNs: Long): Boolean = synchronized(lock) {
+        // Opening a decoder now would take the surface from whoever comes next, and freeze the picture.
+        if (closed) return true
         if (isKey) {
             val h = parameterSets(frame, size)
             if (codec == null || broken || h != null && !h.contentEquals(head)) {
@@ -120,6 +161,13 @@ internal class VideoOut(
         val pts = nowNs / 1000
         val i = if (late.isEmpty()) free.removeFirstOrNull() else null
         if (i != null) return put(c, i, frame, size, pts)
+        // A decoder can stop answering without reporting an error: the next full frame opens a new one.
+        if (stuckSince == 0L) stuckSince = nowNs
+        else if (nowNs - stuckSince > STUCK_NS) {
+            Log.w(TAG, "decoder stopped answering")
+            broken = true
+            return false
+        }
         // The decoder is behind: more than three waiting frames would only grow the delay.
         if (late.size >= 3) {
             dropped += late.size + 1
@@ -133,7 +181,9 @@ internal class VideoOut(
     private fun put(c: MediaCodec, i: Int, frame: ByteArray, size: Int, pts: Long): Boolean = runCatching {
         val b: ByteBuffer = c.getInputBuffer(i) ?: return false
         if (b.capacity() < size) {
-            c.queueInputBuffer(i, 0, 0, pts, 0)
+            // Asking for another full frame would bring one just as large: the next decoder has to fit it.
+            inputSize = size + size / 2
+            broken = true
             return false
         }
         b.clear()
@@ -173,6 +223,10 @@ internal class VideoOut(
         }
 
         override fun onOutputBufferAvailable(c: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
+            // Still in the queue from the decoder before this one: its buffers mean nothing to the new one.
+            if (c !== codec) return
+            stuckSince = 0L
+            fruitless = 0
             decodeUs += System.nanoTime() / 1000 - info.presentationTimeUs
             decoded++
             if (smooth) {
@@ -185,7 +239,7 @@ internal class VideoOut(
 
         override fun onError(c: MediaCodec, e: MediaCodec.CodecException) {
             Log.w(TAG, "decoder", e)
-            broken = true
+            if (c === codec) broken = true
         }
 
         override fun onOutputFormatChanged(c: MediaCodec, f: MediaFormat) {
@@ -198,7 +252,11 @@ internal class VideoOut(
 
     /** Stamped with "now": when two frames fall on the same refresh the screen keeps only the newer one. */
     private fun show(c: MediaCodec, index: Int) {
-        runCatching { c.releaseOutputBuffer(index, System.nanoTime()) }.onSuccess { shown++ }
+        // Before handing it over: the pass may draw it before this thread runs again.
+        watchColors()
+        runCatching { c.releaseOutputBuffer(index, System.nanoTime()) }
+            .onSuccess { shown++ }
+            .onFailure { colorWaitingSince = 0L }
     }
 
     // "Mais suave": one frame per refresh, with at most one waiting.
@@ -229,13 +287,19 @@ internal class VideoOut(
     private fun open(csd: ByteArray): MediaCodec? {
         val mime = if (isHevc(csd)) HEVC else H264
         val info = Decoders.find(mime) ?: return null
+        // Something still holds the surface, or the system took the decoder: another try on it changes nothing.
+        if (++fruitless > 3) {
+            fruitless = 0
+            Log.w(TAG, "no decoder gives a picture on this surface")
+            onStall(false)
+        }
         // From everything the vendors offer down to the plain decoder.
         for (level in 2 downTo 0) {
             val c = runCatching { MediaCodec.createByCodecName(info.name) }.getOrNull() ?: return null
             try {
                 val f = MediaFormat.createVideoFormat(mime, width, height)
                 f.setByteBuffer("csd-0", ByteBuffer.wrap(csd))
-                f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(2 shl 20, width * height))
+                f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(inputSize, width * height))
                 f.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 if (level > 0) {
                     f.setInteger(MediaFormat.KEY_PRIORITY, 0)
@@ -255,7 +319,11 @@ internal class VideoOut(
                 if (colors == null) c.setOnFrameRenderedListener({ _, _, at -> onRendered(at) }, handler)
                 c.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT)
                 codec = c
+                opened++
                 broken = false
+                stuckSince = 0L
+                // Frames of the decoder before this one may never reach the pass.
+                colorWaitingSince = 0L
                 c.start()
                 Log.i(TAG, "decoder ${info.name} $mime ${width}x$height level $level")
                 return c
@@ -280,13 +348,17 @@ internal class VideoOut(
     }
 
     fun close() {
-        synchronized(lock) { release() }
+        synchronized(lock) {
+            closed = true
+            release()
+        }
         colors?.close()
         thread.quitSafely()
     }
 
     private companion object {
         const val TAG = "PrismStream"
+        const val STUCK_NS = 1_000_000_000L
         val VENDOR_LOW_LATENCY = listOf(
             "vendor.qti-ext-dec-low-latency.enable",
             "vendor.qti-ext-dec-picture-order.enable",

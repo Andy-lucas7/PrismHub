@@ -59,7 +59,7 @@ fn main() {
     let udp: UdpSocket = udp.into();
     udp.set_read_timeout(Some(Duration::from_millis(2))).unwrap();
     let hello = json!({"t": "client", "udp": udp.local_addr().unwrap().port(), "codecs": ["hevc", "h264"],
-        "height": height, "fps": fps, "kbps": kbps, "auto": auto, "fec": 10, "audio": true, "mute": false});
+        "height": height, "fps": fps, "kbps": kbps, "fec": 10, "audio": true, "mute": false});
     net::write_frame(&mut s, 3, &net::seal_control(&keys.control_up, 1, hello.to_string().as_bytes())).unwrap();
     let k = keys.clone();
     std::thread::spawn(move || {

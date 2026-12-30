@@ -1,5 +1,6 @@
 package com.prismhub.app.stream
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
@@ -28,16 +29,66 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
     var prefs = StreamPrefs()
         set(v) {
             if (v.mouseMode != field.mouseMode) letGo()
+            val hiding = v.padAutoHide != field.padAutoHide
             field = v
             place()
+            if (hiding) wake()
+        }
+    /** Its console and what was picked in it decide the drawings and the layout. */
+    var game: ShownGame? = null
+        set(v) {
+            if (field == v) return
+            field = v
+            place()
+            wake()
         }
     var padVisible = false
         set(v) {
             if (field == v) return
             field = v
             letGo()
-            invalidate()
+            wake()
         }
+
+    // ---- Leaving the screen alone
+
+    /** 1 = the pad is there; 0 = it left after [AWAY_MS] without a touch. The menu's cat stays. */
+    private var shade = 1f
+    private var asleep = false
+    /** The touch that brought the pad back presses nothing. */
+    private var waking = false
+    private var fade: ValueAnimator? = null
+    private val sleep = Runnable {
+        asleep = true
+        fadeTo(0f, 400)
+    }
+
+    private fun fadeTo(to: Float, ms: Long) {
+        fade?.cancel()
+        fade = ValueAnimator.ofFloat(shade, to).apply {
+            duration = ms
+            addUpdateListener {
+                shade = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    /** Brings the pad back and starts counting again. */
+    fun wake() {
+        if (asleep) {
+            asleep = false
+            fadeTo(1f, 120)
+        }
+        arm()
+        invalidate()
+    }
+
+    private fun arm() {
+        removeCallbacks(sleep)
+        if (padVisible && prefs.padAutoHide && fingers.isEmpty()) postDelayed(sleep, AWAY_MS)
+    }
 
     /** Without the pad, its menu button alone: what a physical gamepad leaves on the screen. */
     var menuShown = false
@@ -56,8 +107,11 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
     var onMouseMode: () -> Unit = {}
     /** The pad's menu button was tapped. */
     var onMenu: () -> Unit = {}
+    /** The button of the PC's overlay was tapped. */
+    var onOverlay: () -> Unit = {}
 
     private val dp = resources.displayMetrics.density
+    private val painter = PadPainter(context)
     private val state = PadState()
     private var insetL = 0
     private var insetR = 0
@@ -87,7 +141,7 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
     private class Finger(val role: Role, val item: Item?) {
         var bits = 0
         var faces = emptyList<Item>()
-        // Mouse mode: where the finger is and was born
+        // Where a mouse finger is, and where a mouse or stick finger was born
         var x = 0f
         var y = 0f
         var startX = 0f
@@ -121,8 +175,8 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
         val w = width.toFloat()
         val h = height.toFloat()
         val u = dp * prefs.padScale
-        val elements = (prefs.layout ?: defaultLayout(w, h, insetL, insetR, dp, prefs.padScale))
-            .map { if (prefs.swapAB) it.swapped() else it }
+        val elements = prefs.layoutFor(game) ?: defaultLayout(w, h, insetL, insetR, dp, prefs.padScale)
+        painter.style = prefs.styleFor(game)
         val next = elements.map { Item(it, it.x * w, it.y * h, it.w * u, it.h * u) }
         // Settings that do not move anything must not drop what is being held.
         if (next.map { listOf(it.el, it.x, it.y, it.w, it.h) } != items.map { listOf(it.el, it.x, it.y, it.w, it.h) }) {
@@ -134,16 +188,18 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
 
     // ---- Drawing
 
-    private val painter = PadPainter(context)
-
     override fun onDraw(c: Canvas) {
-        painter.alpha = if (padVisible) prefs.padAlpha else prefs.menuAlpha
-        for (i in items) if (padVisible || menuShown && i.el.kind == PadKind.MENU) when (i.el.kind) {
-            PadKind.BUTTON -> painter.button(c, i.x, i.y, i.w, i.h, i.el.outline, i.on > 0, i.el.title)
-            PadKind.MENU -> painter.menu(c, i.x, i.y, i.w, i.h, i.on > 0)
-            PadKind.MOUSE_MODE -> painter.mouse(c, i.x, i.y, i.w, i.h, prefs.mouseMode)
-            PadKind.DPAD -> painter.dpad(c, i.x, i.y, i.w / 2, state.buttons)
-            else -> painter.stick(c, i.sx, i.sy, i.w / 2, i.dx, i.dy, i.pointer >= 0, i.click)
+        for (i in items) if (padVisible || menuShown && i.el.kind == PadKind.MENU) {
+            painter.alpha = if (!padVisible) prefs.menuAlpha else if (i.el.kind == PadKind.MENU) prefs.padAlpha else prefs.padAlpha * shade
+            if (painter.alpha <= 0f) continue
+            when (i.el.kind) {
+                PadKind.BUTTON -> painter.control(c, i.x, i.y, i.w, i.h, i.el, i.on > 0)
+                PadKind.MENU -> painter.menu(c, i.x, i.y, i.w, i.h, i.on > 0)
+                PadKind.OVERLAY -> painter.overlay(c, i.x, i.y, i.w, i.h, i.on > 0)
+                PadKind.MOUSE_MODE -> painter.mouse(c, i.x, i.y, i.w, i.h, prefs.mouseMode)
+                PadKind.DPAD -> painter.dpad(c, i.x, i.y, i.w / 2, state.buttons)
+                else -> painter.stick(c, i.sx, i.sy, i.w / 2, i.dx, i.dy, i.pointer >= 0, i.click)
+            }
         }
     }
 
@@ -169,6 +225,8 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
         if (was) out.pad(padIndex, state)
         if (dragging) out.mouseButton(1, false)
         dragging = false
+        waking = false
+        arm()
         invalidate()
     }
 
@@ -200,6 +258,20 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
             if (prefs.touch == TouchMode.DIRECT) direct(e) else trackpad(e)
             return true
         }
+        val end = e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            removeCallbacks(sleep)
+            // The cat never left, so it answers at once.
+            waking = asleep && items.none { it.el.kind == PadKind.MENU && it.hit(e.x, e.y, 8 * dp) }
+            if (asleep) wake()
+        }
+        if (waking) {
+            if (end) {
+                waking = false
+                arm()
+            }
+            return true
+        }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val i = e.actionIndex
@@ -212,6 +284,8 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
             MotionEvent.ACTION_CANCEL -> letGo()
         }
         commit()
+        // With every finger up, the count starts.
+        if (end) arm() else removeCallbacks(sleep)
         return true
     }
 
@@ -243,7 +317,9 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
             onMouseMode()
             return
         }
-        val button = items.filter { (it.el.kind == PadKind.BUTTON && !it.el.face || it.el.kind == PadKind.MENU) && it.hit(x, y, slack) }.minByOrNull(::far)
+        val button = items.filter {
+            (it.el.kind == PadKind.BUTTON && !it.el.face || it.el.kind == PadKind.MENU || it.el.kind == PadKind.OVERLAY) && it.hit(x, y, slack)
+        }.minByOrNull(::far)
         val f = when {
             button != null -> Finger(Role.KEY, button).also {
                 button.on++
@@ -254,26 +330,30 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
             else -> {
                 val dpad = items.filter { it.el.kind == PadKind.DPAD && far(it) < it.w / 2 * 1.3f }.minByOrNull(::far)
                 if (dpad != null) Finger(Role.DPAD, dpad) else {
-                    // In mouse mode the right stick stays where it is and answers to nothing: the finger on
-                    // it, or anywhere else on that half, is the mouse.
-                    val sticks = items.filter { it.el.kind == PadKind.STICK_L || it.el.kind == PadKind.STICK_R && !prefs.mouseMode }
+                    // In mouse mode the right stick stays where it is: it answers only to a finger on it, and
+                    // the rest of that half is the mouse.
+                    fun fixed(i: Item) = prefs.mouseMode && i.el.kind == PadKind.STICK_R
+                    val sticks = items.filter { it.el.kind == PadKind.STICK_L || it.el.kind == PadKind.STICK_R }
                     // On a stick, that one; elsewhere, the one of this half of the screen.
                     val half = if (x < width / 2f) PadKind.STICK_L else PadKind.STICK_R
                     val s = sticks.filter { far(it) < it.w / 2 * 1.2f }.minByOrNull(::far)
-                        ?: sticks.firstOrNull { it.el.kind == half }
+                        ?: sticks.firstOrNull { it.el.kind == half && !fixed(it) }
                         ?: if (prefs.mouseMode) null else return
                     if (s == null) mouseDown(x, y, at) ?: return
                     else {
                         if (s.pointer >= 0) return
                         s.pointer = id
-                        // The stick is born under the thumb.
-                        s.sx = x
-                        s.sy = y
+                        // A floating stick is born under the thumb.
+                        s.sx = if (fixed(s)) s.x else x
+                        s.sy = if (fixed(s)) s.y else y
                         s.moved = false
                         s.downAt = at
                         s.click = at - s.tapAt < 280
                         if (s.click) tick()
-                        Finger(Role.STICK, s)
+                        Finger(Role.STICK, s).also {
+                            it.startX = x
+                            it.startY = y
+                        }
                     }
                 }
             }
@@ -357,7 +437,8 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
                 var dx = (x - s.sx) / (s.w / 2)
                 var dy = (y - s.sy) / (s.w / 2)
                 val d = hypot(dx, dy)
-                if (d > 0.18f) s.moved = true
+                // From where the finger landed: on a fixed stick that can be far from its middle.
+                if (hypot(x - f.startX, y - f.startY) > s.w / 2 * 0.18f) s.moved = true
                 if (d > 1f) {
                     dx /= d
                     dy /= d
@@ -407,6 +488,7 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
             press(s)
             // As any button of the app, on release over it: sliding away gives up.
             if (s.el.kind == PadKind.MENU && s.hit(x, y, 8 * dp)) onMenu()
+            if (s.el.kind == PadKind.OVERLAY && s.hit(x, y, 8 * dp)) onOverlay()
         }
         if (f.role != Role.STICK) return
         // Two quick taps click the stick; the second one can be held.
@@ -616,3 +698,5 @@ internal class TouchLayer(context: Context, private val out: CommandQueue) : Vie
         }
     }
 }
+
+private const val AWAY_MS = 5_000L

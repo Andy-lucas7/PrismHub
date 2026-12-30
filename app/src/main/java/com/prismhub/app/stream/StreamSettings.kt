@@ -42,7 +42,6 @@ import com.prismhub.app.ui.theme.PrismFonts
 import com.prismhub.app.ui.theme.PrismShapes
 import com.prismhub.app.ui.theme.prismButton
 import com.prismhub.app.ui.theme.prismPopupPanel
-import kotlin.math.roundToInt
 import androidx.compose.material.icons.Icons as MIcons
 
 /** The row in the hub's settings, with the current choice. */
@@ -81,7 +80,7 @@ fun StreamSettingsEntry(controllerActive: Boolean) {
 
 /** Every streaming option; opened from the hub's settings and from the player's menu. */
 @Composable
-fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, onColor: (() -> Unit)? = null, onOutside: (() -> Unit)? = null, onDismiss: () -> Unit) {
+fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, onColor: (() -> Unit)? = null, onControls: (() -> Unit)? = null, onOutside: (() -> Unit)? = null, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val store = remember(ctx) { StreamStore.get(ctx) }
     val saved by store.prefs.collectAsState()
@@ -91,6 +90,7 @@ fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, o
     val close = remember { FocusRequester() }
     // The player shows the colour panel over the live game; elsewhere it opens over these settings.
     var color by remember { mutableStateOf(false) }
+    var controls by remember { mutableStateOf(false) }
     fun set(change: (StreamPrefs) -> StreamPrefs) = store.update(change)
     fun custom(change: (StreamPrefs) -> StreamPrefs) = store.update { change(it.forPc(pc, screen.h, screen.hz)).copy(quality = StreamQuality.CUSTOM) }
 
@@ -143,7 +143,7 @@ fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, o
                 ) { f -> custom { it.copy(fps = f) } }
                 ValueSlider(
                     "Bitrate",
-                    if (p.autoRate) "Até ${p.kbps / 1000} Mbps: baixa se a rede piorar e volta sozinho" else "Fixo. Todo à esquerda, o app escolhe e acompanha a rede",
+                    "Até ${p.kbps / 1000} Mbps: baixa se a rede não aguentar e volta sozinho. Todo à esquerda, o app escolhe o teto",
                     remember(p.mbps) { StreamPrefs.BITRATES.let { l -> if (p.mbps in l) l else (l + p.mbps).sorted() } },
                     p.mbps, { if (it == 0) "Automático" else "$it Mbps" }
                 ) { m -> custom { it.copy(mbps = m) } }
@@ -181,24 +181,19 @@ fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, o
             }
 
             Group("CONTROLES") {
-                Pills("Controles na tela", "No automático, somem com controle, mouse ou teclado conectado",
-                    PadShow.entries, p.pad, { it.label }) { v -> set { it.copy(pad = v) } }
-                Percent("Tamanho", SIZES, p.padScale) { v -> set { it.copy(padScale = v) } }
-                Percent("Opacidade", ALPHAS, p.padAlpha) { v -> set { it.copy(padAlpha = v) } }
-                Percent("Opacidade do gato com controle", ALPHAS, p.menuAlpha) { v -> set { it.copy(menuAlpha = v) } }
-                Pills("Toque na tela", if (p.touch == TouchMode.TRACKPAD) "Arrastar move o cursor, dois dedos rolam" else "O dedo é o cursor",
-                    TouchMode.entries, p.touch, { it.label }) { v -> set { it.copy(touch = v) } }
-                Percent("Velocidade do cursor", SPEEDS, p.cursor) { v -> set { it.copy(cursor = v) } }
-                SettingsSwitchRow("Vibração", "Ao apertar os botões da tela e quando o jogo pede", p.haptics) { v -> set { it.copy(haptics = v) } }
-                SettingsSwitchRow("Trocar A/B e X/Y", "Ordem da Nintendo nos controles da tela", p.swapAB) { v -> set { it.copy(swapAB = v) } }
-                Text(
-                    "Personalizar os botões da tela",
-                    color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                    modifier = Modifier
+                Row(
+                    Modifier
                         .fillMaxWidth()
-                        .prismButton(onClick = { ctx.startActivity(android.content.Intent(ctx, PadEditorActivity::class.java)) }, shape = RoundedCornerShape(18.dp), invertOnFocus = true)
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
-                )
+                        .prismButton(onClick = { if (onControls != null) onControls() else controls = true }, shape = RoundedCornerShape(18.dp), invertOnFocus = true, idleTint = Color.Transparent)
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    Arrangement.spacedBy(12.dp), Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Controle", color = PrismColors.PureWhite, fontFamily = PrismFonts.Inter, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text("Xbox, PS5 ou Nintendo, botões da tela, toque e vibração", color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 11.sp)
+                    }
+                    Icon(MIcons.Rounded.ChevronRight, null, tint = PrismColors.MutedZinc, modifier = Modifier.size(18.dp))
+                }
             }
 
             val pcs by store.paired.collectAsState()
@@ -235,20 +230,12 @@ fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, o
         }
     }
     DialogPresence(if (color) Unit else null) { ColorDialog(controllerActive, inPlayer) { color = false } }
+    DialogPresence(if (controls) Unit else null) {
+        ControlSettingsDialog(controllerActive, onEdit = { ctx.startActivity(android.content.Intent(ctx, PadEditorActivity::class.java)) }) { controls = false }
+    }
 }
 
 private val FEC = (0..30 step 5).toList()
-private val SIZES = (70..140 step 5).toList()
-private val ALPHAS = (15..100 step 5).toList()
-private val SPEEDS = (50..300 step 10).toList()
-
-/** A factor kept as a fraction and shown as a percentage. */
-@Composable
-private fun Percent(title: String, stops: List<Int>, value: Float, onPick: (Float) -> Unit) {
-    val now = (value * 100).roundToInt()
-    val near = stops.minBy { kotlin.math.abs(it - now) }
-    ValueSlider(title, null, stops, near, { "$it%" }) { onPick(it / 100f) }
-}
 
 @Composable
 internal fun Group(title: String, content: @Composable () -> Unit) {

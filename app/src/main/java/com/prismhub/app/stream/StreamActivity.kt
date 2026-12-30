@@ -50,7 +50,9 @@ internal data class PlayerUi(
     /** Asking whether the game closes with the transmission. */
     val confirmQuit: Boolean = false,
     /** The colour panel is open over the live picture. */
-    val color: Boolean = false
+    val color: Boolean = false,
+    /** The on-screen controls are being moved over the live picture. */
+    val editing: Boolean = false
 )
 
 /** Full-screen player: picture, touch controls and commands of one [StreamSession]. */
@@ -66,6 +68,11 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     private var video: VideoOut? = null
     /** [video] was made with the colour pass. */
     private var colorPass = false
+    /** Times the colour pass died. After a few, the picture goes on without it rather than freeze. */
+    private var colorStalls = 0
+    /** The surface is being replaced: it comes back as soon as the old one is gone. */
+    private var renewing = false
+    private var renewedAt = 0L
     private var liveAt = 0L
     private var noticeJob: Job? = null
     private var backAt = 0L
@@ -97,11 +104,12 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         touch = TouchLayer(this, session.commands)
         touch.onMouse = ::mouse
         touch.onMenu = { openMenu(true) }
+        touch.onOverlay = ::guide
         touch.onMouseMode = { store.update { it.copy(mouseMode = !it.mouseMode) } }
         physical = PhysicalInput(session.commands) { openMenu(true) }
         val overlay = ComposeView(this).apply {
             setContent {
-                PrismHubTheme { PlayerOverlay(session, ui, store, ::openMenu, ::openColor, ::askKeyboard, touch.typist::hold, ::guide, ::quit, ::pictureReady, ::end) }
+                PrismHubTheme { PlayerOverlay(session, ui, store, ::openMenu, ::openColor, ::editPad, ::askKeyboard, touch.typist::hold, ::quit, ::pictureReady, ::end) }
             }
         }
         val full = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -147,16 +155,26 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
 
     private fun watch() {
         devicesChanged()
-        lifecycleScope.launch { session.pictureSize.collect { fit() } }
+        lifecycleScope.launch {
+            session.pictureSize.collect {
+                sizeSurface()
+                fit()
+            }
+        }
         lifecycleScope.launch {
             session.phase.collect {
                 if (it == StreamPhase.ENDED) over()
                 // The waiting screen covered it: its 3 s start with the picture.
-                if (it == StreamPhase.LIVE) showMenuButton()
+                if (it == StreamPhase.LIVE) {
+                    showMenuButton()
+                    touch.wake()
+                }
             }
         }
         lifecycleScope.launch {
             session.info.filterNotNull().collect { i ->
+                // The size may have arrived before it, when the buffers could not be fixed yet.
+                sizeSurface()
                 matchRate(i.fps)
                 when {
                     !i.pad && ui.value.padShown -> notice("O PC está sem o driver de controle virtual (ViGEmBus). Mouse e teclado funcionam.", 7000)
@@ -180,6 +198,12 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
             }
         }
         lifecycleScope.launch {
+            store.game.collect {
+                touch.game = it
+                refreshPad()
+            }
+        }
+        lifecycleScope.launch {
             var old = store.prefs.value
             var sent = store.effective()
             combine(store.prefs, store.pcScreen) { p, _ -> p }.collectLatest { p ->
@@ -188,7 +212,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
                 fit()
                 if (p.smooth != old.smooth || p.saver != old.saver) remakeVideo() else applyColor()
                 old = p
-                fun net(x: StreamPrefs) = listOf(x.height, x.fps, x.kbps, x.autoRate, x.fec, x.audio, x.mutePc, x.codec)
+                fun net(x: StreamPrefs) = listOf(x.height, x.fps, x.kbps, x.fec, x.audio, x.mutePc, x.codec)
                 if (net(store.effective()) != net(sent)) {
                     // A slider passes many values: only the one it stops at reaches the PC.
                     delay(250)
@@ -212,8 +236,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
             session.stats.drop(1).filterNotNull().collect { s ->
                 bad = if (s.loss > 5f) bad + 1 else 0
                 if (bad == 3) notice(
-                    "A rede está perdendo ${s.loss.roundToInt()}% dos pacotes. " +
-                        if (store.effective().autoRate) "O bitrate baixa até ela melhorar." else "Baixe o bitrate em Configurações.",
+                    "A rede está perdendo ${s.loss.roundToInt()}% dos pacotes. O bitrate baixa até ela melhorar.",
                     6000
                 )
             }
@@ -260,21 +283,51 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     }
 
     override fun surfaceCreated(h: SurfaceHolder) = remakeVideo()
-    override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, he: Int) {}
-    override fun surfaceDestroyed(h: SurfaceHolder) = dropVideo()
+    override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, he: Int) {
+        video?.redraw()
+    }
+    override fun surfaceDestroyed(h: SurfaceHolder) {
+        dropVideo()
+        if (renewing) {
+            renewing = false
+            picture.post { picture.visibility = View.VISIBLE }
+        }
+    }
 
     private fun remakeVideo() {
         dropVideo()
         if (!picture.holder.surface.isValid || session.phase.value == StreamPhase.ENDED) return
         val p = store.prefs.value
         colorPass = needsColorPass()
-        video = VideoOut(picture.holder.surface, p.smooth, p.saver, p.grade.takeIf { colorPass }) { w, h -> session.pictureSize.value = w to h }
-            .also(session::attach)
+        sizeSurface()
+        video = VideoOut(picture.holder.surface, p.smooth, p.saver, p.grade.takeIf { colorPass }, { color -> runOnUiThread { stalled(color) } }) { w, h ->
+            session.pictureSize.value = w to h
+        }.also(session::attach)
         session.info.value?.let { matchRate(it.fps) }
     }
 
     /** Kept while the panel is open, so passing through the neutral values does not restart the decoder. */
-    private fun needsColorPass() = ui.value.color || !store.prefs.value.grade.neutral
+    private fun needsColorPass() = colorStalls < 3 && (ui.value.color || !store.prefs.value.grade.neutral)
+
+    /**
+     * With the colour pass the screen's buffers keep the video's size, as when the decoder writes to them
+     * itself: stretching or fitting only scales them, and nothing is reallocated under the pass.
+     */
+    private fun sizeSurface() {
+        val (w, h) = session.pictureSize.value
+        if (colorPass && session.info.value != null) picture.holder.setFixedSize(w, h)
+        else picture.holder.setSizeFromLayout()
+    }
+
+    /** What leaving the player and coming back does, by itself: a new surface, which nobody holds yet. */
+    private fun stalled(color: Boolean) {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (video == null || renewing || now - renewedAt < 3000) return
+        renewedAt = now
+        if (color && ++colorStalls == 3) notice("O ajuste de cor falhou neste celular: a imagem segue sem ele.", 7000)
+        renewing = true
+        picture.visibility = View.INVISIBLE
+    }
 
     private fun applyColor() {
         if (video == null) return
@@ -292,14 +345,17 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     private fun refreshPad() {
         val p = store.prefs.value
         val busy = physical.padCount > 0 || Devices.hasMouse() || Devices.hasKeyboard()
-        val show = !ui.value.menu && when (p.pad) {
+        val show = !ui.value.menu && !ui.value.editing && when (p.pad) {
             PadShow.ALWAYS -> true
             PadShow.NEVER -> false
             PadShow.AUTO -> !busy
         }
         touch.padIndex = minOf(physical.padCount, 3)
         touch.padVisible = show
-        if (show) session.commands.padReady(touch.padIndex)
+        if (show) {
+            session.commands.padKind(touch.padIndex, p.playStationFor(store.game.value))
+            session.commands.padReady(touch.padIndex)
+        }
         ui.value = ui.value.copy(padShown = show)
     }
 
@@ -308,7 +364,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     /** With a physical gamepad the screen stays clean: the menu button leaves after 3 s. */
     private fun showMenuButton() {
         menuButtonJob?.cancel()
-        val show = ui.value.gamepad && !ui.value.menu
+        val show = ui.value.gamepad && !ui.value.menu && !ui.value.editing
         touch.menuShown = show
         if (show) menuButtonJob = lifecycleScope.launch {
             delay(3000)
@@ -330,7 +386,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     override fun onInputDeviceChanged(id: Int) = devicesChanged()
 
     private fun capture() {
-        if (hasWindowFocus() && !ui.value.menu && Devices.hasMouse()) touch.requestPointerCapture() else touch.releasePointerCapture()
+        if (hasWindowFocus() && !ui.value.menu && !ui.value.editing && Devices.hasMouse()) touch.requestPointerCapture() else touch.releasePointerCapture()
     }
 
     private fun mouse(e: MotionEvent) = physical.mouse(e, touch.hasPointerCapture()) { x, y ->
@@ -341,6 +397,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     private fun openMenu(open: Boolean) {
         if (ui.value.menu == open) return
         ui.value = ui.value.copy(menu = open, color = ui.value.color && open)
+        session.menuOpen = open
         blurJob?.cancel()
         if (open) {
             blurJob = lifecycleScope.launch { blur.run() }
@@ -350,6 +407,21 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
             blur.hide()
             touch.requestFocus()
             applyColor()
+        }
+        refreshPad()
+        showMenuButton()
+        capture()
+    }
+
+    /** The controls are moved right over the game; the menu gives way to the editor. */
+    private fun editPad(on: Boolean) {
+        if (on) openMenu(false)
+        ui.value = ui.value.copy(editing = on)
+        if (on) {
+            touch.letGo()
+            physical.letGo()
+        } else {
+            touch.requestFocus()
         }
         refreshPad()
         showMenuButton()
@@ -382,7 +454,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     }
 
     private fun guide() {
-        val slot = 0
+        val slot = touch.padIndex
         val s = PadState().apply { buttons = PadState.GUIDE }
         lifecycleScope.launch {
             session.commands.pad(slot, s)
@@ -401,6 +473,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     }
 
     private fun back() {
+        if (ui.value.editing) return editPad(false)
         val now = System.currentTimeMillis()
         // With a game to decide about, the question already guards against a slip.
         if (session.canCloseGame || now - backAt < 2500) {
@@ -440,12 +513,12 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
 
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
-        if (::physical.isInitialized && !ui.value.menu && physical.key(e)) return true
+        if (::physical.isInitialized && !ui.value.menu && !ui.value.editing && physical.key(e)) return true
         return super.dispatchKeyEvent(e)
     }
 
     override fun dispatchGenericMotionEvent(e: MotionEvent): Boolean {
-        if (::physical.isInitialized && !ui.value.menu) {
+        if (::physical.isInitialized && !ui.value.menu && !ui.value.editing) {
             if (physical.motion(e)) return true
             if (e.isFromSource(InputDevice.SOURCE_MOUSE)) {
                 capture()

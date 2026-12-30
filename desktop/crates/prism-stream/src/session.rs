@@ -5,19 +5,22 @@ use std::net::{SocketAddr, UdpSocket};
 use std::os::windows::io::AsRawSocket;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicIsize, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use windows::core::Interface;
 use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Direct3D11::ID3D11Device;
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 
-use crate::adapt::Adapt;
+use crate::adapt::{self, Adapt};
 use crate::capture::{self, Capture, Lost};
 use crate::crypto::Keys;
 use crate::encoder::Encoder;
 use crate::input::Injector;
 use crate::links::{self, Link, Links};
-use crate::meter::{Log, Meter};
+use crate::meter::{Log, Meter, Stage, Watch};
 use crate::net::{self, Ident, Offer, Outbox, PairError, Phone, Radar};
 use crate::wire::{self, Frame, FrameMeta};
 use crate::{audio, input, Codec};
@@ -62,8 +65,6 @@ struct Wish {
     height: u32,
     fps: u32,
     kbps: u32,
-    /// O celular deixou o bitrate por conta do app: `kbps` é o teto.
-    auto: bool,
     fec: u32,
     audio: bool,
     mute: bool,
@@ -81,7 +82,6 @@ impl Wish {
             height: n("height", 1080, 144, 4320),
             fps: n("fps", 60, 10, 240),
             kbps: n("kbps", 40_000, 500, 300_000),
-            auto: v["auto"].as_bool().unwrap_or(false),
             fec: n("fec", 10, 0, 30),
             audio: v["audio"].as_bool().unwrap_or(true),
             mute: v["mute"].as_bool().unwrap_or(false),
@@ -102,6 +102,8 @@ struct Live {
     idr: AtomicBool,
     /// Última perda informada pelo celular, em décimos de %.
     loss: AtomicU32,
+    /// Último atraso de rede informado pelo celular, em ms.
+    late: AtomicU32,
     /// Quadros codificados ainda não enviados.
     queued: AtomicU32,
     /// Milissegundos desde `born` do último pacote do celular.
@@ -110,6 +112,7 @@ struct Live {
     screen: Mutex<windows::Win32::Foundation::RECT>,
     clock: AtomicU32,
     log: Log,
+    watch: Watch,
 }
 
 impl Live {
@@ -118,6 +121,12 @@ impl Live {
     }
     fn us(&self) -> u32 {
         self.born.elapsed().as_micros() as u32
+    }
+    fn ms(&self) -> u64 {
+        self.born.elapsed().as_millis() as u64
+    }
+    fn at(&self, stage: Stage) {
+        self.watch.enter(stage, self.ms());
     }
 }
 
@@ -134,6 +143,8 @@ struct Shared {
     text_focus: AtomicBool,
     /// Jogo em primeiro plano como administrador: o que o celular manda não chega nele.
     admin: Mutex<Option<String>>,
+    /// Jogo da biblioteca que está na imagem (id, título, plataforma): o celular escolhe o controle por ele.
+    game: Mutex<Option<[String; 3]>>,
     /// O celular pediu para o PrismHub reabrir como administrador.
     elevate: AtomicBool,
     /// O celular encerrou pedindo para fechar o jogo que ele abriu.
@@ -195,6 +206,7 @@ impl Host {
                 wake,
                 text_focus: AtomicBool::new(false),
                 admin: Mutex::default(),
+                game: Mutex::default(),
                 elevate: AtomicBool::new(false),
                 close_game: AtomicBool::new(false),
                 seen,
@@ -336,6 +348,18 @@ impl Host {
             if let Some(l) = &*self.sh.live.lock().unwrap() {
                 l.out.send(json!({"t": "text", "on": on}));
             }
+        }
+    }
+
+    /// Jogo da biblioteca na imagem: id, título e chave da plataforma.
+    pub fn showing(&self, game: Option<[&str; 3]>) {
+        let mut now = self.sh.game.lock().unwrap();
+        if now.as_ref().map(|g| g.each_ref().map(String::as_str)) == game {
+            return;
+        }
+        *now = game.map(|g| g.map(str::to_owned));
+        if let Some(l) = &*self.sh.live.lock().unwrap() {
+            l.out.send(game_message(game));
         }
     }
 
@@ -486,12 +510,14 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
         rebuild: AtomicU32::new(0),
         idr: AtomicBool::new(true),
         loss: AtomicU32::new(0),
+        late: AtomicU32::new(0),
         queued: AtomicU32::new(0),
         heard: AtomicU64::new(0),
         born: Instant::now(),
         screen: Mutex::default(),
         clock: AtomicU32::new(1),
         log: Log::open(sh.log.clone()),
+        watch: Watch::default(),
     });
     live.log.line(&format!("--- sessão com {}", phone.name));
     {
@@ -508,6 +534,9 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
     sh.elevate.store(false, Relaxed);
     if let Some(title) = sh.admin.lock().unwrap().as_deref() {
         live.out.send(admin_message(Some(title), false));
+    }
+    if let Some(g) = sh.game.lock().unwrap().as_ref() {
+        live.out.send(game_message(Some(g.each_ref().map(String::as_str))));
     }
 
     let (tx, rx) = mpsc::channel::<Job>();
@@ -555,7 +584,10 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
                     sh.elevate.store(true, Relaxed);
                     (sh.wake)();
                 }
-                Some("stats") => live.log.line(&format!("fone {v}")),
+                Some("stats") => {
+                    live.late.store(v["rede_ms"].as_u64().unwrap_or(0).min(10_000) as u32, Relaxed);
+                    live.log.line(&format!("fone {v}"));
+                }
                 _ => {}
             },
             Err(_) if live.over() => break,
@@ -585,8 +617,16 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
     }
     live.stop.store(true, Relaxed);
     live.out.close();
-    for t in [video, send, hear, sound] {
+    for t in [send, hear, sound] {
         let _ = t.join();
+    }
+    // A de vídeo pode estar presa numa chamada ao driver: a sessão não espera por ela para acabar.
+    let until = Instant::now() + Duration::from_secs(1);
+    while !video.is_finished() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if video.is_finished() {
+        let _ = video.join();
     }
     let mut g = sh.live.lock().unwrap();
     if g.as_ref().is_some_and(|l| Arc::ptr_eq(l, &live)) {
@@ -647,9 +687,16 @@ fn boost(critical: bool) {
 }
 
 /// Põe o processo na frente do jogo na fila da placa de vídeo enquanto transmite: com a placa ocupada, a
-/// captura e a codificação deixam de esperar a vez atrás dele. É a classe de tempo real; a alta, medida,
-/// não muda nada. O trabalho por quadro é pequeno, então o jogo quase não sente.
-struct GpuFirst;
+/// captura e a codificação deixam de esperar a vez atrás dele. O trabalho por quadro é pequeno, então o
+/// jogo quase não sente.
+///
+/// Numa NVIDIA para na classe alta: na de tempo real o driver tem uma falha em que o NVENC trava sem volta
+/// (ou o próprio driver cai), mais comum com o agendamento de GPU por hardware, jogo em DirectX 12 ou a
+/// memória de vídeo quase cheia. A imagem congela no celular e o PC pode travar junto. O Sunshine faz o
+/// mesmo (`src/platform/windows/display_base.cpp`).
+struct GpuFirst {
+    class: i32,
+}
 
 #[link(name = "gdi32")]
 extern "system" {
@@ -660,21 +707,34 @@ impl GpuFirst {
     const NORMAL: i32 = 2;
     const HIGH: i32 = 4;
     const REALTIME: i32 = 5;
+    const NVIDIA: u32 = 0x10DE;
 
-    fn set(class: i32) -> i32 {
-        unsafe { D3DKMTSetProcessSchedulingPriorityClass(windows::Win32::System::Threading::GetCurrentProcess(), class) }
+    fn set(class: i32) -> bool {
+        unsafe { D3DKMTSetProcessSchedulingPriorityClass(windows::Win32::System::Threading::GetCurrentProcess(), class) == 0 }
     }
 
-    fn new() -> Self {
+    /// `dev` é a placa que captura e codifica.
+    fn new(dev: &ID3D11Device) -> Self {
+        let vendor = dev.cast::<IDXGIDevice>().and_then(|d| unsafe { d.GetAdapter()?.GetDesc() }).map(|d| d.VendorId);
+        // Placa que não se identifica conta como NVIDIA: errar para a alta custa pouco, para a outra trava.
+        let safe = vendor.map_or(true, |v| v == Self::NVIDIA);
         // Onde o Windows recusar a de tempo real, fica a alta.
-        let mut status = Self::set(Self::REALTIME);
-        if status != 0 {
-            status = Self::set(Self::HIGH);
+        let class = if !safe && Self::set(Self::REALTIME) {
+            Self::REALTIME
+        } else if Self::set(Self::HIGH) {
+            Self::HIGH
+        } else {
+            Self::NORMAL
+        };
+        Self { class }
+    }
+
+    fn name(&self) -> &'static str {
+        match self.class {
+            Self::REALTIME => "tempo real",
+            Self::HIGH => "alta",
+            _ => "normal (o Windows recusou subir)",
         }
-        if std::env::var_os("PRISM_TRACE").is_some() {
-            eprintln!("[stream] prioridade na GPU: {status:#x}");
-        }
-        Self
     }
 }
 
@@ -684,14 +744,40 @@ impl Drop for GpuFirst {
     }
 }
 
+/// Sem jogo reconhecido, `id` vai vazio.
+fn game_message(game: Option<[&str; 3]>) -> Value {
+    let [id, title, platform] = game.unwrap_or_default();
+    json!({"t": "game", "id": id, "title": title, "platform": platform})
+}
+
 fn admin_message(blocked: Option<&str>, refused: bool) -> Value {
     json!({"t": "admin", "on": blocked.is_some(), "game": blocked.unwrap_or_default(), "refused": refused})
 }
 
+/// Vídeo parado há mais que isto não volta sozinho.
+const GIVE_UP_MS: u64 = 8_000;
+
+/// Um vídeo por vez no processo.
+static SCREEN: Mutex<()> = Mutex::new(());
+
 /// Captura e codifica até a sessão acabar.
 fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<(), String> {
     boost(true);
-    let _first = GpuFirst::new();
+    // A sessão que esta substitui pode ainda estar saindo, e o Windows recusa duas capturas da mesma tela
+    // no processo. A trava também deixa a prioridade na placa com um dono só.
+    l.at(Stage::Turn);
+    let waited = Instant::now();
+    let _screen = loop {
+        match SCREEN.try_lock() {
+            Ok(g) => break g,
+            Err(TryLockError::Poisoned(p)) => break p.into_inner(),
+            Err(TryLockError::WouldBlock) if l.over() => return Ok(()),
+            Err(TryLockError::WouldBlock) if waited.elapsed() > Duration::from_secs(5) => {
+                return Err("A captura anterior travou. Feche e abra o PrismHub no PC.".into());
+            }
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
     let told = std::cell::Cell::new("");
     let say = |s: &'static str| {
         if told.get() != s {
@@ -702,9 +788,11 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
     let mut trouble = None::<Instant>;
     let mut adapt = Adapt::default();
     let mut sampled = Instant::now();
+    let mut blocked = Duration::ZERO;
     while !l.over() {
         let hwnd = sh.window.load(Relaxed);
         if hwnd == 0 {
+            l.at(Stage::Idle);
             say("launching");
             std::thread::sleep(Duration::from_millis(50));
             continue;
@@ -712,11 +800,13 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
         let gen = l.rebuild.load(Relaxed);
         let wish = l.wish.lock().unwrap().clone();
         let mon = capture::monitor_of(HWND(hwnd as *mut _));
+        l.at(Stage::OpenCapture);
         let mut cap = match Capture::new(mon, wish.height) {
             Ok(c) => c,
             Err(Lost::Fatal(e)) => return Err(format!("Não deu para capturar a tela: {e}")),
             Err(Lost::Again) => {
                 let since = *trouble.get_or_insert_with(Instant::now);
+                l.at(Stage::Idle);
                 if since.elapsed() > Duration::from_secs(1) {
                     say("paused");
                 }
@@ -724,8 +814,12 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
                 continue;
             }
         };
+        // Antes de abrir o codificador, e pela placa desta captura: trocar de monitor pode trocar de placa.
+        let priority = GpuFirst::new(&cap.dev);
+        l.log.line(&format!("prioridade na placa: {}", priority.name()));
         let fps = wish.fps.min(cap.monitor.hz);
-        let start_kbps = if wish.auto { adapt.kbps(wish.kbps) } else { wish.kbps };
+        let start_kbps = adapt.kbps(wish.kbps);
+        l.at(Stage::OpenEncoder);
         let (mut enc, codec) = Encoder::open(&cap, &wish.codecs, fps, start_kbps)?;
         l.log.line(&format!("captura {}x{} {} a {fps} fps, monitor {} Hz", cap.out[0], cap.out[1], codec.name(), cap.monitor.hz));
         let mut meter = Meter::default();
@@ -760,16 +854,21 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
                 break;
             }
             if l.paused.load(Relaxed) {
+                l.at(Stage::Idle);
                 std::thread::sleep(Duration::from_millis(20));
                 continue;
             }
             // Rede ou envio atrasado: perde-se o quadro, não se acumula atraso.
             if l.queued.load(Relaxed) > 1 {
+                l.watch.stay(Stage::Send, l.ms());
                 meter.busy();
+                let held = Instant::now();
                 std::thread::sleep(Duration::from_micros(300));
+                blocked += held.elapsed();
                 continue;
             }
             let still = moved.elapsed() > Duration::from_millis(500);
+            l.at(Stage::Capture);
             let changed = match cap.wait(ideal - tick / 2, if still { gap.max(Duration::from_millis(16)) } else { gap }) {
                 Ok(c) => c,
                 Err(Lost::Again) => {
@@ -795,13 +894,16 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
             }
             let (want, fec) = {
                 let w = l.wish.lock().unwrap();
-                if sampled.elapsed() >= Duration::from_secs(1) {
-                    sampled = now;
-                    if w.auto {
-                        adapt.second(l.loss.load(Relaxed) as u16, w.kbps);
-                    }
+                let window = sampled.elapsed();
+                if window >= Duration::from_secs(1) {
+                    sampled = Instant::now();
+                    let waiting = (std::mem::take(&mut blocked).as_secs_f64() / window.as_secs_f64() * 1000.0) as u32;
+                    // Vale também para o número fixo: acima do que a rede leva, os quadros não chegam
+                    // inteiros, o celular só pede quadros completos e a imagem congela.
+                    let seen = adapt::pressure(l.loss.load(Relaxed) as u16, waiting, l.late.load(Relaxed));
+                    adapt.second(seen, w.kbps);
                 }
-                (if w.auto { adapt.kbps(w.kbps) } else { w.kbps }, w.fec)
+                (adapt.kbps(w.kbps), w.fec)
             };
             if want != kbps {
                 kbps = want;
@@ -814,6 +916,7 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
             let stamp = l.us();
             meter.flush(&l.log, &mut cap.presents, kbps);
             let began = Instant::now();
+            l.at(Stage::Convert);
             match cap.convert() {
                 Ok(()) => {}
                 Err(Lost::Again) => {
@@ -825,6 +928,7 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
             }
             let mut data = Vec::with_capacity(kbps as usize * 1000 / 8 / fps as usize * 2 + 64);
             let converted = began.elapsed();
+            l.at(Stage::Encode);
             let key = enc.encode(idr, &mut data)?;
             if data.is_empty() {
                 continue;
@@ -928,7 +1032,32 @@ fn listen(l: Arc<Live>, tx: mpsc::Sender<Job>) {
     let mut held = false;
     let mut last_fb = 0u32;
     let mut cut = false;
+    let mut stalled = None::<u64>;
+    // Quanto o vídeo está parado com este processo andando, e quando isso foi somado pela última vez.
+    let (mut frozen, mut tick) = (0u64, l.ms());
     while !l.over() {
+        // Um salto grande é o PC inteiro engasgado (sem memória), e não o vídeo: conta só um passo.
+        let now = l.ms();
+        let step = (now - tick).min(250);
+        tick = now;
+        match l.watch.stuck(l.ms()) {
+            Some((what, since)) if stalled != Some(since) => {
+                stalled = Some(since);
+                frozen = (l.ms() - since).min(2_000);
+                l.log.line(&format!("vídeo parado há {} ms: {what}; {}", l.ms() - since, memory()));
+            }
+            None if stalled.take().is_some() => l.log.line("vídeo voltou a andar"),
+            Some(_) => frozen += step,
+            None => {}
+        }
+        // Chamada que não volta não dá para interromper: encerra e diz por quê, em vez de deixar a imagem
+        // parada com os comandos passando.
+        if stalled.is_some() && frozen > GIVE_UP_MS {
+            l.log.line("vídeo travado: transmissão encerrada");
+            l.out.send(json!({"t": "state", "s": "ended", "why": "O vídeo travou no PC e a transmissão foi encerrada."}));
+            l.stop.store(true, Relaxed);
+            l.out.close();
+        }
         // O Wi-Fi que caiu deixa o TCP aberto e mudo: sem notícia do celular, derruba para discar de novo.
         let heard = l.heard.load(Relaxed);
         let quiet = (l.born.elapsed().as_millis() as u64).saturating_sub(heard);
@@ -996,6 +1125,16 @@ fn listen(l: Arc<Live>, tx: mpsc::Sender<Job>) {
         let c = l.clock.fetch_add(1, Relaxed);
         wire::seal(wire::T_CLOCK, l.keys.session, c, wire::NONCE_CLOCK, &l.keys.media, &b, &mut pkt);
         let _ = l.sock.send(&pkt);
+    }
+}
+
+/// Memória livre: sem ela a placa e o codificador param sem dar erro.
+fn memory() -> String {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    match unsafe { GlobalMemoryStatusEx(&mut m) } {
+        Ok(()) => format!("livre: {} MB de RAM, {} MB para alocar", m.ullAvailPhys >> 20, m.ullAvailPageFile >> 20),
+        Err(e) => format!("memória ilegível: {}", e.message()),
     }
 }
 

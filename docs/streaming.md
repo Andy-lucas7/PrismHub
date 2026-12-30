@@ -222,6 +222,7 @@ Mensagens cifradas:
 | `stream` | PC → celular | `codec`, `w`, `h`, `fps`, `kbps`, `title`, `monitor{w,h,hz}`, `pad`, `limits[]` |
 | `config` | celular → PC | mesmos campos do `client`, para mudar durante o jogo |
 | `state` | PC → celular | `launching`, `live`, `paused` (tela segura do Windows), `ended` |
+| `game` | PC → celular | `id`, `title`, `platform`: jogo da biblioteca na imagem (`id` vazio: nenhum). O celular escolhe o estilo do controle pela plataforma |
 | `rumble` | PC → celular | `pad`, `low`, `high` |
 | `text` | PC → celular | `on`: há um campo de texto em foco no PC |
 | `pause`, `resume`, `bye` | os dois | |
@@ -298,6 +299,7 @@ pacotes gravados.
 | 6 roda | `i16` vertical, horizontal |
 | 7 tecla | `u16` posição física (evdev), `u8` apertada |
 | 8 texto | `u8` tamanho, UTF-8 |
+| 9 tipo do controle | `u8` índice, `u8` 1 = DualShock 4, 0 = Xbox 360 |
 
 A tecla viaja como **posição física**, e não como letra. WASD continua no lugar com qualquer layout.
 
@@ -306,7 +308,11 @@ A tecla viaja como **posição física**, e não como letra. WASD continua no lu
 ## 7. PC: do jogo ao pacote
 
 Uma thread dedicada, com prioridade de jogo no agendador do Windows (MMCSS), faz a sequência inteira,
-sem filas entre etapas.
+sem filas entre etapas. Só uma captura roda por vez no processo: a sessão nova espera a anterior sair.
+
+Enquanto transmite, o processo passa na frente do jogo na fila da placa de vídeo. Em AMD e Intel usa a
+classe de tempo real; em NVIDIA para na alta, porque na de tempo real o driver pode travar o NVENC sem
+volta, congelando a imagem e às vezes o PC.
 
 1. **Captura.** DXGI Desktop Duplication do monitor onde o jogo está. Funciona em janela, sem bordas
    e tela cheia exclusiva. Se a tela mudar de modo ou o Windows pedir a tela segura (UAC), a captura
@@ -350,9 +356,11 @@ junto do pacote seguinte. A opção "Silenciar o PC" corta os alto-falantes e de
 
 ### Comandos no PC
 
-- **Controle:** controle virtual de Xbox 360 pelo ViGEmBus, com vibração de volta. Sem o driver, o
+- **Controle:** controle virtual de Xbox 360 pelo ViGEmBus, com vibração de volta; com o estilo PS5 na tela do
+  celular, pode ser um DualShock 4 (o driver não cria DualSense). Sem o driver, o
   celular avisa, com o nome do que falta, e mouse e teclado seguem funcionando.
-- **Mouse e teclado:** `SendInput`. Movimento relativo vai como relativo, para a câmera dos jogos.
+- **Mouse e teclado:** `SendInput`. Com o ponteiro à vista, o movimento relativo vira posição absoluta (1 passo =
+  1 pixel, sem a aceleração do Windows); com ele escondido vai como relativo, para a câmera dos jogos.
 - **Limite do Windows:** jogos abertos como administrador ignoram mouse e teclado simulados por um
   programa comum. O controle virtual funciona neles.
 
@@ -406,6 +414,8 @@ A regra é "Automático". As configurações também têm "Sempre" e "Nunca". A 
 
 - Analógico esquerdo **flutuante**: nasce onde o polegar encosta, na metade esquerda.
 - Lado direito: A, B, X, Y em losango. O espaço livre da metade direita é o analógico direito.
+- No modo mouse, o analógico direito fica parado no lugar e responde só ao dedo sobre ele; o resto da
+  metade direita é o mouse.
 - Direcional, LB, RB, LT, RT, Menu, Exibir, L3 (toque duplo no analógico esquerdo) e R3.
 - Vários dedos ao mesmo tempo. Deslizar entre A e B aperta os dois na passagem.
 - Área de toque maior que o desenho, vibração curta ao apertar, tamanho e opacidade ajustáveis.
@@ -524,8 +534,11 @@ A 120 fps multiplica por 1,6; a 90, por 1,3; a 30, por 0,6; a 15, por 0,4. H.264
 300 Mbps. Opções que o aparelho não consegue mostrar aparecem com o motivo ("a tela deste celular é
 de 60 Hz"), sem bloquear a escolha.
 
-**Acompanhando a rede.** Com o bitrate escolhido pelo app (Automático ou uma qualidade pronta), o
-celular manda `auto: true` e o `kbps` vira teto. O PC olha a perda informada uma vez por segundo:
+**Acompanhando a rede.** O `kbps` que o celular pede, escolhido pelo app ou fixado à mão, é o
+teto. Uma vez por segundo o PC junta três sinais: a perda informada pelo celular, o tempo que passou
+esperando o envio sair (100 ms por segundo contam como perda de 2%, 250 ms como de 5%) e o atraso de
+rede visto pelo celular (60 ms como 2%, 150 ms como 5%, a partir de 40 ms não sobe). Sinal fraco quase
+não perde pacote no Wi-Fi: aparece como fila. Sobre esse valor:
 
 | Perda | O PC faz |
 |---|---|
@@ -536,8 +549,7 @@ celular manda `auto: true` e o `kbps` vira teto. O PC olha a perda informada uma
 
 O relatório logo depois de um corte é ignorado, porque ainda mede o bitrate antigo. Se uma subida
 volta a perder pacotes, a próxima espera o dobro (até 24 s). O piso é o maior entre um décimo do teto
-e 3 Mbps. A troca vale no quadro seguinte, sem quadro completo nem interrupção. Um número escolhido à
-mão fica fixo.
+e 3 Mbps. A troca vale no quadro seguinte, sem quadro completo nem interrupção.
 
 ---
 
@@ -546,7 +558,7 @@ mão fica fixo.
 | O que acontece | Resposta |
 |---|---|
 | Wi-Fi do celular em 2,4 GHz | aviso no player: "Wi-Fi 2,4 GHz: use 5 ou 6 GHz para imagem melhor" |
-| Perda acima de 5% por 3 s | aviso no canto: o bitrate baixa sozinho, ou, se for fixo, sugere baixar |
+| Perda acima de 5% por 3 s | aviso no canto: o bitrate baixa sozinho |
 | Celular mais lento que o fps pedido | descarta quadros antigos, nunca acumula |
 | Rede do celular cai | tenta de novo por 60 s, com as chaves da mesma sessão |
 | Jogo muda de resolução ou de monitor | captura refeita, novo `stream`, sem derrubar a sessão |

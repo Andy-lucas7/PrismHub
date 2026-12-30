@@ -177,6 +177,8 @@ pub struct Pad {
 pub enum Event {
     Pad(u8, Pad),
     PadGone(u8),
+    /// O controle deste índice passa a ser um DualShock 4 (`true`) ou um Xbox 360.
+    PadKind(u8, bool),
     MouseMove(i16, i16),
     MouseAt(u16, u16),
     MouseButton(u8, bool),
@@ -227,6 +229,7 @@ pub fn read_events(b: &[u8]) -> Option<(u32, Vec<Event>)> {
                 r.0 = &r.0[n..];
                 Event::Text(s)
             }
+            9 => Event::PadKind(r.u8()?, r.u8()? != 0),
             _ => return None,
         });
     }
@@ -244,6 +247,7 @@ pub fn write_events(first: u32, events: &[Event]) -> Vec<u8> {
                 p.axes.iter().for_each(|a| o.extend(a.to_be_bytes()));
             }
             Event::PadGone(i) => o.extend([2, *i]),
+            Event::PadKind(i, ps) => o.extend([9, *i, *ps as u8]),
             Event::MouseMove(x, y) => {
                 o.push(3);
                 o.extend(x.to_be_bytes());
@@ -428,6 +432,7 @@ mod tests {
         let v = vec![
             Event::Pad(1, Pad { buttons: 0x1234, lt: 9, rt: 255, axes: [-32768, 32767, 0, -1] }),
             Event::PadGone(2),
+            Event::PadKind(1, true),
             Event::MouseMove(-5, 300),
             Event::MouseAt(65535, 1),
             Event::MouseButton(1, true),

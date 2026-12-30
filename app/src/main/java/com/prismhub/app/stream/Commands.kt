@@ -55,6 +55,8 @@ internal class CommandQueue {
     private var first = 1
     private val pads = arrayOfNulls<PadState>(4)
     private val padDirty = BooleanArray(4)
+    /** Slots the PC was told to plug as a DualShock 4. */
+    private val playStation = BooleanArray(4)
     private var moveX = 0f
     private var moveY = 0f
 
@@ -78,6 +80,18 @@ internal class CommandQueue {
             val pressed = old == null || old.buttons != s.buttons
             (old ?: PadState().also { pads[i] = it }).set(s)
             if (crowded && !pressed) padDirty[i] = true else add(padBytes(i, s))
+        }
+        wake()
+    }
+
+    /** Xbox or DualShock 4 on the PC. The state goes again, so the new pad is born as the old one was. */
+    fun padKind(i: Int, ds4: Boolean) {
+        if (i !in 0..3) return
+        synchronized(lock) {
+            if (playStation[i] == ds4) return
+            playStation[i] = ds4
+            add(byteArrayOf(9, i.toByte(), if (ds4) 1 else 0))
+            pads[i]?.let { add(padBytes(i, it)) }
         }
         wake()
     }

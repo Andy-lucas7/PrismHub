@@ -72,6 +72,8 @@ class StreamSession internal constructor(
     internal val commands = CommandQueue()
     @Volatile private var over = false
     @Volatile private var video: VideoOut? = null
+    /** What the player's screen is doing, to match the PC's log with what the person saw. */
+    @Volatile internal var menuOpen = false
     private val udp = DatagramSocket(null).apply {
         receiveBufferSize = 8 shl 20
         // Voice class: goes ahead of other traffic on Wi-Fi.
@@ -120,10 +122,23 @@ class StreamSession internal constructor(
     fun pause() {
         say("pause")
         alarm.removeCallbacksAndMessages(null)
-        alarm.postDelayed({ end() }, 60_000)
+        away = true
+        if (!editing) alarm.postDelayed({ end() }, 60_000)
     }
 
+    private var away = false
+
+    /** The editor of the on-screen controls is open over the player: it takes as long as it needs. */
+    internal var editing = false
+        set(on) {
+            field = on
+            if (!away || phase.value == StreamPhase.ENDED) return
+            alarm.removeCallbacksAndMessages(null)
+            if (!on) alarm.postDelayed({ end() }, 60_000)
+        }
+
     fun resume() {
+        away = false
         alarm.removeCallbacksAndMessages(null)
         say("resume")
         askKey = true
@@ -164,8 +179,6 @@ class StreamSession internal constructor(
             put("height", p.height)
             put("fps", p.fps)
             put("kbps", p.kbps)
-            // A number typed by hand stays; otherwise the PC lowers it while the network is bad.
-            put("auto", p.autoRate)
             put("fec", p.fec)
             put("audio", p.audio)
             put("mute", p.mutePc)
@@ -196,6 +209,7 @@ class StreamSession internal constructor(
             over = true
         }
         alarm.removeCallbacksAndMessages(null)
+        store.game.value = null
         if (canCloseGame) StreamHub.leftOpen = if (closingGame) null else pcId to title
         reason.value = why
         phase.value = StreamPhase.ENDED
@@ -307,6 +321,7 @@ class StreamSession internal constructor(
                 "paused" -> phase.value = StreamPhase.PAUSED
                 "ended" -> finish(m.str("why"))
             }
+            "game" -> store.game.value = m.str("id").takeIf { it.isNotEmpty() }?.let { ShownGame(it.take(200), m.str("title").take(80), m.str("platform").take(20)) }
             "rumble" -> rumble.tryEmit(Rumble(m.int("pad"), m.int("low"), m.int("high")))
             "text" -> textFocus.value = m.bool("on")
             "admin" -> {
@@ -516,6 +531,11 @@ class StreamSession internal constructor(
             put("rede_ms", s.netMs.toInt())
             put("perda", s.loss)
             put("tela_hz", screenHz())
+            put("menu", menuOpen)
+            put("preencher", store.prefs.value.fill)
+            put("cor", v.colorPass)
+            put("decod_abertos", v.opened)
+            put("cor_travou", v.colorStalls)
         })
     }
 

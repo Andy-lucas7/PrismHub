@@ -5,10 +5,11 @@ use std::mem::size_of;
 use std::sync::Arc;
 
 use vigem_client::{Client, TargetId, XButtons, XGamepad, Xbox360Wired};
-use windows::Win32::Foundation::RECT;
+use vigem_rust as ds4;
+use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    GetCursorInfo, GetSystemMetrics, CURSORINFO, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
 use crate::wire::{Event, Pad};
@@ -22,7 +23,10 @@ pub fn has_pad_driver() -> bool {
 
 pub struct Injector {
     client: Option<Arc<Client>>,
-    pads: [Option<Xbox360Wired<Arc<Client>>>; 4],
+    pads: [Option<Virtual>; 4],
+    /// Quais índices o celular quer como DualShock 4.
+    playstation: [bool; 4],
+    ds4: Option<ds4::Client>,
     keys: BTreeSet<u16>,
     buttons: BTreeSet<u8>,
     rumble: Rumble,
@@ -80,6 +84,38 @@ fn mouse(dx: i32, dy: i32, data: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
     }
 }
 
+/// Área de todos os monitores: esquerda, topo, largura e altura.
+fn desktop() -> (i32, i32, i32, i32) {
+    let m = |i| unsafe { GetSystemMetrics(i) };
+    (m(SM_XVIRTUALSCREEN), m(SM_YVIRTUALSCREEN), m(SM_CXVIRTUALSCREEN).max(1), m(SM_CYVIRTUALSCREEN).max(1))
+}
+
+fn move_to(x: i32, y: i32) -> INPUT {
+    let (left, top, w, h) = desktop();
+    let n = |p: i32, from: i32, size: i32| ((p - from) as i64 * 65536 / size as i64 + 1) as i32;
+    mouse(n(x, left, w), n(y, top, h), 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)
+}
+
+/// Onde está o ponteiro, se nenhum jogo o escondeu: com `ShowCursor` some a marca, com `SetCursor` nulo
+/// some o desenho. Depois de um toque na tela o Windows o marca como suprimido, e ele volta no primeiro
+/// movimento.
+fn visible_pointer() -> Option<POINT> {
+    let mut c = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+    (unsafe { GetCursorInfo(&mut c) }.is_ok() && c.flags.0 != 0 && !c.hCursor.is_invalid()).then_some(c.ptScreenPos)
+}
+
+/// Movimento relativo do celular. Com o ponteiro à vista vira posição absoluta: o `SendInput` relativo
+/// passa pela aceleração do Windows ("precisão do ponteiro"), que encolhe os passos de 1 ou 2 pixels
+/// de um arrasto e deixa o cursor lento em qualquer velocidade. Com o ponteiro escondido (câmera de
+/// jogo) o relativo é o que o jogo lê.
+fn shift(pointer: &mut Option<POINT>, dx: i32, dy: i32) -> INPUT {
+    let Some(from) = pointer.or_else(visible_pointer) else { return mouse(dx, dy, 0, MOUSEEVENTF_MOVE) };
+    let (left, top, w, h) = desktop();
+    let to = POINT { x: (from.x + dx).clamp(left, left + w - 1), y: (from.y + dy).clamp(top, top + h - 1) };
+    *pointer = Some(to);
+    move_to(to.x, to.y)
+}
+
 fn send(v: &[INPUT]) {
     if !v.is_empty() {
         unsafe { SendInput(v, size_of::<INPUT>() as i32) };
@@ -135,6 +171,8 @@ impl Injector {
         Self {
             client: None,
             pads: Default::default(),
+            playstation: [false; 4],
+            ds4: None,
             keys: BTreeSet::new(),
             buttons: BTreeSet::new(),
             rumble,
@@ -144,6 +182,8 @@ impl Injector {
 
     pub fn apply(&mut self, events: Vec<Event>) {
         let mut v = Vec::new();
+        // Onde o ponteiro estará depois do que já está em `v`.
+        let mut pointer = None;
         for e in events {
             match e {
                 Event::Pad(i, p) => self.pad(i, p),
@@ -152,8 +192,20 @@ impl Injector {
                         *p = None;
                     }
                 }
-                Event::MouseMove(x, y) => v.push(mouse(x as i32, y as i32, 0, MOUSEEVENTF_MOVE)),
-                Event::MouseAt(x, y) => v.push(self.at(x, y)),
+                Event::PadKind(i, ps) => {
+                    let Some(want) = self.playstation.get_mut(i as usize) else { continue };
+                    if *want != ps {
+                        *want = ps;
+                        // Sai o antigo antes de o próximo estado criar o novo: nunca há dois.
+                        self.pads[i as usize] = None;
+                    }
+                }
+                Event::MouseMove(x, y) => v.push(shift(&mut pointer, x as i32, y as i32)),
+                Event::MouseAt(x, y) => {
+                    let (px, py) = self.at(x, y);
+                    pointer = Some(POINT { x: px, y: py });
+                    v.push(move_to(px, py));
+                }
                 Event::MouseButton(b, d) => {
                     if let Some(i) = button_input(b, d) {
                         if d { self.buttons.insert(b) } else { self.buttons.remove(&b) };
@@ -183,48 +235,74 @@ impl Injector {
         send(&v);
     }
 
-    fn at(&self, x: u16, y: u16) -> INPUT {
+    /// Ponto do monitor transmitido, em pixels.
+    fn at(&self, x: u16, y: u16) -> (i32, i32) {
         let s = &self.screen;
         let px = s.left as i64 + (s.right - s.left - 1).max(0) as i64 * x as i64 / 65535;
         let py = s.top as i64 + (s.bottom - s.top - 1).max(0) as i64 * y as i64 / 65535;
-        let m = |i| unsafe { GetSystemMetrics(i) } as i64;
-        let nx = (px - m(SM_XVIRTUALSCREEN)) * 65536 / m(SM_CXVIRTUALSCREEN).max(1) + 1;
-        let ny = (py - m(SM_YVIRTUALSCREEN)) * 65536 / m(SM_CYVIRTUALSCREEN).max(1) + 1;
-        mouse(nx as i32, ny as i32, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)
+        (px as i32, py as i32)
     }
 
     fn pad(&mut self, i: u8, p: Pad) {
-        let Some(slot) = self.pads.get_mut(i as usize) else { return };
-        if slot.is_none() {
-            if self.client.is_none() {
-                self.client = Client::connect().ok().map(Arc::new);
-            }
-            let Some(c) = &self.client else { return };
-            let mut t = Xbox360Wired::new(c.clone(), TargetId::XBOX360_WIRED);
-            if t.plugin().is_err() || t.wait_ready().is_err() {
-                return;
-            }
-            if let Ok(n) = t.request_notification() {
-                let rumble = self.rumble.clone();
-                n.spawn_thread(move |_, n| rumble(i, n.large_motor, n.small_motor));
-            }
-            // O controle nasce com os analógicos fora do centro, e o driver ignora um estado igual ao anterior.
-            report(&mut t, &XGamepad { thumb_lx: 1, ..Default::default() }, 400);
-            report(&mut t, &XGamepad::default(), 50);
-            *slot = Some(t);
+        let n = i as usize;
+        if n >= self.pads.len() {
+            return;
         }
-        if let Some(t) = slot {
-            let g = XGamepad {
-                buttons: XButtons { raw: p.buttons },
-                left_trigger: p.lt,
-                right_trigger: p.rt,
-                thumb_lx: p.axes[0],
-                thumb_ly: p.axes[1],
-                thumb_rx: p.axes[2],
-                thumb_ry: p.axes[3],
-            };
-            report(t, &g, 20);
+        if self.pads[n].is_none() {
+            self.pads[n] = if self.playstation[n] { self.plug_ds4(i) } else { self.plug_xbox(i) };
         }
+        match &mut self.pads[n] {
+            Some(Virtual::Xbox(t)) => {
+                let g = XGamepad {
+                    buttons: XButtons { raw: p.buttons },
+                    left_trigger: p.lt,
+                    right_trigger: p.rt,
+                    thumb_lx: p.axes[0],
+                    thumb_ly: p.axes[1],
+                    thumb_rx: p.axes[2],
+                    thumb_ry: p.axes[3],
+                };
+                report(t, &g, 20);
+            }
+            Some(Virtual::Ds4(t)) => report_ds4(t, &ds4_report(&p), 20),
+            None => {}
+        }
+    }
+
+    fn plug_xbox(&mut self, i: u8) -> Option<Virtual> {
+        if self.client.is_none() {
+            self.client = Client::connect().ok().map(Arc::new);
+        }
+        let mut t = Xbox360Wired::new(self.client.clone()?, TargetId::XBOX360_WIRED);
+        if t.plugin().is_err() || t.wait_ready().is_err() {
+            return None;
+        }
+        if let Ok(n) = t.request_notification() {
+            let rumble = self.rumble.clone();
+            n.spawn_thread(move |_, n| rumble(i, n.large_motor, n.small_motor));
+        }
+        // O controle nasce com os analógicos fora do centro, e o driver ignora um estado igual ao anterior.
+        report(&mut t, &XGamepad { thumb_lx: 1, ..Default::default() }, 400);
+        report(&mut t, &XGamepad::default(), 50);
+        Some(Virtual::Xbox(t))
+    }
+
+    fn plug_ds4(&mut self, i: u8) -> Option<Virtual> {
+        if self.ds4.is_none() {
+            self.ds4 = ds4::Client::connect().ok();
+        }
+        let t = self.ds4.as_ref()?.new_ds4_target().plug().ok()?.wait_for_ready().ok()?;
+        if let Ok(felt) = t.register_notification() {
+            let rumble = self.rumble.clone();
+            // Acaba sozinha quando o controle é desligado.
+            std::thread::spawn(move || {
+                while let Ok(n) = felt.recv() {
+                    rumble(i, n.large_motor, n.small_motor);
+                }
+            });
+        }
+        report_ds4(&t, &ds4::Ds4Report::default(), 400);
+        Some(Virtual::Ds4(t))
     }
 
     /// Solta tudo o que ficou apertado. Os controles seguem ligados, em repouso.
@@ -233,8 +311,80 @@ impl Injector {
         v.extend(std::mem::take(&mut self.buttons).into_iter().filter_map(|b| button_input(b, false)));
         send(&v);
         for p in self.pads.iter_mut().flatten() {
-            report(p, &XGamepad::default(), 20);
+            match p {
+                Virtual::Xbox(t) => report(t, &XGamepad::default(), 20),
+                Virtual::Ds4(t) => report_ds4(t, &ds4::Ds4Report::default(), 20),
+            }
         }
+    }
+}
+
+enum Virtual {
+    Xbox(Xbox360Wired<Arc<Client>>),
+    Ds4(ds4::TargetHandle<ds4::DualShock4>),
+}
+
+/// O estado do celular (bits do XInput) como um DualShock 4: cada posição vira o botão da mesma posição.
+fn ds4_report(p: &Pad) -> ds4::Ds4Report {
+    use ds4::{Ds4ButtonFlags as B, Ds4Dpad as D};
+    let has = |bit: u16| p.buttons & bit != 0;
+    let mut r = ds4::Ds4Report::default();
+    for (bit, button) in [
+        (XButtons::A, B::CROSS),
+        (XButtons::B, B::CIRCLE),
+        (XButtons::X, B::SQUARE),
+        (XButtons::Y, B::TRIANGLE),
+        (XButtons::LB, B::SHOULDER_LEFT),
+        (XButtons::RB, B::SHOULDER_RIGHT),
+        (XButtons::LTHUMB, B::THUMB_LEFT),
+        (XButtons::RTHUMB, B::THUMB_RIGHT),
+        (XButtons::BACK, B::SHARE),
+        (XButtons::START, B::OPTIONS),
+    ] {
+        if has(bit) {
+            r.buttons |= button;
+        }
+    }
+    if p.lt > 0 {
+        r.buttons |= B::TRIGGER_LEFT;
+    }
+    if p.rt > 0 {
+        r.buttons |= B::TRIGGER_RIGHT;
+    }
+    let x = has(XButtons::RIGHT) as i8 - has(XButtons::LEFT) as i8;
+    let y = has(XButtons::DOWN) as i8 - has(XButtons::UP) as i8;
+    r.set_dpad(match (x, y) {
+        (0, -1) => D::North,
+        (1, -1) => D::NorthEast,
+        (1, 0) => D::East,
+        (1, 1) => D::SouthEast,
+        (0, 1) => D::South,
+        (-1, 1) => D::SouthWest,
+        (-1, 0) => D::West,
+        (-1, -1) => D::NorthWest,
+        _ => D::Neutral,
+    });
+    if has(XButtons::GUIDE) {
+        r.special |= ds4::Ds4SpecialButton::PS;
+    }
+    // Aqui o centro é 128 e o Y cresce para baixo.
+    let axis = |v: i16| ((v as i32 + 32768) >> 8) as u8;
+    r.thumb_lx = axis(p.axes[0]);
+    r.thumb_ly = axis(p.axes[1].saturating_neg());
+    r.thumb_rx = axis(p.axes[2]);
+    r.thumb_ry = axis(p.axes[3].saturating_neg());
+    r.trigger_left = p.lt;
+    r.trigger_right = p.rt;
+    r
+}
+
+/// Como [`report`]: um estado recusado se perde, então insiste.
+fn report_ds4(t: &ds4::TargetHandle<ds4::DualShock4>, r: &ds4::Ds4Report, tries: u32) {
+    for _ in 0..tries {
+        if t.update(r).is_ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_micros(500));
     }
 }
 
@@ -258,6 +408,15 @@ impl Drop for Injector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ds4_por_posicao() {
+        let p = Pad { buttons: XButtons::A | XButtons::UP | XButtons::RIGHT, lt: 255, rt: 0, axes: [32767, 32767, -32768, 0] };
+        let r = ds4_report(&p);
+        assert!(r.buttons.contains(ds4::Ds4ButtonFlags::CROSS | ds4::Ds4ButtonFlags::TRIGGER_LEFT));
+        assert!(!r.buttons.contains(ds4::Ds4ButtonFlags::CIRCLE));
+        assert_eq!((r.thumb_lx, r.thumb_ly, r.thumb_rx), (255, 0, 0));
+    }
 
     #[test]
     fn teclas_por_posicao() {

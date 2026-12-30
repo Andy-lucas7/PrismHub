@@ -36,6 +36,8 @@ internal class PhysicalInput(private val out: CommandQueue, private val openMenu
         }
         for (d in now) if (d.id !in pads) {
             val slot = (0..3).first { s -> pads.values.none { it.slot == s } }
+            // The slot may have been the on-screen pad's; a real one is always an Xbox pad on the PC.
+            out.padKind(slot, false)
             pads[d.id] = Pad(d.id, slot, d).also { out.pad(slot, it.state) }
         }
     }

@@ -85,9 +85,9 @@ internal fun PlayerOverlay(
     store: StreamStore,
     openMenu: (Boolean) -> Unit,
     openColor: (Boolean) -> Unit,
+    editPad: (Boolean) -> Unit,
     keyboard: (Boolean) -> Unit,
     key: (code: Int, down: Boolean) -> Unit,
-    guide: () -> Unit,
     quit: () -> Unit,
     pictureReady: () -> Boolean,
     end: (closeGame: Boolean?) -> Unit
@@ -96,9 +96,10 @@ internal fun PlayerOverlay(
     val phase by session.phase.collectAsState()
     val incoming by StreamHub.transfer.collectAsState()
     // A protected screen or a lost network has its own message
-    val transfer = incoming?.takeIf { phase != StreamPhase.ENDED }
+    val transfer = incoming?.takeIf { phase == StreamPhase.LAUNCHING || phase == StreamPhase.LIVE }
     val prefs by store.prefs.collectAsState()
     var settings by remember { mutableStateOf(false) }
+    var controls by remember { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize()) {
         AnimatedVisibility(phase != StreamPhase.LIVE && transfer == null, enter = fadeIn(PrismMotion.baseTween()), exit = fadeOut(PrismMotion.baseTween())) {
@@ -110,7 +111,7 @@ internal fun PlayerOverlay(
         // Small handle for the menu: thin on the screen, wide for the finger. Over the live picture the
         // on-screen pad, or a physical one, has the cat button for it.
         val cat = phase == StreamPhase.LIVE && (state.padShown || state.gamepad)
-        if (!state.menu && !cat && transfer == null) Box(
+        if (!state.menu && !state.editing && !cat && transfer == null) Box(
             Modifier
                 .align(Alignment.TopCenter)
                 .size(64.dp, 30.dp)
@@ -118,7 +119,7 @@ internal fun PlayerOverlay(
             contentAlignment = Alignment.TopCenter
         ) { Box(Modifier.padding(top = 5.dp).size(34.dp, 4.dp).clip(CircleShape).background(Color(0x59FFFFFF))) }
 
-        if (state.typing && !state.menu && transfer == null) FunctionKeys(
+        if (state.typing && !state.menu && !state.editing && transfer == null) FunctionKeys(
             prefs.haptics, key,
             Modifier
                 .align(Alignment.BottomCenter)
@@ -139,13 +140,16 @@ internal fun PlayerOverlay(
         }
     }
 
+    if (state.editing) PadEditor(store, over = true) { editPad(false) }
+
     // A tap beside any of the menu's panels goes straight back to the game.
-    val resume = { settings = false; openMenu(false) }
+    val resume = { settings = false; controls = false; openMenu(false) }
     if (state.menu) {
         if (state.color) ColorDialog(controllerActive = true, inPlayer = true, onOutside = resume) { openColor(false) }
-        else if (settings) StreamSettingsDialog(controllerActive = true, inPlayer = true, onColor = { openColor(true) }, onOutside = resume) { settings = false }
+        else if (controls) ControlSettingsDialog(controllerActive = true, inPlayer = true, onEdit = { controls = false; settings = false; editPad(true) }, onOutside = resume) { controls = false }
+        else if (settings) StreamSettingsDialog(controllerActive = true, inPlayer = true, onColor = { openColor(true) }, onControls = { controls = true }, onOutside = resume) { settings = false }
         else PlayerMenu(prefs, store, session, close = { openMenu(false) }, settings = { settings = true }, keyboard = { openMenu(false); keyboard(true) },
-            guide = { openMenu(false); guide() }, quit = quit)
+            controls = { controls = true }, quit = quit)
     }
     if (state.confirmQuit) QuitDialog(session, end)
     val admin by session.admin.collectAsState()
@@ -172,7 +176,7 @@ internal fun KeepFullScreen() {
 @Composable
 private fun PlayerMenu(
     prefs: StreamPrefs, store: StreamStore, session: StreamSession, close: () -> Unit, settings: () -> Unit,
-    keyboard: () -> Unit, guide: () -> Unit, quit: () -> Unit
+    keyboard: () -> Unit, controls: () -> Unit, quit: () -> Unit
 ) {
     val first = remember { FocusRequester() }
     val info by session.info.collectAsState()
@@ -197,12 +201,10 @@ private fun PlayerMenu(
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
                 Tile(MIcons.Rounded.PlayArrow, "Continuar", Modifier.weight(1f), first, close)
                 Tile(MIcons.Rounded.Keyboard, "Teclado", Modifier.weight(1f), null, keyboard)
-                Tile(MIcons.Rounded.SportsEsports, "Guia", Modifier.weight(1f), null, guide)
+                Tile(MIcons.Rounded.SportsEsports, "Controle", Modifier.weight(1f), null, controls)
                 Tile(MIcons.Rounded.Tune, "Ajustes", Modifier.weight(1f), null, settings)
             }
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Color(0x14FFFFFF)).padding(6.dp)) {
-                Pills("Controles na tela", null, PadShow.entries, prefs.pad, { it.label }) { v -> store.update { it.copy(pad = v) } }
-                Pills("Toque na tela", null, TouchMode.entries, prefs.touch, { it.label }) { v -> store.update { it.copy(touch = v) } }
                 SettingsSwitchRow("Painel de desempenho", "Fps, Mbps, perda e atraso", prefs.stats) { v -> store.update { it.copy(stats = v) } }
             }
             Row(

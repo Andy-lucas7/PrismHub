@@ -166,6 +166,22 @@ class StreamProtocolTest {
         assertEquals(4, b.got.size)
     }
 
+    /** The network was down while the PC went on for more than half a minute at 120 fps. */
+    @Test
+    fun aFullFrameFarAheadResumesThePicture() {
+        val k = Keys(ByteArray(16) { 3 })
+        val b = Box(k)
+        packets(k, 1, true, ByteArray(5000) { 1 }, 0, 0).forEach { b.asm.packet(it, it.size, b.now) }
+        assertEquals(1, b.got.size)
+        b.asm.needKey()
+        packets(k, 9000, false, ByteArray(5000) { 2 }, 0, 10).forEach { b.asm.packet(it, it.size, b.now) }
+        assertEquals(1, b.got.size)
+        packets(k, 9001, true, ByteArray(5000) { 3 }, 0, 20).forEach { b.asm.packet(it, it.size, b.now) }
+        packets(k, 9002, false, ByteArray(5000) { 4 }, 0, 30).forEach { b.asm.packet(it, it.size, b.now) }
+        assertEquals(3, b.got.size)
+        assertFalse(b.asm.waitKey)
+    }
+
     @Test
     fun tamperedOrForeignPacketsNeverReachTheScreen() {
         val k = Keys(ByteArray(16) { 3 })

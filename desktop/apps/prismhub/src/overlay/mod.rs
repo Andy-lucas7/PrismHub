@@ -26,6 +26,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
 use nivra::compositor::TextureId;
+use prism_library::running::Matcher;
 use prism_library::{Game, Launch};
 use prism_ui::input::{NavAction, PadButton};
 use prism_ui::motion::Spring;
@@ -262,6 +263,7 @@ pub struct Overlay {
     opened_at: Instant,
     break_warned: bool,
     games: Vec<Game>,
+    matcher: Matcher,
 }
 
 impl Default for Overlay {
@@ -356,11 +358,13 @@ impl Overlay {
             opened_at: Instant::now(),
             break_warned: false,
             games: Vec::new(),
+            matcher: Matcher::default(),
         }
     }
 
     pub fn set_games(&mut self, games: &[Game]) {
         self.games = games.to_vec();
+        self.matcher = Matcher::new(games);
     }
 
     /// O hub abriu um jogo: entra nos recentes (para reconhecer o jogo de um emulador).
@@ -515,28 +519,14 @@ impl Overlay {
 
     /// Acha o jogo da biblioteca pelo exe em primeiro plano.
     pub fn match_game(&self, f: &Foreground) -> Option<Game> {
-        let exe = f.exe.as_ref()?;
-        let by_exe = self.games.iter().find(|g| match &g.launch {
-            Launch::Exe { path, .. } => same_path(path, exe),
-            _ => false,
-        });
-        if let Some(g) = by_exe {
-            return Some(g.clone());
-        }
-        // Emulador: o último jogo aberto por esse emulador.
-        let recent_emu = self.settings.recent.iter().filter_map(|id| self.games.iter().find(|g| &g.id == id)).find(|g| match &g.launch {
-            Launch::Emulator { exe: x, .. } => same_path(x, exe),
-            _ => false,
-        });
-        if let Some(g) = recent_emu {
-            return Some(g.clone());
-        }
-        // Loja (Steam, Epic...): exe dentro da pasta de instalação.
-        self.games
-            .iter()
-            .filter(|g| g.install_dir.as_ref().is_some_and(|d| inside_dir(exe, d)))
-            .max_by_key(|g| g.install_dir.as_ref().map_or(0, |d| d.as_os_str().len()))
-            .cloned()
+        self.recognize(f.exe.as_deref()?, f.pid).map(|(g, _)| g)
+    }
+
+    /// De qual jogo é este programa. O segundo valor: é só o lançador de um atalho.
+    pub fn recognize(&self, exe: &std::path::Path, pid: u32) -> Option<(Game, bool)> {
+        let family = sys::package_family(pid);
+        let found = self.matcher.find(&self.games, &self.settings.recent, exe, family.as_deref())?;
+        Some((found.game.clone(), found.launcher))
     }
 
     /// O que está na frente, para o card "Voltar ao jogo". `game_only` = só jogo reconhecido;
@@ -2438,54 +2428,4 @@ fn stamp() -> String {
 
 fn safe_name(s: &str) -> String {
     s.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect::<String>().trim().to_string()
-}
-
-/// As letras de um caminho, sem diferença de maiúsculas nem de barra. Não aloca: a busca do jogo em
-/// primeiro plano passa por toda a biblioteca duas vezes por segundo.
-fn folded(p: &std::path::Path) -> impl Iterator<Item = char> + Clone + '_ {
-    use std::os::windows::ffi::OsStrExt;
-    char::decode_utf16(p.as_os_str().encode_wide())
-        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
-        .flat_map(char::to_lowercase)
-        .map(|c| if c == '/' { '\\' } else { c })
-}
-
-fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
-    folded(a).eq(folded(b))
-}
-
-/// `exe` está dentro da pasta `dir`: "Portal" não vale para "Portal 2".
-fn inside_dir(exe: &std::path::Path, dir: &std::path::Path) -> bool {
-    let (mut e, mut d) = (folded(exe), folded(dir));
-    let mut any = false;
-    loop {
-        // A barra final da pasta é opcional.
-        let end = d.clone().all(|c| c == '\\');
-        if end {
-            return any && e.next() == Some('\\');
-        }
-        if d.next() != e.next() {
-            return false;
-        }
-        any = true;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    fn inside_dir(exe: &str, dir: &str) -> bool {
-        super::inside_dir(Path::new(exe), Path::new(dir))
-    }
-
-    #[test]
-    fn install_dir_matches_whole_folder_only() {
-        assert!(inside_dir(r"d:\jogos\portal\hl2.exe", r"d:\jogos\portal"));
-        assert!(inside_dir(r"D:\Jogos\Portal\bin\hl2.exe", r"d:/jogos/portal\"));
-        assert!(!inside_dir(r"d:\jogos\portal 2\portal2.exe", r"d:\jogos\portal"));
-        assert!(!inside_dir(r"d:\jogos", r"d:\jogos\portal"));
-        assert!(!inside_dir(r"d:\jogos\x.exe", ""));
-        assert!(super::same_path(Path::new(r"D:\Jogos\X.exe"), Path::new("d:/jogos/x.EXE")));
-    }
 }

@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use windows::core::{Interface, GUID, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, FILETIME, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Storage::Packaging::Appx::GetPackageFamilyName;
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW, MonitorFromWindow,
     ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HMONITOR, MONITORINFO,
@@ -79,6 +80,19 @@ fn process_info(pid: u32) -> (Option<PathBuf>, Option<SystemTime>) {
         let started = GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u).ok().and_then(|_| filetime_to_system(c));
         let _ = CloseHandle(h);
         (exe, started)
+    }
+}
+
+/// Pacote da Microsoft Store/Xbox do processo; `None` para programa comum.
+pub fn package_family(pid: u32) -> Option<String> {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 128];
+        let mut len = buf.len() as u32;
+        let ok = GetPackageFamilyName(h, &mut len, PWSTR(buf.as_mut_ptr())) == ERROR_SUCCESS;
+        let _ = CloseHandle(h);
+        // `len` conta o zero final.
+        ok.then(|| String::from_utf16_lossy(&buf[..(len as usize).saturating_sub(1)]))
     }
 }
 
