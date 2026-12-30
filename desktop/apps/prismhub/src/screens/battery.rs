@@ -82,7 +82,9 @@ pub fn pill(p: &mut Painter<'_>, z: u32, r: Rect, percent: u8, charging: bool, s
     let layout = p.layout("st.batt", &percent.to_string(), font, 0.0, TextAlignment::Start);
     let Some(tex) = p.text_texture("st.batt", &layout) else { return };
     let half = [layout.quad_width * 0.5, layout.quad_height * 0.5];
-    let center = [cap[0].round() - half[0].fract(), cap[1].round() - half[1].fract()];
+    let [dx, dy] = crate::ui::ink::shift(font, &percent.to_string(), &layout, p.k, true);
+    // Canto num pixel inteiro: o número é pequeno e ficaria borrado.
+    let center = [(cap[0] - layout.width * 0.5 + dx).round() + half[0], (cap[1] - layout.height * 0.5 + dy).round() + half[1]];
     let glyphs = |color: [f32; 4]| {
         QuadInstance::new(center, half, IDENTITY, 1.0).kind(QuadKind::Mask).color(color).uv([0.0, 0.0, layout.uv_max[0], layout.uv_max[1]])
     };

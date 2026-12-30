@@ -17,6 +17,8 @@ nivra.workspace = true
 wgpu.workspace = true
 # Rasteriza os ícones vetoriais (já vinha na árvore, pelo motor de texto).
 zeno = "0.2"
+# Contornos das fontes, para centrar pelo desenho (também já vinha na árvore).
+ttf-parser = "0.21"
 raw-window-handle.workspace = true
 prism-ui = { path = "../../crates/prism-ui", features = ["sdl3"] }
 prism-library = { path = "../../crates/prism-library" }

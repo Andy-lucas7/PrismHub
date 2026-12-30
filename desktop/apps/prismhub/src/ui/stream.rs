@@ -289,7 +289,7 @@ impl StreamView {
         p.panel(z + 20, f, 26.0 * s, white(0.07), 1.0 * s, white(0.16));
         p.icon(z + 21, "st.q.i", ic::SEARCH, 18.0 * s, TEXT2, f.x + 26.0 * s, f.y + f.h * 0.5);
         let (t, c) = if self.query.text.is_empty() { ("Buscar", TEXT3) } else { (self.query.text.as_str(), TEXT) };
-        let (tw, _) = p.text(z + 21, "st.q", &ellipsize(t, 34), Txt::new(17.0 * s, 500, c), f.x + 48.0 * s, f.y + 15.0 * s);
+        let (tw, _) = p.mid(z + 21, "st.q", &ellipsize(t, 34), Txt::new(17.0 * s, 500, c), f.x + 48.0 * s, f.y + f.h * 0.5);
         if !self.query.text.is_empty() {
             p.rect(z + 21, Rect::new(f.x + 50.0 * s + tw, f.y + 15.0 * s, 2.0 * s, 22.0 * s), s, white(0.9));
         }
@@ -354,7 +354,7 @@ impl StreamView {
                 if t.hwnd != 0 {
                     let tag = Rect::new(b.x + 10.0 * s, b.y + 10.0 * s, 132.0 * s, 28.0 * s);
                     p.rect(z + 3, tag, 14.0 * s, white(1.0));
-                    p.text(z + 4, "st.now", "Jogando agora", Txt::new(13.0 * s, 700, BLACK).align(Align::Center), tag.x + tag.w * 0.5, tag.y + 6.0 * s);
+                    p.mid(z + 4, "st.now", "Jogando agora", Txt::new(13.0 * s, 700, BLACK).align(Align::Center), tag.x + tag.w * 0.5, tag.y + tag.h * 0.5);
                 }
                 let on = i == self.cur && !self.close_f;
                 if on {
