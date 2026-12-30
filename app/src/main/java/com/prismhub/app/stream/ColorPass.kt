@@ -108,10 +108,15 @@ internal class ColorPass private constructor(
         val quad = ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder()).asFloatBuffer()
             .apply { put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)).position(0) }
         val at = GLES20.glGetAttribLocation(program, "aPosition")
-        GLES20.glVertexAttribPointer(at, 2, GLES20.GL_FLOAT, false, 0, quad)
+        val names = IntArray(1)
+        // The corners live on the GPU. Pointing it at [quad] itself keeps only an address: once the garbage
+        // collector takes the memory back, every frame is drawn from rubbish and nothing reaches the screen.
+        GLES20.glGenBuffers(1, names, 0)
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, names[0])
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, 32, quad, GLES20.GL_STATIC_DRAW)
+        GLES20.glVertexAttribPointer(at, 2, GLES20.GL_FLOAT, false, 0, 0)
         GLES20.glEnableVertexAttribArray(at)
 
-        val names = IntArray(1)
         GLES20.glGenTextures(1, names, 0)
         name = names[0]
         val target = GLES11Ext.GL_TEXTURE_EXTERNAL_OES
@@ -184,7 +189,7 @@ internal class ColorPass private constructor(
         if (display == EGL14.EGL_NO_DISPLAY) return
         EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
         if (window != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, window)
-        // The context takes its program and texture with it.
+        // The context takes its program, texture and corners with it.
         if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)
         EGL14.eglReleaseThread()
         display = EGL14.EGL_NO_DISPLAY
