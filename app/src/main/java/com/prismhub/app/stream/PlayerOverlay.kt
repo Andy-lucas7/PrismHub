@@ -147,7 +147,7 @@ internal fun PlayerOverlay(
     if (state.menu) {
         if (state.color) ColorDialog(controllerActive = true, inPlayer = true, onOutside = resume) { openColor(false) }
         else if (controls) ControlSettingsDialog(controllerActive = true, inPlayer = true, onEdit = { controls = false; settings = false; editPad(true) }, onOutside = resume) { controls = false }
-        else if (settings) StreamSettingsDialog(controllerActive = true, inPlayer = true, onColor = { openColor(true) }, onControls = { controls = true }, onOutside = resume) { settings = false }
+        else if (settings) StreamSettingsDialog(controllerActive = true, inPlayer = true, session = session, onColor = { openColor(true) }, onControls = { controls = true }, onOutside = resume) { settings = false }
         else PlayerMenu(prefs, store, session, close = { openMenu(false) }, settings = { settings = true }, keyboard = { openMenu(false); keyboard(true) },
             controls = { controls = true }, quit = quit)
     }
@@ -157,6 +157,18 @@ internal fun PlayerOverlay(
     val blocked = admin
     if (blocked != null && phase == StreamPhase.LIVE && transfer == null && !state.confirmQuit && !state.menu) {
         AdminDialog(session, blocked, refused)
+    }
+    // Ultrawide asked for and the PC has no virtual monitor: offered once per session, with the reasons.
+    val driver by store.driver.collectAsState()
+    val info by session.info.collectAsState()
+    var declined by remember(session) { mutableStateOf(false) }
+    var offering by remember(session) { mutableStateOf(false) }
+    if (info?.limits?.contains("wide") == true && prefs.wide && driver == "none" && !declined) offering = true
+    if (offering && phase == StreamPhase.LIVE && transfer == null && !state.confirmQuit && !state.menu) {
+        UltrawideDialog(session, {}) {
+            offering = false
+            declined = true
+        }
     }
 }
 

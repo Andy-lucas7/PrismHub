@@ -80,7 +80,7 @@ fun StreamSettingsEntry(controllerActive: Boolean) {
 
 /** Every streaming option; opened from the hub's settings and from the player's menu. */
 @Composable
-fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, onColor: (() -> Unit)? = null, onControls: (() -> Unit)? = null, onOutside: (() -> Unit)? = null, onDismiss: () -> Unit) {
+internal fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, session: StreamSession? = null, onColor: (() -> Unit)? = null, onControls: (() -> Unit)? = null, onOutside: (() -> Unit)? = null, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val store = remember(ctx) { StreamStore.get(ctx) }
     val saved by store.prefs.collectAsState()
@@ -91,6 +91,8 @@ fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, o
     // The player shows the colour panel over the live game; elsewhere it opens over these settings.
     var color by remember { mutableStateOf(false) }
     var controls by remember { mutableStateOf(false) }
+    var explain by remember { mutableStateOf(false) }
+    val driver by store.driver.collectAsState()
     fun set(change: (StreamPrefs) -> StreamPrefs) = store.update(change)
     fun custom(change: (StreamPrefs) -> StreamPrefs) = store.update { change(it.forPc(pc, screen.h, screen.hz)).copy(quality = StreamQuality.CUSTOM) }
 
@@ -110,7 +112,7 @@ fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, o
                 Column {
                     Text("Transmissão do PC", color = PrismColors.PureWhite, fontFamily = PrismFonts.Outfit, fontWeight = FontWeight.Bold, fontSize = 22.sp)
                     Text(
-                        "${StreamPrefs.heightLabel(p.height)} · ${p.fps} fps · ${p.kbps / 1000} Mbps",
+                        "${StreamPrefs.heightLabel(p.height)} · ${p.fps} fps · ${p.kbpsFor(screen.w, screen.h) / 1000} Mbps",
                         color = PrismColors.MutedZinc, fontFamily = PrismFonts.Inter, fontSize = 12.sp
                     )
                 }
@@ -129,7 +131,7 @@ fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, o
                 }, StreamQuality.entries, p.quality, { it.label }) { q -> set { it.with(q, screen.h, screen.hz, pc) } }
                 ValueSlider("Resolução", when {
                     p.height > screen.h -> "A tela deste celular tem ${screen.h} linhas: acima disso a diferença é pequena"
-                    !Decoders.canPlay(if (p.codec == "h264") H264 else HEVC, p.height * 16 / 9, p.height, p.fps) ->
+                    !Decoders.canPlay(if (p.codec == "h264") H264 else HEVC, if (p.widens(screen.w, screen.h)) p.height * screen.w / screen.h else p.height * 16 / 9, p.height, p.fps) ->
                         "O decodificador deste celular pode não acompanhar ${p.height}p a ${p.fps} fps"
                     else -> pc?.let { "Vai até ${it.w}×${it.h}, a resolução atual do PC" } ?: "Vai até a resolução atual do PC"
                 }, StreamPrefs.heights(pc), p.height, StreamPrefs::heightLabel) { h -> custom { it.copy(height = h) } }
@@ -143,7 +145,7 @@ fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, o
                 ) { f -> custom { it.copy(fps = f) } }
                 ValueSlider(
                     "Bitrate",
-                    "Até ${p.kbps / 1000} Mbps: baixa se a rede não aguentar e volta sozinho. Todo à esquerda, o app escolhe o teto",
+                    "Até ${p.kbpsFor(screen.w, screen.h) / 1000} Mbps: baixa se a rede não aguentar e volta sozinho. Todo à esquerda, o app escolhe o teto",
                     remember(p.mbps) { StreamPrefs.BITRATES.let { l -> if (p.mbps in l) l else (l + p.mbps).sorted() } },
                     p.mbps, { if (it == 0) "Automático" else "$it Mbps" }
                 ) { m -> custom { it.copy(mbps = m) } }
@@ -159,6 +161,19 @@ fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, o
                     listOf(false, true), p.smooth, { if (it) "Mais suave" else "Menor latência" }) { s -> set { it.copy(smooth = s) } }
                 ValueSlider("Proteção contra perda", "Dados a mais para refazer o que a rede perder",
                     FEC, p.fec, { if (it == 0) "Desligada" else "$it%" }) { f -> set { it.copy(fec = f) } }
+                if (screen.w * 9 > screen.h * 16) {
+                    SettingsSwitchRow(
+                        "Ultrawide (beta)",
+                        "O jogo no formato desta tela, por um monitor virtual no PC. Alguns jogos pedem para ativar nas opções deles",
+                        p.wide
+                    ) { v ->
+                        if (v && driver != "ours" && driver != "other") explain = true else set { it.copy(wide = v) }
+                    }
+                    // Only what PrismHub installed, and only with the PC listening.
+                    if (session != null && driver == "ours" && !p.wide) {
+                        Choice("Remover o monitor virtual do PC", null, Color.Transparent, null) { session.removeDriver() }
+                    }
+                }
                 SettingsSwitchRow("Preencher a tela", "Corta as bordas em vez de mostrar faixas pretas", p.fill) { v -> set { it.copy(fill = v) } }
                 Row(
                     Modifier
@@ -228,6 +243,9 @@ fun StreamSettingsDialog(controllerActive: Boolean, inPlayer: Boolean = false, o
                 SettingsSwitchRow("Mostrar jogos da rede", "O card aparece quando alguém joga com o PrismHub no PC", p.discover) { v -> set { it.copy(discover = v) } }
             }
         }
+    }
+    DialogPresence(if (explain) Unit else null) {
+        UltrawideDialog(session, { set { it.copy(wide = true) } }) { explain = false }
     }
     DialogPresence(if (color) Unit else null) { ColorDialog(controllerActive, inPlayer) { color = false } }
     DialogPresence(if (controls) Unit else null) {

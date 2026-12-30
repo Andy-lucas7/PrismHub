@@ -37,6 +37,8 @@ mod ui;
 #[cfg(windows)]
 mod update;
 #[cfg(windows)]
+mod vdriver_job;
+#[cfg(windows)]
 mod window;
 
 /// Grava ao lado e troca pelo arquivo final: uma queda no meio não deixa preferências pela metade.
@@ -49,9 +51,22 @@ fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(windows)]
 fn main() {
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|a| a == launch::OPEN_ARG) {
-        std::process::exit(launch::open_requested(&args.collect::<Vec<_>>()));
+    match args.next() {
+        Some(a) if a == launch::OPEN_ARG => std::process::exit(launch::open_requested(&args.collect::<Vec<_>>())),
+        // Vigia das telas do ultrawide: só espera o app que o abriu.
+        Some(a) if a == prism_stream::vdisplay::GUARD_ARG => {
+            let pid = args.next().and_then(|p| p.to_str()?.parse().ok());
+            if let (Some(pid), Some(mark)) = (pid, args.next()) {
+                prism_stream::vdisplay::guard(pid, mark.as_ref());
+            }
+            return;
+        }
+        Some(a) if a == prism_stream::vdriver::INSTALL_ARG || a == prism_stream::vdriver::REMOVE_ARG => {
+            std::process::exit(vdriver_job::elevated(a == prism_stream::vdriver::INSTALL_ARG, &args.collect::<Vec<_>>()));
+        }
+        _ => {}
     }
+    prism_stream::vdisplay::recover(&prism_library::Library::default_dir().join("tela-virtual.txt"));
     if let Err(err) = window::run() {
         eprintln!("[prismhub] {err}");
         std::process::exit(1);

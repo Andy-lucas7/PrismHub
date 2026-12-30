@@ -182,6 +182,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
                     !i.ds4 && ui.value.padShown && store.prefs.value.playStationFor(store.game.value) ->
                         notice("O PrismHub do PC é de outra versão: o controle vai como Xbox. Feche-o e abra de novo, ou atualize.", 7000)
                     "fps" in i.limits -> notice("O monitor do PC vai até ${i.fps} Hz: transmitindo a ${i.fps} fps.")
+                    "wide" in i.limits && store.driver.value != "none" ->
+                        notice("Ultrawide não entrou neste jogo: transmitindo o monitor do PC.", 7000)
                     "height" in i.limits -> notice("O monitor do PC tem ${i.h} linhas: transmitindo em ${i.h}p.")
                 }
             }
@@ -215,7 +217,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
                 fit()
                 if (p.smooth != old.smooth || p.saver != old.saver) remakeVideo() else applyColor()
                 old = p
-                fun net(x: StreamPrefs) = listOf(x.height, x.fps, x.kbps, x.fec, x.audio, x.mutePc, x.codec)
+                fun net(x: StreamPrefs) = listOf(x.height, x.fps, x.kbps, x.fec, x.audio, x.mutePc, x.codec, x.wide)
                 if (net(store.effective()) != net(sent)) {
                     // A slider passes many values: only the one it stops at reaches the PC.
                     delay(250)

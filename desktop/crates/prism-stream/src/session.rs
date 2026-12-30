@@ -23,7 +23,8 @@ use crate::links::{self, Link, Links};
 use crate::meter::{Log, Meter, Stage, Watch};
 use crate::net::{self, Ident, Offer, Outbox, PairError, Phone, Radar};
 use crate::wire::{self, Frame, FrameMeta};
-use crate::{audio, input, Codec};
+use crate::vdisplay::Screen;
+use crate::{audio, input, vdriver, wide, Codec};
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
@@ -70,6 +71,8 @@ struct Wish {
     mute: bool,
     /// Há controle físico no celular: o teclado de tela é o do PC.
     pad: bool,
+    /// Tela do celular quando ele pede o ultrawide (beta).
+    wide: Option<(u32, u32)>,
 }
 
 impl Wish {
@@ -86,6 +89,10 @@ impl Wish {
             audio: v["audio"].as_bool().unwrap_or(true),
             mute: v["mute"].as_bool().unwrap_or(false),
             pad: v["pad"].as_bool().unwrap_or(false),
+            wide: v["wide"].as_bool().unwrap_or(false).then(|| {
+                let side = |k: &str| v["screen"][k].as_u64().unwrap_or(0).min(16_384) as u32;
+                (side("w"), side("h"))
+            }),
         }
     }
 }
@@ -100,6 +107,8 @@ struct Live {
     /// Muda quando o pedido exige refazer a captura (não só o bitrate).
     rebuild: AtomicU32,
     idr: AtomicBool,
+    /// O driver do monitor virtual mudou: vale tentar de novo.
+    retry: AtomicBool,
     /// Última perda informada pelo celular, em décimos de %.
     loss: AtomicU32,
     /// Último atraso de rede informado pelo celular, em ms.
@@ -147,6 +156,8 @@ struct Shared {
     game: Mutex<Option<[String; 3]>>,
     /// O celular pediu para o PrismHub reabrir como administrador.
     elevate: AtomicBool,
+    /// Instalar (`true`) ou remover o driver do monitor virtual, a pedido do celular.
+    driver: Mutex<Option<bool>>,
     /// O celular encerrou pedindo para fechar o jogo que ele abriu.
     close_game: AtomicBool,
     seen: Box<dyn Fn(&str) -> Option<SocketAddr> + Send + Sync>,
@@ -208,6 +219,7 @@ impl Host {
                 admin: Mutex::default(),
                 game: Mutex::default(),
                 elevate: AtomicBool::new(false),
+                driver: Mutex::default(),
                 close_game: AtomicBool::new(false),
                 seen,
                 links: Mutex::new(links),
@@ -363,6 +375,23 @@ impl Host {
         }
     }
 
+    /// Uma vez por pedido do celular: instalar (`true`) ou remover o monitor virtual.
+    pub fn take_driver(&self) -> Option<bool> {
+        self.sh.driver.lock().unwrap().take()
+    }
+
+    /// Andamento desse pedido: "downloading", "waiting", "done", "refused" ou "failed".
+    pub fn driver_report(&self, step: &str, why: &str) {
+        if let Some(l) = &*self.sh.live.lock().unwrap() {
+            let vdd = (step == "done").then(vdriver::state);
+            l.out.send(json!({"t": "vdd", "s": step, "why": why, "vdd": vdd}));
+            if step == "done" {
+                l.retry.store(true, Relaxed);
+                l.rebuild.fetch_add(1, Relaxed);
+            }
+        }
+    }
+
     /// `blocked`: o título do jogo elevado que está na frente, se houver.
     pub fn admin_block(&self, blocked: Option<&str>) {
         let mut now = self.sh.admin.lock().unwrap();
@@ -509,6 +538,7 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
         wish: Mutex::new(Wish::read(&first)),
         rebuild: AtomicU32::new(0),
         idr: AtomicBool::new(true),
+        retry: AtomicBool::new(false),
         loss: AtomicU32::new(0),
         late: AtomicU32::new(0),
         queued: AtomicU32::new(0),
@@ -584,6 +614,10 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
                     sh.elevate.store(true, Relaxed);
                     (sh.wake)();
                 }
+                Some("vdd") => {
+                    *sh.driver.lock().unwrap() = Some(v["do"] != "remove");
+                    (sh.wake)();
+                }
                 Some("stats") => {
                     live.late.store(v["rede_ms"].as_u64().unwrap_or(0).min(10_000) as u32, Relaxed);
                     live.log.line(&format!("fone {v}"));
@@ -642,7 +676,7 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
 fn reconfigure(l: &Live, new: Wish) {
     let mut w = l.wish.lock().unwrap();
     // Bitrate, paridade e som mudam andando. O resto pede captura e codificador novos.
-    if (w.height, w.fps, &w.codecs) != (new.height, new.fps, &new.codecs) {
+    if (w.height, w.fps, &w.codecs, w.wide) != (new.height, new.fps, &new.codecs, new.wide) {
         l.rebuild.fetch_add(1, Relaxed);
     }
     *w = new;
@@ -760,6 +794,57 @@ const GIVE_UP_MS: u64 = 8_000;
 /// Um vídeo por vez no processo.
 static SCREEN: Mutex<()> = Mutex::new(());
 
+/// O monitor virtual do ultrawide (beta) enquanto a sessão dura.
+struct Virtual {
+    mark: std::path::PathBuf,
+    screen: Option<Screen>,
+    /// O monitor do PC como era antes de o virtual entrar.
+    physical: Option<capture::Monitor>,
+    /// Último pedido que não deu certo: não se tenta de novo até ele mudar.
+    failed: Option<[u32; 3]>,
+    hz: u32,
+}
+
+impl Virtual {
+    fn new(mark: std::path::PathBuf) -> Self {
+        Self { mark, screen: None, physical: None, failed: None, hz: 0 }
+    }
+
+    fn follow(&mut self, wish: &Wish, hwnd: isize, log: &Log) {
+        let Some(phone) = wish.wide else {
+            self.screen = None;
+            return;
+        };
+        if self.screen.is_none() {
+            self.physical = capture::describe(capture::monitor_of(HWND(hwnd as *mut _)));
+        }
+        let Some(pc) = &self.physical else { return };
+        let (w, h) = ((pc.rect.right - pc.rect.left).max(2) as u32, (pc.rect.bottom - pc.rect.top).max(2) as u32);
+        let height = wish.height.min(h) & !1;
+        let Some(width) = wide::width(height, phone, (w, h)) else {
+            self.screen = None;
+            return;
+        };
+        let hz = wide::rate(wish.fps.min(pc.hz), pc.hz);
+        let want = [width, height, hz];
+        if self.screen.as_ref().is_some_and(|s| s.size == [width, height] && self.hz == hz) || self.failed == Some(want) {
+            return;
+        }
+        // Um monitor por vez: o anterior sai antes.
+        self.screen = None;
+        match Screen::open(width, height, hz, self.mark.clone()) {
+            Ok(s) => {
+                log.line(&format!("ultrawide: monitor virtual {width}x{height} a {hz} Hz"));
+                (self.screen, self.hz, self.failed) = (Some(s), hz, None);
+            }
+            Err(e) => {
+                log.line(&format!("ultrawide indisponível: {e}"));
+                self.failed = Some(want);
+            }
+        }
+    }
+}
+
 /// Captura e codifica até a sessão acabar.
 fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<(), String> {
     boost(true);
@@ -789,8 +874,15 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
     let mut adapt = Adapt::default();
     let mut sampled = Instant::now();
     let mut blocked = Duration::ZERO;
+    let mut virt = Virtual::new(sh.log.with_file_name("tela-virtual.txt"));
     while !l.over() {
         let hwnd = sh.window.load(Relaxed);
+        let wish = l.wish.lock().unwrap().clone();
+        // Antes de o jogo abrir: com o monitor virtual já principal, ele nasce lá.
+        if l.retry.swap(false, Relaxed) {
+            virt.failed = None;
+        }
+        virt.follow(&wish, hwnd, &l.log);
         if hwnd == 0 {
             l.at(Stage::Idle);
             say("launching");
@@ -798,7 +890,7 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
             continue;
         }
         let gen = l.rebuild.load(Relaxed);
-        let wish = l.wish.lock().unwrap().clone();
+        let brought = virt.screen.as_mut().is_some_and(|s| s.bring(hwnd));
         let mon = capture::monitor_of(HWND(hwnd as *mut _));
         l.at(Stage::OpenCapture);
         let mut cap = match Capture::new(mon, wish.height) {
@@ -825,7 +917,9 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
         let mut meter = Meter::default();
         let r = cap.monitor.rect;
         *l.screen.lock().unwrap() = r;
-        let mh = (r.bottom - r.top) as u32;
+        // Com o monitor virtual, o celular continua sabendo do monitor de verdade.
+        let physical = virt.physical.as_ref().filter(|_| brought).unwrap_or(&cap.monitor);
+        let mh = (physical.rect.bottom - physical.rect.top) as u32;
         let mut limits = Vec::new();
         if wish.height > mh {
             limits.push("height");
@@ -833,9 +927,14 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
         if wish.fps > fps {
             limits.push("fps");
         }
+        // Tela que não é mais larga que o monitor não perde nada sem o virtual.
+        let size = |m: &capture::Monitor| ((m.rect.right - m.rect.left).max(0) as u32, (m.rect.bottom - m.rect.top).max(0) as u32);
+        if !brought && wish.wide.is_some_and(|phone| wide::width(cap.out[1], phone, size(physical)).is_some()) {
+            limits.push("wide");
+        }
         l.out.send(json!({"t": "stream", "codec": codec.name(), "w": cap.out[0], "h": cap.out[1], "fps": fps,
             "kbps": wish.kbps, "title": *sh.title.lock().unwrap(), "pad": input::has_pad_driver(), "ds4": true, "limits": limits,
-            "monitor": cap.monitor.json()}));
+            "monitor": physical.json(), "vdd": vdriver::state()}));
         told.set("");
 
         let gap = Duration::from_secs_f64(1.0 / fps as f64);

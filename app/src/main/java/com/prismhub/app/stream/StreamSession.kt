@@ -31,6 +31,9 @@ data class StreamInfo(
     val ds4: Boolean = false
 )
 
+/** Where the install or removal of the PC's virtual monitor stands. */
+data class DriverStep(val step: String, val why: String)
+
 data class StreamStats(
     val received: Int, val shown: Int, val mbps: Float, val hostMs: Float, val netMs: Float,
     val decodeMs: Float, val loss: Float, val lostFrames: Int
@@ -68,6 +71,7 @@ class StreamSession internal constructor(
     /** The game in front on the PC runs as administrator, so mouse and keys do not reach it. Its title. */
     val admin = MutableStateFlow<String?>(null)
     val adminRefused = MutableStateFlow(false)
+    val driverStep = MutableStateFlow<DriverStep?>(null)
     private var dismissedAdmin: String? = null
     /** PrismHub on the PC is giving way to an elevated copy: this phone asks for the picture again. */
     @Volatile internal var restarting = false
@@ -181,14 +185,25 @@ class StreamSession internal constructor(
             put("udp", udp.localPort)
             putJsonArray("codecs") { Decoders.names(p.codec).forEach { add(it) } }
             put("height", p.height)
+            put("wide", p.widens(screen.w, screen.h))
             put("fps", p.fps)
-            put("kbps", p.kbps)
+            put("kbps", p.kbpsFor(screen.w, screen.h))
             put("fec", p.fec)
             put("audio", p.audio)
             put("mute", p.mutePc)
             put("pad", hasPad)
             putJsonObject("screen") { put("w", screen.w); put("h", screen.h); put("hz", screen.hz) }
         })
+    }
+
+    /** Asks the PC to install the virtual monitor of ultrawide; [driverStep] follows it. */
+    fun installDriver() = driver("install")
+
+    fun removeDriver() = driver("remove")
+
+    private fun driver(what: String) {
+        driverStep.value = DriverStep("waiting", "")
+        outbox.add(buildJsonObject { put("t", "vdd"); put("do", what) })
     }
 
     /** Asks the PC to reopen PrismHub as administrator. */
@@ -316,6 +331,7 @@ class StreamSession internal constructor(
                 )
                 commands.padKinds = i.ds4
                 store.sawPc(m.pcScreen())
+                store.sawDriver(m.str("vdd"))
                 video?.let { it.fps = i.fps; it.width = i.w; it.height = i.h }
                 pictureSize.value = i.w to i.h
                 info.value = i
@@ -336,6 +352,10 @@ class StreamSession internal constructor(
                     adminRefused.value = true
                 }
                 admin.value = m.str("game").takeIf { m.bool("on") && it != dismissedAdmin }
+            }
+            "vdd" -> {
+                store.sawDriver(m.str("vdd"))
+                driverStep.value = DriverStep(m.str("s"), m.str("why").take(300))
             }
             "restart" -> {
                 restarting = true
