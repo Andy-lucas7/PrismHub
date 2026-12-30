@@ -111,8 +111,11 @@ internal class Assembler(
 
         val id = p.int(8)
         val isKey = flags and 1 != 0
-        if (id <= delivered || id - delivered > 4096 && delivered != 0) return
-        if (waitKey && !isKey) return
+        if (id <= delivered) return
+        if (waitKey) {
+            // However far ahead: the PC goes on counting while the network is down.
+            if (!isKey) return
+        } else if (id - delivered > 4096 && delivered != 0) return
         val size = p.int(16)
         val shard = p.u16(20)
         val blocks = p.u8(23)
@@ -159,6 +162,8 @@ internal class Assembler(
             if (!waitKey) lost += jump.id - delivered - 1
             waitKey = false
             delivered = jump.id - 1
+            // Later frames raise this again; a stray packet must not leave it far ahead.
+            newest = jump.id
             slots.values.filter { it.id < jump.id }.forEach(::drop)
         }
         while (!waitKey) {

@@ -70,6 +70,16 @@ class PadEditorActivity : ComponentActivity() {
         setContent { PrismHubTheme { Editor(StreamStore.get(this), ::finish) } }
     }
 
+    override fun onStart() {
+        super.onStart()
+        StreamHub.session.value?.editing = true
+    }
+
+    override fun onStop() {
+        super.onStop()
+        StreamHub.session.value?.editing = false
+    }
+
     override fun onWindowFocusChanged(has: Boolean) {
         super.onWindowFocusChanged(has)
         if (has) WindowCompat.getInsetsController(window, window.decorView).apply {
