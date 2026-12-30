@@ -233,6 +233,11 @@ impl Cast {
         self.air.phone.is_some()
     }
 
+    /// Há alguém vendo no celular.
+    pub fn watched(&self) -> bool {
+        self.streaming() && self.host.watching()
+    }
+
     /// Anda tudo. `asking` = o que o popup do código (aberto) quer transmitir.
     pub fn tick(&mut self, ov: &Overlay, own: &[isize], share: bool, asking: Option<Target>, games: &[Game]) -> (bool, Option<Event>) {
         let mut event = None;

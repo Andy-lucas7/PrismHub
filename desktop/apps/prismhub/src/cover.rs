@@ -85,6 +85,12 @@ impl Cover {
             .ok()?;
         Some(Self { style, thread: rx.recv().ok()?, join: Some(join) })
     }
+
+
+    /// A janela já saiu por conta própria (Ctrl+Shift+P ou o Windows recusou).
+    pub fn dismissed(&self) -> bool {
+        self.join.as_ref().is_some_and(JoinHandle::is_finished)
+    }
 }
 
 impl Drop for Cover {

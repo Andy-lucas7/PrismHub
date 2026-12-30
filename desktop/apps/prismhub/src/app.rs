@@ -1226,8 +1226,11 @@ impl App {
         use std::sync::atomic::Ordering::Relaxed;
         // A cobertura espera a onda acabar: por baixo dela a onda ficaria escondida.
         let waving = self.wave.as_ref().is_some_and(|w| w.playing());
-        let want = if self.cast.streaming() && !waving { self.handheld.prefs.cover } else { Style::Off };
         // Dispensada por Ctrl+Shift+P, continua assim até a transmissão acabar ou o ajuste mudar.
+        if self.cast.streaming() && self.cover.as_ref().is_some_and(|c| c.dismissed() && c.style == self.handheld.prefs.cover) {
+            return false;
+        }
+        let want = if self.cast.watched() && !waving { self.handheld.prefs.cover } else { Style::Off };
         if self.cover.as_ref().map_or(Style::Off, |c| c.style) != want {
             self.cover = None;
             if want != Style::Off {
