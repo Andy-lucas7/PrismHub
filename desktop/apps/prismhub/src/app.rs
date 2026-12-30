@@ -632,7 +632,7 @@ impl App {
     /// Alguma tela quer o teclado como texto (busca, endereço, nota, chave).
     fn wants_text(&self) -> bool {
         if self.net.is_open() {
-            return self.net.wants_text();
+            return self.net.net.wants_text();
         }
         self.overlay.wants_text()
             || (!self.overlay.open
@@ -717,7 +717,7 @@ impl App {
             // O Enter físico já chega como Confirm.
             if c != '\r' {
                 let h = self.ov.as_ref().filter(|_| self.overlay.open).map_or(self.hwnd, |o| o.hwnd);
-                self.net.char_in(c, h);
+                self.net.net.char_in(c, h);
             }
             return;
         }
@@ -753,7 +753,7 @@ impl App {
 
     fn backspace(&mut self, word: bool) {
         if self.net.is_open() {
-            self.net.backspace(word);
+            self.net.net.backspace(word);
         } else if self.overlay.open {
             self.overlay.backspace(word);
         } else if self.setup.is_open() {
@@ -1038,7 +1038,7 @@ impl App {
     /// Campo do hub onde o teclado abre sozinho.
     fn text_opens(&self) -> bool {
         if self.net.is_open() {
-            return self.net.wants_text();
+            return self.net.net.wants_text();
         }
         if self.overlay.open {
             return self.overlay.wants_keyboard();

@@ -2,10 +2,11 @@
 //! há acesso à internet de verdade (Network List Manager do Windows, o mesmo do ícone da barra).
 
 use std::ffi::c_void;
+use std::net::IpAddr;
 
 use windows::core::GUID;
 use windows::Win32::NetworkManagement::IpHelper::{
-    GetIfEntry2, MIB_IF_ROW2, GetAdaptersAddresses, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+    GetAdaptersAddresses, GetIfEntry2, GET_ADAPTERS_ADDRESSES_FLAGS, MIB_IF_ROW2, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
     GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
 };
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
@@ -16,7 +17,7 @@ use windows::Win32::NetworkManagement::WiFi::{
 use windows::Win32::Networking::NetworkListManager::{
     INetworkListManager, NetworkListManager, NLM_CONNECTIVITY_IPV4_INTERNET, NLM_CONNECTIVITY_IPV6_INTERNET,
 };
-use windows::Win32::Networking::WinSock::AF_UNSPEC;
+use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6, SOCKET_ADDRESS};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
 
 /// Tipos de interface (IANA ifType) que importam aqui.
@@ -97,10 +98,93 @@ struct Kinds {
     mobile: bool,
 }
 
+/// Uma placa em uso, em detalhe.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Adapter {
+    pub wifi: bool,
+    pub name: String,
+    pub ipv4: String,
+    pub ipv6: String,
+    pub gateway: String,
+    pub dns: String,
+    pub mac: String,
+    /// Mbps.
+    pub speed: u64,
+    /// O endereço vem do roteador (DHCP) ou foi fixado à mão.
+    pub automatic: bool,
+}
+
+/// As placas que levam à internet agora, com os endereços.
+pub fn adapters() -> Vec<Adapter> {
+    let mut out = Vec::new();
+    each_active(GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST, |a| unsafe {
+        let mut ip = Adapter {
+            wifi: a.IfType == IF_TYPE_WIFI,
+            name: a.Description.to_string().unwrap_or_default(),
+            mac: super::wlan::mac(&a.PhysicalAddress[..(a.PhysicalAddressLength as usize).min(8)]),
+            speed: if a.ReceiveLinkSpeed == u64::MAX { 0 } else { a.ReceiveLinkSpeed / 1_000_000 },
+            // Bit 2 = Dhcpv4Enabled.
+            automatic: a.Anonymous2.Flags & 0x4 != 0,
+            ..Adapter::default()
+        };
+        let mut u = a.FirstUnicastAddress;
+        while let Some(x) = u.as_ref() {
+            match address(&x.Address) {
+                Some(IpAddr::V4(v)) if ip.ipv4.is_empty() => ip.ipv4 = v.to_string(),
+                // fe80:: só vale dentro da rede: não diz nada a quem olha.
+                Some(IpAddr::V6(v)) if ip.ipv6.is_empty() && v.segments()[0] & 0xffc0 != 0xfe80 => ip.ipv6 = v.to_string(),
+                _ => {}
+            }
+            u = x.Next;
+        }
+        let mut g = a.FirstGatewayAddress;
+        while let Some(x) = g.as_ref() {
+            if let (Some(IpAddr::V4(v)), true) = (address(&x.Address), ip.gateway.is_empty()) {
+                ip.gateway = v.to_string();
+            }
+            g = x.Next;
+        }
+        let mut dns = Vec::new();
+        let mut d = a.FirstDnsServerAddress;
+        while let Some(x) = d.as_ref() {
+            if let Some(IpAddr::V4(v)) = address(&x.Address) {
+                dns.push(v.to_string());
+            }
+            d = x.Next;
+        }
+        ip.dns = dns.join(", ");
+        out.push(ip);
+    });
+    out
+}
+
+unsafe fn address(a: &SOCKET_ADDRESS) -> Option<IpAddr> {
+    let sa = a.lpSockaddr.as_ref()?;
+    match sa.sa_family {
+        AF_INET => Some(IpAddr::V4(u32::from_be((*(a.lpSockaddr as *const SOCKADDR_IN)).sin_addr.S_un.S_addr).into())),
+        AF_INET6 => Some(IpAddr::V6((*(a.lpSockaddr as *const SOCKADDR_IN6)).sin6_addr.u.Byte.into())),
+        _ => None,
+    }
+}
+
+/// Nome da rede Wi-Fi em uso, sem contar como acesso à localização.
+pub fn wifi_name() -> Option<String> {
+    wifi_link().and_then(|(_, name)| name)
+}
+
 /// Interfaces ligadas e com gateway (as que de fato levam a algum lugar).
 fn active_interface_kinds() -> Kinds {
     let mut kinds = Kinds::default();
-    let flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    each_active(GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, |a| match a.IfType {
+        IF_TYPE_ETHERNET => kinds.ethernet = true,
+        IF_TYPE_WIFI => kinds.wifi = true,
+        IF_TYPE_WWAN | IF_TYPE_WWAN2 => kinds.mobile = true,
+        _ => {}
+    });
+    kinds
+}
+
+fn each_active(flags: GET_ADAPTERS_ADDRESSES_FLAGS, mut see: impl FnMut(&IP_ADAPTER_ADDRESSES_LH)) {
     let mut size: u32 = 16 * 1024;
     for _ in 0..3 {
         // u64 garante o alinhamento de IP_ADAPTER_ADDRESSES_LH.
@@ -111,25 +195,19 @@ fn active_interface_kinds() -> Kinds {
             continue; // ERROR_BUFFER_OVERFLOW: `size` já tem o tamanho certo.
         }
         if rc != 0 {
-            return kinds;
+            return;
         }
         let mut cur = head as *const IP_ADAPTER_ADDRESSES_LH;
         while !cur.is_null() {
             let a = unsafe { &*cur };
             // Só placas de verdade: VPN e rede de máquina virtual se anunciam como cabo.
             if a.OperStatus == IfOperStatusUp && !a.FirstGatewayAddress.is_null() && is_hardware(a) {
-                match a.IfType {
-                    IF_TYPE_ETHERNET => kinds.ethernet = true,
-                    IF_TYPE_WIFI => kinds.wifi = true,
-                    IF_TYPE_WWAN | IF_TYPE_WWAN2 => kinds.mobile = true,
-                    _ => {}
-                }
+                see(a);
             }
             cur = a.Next;
         }
-        return kinds;
+        return;
     }
-    kinds
 }
 
 fn is_hardware(a: &IP_ADAPTER_ADDRESSES_LH) -> bool {
