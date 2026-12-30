@@ -5,11 +5,14 @@ use std::net::{SocketAddr, UdpSocket};
 use std::os::windows::io::AsRawSocket;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicIsize, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use windows::core::Interface;
 use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Direct3D11::ID3D11Device;
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 
 use crate::adapt::Adapt;
 use crate::capture::{self, Capture, Lost};
@@ -647,9 +650,16 @@ fn boost(critical: bool) {
 }
 
 /// Põe o processo na frente do jogo na fila da placa de vídeo enquanto transmite: com a placa ocupada, a
-/// captura e a codificação deixam de esperar a vez atrás dele. É a classe de tempo real; a alta, medida,
-/// não muda nada. O trabalho por quadro é pequeno, então o jogo quase não sente.
-struct GpuFirst;
+/// captura e a codificação deixam de esperar a vez atrás dele. O trabalho por quadro é pequeno, então o
+/// jogo quase não sente.
+///
+/// Numa NVIDIA para na classe alta: na de tempo real o driver tem uma falha em que o NVENC trava sem volta
+/// (ou o próprio driver cai), mais comum com o agendamento de GPU por hardware, jogo em DirectX 12 ou a
+/// memória de vídeo quase cheia. A imagem congela no celular e o PC pode travar junto. O Sunshine faz o
+/// mesmo (`src/platform/windows/display_base.cpp`).
+struct GpuFirst {
+    class: i32,
+}
 
 #[link(name = "gdi32")]
 extern "system" {
@@ -660,21 +670,34 @@ impl GpuFirst {
     const NORMAL: i32 = 2;
     const HIGH: i32 = 4;
     const REALTIME: i32 = 5;
+    const NVIDIA: u32 = 0x10DE;
 
-    fn set(class: i32) -> i32 {
-        unsafe { D3DKMTSetProcessSchedulingPriorityClass(windows::Win32::System::Threading::GetCurrentProcess(), class) }
+    fn set(class: i32) -> bool {
+        unsafe { D3DKMTSetProcessSchedulingPriorityClass(windows::Win32::System::Threading::GetCurrentProcess(), class) == 0 }
     }
 
-    fn new() -> Self {
+    /// `dev` é a placa que captura e codifica.
+    fn new(dev: &ID3D11Device) -> Self {
+        let vendor = dev.cast::<IDXGIDevice>().and_then(|d| unsafe { d.GetAdapter()?.GetDesc() }).map(|d| d.VendorId);
+        // Placa que não se identifica conta como NVIDIA: errar para a alta custa pouco, para a outra trava.
+        let safe = vendor.map_or(true, |v| v == Self::NVIDIA);
         // Onde o Windows recusar a de tempo real, fica a alta.
-        let mut status = Self::set(Self::REALTIME);
-        if status != 0 {
-            status = Self::set(Self::HIGH);
+        let class = if !safe && Self::set(Self::REALTIME) {
+            Self::REALTIME
+        } else if Self::set(Self::HIGH) {
+            Self::HIGH
+        } else {
+            Self::NORMAL
+        };
+        Self { class }
+    }
+
+    fn name(&self) -> &'static str {
+        match self.class {
+            Self::REALTIME => "tempo real",
+            Self::HIGH => "alta",
+            _ => "normal (o Windows recusou subir)",
         }
-        if std::env::var_os("PRISM_TRACE").is_some() {
-            eprintln!("[stream] prioridade na GPU: {status:#x}");
-        }
-        Self
     }
 }
 
@@ -688,10 +711,22 @@ fn admin_message(blocked: Option<&str>, refused: bool) -> Value {
     json!({"t": "admin", "on": blocked.is_some(), "game": blocked.unwrap_or_default(), "refused": refused})
 }
 
+/// Um vídeo por vez no processo.
+static SCREEN: Mutex<()> = Mutex::new(());
+
 /// Captura e codifica até a sessão acabar.
 fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<(), String> {
     boost(true);
-    let _first = GpuFirst::new();
+    // A sessão que esta substitui pode ainda estar saindo, e o Windows recusa duas capturas da mesma tela
+    // no processo. A trava também deixa a prioridade na placa com um dono só.
+    let _screen = loop {
+        match SCREEN.try_lock() {
+            Ok(g) => break g,
+            Err(TryLockError::Poisoned(p)) => break p.into_inner(),
+            Err(TryLockError::WouldBlock) if l.over() => return Ok(()),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
     let told = std::cell::Cell::new("");
     let say = |s: &'static str| {
         if told.get() != s {
@@ -724,6 +759,9 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
                 continue;
             }
         };
+        // Antes de abrir o codificador, e pela placa desta captura: trocar de monitor pode trocar de placa.
+        let priority = GpuFirst::new(&cap.dev);
+        l.log.line(&format!("prioridade na placa: {}", priority.name()));
         let fps = wish.fps.min(cap.monitor.hz);
         let start_kbps = if wish.auto { adapt.kbps(wish.kbps) } else { wish.kbps };
         let (mut enc, codec) = Encoder::open(&cap, &wish.codecs, fps, start_kbps)?;

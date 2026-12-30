@@ -306,7 +306,11 @@ A tecla viaja como **posição física**, e não como letra. WASD continua no lu
 ## 7. PC: do jogo ao pacote
 
 Uma thread dedicada, com prioridade de jogo no agendador do Windows (MMCSS), faz a sequência inteira,
-sem filas entre etapas.
+sem filas entre etapas. Só uma captura roda por vez no processo: a sessão nova espera a anterior sair.
+
+Enquanto transmite, o processo passa na frente do jogo na fila da placa de vídeo. Em AMD e Intel usa a
+classe de tempo real; em NVIDIA para na alta, porque na de tempo real o driver pode travar o NVENC sem
+volta, congelando a imagem e às vezes o PC.
 
 1. **Captura.** DXGI Desktop Duplication do monitor onde o jogo está. Funciona em janela, sem bordas
    e tela cheia exclusiva. Se a tela mudar de modo ou o Windows pedir a tela segura (UAC), a captura
