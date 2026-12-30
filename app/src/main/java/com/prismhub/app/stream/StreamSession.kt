@@ -196,6 +196,7 @@ class StreamSession internal constructor(
             over = true
         }
         alarm.removeCallbacksAndMessages(null)
+        store.game.value = null
         if (canCloseGame) StreamHub.leftOpen = if (closingGame) null else pcId to title
         reason.value = why
         phase.value = StreamPhase.ENDED
@@ -307,6 +308,7 @@ class StreamSession internal constructor(
                 "paused" -> phase.value = StreamPhase.PAUSED
                 "ended" -> finish(m.str("why"))
             }
+            "game" -> store.game.value = m.str("id").takeIf { it.isNotEmpty() }?.let { ShownGame(it.take(200), m.str("title").take(80), m.str("platform").take(20)) }
             "rumble" -> rumble.tryEmit(Rumble(m.int("pad"), m.int("low"), m.int("high")))
             "text" -> textFocus.value = m.bool("on")
             "admin" -> {

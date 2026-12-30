@@ -50,7 +50,9 @@ internal data class PlayerUi(
     /** Asking whether the game closes with the transmission. */
     val confirmQuit: Boolean = false,
     /** The colour panel is open over the live picture. */
-    val color: Boolean = false
+    val color: Boolean = false,
+    /** The on-screen controls are being moved over the live picture. */
+    val editing: Boolean = false
 )
 
 /** Full-screen player: picture, touch controls and commands of one [StreamSession]. */
@@ -99,11 +101,12 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
         touch = TouchLayer(this, session.commands)
         touch.onMouse = ::mouse
         touch.onMenu = { openMenu(true) }
+        touch.onOverlay = ::guide
         touch.onMouseMode = { store.update { it.copy(mouseMode = !it.mouseMode) } }
         physical = PhysicalInput(session.commands) { openMenu(true) }
         val overlay = ComposeView(this).apply {
             setContent {
-                PrismHubTheme { PlayerOverlay(session, ui, store, ::openMenu, ::openColor, ::askKeyboard, touch.typist::hold, ::guide, ::quit, ::pictureReady, ::end) }
+                PrismHubTheme { PlayerOverlay(session, ui, store, ::openMenu, ::openColor, ::editPad, ::askKeyboard, touch.typist::hold, ::quit, ::pictureReady, ::end) }
             }
         }
         val full = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -159,7 +162,10 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
             session.phase.collect {
                 if (it == StreamPhase.ENDED) over()
                 // The waiting screen covered it: its 3 s start with the picture.
-                if (it == StreamPhase.LIVE) showMenuButton()
+                if (it == StreamPhase.LIVE) {
+                    showMenuButton()
+                    touch.wake()
+                }
             }
         }
         lifecycleScope.launch {
@@ -186,6 +192,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
                 if (physical.padCount == 0 && !Devices.hasKeyboard() && (on || !keyboardAsked)) showKeyboard(on)
             }
         }
+        lifecycleScope.launch { store.game.collect { touch.game = it } }
         lifecycleScope.launch {
             var old = store.prefs.value
             var sent = store.effective()
@@ -317,7 +324,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     private fun refreshPad() {
         val p = store.prefs.value
         val busy = physical.padCount > 0 || Devices.hasMouse() || Devices.hasKeyboard()
-        val show = !ui.value.menu && when (p.pad) {
+        val show = !ui.value.menu && !ui.value.editing && when (p.pad) {
             PadShow.ALWAYS -> true
             PadShow.NEVER -> false
             PadShow.AUTO -> !busy
@@ -333,7 +340,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     /** With a physical gamepad the screen stays clean: the menu button leaves after 3 s. */
     private fun showMenuButton() {
         menuButtonJob?.cancel()
-        val show = ui.value.gamepad && !ui.value.menu
+        val show = ui.value.gamepad && !ui.value.menu && !ui.value.editing
         touch.menuShown = show
         if (show) menuButtonJob = lifecycleScope.launch {
             delay(3000)
@@ -355,7 +362,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     override fun onInputDeviceChanged(id: Int) = devicesChanged()
 
     private fun capture() {
-        if (hasWindowFocus() && !ui.value.menu && Devices.hasMouse()) touch.requestPointerCapture() else touch.releasePointerCapture()
+        if (hasWindowFocus() && !ui.value.menu && !ui.value.editing && Devices.hasMouse()) touch.requestPointerCapture() else touch.releasePointerCapture()
     }
 
     private fun mouse(e: MotionEvent) = physical.mouse(e, touch.hasPointerCapture()) { x, y ->
@@ -376,6 +383,21 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
             blur.hide()
             touch.requestFocus()
             applyColor()
+        }
+        refreshPad()
+        showMenuButton()
+        capture()
+    }
+
+    /** The controls are moved right over the game; the menu gives way to the editor. */
+    private fun editPad(on: Boolean) {
+        if (on) openMenu(false)
+        ui.value = ui.value.copy(editing = on)
+        if (on) {
+            touch.letGo()
+            physical.letGo()
+        } else {
+            touch.requestFocus()
         }
         refreshPad()
         showMenuButton()
@@ -408,7 +430,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     }
 
     private fun guide() {
-        val slot = 0
+        val slot = touch.padIndex
         val s = PadState().apply { buttons = PadState.GUIDE }
         lifecycleScope.launch {
             session.commands.pad(slot, s)
@@ -427,6 +449,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
     }
 
     private fun back() {
+        if (ui.value.editing) return editPad(false)
         val now = System.currentTimeMillis()
         // With a game to decide about, the question already guards against a slip.
         if (session.canCloseGame || now - backAt < 2500) {
@@ -466,12 +489,12 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback, android.hard
 
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
-        if (::physical.isInitialized && !ui.value.menu && physical.key(e)) return true
+        if (::physical.isInitialized && !ui.value.menu && !ui.value.editing && physical.key(e)) return true
         return super.dispatchKeyEvent(e)
     }
 
     override fun dispatchGenericMotionEvent(e: MotionEvent): Boolean {
-        if (::physical.isInitialized && !ui.value.menu) {
+        if (::physical.isInitialized && !ui.value.menu && !ui.value.editing) {
             if (physical.motion(e)) return true
             if (e.isFromSource(InputDevice.SOURCE_MOUSE)) {
                 capture()

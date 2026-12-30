@@ -24,6 +24,14 @@ data class PairedPc(val id: String, val name: String, val key: String, val last:
 @Serializable
 data class PcScreen(val w: Int, val h: Int, val hz: Int)
 
+/** What one game keeps for itself; null follows the general choice. */
+@Serializable
+data class GamePad(val style: PadStyle? = null, val layout: List<PadElement>? = null)
+
+/** Places and sizes saved under a name, to be brought into other games. */
+@Serializable
+data class PadProfile(val name: String, val layout: List<PadElement>)
+
 @Serializable
 data class StreamPrefs(
     val quality: StreamQuality = StreamQuality.BALANCED,
@@ -48,7 +56,14 @@ data class StreamPrefs(
     val haptics: Boolean = true,
     val touch: TouchMode = TouchMode.TRACKPAD,
     val cursor: Float = 1f,
+    /** Before [style] existed; read once to migrate. */
     val swapAB: Boolean = false,
+    /** The drawings when the PC names no game; a game uses its console's or the one picked in it. */
+    val style: PadStyle = PadStyle.XBOX,
+    /** The on-screen pad leaves after 5 s without a touch. */
+    val padAutoHide: Boolean = true,
+    val games: Map<String, GamePad> = emptyMap(),
+    val profiles: List<PadProfile> = emptyList(),
     /** With the on-screen pad: the right stick stays put and the finger off it is the mouse. */
     val mouseMode: Boolean = false,
     val stats: Boolean = false,
@@ -60,6 +75,8 @@ data class StreamPrefs(
     val layout: List<PadElement>? = null,
     /** [layout] already had its chance to receive the menu and mouse buttons. */
     val systemButtons: Boolean = false,
+    /** The same for the button of the PC's overlay. */
+    val overlayButton: Boolean = false,
     val discover: Boolean = true,
     /** Colour of the picture on this phone, in percent; the PC's own picture is not touched. */
     val saturation: Int = 100,
@@ -67,6 +84,32 @@ data class StreamPrefs(
     val gamma: Int = 100
 ) {
     internal val grade: ColorGrade get() = ColorGrade(saturation, contrast, gamma)
+
+    fun styleFor(game: ShownGame?): PadStyle =
+        if (game == null) style else games[game.id]?.style ?: PadStyle.ofPlatform(game.platform)
+
+    /** The game's own controls, else the general ones; null = the layout made for the screen. */
+    fun layoutFor(game: ShownGame?): List<PadElement>? = game?.let { games[it.id]?.layout } ?: layout
+
+    /** Picked by hand: in a game it stays with that game. */
+    fun withStyle(game: ShownGame?, s: PadStyle?) =
+        if (game == null) copy(style = s ?: PadStyle.XBOX) else withGame(game) { it.copy(style = s) }
+
+    fun withLayout(game: ShownGame?, l: List<PadElement>?) =
+        if (game == null) copy(layout = l) else withGame(game) { it.copy(layout = l) }
+
+    private fun withGame(game: ShownGame, change: (GamePad) -> GamePad): StreamPrefs {
+        val g = change(games[game.id] ?: GamePad())
+        return copy(games = if (g == GamePad()) games - game.id else games + (game.id to g))
+    }
+
+    internal fun migrated(): StreamPrefs {
+        var p = this
+        if (!p.systemButtons) p = p.copy(layout = p.layout?.withSystemButtons(), systemButtons = true)
+        if (!p.overlayButton) p = p.copy(layout = p.layout?.withOverlayButton(), overlayButton = true)
+        if (p.swapAB) p = p.copy(style = PadStyle.SWITCH, swapAB = false)
+        return p
+    }
 
     val kbps: Int get() = if (mbps > 0) mbps * 1000 else autoMbps(height, fps, codec == "h264") * 1000
 
@@ -140,10 +183,12 @@ class StreamStore private constructor(context: Context) {
     private val file: SharedPreferences = context.applicationContext.getSharedPreferences("stream", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
     private val state = MutableStateFlow(
-        (file.getString("prefs", null)?.let { runCatching { json.decodeFromString<StreamPrefs>(it) }.getOrNull() } ?: StreamPrefs())
-            .let { if (it.systemButtons) it else it.copy(layout = it.layout?.withSystemButtons(), systemButtons = true) }
+        (file.getString("prefs", null)?.let { runCatching { json.decodeFromString<StreamPrefs>(it) }.getOrNull() } ?: StreamPrefs()).migrated()
     )
     val prefs: StateFlow<StreamPrefs> = state.asStateFlow()
+
+    /** The game on the stream right now; not kept. */
+    val game = MutableStateFlow<ShownGame?>(null)
 
     private val pc = MutableStateFlow(
         file.getString("monitor", null)?.let { runCatching { json.decodeFromString<PcScreen>(it) }.getOrNull() }

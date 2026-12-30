@@ -222,6 +222,7 @@ Mensagens cifradas:
 | `stream` | PC → celular | `codec`, `w`, `h`, `fps`, `kbps`, `title`, `monitor{w,h,hz}`, `pad`, `limits[]` |
 | `config` | celular → PC | mesmos campos do `client`, para mudar durante o jogo |
 | `state` | PC → celular | `launching`, `live`, `paused` (tela segura do Windows), `ended` |
+| `game` | PC → celular | `id`, `title`, `platform`: jogo da biblioteca na imagem (`id` vazio: nenhum). O celular escolhe o estilo do controle pela plataforma |
 | `rumble` | PC → celular | `pad`, `low`, `high` |
 | `text` | PC → celular | `on`: há um campo de texto em foco no PC |
 | `pause`, `resume`, `bye` | os dois | |

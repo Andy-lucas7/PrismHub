@@ -143,6 +143,8 @@ struct Shared {
     text_focus: AtomicBool,
     /// Jogo em primeiro plano como administrador: o que o celular manda não chega nele.
     admin: Mutex<Option<String>>,
+    /// Jogo da biblioteca que está na imagem (id, título, plataforma): o celular escolhe o controle por ele.
+    game: Mutex<Option<[String; 3]>>,
     /// O celular pediu para o PrismHub reabrir como administrador.
     elevate: AtomicBool,
     /// O celular encerrou pedindo para fechar o jogo que ele abriu.
@@ -204,6 +206,7 @@ impl Host {
                 wake,
                 text_focus: AtomicBool::new(false),
                 admin: Mutex::default(),
+                game: Mutex::default(),
                 elevate: AtomicBool::new(false),
                 close_game: AtomicBool::new(false),
                 seen,
@@ -345,6 +348,18 @@ impl Host {
             if let Some(l) = &*self.sh.live.lock().unwrap() {
                 l.out.send(json!({"t": "text", "on": on}));
             }
+        }
+    }
+
+    /// Jogo da biblioteca na imagem: id, título e chave da plataforma.
+    pub fn showing(&self, game: Option<[&str; 3]>) {
+        let mut now = self.sh.game.lock().unwrap();
+        if now.as_ref().map(|g| g.each_ref().map(String::as_str)) == game {
+            return;
+        }
+        *now = game.map(|g| g.map(str::to_owned));
+        if let Some(l) = &*self.sh.live.lock().unwrap() {
+            l.out.send(game_message(game));
         }
     }
 
@@ -519,6 +534,9 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
     sh.elevate.store(false, Relaxed);
     if let Some(title) = sh.admin.lock().unwrap().as_deref() {
         live.out.send(admin_message(Some(title), false));
+    }
+    if let Some(g) = sh.game.lock().unwrap().as_ref() {
+        live.out.send(game_message(Some(g.each_ref().map(String::as_str))));
     }
 
     let (tx, rx) = mpsc::channel::<Job>();
@@ -724,6 +742,12 @@ impl Drop for GpuFirst {
     fn drop(&mut self) {
         Self::set(Self::NORMAL);
     }
+}
+
+/// Sem jogo reconhecido, `id` vai vazio.
+fn game_message(game: Option<[&str; 3]>) -> Value {
+    let [id, title, platform] = game.unwrap_or_default();
+    json!({"t": "game", "id": id, "title": title, "platform": platform})
 }
 
 fn admin_message(blocked: Option<&str>, refused: bool) -> Value {

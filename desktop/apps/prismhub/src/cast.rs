@@ -309,6 +309,8 @@ impl Cast {
             self.status = status.clone();
         }
         let on = matches!(self.status, Status::On { .. });
+        let shown = self.on_air().filter(|_| on).and_then(|t| t.game);
+        self.host.showing(shown.as_ref().map(|g| [g.id.as_str(), g.title.as_str(), g.platform.key()]));
         // Sem transmissão o chute não vale nada: a janela (Steam, navegador) segue viva com o jogo fechado.
         if !on {
             self.playing.take_if(|p| p.guessed);
