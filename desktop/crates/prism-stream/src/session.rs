@@ -14,7 +14,7 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 
-use crate::adapt::Adapt;
+use crate::adapt::{self, Adapt};
 use crate::capture::{self, Capture, Lost};
 use crate::crypto::Keys;
 use crate::encoder::Encoder;
@@ -102,6 +102,8 @@ struct Live {
     idr: AtomicBool,
     /// Última perda informada pelo celular, em décimos de %.
     loss: AtomicU32,
+    /// Último atraso de rede informado pelo celular, em ms.
+    late: AtomicU32,
     /// Quadros codificados ainda não enviados.
     queued: AtomicU32,
     /// Milissegundos desde `born` do último pacote do celular.
@@ -493,6 +495,7 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
         rebuild: AtomicU32::new(0),
         idr: AtomicBool::new(true),
         loss: AtomicU32::new(0),
+        late: AtomicU32::new(0),
         queued: AtomicU32::new(0),
         heard: AtomicU64::new(0),
         born: Instant::now(),
@@ -563,7 +566,10 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
                     sh.elevate.store(true, Relaxed);
                     (sh.wake)();
                 }
-                Some("stats") => live.log.line(&format!("fone {v}")),
+                Some("stats") => {
+                    live.late.store(v["rede_ms"].as_u64().unwrap_or(0).min(10_000) as u32, Relaxed);
+                    live.log.line(&format!("fone {v}"));
+                }
                 _ => {}
             },
             Err(_) if live.over() => break,
@@ -758,6 +764,7 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
     let mut trouble = None::<Instant>;
     let mut adapt = Adapt::default();
     let mut sampled = Instant::now();
+    let mut blocked = Duration::ZERO;
     while !l.over() {
         let hwnd = sh.window.load(Relaxed);
         if hwnd == 0 {
@@ -831,7 +838,9 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
             if l.queued.load(Relaxed) > 1 {
                 l.watch.stay(Stage::Send, l.ms());
                 meter.busy();
+                let held = Instant::now();
                 std::thread::sleep(Duration::from_micros(300));
+                blocked += held.elapsed();
                 continue;
             }
             let still = moved.elapsed() > Duration::from_millis(500);
@@ -861,11 +870,14 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
             }
             let (want, fec) = {
                 let w = l.wish.lock().unwrap();
-                if sampled.elapsed() >= Duration::from_secs(1) {
-                    sampled = now;
+                let window = sampled.elapsed();
+                if window >= Duration::from_secs(1) {
+                    sampled = Instant::now();
+                    let waiting = (std::mem::take(&mut blocked).as_secs_f64() / window.as_secs_f64() * 1000.0) as u32;
                     // Vale também para o número fixo: acima do que a rede leva, os quadros não chegam
                     // inteiros, o celular só pede quadros completos e a imagem congela.
-                    adapt.second(l.loss.load(Relaxed) as u16, w.kbps);
+                    let seen = adapt::pressure(l.loss.load(Relaxed) as u16, waiting, l.late.load(Relaxed));
+                    adapt.second(seen, w.kbps);
                 }
                 (adapt.kbps(w.kbps), w.fec)
             };

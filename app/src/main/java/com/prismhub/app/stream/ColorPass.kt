@@ -68,6 +68,11 @@ internal class ColorPass private constructor(
         }
     }
 
+    /** The screen's surface changed: a still picture would otherwise stay as the old buffer had it. */
+    fun redraw() {
+        handler.post { if (hasFrame) draw(null) }
+    }
+
     /** Returns only after the screen's surface is free for someone else. */
     fun close() {
         handler.post(::destroy)
@@ -134,15 +139,22 @@ internal class ColorPass private constructor(
             val w = size[0]
             EGL14.eglQuerySurface(display, window, EGL14.EGL_HEIGHT, size, 0)
             GLES20.glViewport(0, 0, w, size[0])
+            // The screen's buffers take turns: one presented without being drawn shows an old picture again,
+            // and a few of them loop. So it is cleared first and only presented when the drawing worked.
+            while (GLES20.glGetError() != GLES20.GL_NO_ERROR) Unit
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             GLES20.glUniformMatrix4fv(uTransform, 1, false, transform, 0)
             GLES20.glUniform1f(uSaturation, grade.saturation / 100f)
             GLES20.glUniform1f(uContrast, grade.contrast / 100f)
             GLES20.glUniform1f(uGamma, grade.gamma / 100f)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            val error = GLES20.glGetError()
+            check(error == GLES20.GL_NO_ERROR) { "draw: GL error $error" }
             val at = System.nanoTime()
             if (fresh != null) EGLExt.eglPresentationTimeANDROID(display, window, t.timestamp.takeIf { it > 0 } ?: at)
             else EGLExt.eglPresentationTimeANDROID(display, window, at)
-            if (EGL14.eglSwapBuffers(display, window) && fresh != null) onDrawn(at)
+            check(EGL14.eglSwapBuffers(display, window)) { "eglSwapBuffers ${EGL14.eglGetError()}" }
+            if (fresh != null) onDrawn(at)
         }.onFailure { Log.w(TAG, "colour pass", it) }
     }
 

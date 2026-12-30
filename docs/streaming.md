@@ -532,7 +532,10 @@ A 120 fps multiplica por 1,6; a 90, por 1,3; a 30, por 0,6; a 15, por 0,4. H.264
 de 60 Hz"), sem bloquear a escolha.
 
 **Acompanhando a rede.** O `kbps` que o celular pede, escolhido pelo app ou fixado à mão, é o
-teto. O PC olha a perda informada uma vez por segundo:
+teto. Uma vez por segundo o PC junta três sinais: a perda informada pelo celular, o tempo que passou
+esperando o envio sair (100 ms por segundo contam como perda de 2%, 250 ms como de 5%) e o atraso de
+rede visto pelo celular (60 ms como 2%, 150 ms como 5%, a partir de 40 ms não sobe). Sinal fraco quase
+não perde pacote no Wi-Fi: aparece como fila. Sobre esse valor:
 
 | Perda | O PC faz |
 |---|---|
