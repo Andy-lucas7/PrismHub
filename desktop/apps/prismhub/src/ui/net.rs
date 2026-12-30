@@ -16,6 +16,14 @@ use crate::system::wlan::{self, Network, ScanError, Security};
 /// Por quanto tempo um pedido de procura continua: sem fim, o rádio atrapalharia o próprio controle.
 const DISCOVER: Duration = Duration::from_secs(60);
 
+/// Áreas clicáveis dos avisos (senha e número do pareamento).
+pub mod dialog {
+    pub const FIELD: u8 = 0;
+    pub const ACCEPT: u8 = 1;
+    pub const CANCEL: u8 = 2;
+    pub const EYE: u8 = 3;
+}
+
 pub enum Item {
     Net(Network),
     Dev(Device),
@@ -127,6 +135,9 @@ impl Net {
     /// Lê a lista em segundo plano. `fresh` varre de novo (Wi-Fi) ou procura novos (Bluetooth).
     pub fn reload(&mut self, fresh: bool) {
         self.refreshed = Instant::now();
+        if fresh && self.on.is_none() && self.pending.radios.is_none() {
+            self.pending.radios = Some(radios::read());
+        }
         match self.which {
             RadioWhich::Wifi => self.pending.wifi = Some(wlan::list(fresh)),
             RadioWhich::Bluetooth => {
@@ -362,6 +373,23 @@ impl Net {
             return true;
         }
         false
+    }
+
+    pub fn click_dialog(&mut self, what: u8) {
+        if self.pin.is_some() {
+            match what {
+                dialog::ACCEPT => self.answer(true),
+                dialog::CANCEL => self.answer(false),
+                _ => {}
+            }
+        } else if let Some(p) = &mut self.pass {
+            match what {
+                dialog::FIELD => p.focus = 0,
+                dialog::EYE => p.show = !p.show,
+                dialog::ACCEPT => self.join(),
+                _ => self.pass = None,
+            }
+        }
     }
 
     pub fn char_in(&mut self, c: char, hwnd: isize) {

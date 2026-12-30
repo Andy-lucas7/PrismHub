@@ -635,6 +635,7 @@ impl App {
             return self.net.net.wants_text();
         }
         self.overlay.wants_text()
+            || (!self.overlay.open && !self.any_view_open() && self.handheld.settings.as_ref().is_some_and(|s| s.wants_text()))
             || (!self.overlay.open
                 && (self.setup.wants_text()
                     || self.edit.wants_text()
@@ -642,6 +643,14 @@ impl App {
                     || (self.search.wants_text() && !self.edit.is_open())
                     || self.add.wants_text()
                     || self.stream.wants_text()))
+    }
+
+    /// Campo de senha aberto nas configurações.
+    fn settings_field(&mut self) -> Option<&mut crate::ui::net::Net> {
+        if self.overlay.open || self.any_view_open() {
+            return None;
+        }
+        self.handheld.settings.as_mut()?.text_field()
     }
 
     fn any_view_open(&self) -> bool {
@@ -712,7 +721,6 @@ impl App {
 
     /// Caractere digitado (WM_CHAR). Ctrl+N abre o menu de adicionar, Ctrl+F a busca.
     pub fn char_in(&mut self, c: char) {
-        let svc = &self.svc;
         if self.net.is_open() {
             // O Enter físico já chega como Confirm.
             if c != '\r' {
@@ -729,6 +737,14 @@ impl App {
         if self.cat.intro_active() || self.cat.tutorial_active() {
             return;
         }
+        let hwnd = self.hwnd;
+        if let Some(net) = self.settings_field() {
+            if c != '\r' {
+                net.char_in(c, hwnd);
+            }
+            return;
+        }
+        let svc = &self.svc;
         match c {
             '\u{0E}' if !self.any_view_open() => return self.add.open(svc),
             '\u{06}' if !self.any_view_open() => return self.search.open(),
@@ -756,6 +772,8 @@ impl App {
             self.net.net.backspace(word);
         } else if self.overlay.open {
             self.overlay.backspace(word);
+        } else if let Some(net) = self.settings_field() {
+            net.backspace(word);
         } else if self.setup.is_open() {
             self.setup.backspace(word);
         } else if self.edit.is_open() {
@@ -1019,6 +1037,12 @@ impl App {
                 self.net.nav(NavAction::Start);
                 self.keys.hide();
             }
+            KeyPress::Enter if self.settings_field().is_some() => {
+                if let Some(net) = self.settings_field() {
+                    net.nav_dialog(NavAction::Start);
+                }
+                self.keys.hide();
+            }
             // Na pesquisa o OK só fecha o teclado; o resultado se escolhe na lista.
             KeyPress::Enter if self.overlay.searching() => self.keys.hide(),
             KeyPress::Enter if self.overlay.open => self.char_in('\r'),
@@ -1042,6 +1066,9 @@ impl App {
         }
         if self.overlay.open {
             return self.overlay.wants_keyboard();
+        }
+        if !self.any_view_open() && self.handheld.settings.as_ref().is_some_and(|s| s.wants_text()) {
+            return true;
         }
         !self.setup.is_open() && (self.edit.wants_text() || self.add.wants_text() || (!self.edit.is_open() && self.search.wants_text()))
     }
@@ -1978,7 +2005,7 @@ impl App {
                     matches!(
                         h,
                         Hit::Tab(_) | Hit::Fav | Hit::More | Hit::Edit | Hit::StyleCycle | Hit::Menu | Hit::Panel(_) | Hit::SheetBack
-                            | Hit::SetCat(_) | Hit::SetClose | Hit::SetOption(..) | Hit::ConfirmYes | Hit::ConfirmNo | Hit::PowerExpand
+                            | Hit::SetCat(_) | Hit::SetClose | Hit::SetOption(..) | Hit::SetBind(..) | Hit::SetDialog(_) | Hit::SetTrial(_) | Hit::ConfirmYes | Hit::ConfirmNo | Hit::PowerExpand
                             | Hit::Quick(Q::Close | Q::Shutdown | Q::Suspend | Q::Hibernate | Q::Lock | Q::Restart)
                     )
                 })

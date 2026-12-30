@@ -7,6 +7,7 @@
 
 pub mod audio;
 pub mod bt;
+pub mod clock;
 pub mod controls;
 pub mod device;
 pub mod display;

@@ -12,12 +12,6 @@ pub struct Endpoints {
     pub current: usize,
 }
 
-impl Endpoints {
-    pub fn name(&self) -> Option<&str> {
-        self.list.get(self.current).map(|d| d.1.as_str())
-    }
-}
-
 pub fn outputs() -> Endpoints {
     endpoints(eRender)
 }

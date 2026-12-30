@@ -1,19 +1,20 @@
-//! A aba Sistema das configurações: rede, som, tela, energia e o PrismHub no Windows. As leituras
-//! e as mudanças rodam numa thread própria; a tela só mostra a última fotografia. As listas
-//! longas (resoluções, saídas de som, planos) abrem como uma subpágina.
+//! As páginas Som, Tela, Energia e Sistema das configurações. As leituras e as mudanças rodam
+//! numa thread própria; a tela só mostra a última fotografia. Tudo se escolhe na própria página;
+//! só a lista de fusos, longa demais, abre como subpágina.
 
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 use windows::core::GUID;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
-use super::{Outcome, Row};
+use super::{action, Outcome, Row};
 use crate::overlay::sys;
 use crate::system::audio::{self, Endpoints};
 use crate::system::display::{self, Mode, Screen};
 use crate::system::power::{self, Idle, Plan};
-use crate::system::radios::{RadioWhich, Radios};
 use crate::system::trial::{self, Trial};
+use crate::system::clock::{self, Zones};
 use crate::system::{controls, DeviceStatus, PowerMode};
 
 const PROJECTIONS: [(&str, &str); 4] = [("Só PC", "/internal"), ("Duplicar", "/clone"), ("Estender", "/extend"), ("Só TV", "/external")];
@@ -22,8 +23,9 @@ pub const BACK: &str = "pg_back";
 /// Opções de tempo sem uso, em minutos (0 = nunca).
 const IDLE_MINUTES: [u32; 8] = [0, 2, 5, 10, 15, 30, 60, 120];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Page {
+/// Um ajuste com lista de valores.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Field {
     Resolution,
     Rate,
     Scale,
@@ -32,41 +34,26 @@ pub enum Page {
     Plan,
     ScreenOff,
     Sleep,
+    Zone,
 }
 
-impl Page {
-    pub fn title(self) -> &'static str {
-        match self {
-            Page::Resolution => "Resolução",
-            Page::Rate => "Taxa de atualização",
-            Page::Scale => "Escala",
-            Page::Output => "Saída de áudio",
-            Page::Input => "Microfone",
-            Page::Plan => "Plano de energia",
-            Page::ScreenOff => "Desligar a tela após",
-            Page::Sleep => "Suspender após",
-        }
-    }
-
-    fn id(self) -> &'static str {
-        match self {
-            Page::Resolution => "pg_res",
-            Page::Rate => "pg_rate",
-            Page::Scale => "pg_scale",
-            Page::Output => "pg_out",
-            Page::Input => "pg_in",
-            Page::Plan => "pg_plan",
-            Page::ScreenOff => "pg_off",
-            Page::Sleep => "pg_sleep",
-        }
-    }
-
-    fn from_id(id: &str) -> Option<Self> {
-        [Page::Resolution, Page::Rate, Page::Scale, Page::Output, Page::Input, Page::Plan, Page::ScreenOff, Page::Sleep]
-            .into_iter()
-            .find(|p| p.id() == id)
+impl Field {
+    /// Muda a tela: só vale depois de "Aplicar", e volta sozinho sem "Manter".
+    fn needs_apply(self) -> bool {
+        matches!(self, Field::Resolution | Field::Rate | Field::Scale)
     }
 }
+
+/// Valor passado com as setas e ainda não aplicado.
+struct Draft {
+    field: Field,
+    index: usize,
+    at: Instant,
+    sent: bool,
+}
+
+/// Os tempos se aplicam sozinhos quando a pessoa para de mexer.
+const SETTLE: Duration = Duration::from_millis(700);
 
 /// Mudanças nos estados que a sobreposição guarda (microfone e luz noturna): quem aplica é ela.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +86,8 @@ struct Snapshot {
     screen_off: Option<u32>,
     sleep: Option<u32>,
     hibernate: bool,
+    mic_level: Option<f32>,
+    zones: Zones,
 }
 
 impl Snapshot {
@@ -114,6 +103,8 @@ impl Snapshot {
             screen_off: power::idle_timeout(Idle::ScreenOff),
             sleep: power::idle_timeout(Idle::Sleep),
             hibernate: power::can_hibernate(),
+            mic_level: controls::mic_level(),
+            zones: clock::zones(),
         }
     }
 }
@@ -143,7 +134,9 @@ pub struct SystemPage {
     /// Janela do hub: a tela ajustada é a dela.
     pub hwnd: isize,
     pub shared: Shared,
-    pub page: Option<Page>,
+    /// A lista de fusos está aberta.
+    pub zones_open: bool,
+    draft: Option<Draft>,
     pub pending: Option<Pending>,
     snap: Option<Snapshot>,
     busy: Option<Receiver<Done>>,
@@ -160,10 +153,6 @@ fn minutes_label(seconds: u32) -> String {
         m if m % 60 == 0 => format!("{} h", m / 60),
         m => format!("{m} minutos"),
     }
-}
-
-fn action(id: &'static str, title: &'static str, desc: impl Into<String>, button: &'static str) -> Row {
-    Row::Action { id, title, desc: desc.into(), button }
 }
 
 impl SystemPage {
@@ -210,6 +199,9 @@ impl SystemPage {
                 Ok(done) => {
                     self.busy = None;
                     self.snap = Some(done.snap);
+                    if self.draft.as_ref().is_some_and(|d| d.sent) {
+                        self.draft = None;
+                    }
                     self.error = done.error;
                     if let Some((trial, what)) = done.trial {
                         self.pending = Some(Pending { trial, what, focus: 0 });
@@ -218,6 +210,12 @@ impl SystemPage {
                 }
                 Err(TryRecvError::Disconnected) => self.busy = None,
                 Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(d) = &self.draft {
+            moving = true;
+            if !d.field.needs_apply() && !d.sent && d.at.elapsed() > SETTLE {
+                self.apply();
             }
         }
         if let Some(p) = &self.pending {
@@ -247,150 +245,232 @@ impl SystemPage {
         }
     }
 
-    pub(super) fn rows(&self, dev: &DeviceStatus, radios: Radios, volume: Option<f32>, brightness: Option<u8>, autostart: (bool, bool)) -> Vec<Row> {
-        match self.page {
-            Some(page) => self.page_rows(page),
-            None => self.main_rows(dev, radios, volume, brightness, autostart),
+    /// Valores de um ajuste e qual está em uso (o mais perto, se o de agora não está na lista).
+    fn values(&self, f: Field) -> Option<(Vec<String>, usize)> {
+        let s = self.snap.as_ref()?;
+        let screen = s.screen.as_ref();
+        let (list, at): (Vec<String>, Option<usize>) = match f {
+            Field::Resolution => {
+                let sc = screen?;
+                let all = sc.resolutions();
+                (all.iter().map(|(w, h)| format!("{w} × {h}")).collect(), all.iter().position(|r| *r == (sc.mode.width, sc.mode.height)))
+            }
+            Field::Rate => {
+                let sc = screen?;
+                let all = sc.rates();
+                (all.iter().map(|hz| format!("{hz} Hz")).collect(), all.iter().position(|hz| *hz == sc.mode.hz))
+            }
+            Field::Scale => {
+                let sc = screen?.scale.as_ref()?;
+                (sc.options.iter().map(|p| format!("{p}%")).collect(), sc.options.iter().position(|p| *p == sc.current))
+            }
+            Field::Output | Field::Input => {
+                let e = if f == Field::Output { &s.outputs } else { &s.inputs };
+                (e.list.iter().map(|d| d.1.clone()).collect(), Some(e.current))
+            }
+            Field::Plan => (s.plans.iter().map(|p| p.name.clone()).collect(), s.plans.iter().position(|p| Some(p.id) == s.plan)),
+            Field::ScreenOff | Field::Sleep => {
+                let now = if f == Field::ScreenOff { s.screen_off } else { s.sleep }?;
+                let near = IDLE_MINUTES.iter().enumerate().min_by_key(|(_, m)| match (now, **m) {
+                    (0, 0) => 0,
+                    (0, _) | (_, 0) => u32::MAX,
+                    (n, m) => n.abs_diff(m * 60),
+                });
+                (IDLE_MINUTES.iter().map(|m| minutes_label(m * 60)).collect(), near.map(|n| n.0))
+            }
+            Field::Zone => (s.zones.list.iter().map(|z| z.1.clone()).collect(), s.zones.current),
+        };
+        (!list.is_empty()).then(|| (list, at.unwrap_or(0)))
+    }
+
+    /// Linha com ‹ valor ›.
+    fn stepper(&self, field: Field, title: &'static str, desc: &str) -> Option<Row> {
+        let (list, now) = self.values(field)?;
+        let at = self.draft.as_ref().filter(|d| d.field == field).map_or(now, |d| d.index).min(list.len() - 1);
+        Some(Row::Step {
+            field,
+            title,
+            desc: desc.into(),
+            value: list[at].clone(),
+            prev: at > 0,
+            next: at + 1 < list.len(),
+            apply: field.needs_apply() && at != now,
+        })
+    }
+
+    /// Uma linha por valor, com o em uso marcado.
+    fn picks(&self, field: Field) -> Vec<Row> {
+        let Some((list, now)) = self.values(field) else { return Vec::new() };
+        list.into_iter().enumerate().map(|(index, title)| Row::Pick { field, index, title, current: index == now }).collect()
+    }
+
+    /// Anda um valor. Nada muda no PC ainda.
+    pub fn nudge(&mut self, field: Field, d: i32) {
+        let Some((list, now)) = self.values(field) else { return };
+        let at = self.draft.as_ref().filter(|x| x.field == field).map_or(now, |x| x.index);
+        let index = (at as i32 + d).clamp(0, list.len() as i32 - 1) as usize;
+        if index != at {
+            // Trocar de ajuste não perde o tempo que ainda ia se aplicar.
+            if self.draft.as_ref().is_some_and(|x| x.field != field) {
+                self.flush();
+            }
+            self.draft = (index != now).then(|| Draft { field, index, at: Instant::now(), sent: false });
         }
     }
 
-    fn main_rows(&self, dev: &DeviceStatus, radios: Radios, volume: Option<f32>, brightness: Option<u8>, (autostart, minimized): (bool, bool)) -> Vec<Row> {
-        let snap = self.snap.as_ref();
-        let screen = snap.and_then(|s| s.screen.as_ref());
-        let mut v = vec![Row::Header("Rede e aparelhos")];
-        match radios.wifi {
-            Some(on) => {
-                v.push(Row::Toggle { id: "wifi", title: "Wi-Fi", desc: dev.network.describe(), on });
-                v.push(action("net_wifi", "Redes Wi-Fi", "Conectar, ver o sinal e esquecer", "Abrir"));
+    /// Aplica o valor passado com as setas.
+    pub fn apply(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        if let Some(d) = &mut self.draft {
+            d.sent = true;
+            let (f, i) = (d.field, d.index);
+            self.pick(f, i);
+            if self.busy.is_none() {
+                self.draft = None;
             }
-            None => v.push(Row::Info { title: "Rede", value: dev.network.describe() }),
         }
-        if let Some(on) = radios.bluetooth {
-            v.push(Row::Toggle { id: "bluetooth", title: "Bluetooth", desc: "Controles, fones e outros aparelhos".into(), on });
-            v.push(action("net_bt", "Aparelhos Bluetooth", "Parear, conectar e esquecer", "Abrir"));
-        }
-        let pads = if self.shared.pads.is_empty() { "Nenhum".into() } else { self.shared.pads.join(" · ") };
-        v.push(Row::Info { title: "Controles conectados", value: pads });
+    }
 
-        v.push(Row::Header("Som"));
+    /// Saiu da linha: tempo pendente se aplica; modo de tela não confirmado é esquecido.
+    pub fn flush(&mut self) {
+        match &self.draft {
+            Some(d) if d.sent => {}
+            Some(d) if d.field.needs_apply() => self.draft = None,
+            Some(_) => self.apply(),
+            None => {}
+        }
+    }
+
+    pub(super) fn sound_rows(&self, volume: Option<f32>) -> Vec<Row> {
+        let mut v = vec![Row::Header("Saída de áudio")];
         if let Some(vol) = volume {
             v.push(Row::Slider { id: "volume", title: "Volume", value: vol });
         }
-        if let Some(name) = snap.and_then(|s| s.outputs.name()) {
-            v.push(action(Page::Output.id(), "Saída de áudio", name, "Trocar"));
+        v.extend(self.picks(Field::Output));
+        if v.len() == 1 {
+            v.push(self.empty("Nenhuma saída de áudio"));
         }
-        if let Some(name) = snap.and_then(|s| s.inputs.name()) {
-            v.push(action(Page::Input.id(), "Microfone", name, "Trocar"));
+        let mics = self.picks(Field::Input);
+        v.push(Row::Header("Microfone"));
+        if mics.is_empty() {
+            v.push(self.empty("Nenhum microfone"));
         }
-        if let Some(muted) = self.shared.mic_muted {
+        if let Some(muted) = self.shared.mic_muted.filter(|_| !mics.is_empty()) {
             v.push(Row::Toggle { id: "mic", title: "Microfone mudo", desc: "Silencia todos os microfones do PC".into(), on: muted });
         }
+        if let Some(l) = self.snap.as_ref().and_then(|s| s.mic_level).filter(|_| !mics.is_empty()) {
+            v.push(Row::Slider { id: "mic_level", title: "Volume do microfone", value: l });
+        }
+        v.extend(mics);
+        v
+    }
 
-        v.push(Row::Header("Tela"));
+    fn empty(&self, what: &str) -> Row {
+        Row::Info { title: if self.snap.is_some() { what.into() } else { "Lendo…".into() }, value: String::new() }
+    }
+
+    pub(super) fn screen_rows(&self, brightness: Option<u8>) -> Vec<Row> {
+        let snap = self.snap.as_ref();
+        let mut v = vec![Row::Header("Imagem")];
         if let Some(b) = brightness {
             v.push(Row::Slider { id: "brightness", title: "Brilho", value: b as f32 / 100.0 });
         }
-        if let Some(s) = screen {
-            v.push(action(Page::Resolution.id(), "Resolução", format!("{} × {}", s.mode.width, s.mode.height), "Trocar"));
-            v.push(action(Page::Rate.id(), "Taxa de atualização", format!("{} Hz", s.mode.hz), "Trocar"));
-            if let Some(sc) = &s.scale {
-                v.push(action(Page::Scale.id(), "Escala", format!("{}%", sc.current), "Trocar"));
-            }
-            if let Some(on) = s.hdr {
-                v.push(Row::Toggle { id: "hdr", title: "HDR", desc: "Mais brilho e cor em jogos e vídeos compatíveis".into(), on });
-            }
-        }
-        v.push(Row::Toggle { id: "night", title: "Luz noturna", desc: "Deixa a tela mais quente".into(), on: self.shared.night });
+        v.push(Row::Toggle { id: "night", title: "Luz noturna", desc: "Deixa a tela mais quente, para descansar a vista".into(), on: self.shared.night });
         if self.shared.night {
             v.push(Row::Slider { id: "warmth", title: "Calor da luz noturna", value: self.shared.warmth });
+        }
+        if let Some(on) = snap.and_then(|s| s.screen.as_ref()).and_then(|s| s.hdr) {
+            v.push(Row::Toggle { id: "hdr", title: "HDR", desc: "Mais brilho e cor em jogos e vídeos compatíveis".into(), on });
+        }
+        let recommended = snap.and_then(|s| s.screen.as_ref()).and_then(|s| s.scale.as_ref()).map(|s| format!("Tamanho de textos e janelas · recomendada {}%", s.recommended));
+        let modes = [
+            self.stepper(Field::Resolution, "Resolução", "Quantidade de pontos da imagem"),
+            self.stepper(Field::Rate, "Taxa de atualização", "Imagens por segundo"),
+            self.stepper(Field::Scale, "Escala do Windows", recommended.as_deref().unwrap_or("")),
+        ];
+        v.push(Row::Header("Modo da tela"));
+        let before = v.len();
+        v.extend(modes.into_iter().flatten());
+        if v.len() == before {
+            v.push(self.empty("O Windows não informou os modos desta tela"));
         }
         if let Some(sel) = snap.filter(|s| !s.virtual_screen).and_then(|s| s.projection) {
             v.push(Row::Choice {
                 id: "projection",
-                title: "Projetar (Win+P)",
+                title: "Segunda tela",
                 options: PROJECTIONS.iter().map(|p| p.0.to_string()).collect(),
                 sel,
-                note: "Como o PC usa uma segunda tela".into(),
+                note: "Como o PC usa a TV ou outro monitor ligado nele".into(),
             });
         }
+        v
+    }
 
-        v.push(Row::Header("Energia"));
+    pub(super) fn energy_rows(&self, dev: &DeviceStatus) -> Vec<Row> {
+        let mut v = Vec::new();
+        if let Some(b) = dev.battery {
+            v.push(Row::Info { title: "Bateria".into(), value: if b.charging { format!("{}% · carregando", b.percent) } else { format!("{}%", b.percent) } });
+        }
         if let Some(mode) = dev.power_mode {
             v.push(Row::Power { sel: PowerMode::ALL.iter().position(|m| *m == mode).unwrap_or(1), note: mode.windows_label().to_string() });
         }
-        if let Some(s) = snap {
-            let plan = s.plans.iter().find(|p| Some(p.id) == s.plan);
-            if let (Some(p), true) = (plan, s.plans.len() > 1) {
-                v.push(action(Page::Plan.id(), "Plano de energia", p.name.clone(), "Trocar"));
-            }
-            if let Some(t) = s.screen_off {
-                v.push(action(Page::ScreenOff.id(), "Desligar a tela após", minutes_label(t), "Trocar"));
-            }
-            if let Some(t) = s.sleep {
-                v.push(action(Page::Sleep.id(), "Suspender após", minutes_label(t), "Trocar"));
-            }
+        let plans = self.picks(Field::Plan);
+        if plans.len() > 1 {
+            v.push(Row::Header("Plano de energia"));
+            v.extend(plans);
+        }
+        v.push(Row::Header("Sem uso"));
+        let idle = [
+            self.stepper(Field::ScreenOff, "Desligar a tela", "Depois deste tempo sem mexer no PC"),
+            self.stepper(Field::Sleep, "Suspender o PC", "Depois deste tempo sem mexer no PC"),
+        ];
+        let before = v.len();
+        v.extend(idle.into_iter().flatten());
+        if v.len() == before {
+            v.push(self.empty("O Windows não informou estes tempos"));
         }
         let armed = |id: &str, button: &'static str| if self.armed == Some(id) { "Confirmar" } else { button };
+        v.push(Row::Header("Agora"));
+        v.push(action("lock", "Bloquear", "Volta para a tela de bloqueio do Windows", "Bloquear"));
         v.push(action("suspend", "Suspender", "O PC dorme e volta de onde parou", "Suspender"));
-        if snap.is_some_and(|s| s.hibernate) {
+        if self.snap.as_ref().is_some_and(|s| s.hibernate) {
             v.push(action("hibernate", "Hibernar", "Salva tudo no disco e desliga", "Hibernar"));
         }
-        v.push(action("lock", "Bloquear", "Volta para a tela de bloqueio do Windows", "Bloquear"));
         v.push(action("restart", "Reiniciar", "Os apps abertos serão fechados", armed("restart", "Reiniciar")));
         v.push(action("shutdown", "Desligar", "Os apps abertos serão fechados", armed("shutdown", "Desligar")));
+        v
+    }
 
-        v.push(Row::Header("PrismHub no Windows"));
-        v.push(Row::Toggle { id: "autostart", title: "Abrir com o Windows", desc: "O PrismHub abre sozinho ao entrar".into(), on: autostart });
-        if autostart {
-            v.push(Row::Toggle { id: "autostart_min", title: "Iniciar minimizado", desc: "Ao ligar o PC, fica só no ícone perto do relógio".into(), on: minimized });
+    /// Taxa atual, para o trilho.
+    pub fn mode_label(&self) -> String {
+        self.snap.as_ref().and_then(|s| s.screen.as_ref()).map_or_else(String::new, |s| format!("{} Hz", s.mode.hz))
+    }
+
+    /// Data, hora e fuso (parte da página Sistema).
+    pub(super) fn clock_rows(&self) -> Vec<Row> {
+        let mut v = vec![Row::Header("Data e hora"), Row::Info { title: "Agora".into(), value: clock::now() }];
+        if let Some((list, now)) = self.values(Field::Zone) {
+            v.push(action("zones", "Fuso horário", list[now].clone(), "Escolher"));
         }
         v
     }
 
-    fn page_rows(&self, page: Page) -> Vec<Row> {
-        let Some(s) = &self.snap else { return Vec::new() };
-        let pick = |index: usize, title: String, desc: &str, current: bool| Row::Pick { index, title, desc: desc.into(), current };
-        let screen = s.screen.as_ref();
+    pub(super) fn zone_rows(&self) -> Vec<Row> {
         // Primeiro a volta, para o mouse e o toque.
         let mut v = vec![action(BACK, "Voltar", "Sistema", "Voltar")];
-        v.extend(match page {
-            Page::Resolution => screen.map_or_else(Vec::new, |sc| {
-                sc.resolutions()
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, (w, h))| pick(i, format!("{w} × {h}"), "", (w, h) == (sc.mode.width, sc.mode.height)))
-                    .collect()
-            }),
-            Page::Rate => screen.map_or_else(Vec::new, |sc| {
-                sc.rates().into_iter().enumerate().map(|(i, hz)| pick(i, format!("{hz} Hz"), "", hz == sc.mode.hz)).collect()
-            }),
-            Page::Scale => screen.and_then(|sc| sc.scale.as_ref()).map_or_else(Vec::new, |sc| {
-                sc.options
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| pick(i, format!("{p}%"), if *p == sc.recommended { "Recomendada" } else { "" }, *p == sc.current))
-                    .collect()
-            }),
-            Page::Output | Page::Input => {
-                let e = if page == Page::Output { &s.outputs } else { &s.inputs };
-                e.list.iter().enumerate().map(|(i, d)| pick(i, d.1.clone(), "", i == e.current)).collect()
-            }
-            Page::Plan => s.plans.iter().enumerate().map(|(i, p)| pick(i, p.name.clone(), "", Some(p.id) == s.plan)).collect(),
-            Page::ScreenOff | Page::Sleep => {
-                let now = if page == Page::ScreenOff { s.screen_off } else { s.sleep };
-                IDLE_MINUTES.iter().enumerate().map(|(i, m)| pick(i, minutes_label(m * 60), "", now == Some(m * 60))).collect()
-            }
-        });
+        v.extend(self.picks(Field::Zone));
         v
     }
 
-    /// Item escolhido numa subpágina.
-    pub fn pick(&mut self, index: usize) {
-        let (Some(page), Some(s), None) = (self.page, &self.snap, &self.busy) else { return };
-        match page {
-            Page::Resolution | Page::Rate => {
+    /// Aplica o valor `index` de um ajuste.
+    pub fn pick(&mut self, field: Field, index: usize) {
+        let (Some(s), None) = (&self.snap, &self.busy) else { return };
+        match field {
+            Field::Resolution | Field::Rate => {
                 let Some(screen) = s.screen.clone() else { return };
-                let mode = if page == Page::Resolution {
+                let mode = if field == Field::Resolution {
                     screen.resolutions().get(index).and_then(|&(w, h)| screen.with_resolution(w, h))
                 } else {
                     screen.rates().get(index).map(|&hz| Mode { hz, ..screen.mode })
@@ -406,7 +486,7 @@ impl SystemPage {
                     (Some((trial, what)), None)
                 });
             }
-            Page::Scale => {
+            Field::Scale => {
                 let Some(screen) = s.screen.clone() else { return };
                 let Some(sc) = screen.scale.clone() else { return };
                 let Some(&want) = sc.options.get(index).filter(|p| **p != sc.current) else { return };
@@ -425,19 +505,23 @@ impl SystemPage {
                     (Some((trial, format!("Escala {want}%"))), None)
                 });
             }
-            Page::Output | Page::Input => {
-                let e = if page == Page::Output { &s.outputs } else { &s.inputs };
+            Field::Output | Field::Input => {
+                let e = if field == Field::Output { &s.outputs } else { &s.inputs };
                 let Some(id) = e.list.get(index).map(|d| d.0.clone()) else { return };
                 self.write(move || audio::set_default(&id), "O Windows não deixou trocar o aparelho");
             }
-            Page::Plan => {
+            Field::Plan => {
                 let Some(id) = s.plans.get(index).map(|p| p.id) else { return };
                 self.write(move || power::set_plan(&id), "O Windows não deixou trocar o plano");
             }
-            Page::ScreenOff | Page::Sleep => {
+            Field::ScreenOff | Field::Sleep => {
                 let Some(&m) = IDLE_MINUTES.get(index) else { return };
-                let what = if page == Page::ScreenOff { Idle::ScreenOff } else { Idle::Sleep };
+                let what = if field == Field::ScreenOff { Idle::ScreenOff } else { Idle::Sleep };
                 self.write(move || power::set_idle_timeout(what, m * 60), "O Windows não deixou mudar o tempo");
+            }
+            Field::Zone => {
+                let Some(key) = s.zones.list.get(index).map(|z| z.0.clone()) else { return };
+                self.write(move || clock::set_zone(&key), "O Windows não deixou trocar o fuso");
             }
         }
     }
@@ -445,13 +529,8 @@ impl SystemPage {
     /// Botão de uma linha da aba. `None` = não é daqui.
     pub fn action(&mut self, id: &'static str) -> Option<Outcome> {
         let armed = self.armed.take();
-        if let Some(page) = Page::from_id(id) {
-            self.page = Some(page);
-            return Some(Outcome::Stay);
-        }
         match id {
-            "net_wifi" => return Some(Outcome::Net(RadioWhich::Wifi)),
-            "net_bt" => return Some(Outcome::Net(RadioWhich::Bluetooth)),
+            "zones" => self.zones_open = true,
             "suspend" => controls::suspend(),
             "hibernate" => controls::hibernate(),
             "lock" => controls::lock(),
@@ -482,6 +561,14 @@ impl SystemPage {
             }
             _ => return None,
         })
+    }
+
+    pub fn set_mic_level(&mut self, v: f32) {
+        if let Some(s) = &mut self.snap {
+            if s.mic_level.is_some() && controls::set_mic_level(v) {
+                s.mic_level = Some(v);
+            }
+        }
     }
 
     /// Projeção: pode apagar esta tela, então também fica em teste.
