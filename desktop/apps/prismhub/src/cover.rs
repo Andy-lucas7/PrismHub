@@ -201,11 +201,14 @@ struct Blob {
 }
 
 const BLOBS: [Blob; 4] = [
-    Blob { rgb: [124, 92, 255], size: 0.85, at: [0.25, 0.30], drift: [0.12, 0.14], period: [23.0, 31.0] },
-    Blob { rgb: [0, 196, 255], size: 0.70, at: [0.75, 0.65], drift: [0.14, 0.12], period: [29.0, 19.0] },
-    Blob { rgb: [255, 77, 166], size: 0.55, at: [0.70, 0.20], drift: [0.10, 0.16], period: [37.0, 27.0] },
-    Blob { rgb: [38, 224, 176], size: 0.50, at: [0.25, 0.80], drift: [0.16, 0.08], period: [41.0, 33.0] },
+    Blob { rgb: [124, 92, 255], size: 0.85, at: [0.25, 0.30], drift: [0.20, 0.18], period: [17.0, 23.0] },
+    Blob { rgb: [0, 196, 255], size: 0.70, at: [0.75, 0.65], drift: [0.20, 0.18], period: [21.0, 14.0] },
+    Blob { rgb: [255, 77, 166], size: 0.55, at: [0.70, 0.20], drift: [0.18, 0.22], period: [27.0, 19.0] },
+    Blob { rgb: [38, 224, 176], size: 0.50, at: [0.25, 0.80], drift: [0.24, 0.14], period: [29.0, 23.0] },
 ];
+
+/// Opacidade no centro de cada mancha.
+const PEAK: f32 = 0.62;
 
 const BASE: [u8; 4] = [20, 9, 10, 255]; // BGRA: azul muito escuro
 
@@ -258,7 +261,9 @@ impl Glow {
         let mut blobs = Vec::with_capacity(BLOBS.len());
         for b in &BLOBS {
             let v = visual(&surface(SIDE, &blob_pixels(b.rgb))?)?;
-            root.AddVisual(&v, true, None::<&IDCompositionVisual>)?;
+            // Sem referência, `insertAbove = false` põe por cima de todos os irmãos; com `true`
+            // a mancha iria para trás do fundo opaco e não apareceria.
+            root.AddVisual(&v, false, None::<&IDCompositionVisual>)?;
             blobs.push(v);
         }
         target.SetRoot(&root)?;
@@ -298,7 +303,7 @@ fn blob_pixels(rgb: [u8; 3]) -> Vec<u8> {
             let fall = (1.0 - (dx * dx + dy * dy).sqrt()).max(0.0);
             let smooth = fall * fall * (3.0 - 2.0 * fall);
             let noise = ((x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663)) % 16) as f32 / 16.0;
-            let a = if fall > 0.0 { (smooth * 0.34 * 255.0 + noise).min(255.0) } else { 0.0 };
+            let a = if fall > 0.0 { (smooth * PEAK * 255.0 + noise).min(255.0) } else { 0.0 };
             let mul = |c: u8| (c as f32 * a / 255.0) as u8;
             out.extend_from_slice(&[mul(rgb[2]), mul(rgb[1]), mul(rgb[0]), a as u8]);
         }
