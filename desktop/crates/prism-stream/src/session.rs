@@ -20,7 +20,7 @@ use crate::crypto::Keys;
 use crate::encoder::Encoder;
 use crate::input::Injector;
 use crate::links::{self, Link, Links};
-use crate::meter::{Log, Meter};
+use crate::meter::{Log, Meter, Stage, Watch};
 use crate::net::{self, Ident, Offer, Outbox, PairError, Phone, Radar};
 use crate::wire::{self, Frame, FrameMeta};
 use crate::{audio, input, Codec};
@@ -113,6 +113,7 @@ struct Live {
     screen: Mutex<windows::Win32::Foundation::RECT>,
     clock: AtomicU32,
     log: Log,
+    watch: Watch,
 }
 
 impl Live {
@@ -121,6 +122,12 @@ impl Live {
     }
     fn us(&self) -> u32 {
         self.born.elapsed().as_micros() as u32
+    }
+    fn ms(&self) -> u64 {
+        self.born.elapsed().as_millis() as u64
+    }
+    fn at(&self, stage: Stage) {
+        self.watch.enter(stage, self.ms());
     }
 }
 
@@ -495,6 +502,7 @@ fn run(sh: Arc<Shared>, attempt: i64, phone: Phone, mut tcp: std::net::TcpStream
         screen: Mutex::default(),
         clock: AtomicU32::new(1),
         log: Log::open(sh.log.clone()),
+        watch: Watch::default(),
     });
     live.log.line(&format!("--- sessão com {}", phone.name));
     {
@@ -719,11 +727,16 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
     boost(true);
     // A sessão que esta substitui pode ainda estar saindo, e o Windows recusa duas capturas da mesma tela
     // no processo. A trava também deixa a prioridade na placa com um dono só.
+    l.at(Stage::Turn);
+    let waited = Instant::now();
     let _screen = loop {
         match SCREEN.try_lock() {
             Ok(g) => break g,
             Err(TryLockError::Poisoned(p)) => break p.into_inner(),
             Err(TryLockError::WouldBlock) if l.over() => return Ok(()),
+            Err(TryLockError::WouldBlock) if waited.elapsed() > Duration::from_secs(5) => {
+                return Err("A captura anterior travou. Feche e abra o PrismHub no PC.".into());
+            }
             Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
         }
     };
@@ -740,6 +753,7 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
     while !l.over() {
         let hwnd = sh.window.load(Relaxed);
         if hwnd == 0 {
+            l.at(Stage::Idle);
             say("launching");
             std::thread::sleep(Duration::from_millis(50));
             continue;
@@ -747,11 +761,13 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
         let gen = l.rebuild.load(Relaxed);
         let wish = l.wish.lock().unwrap().clone();
         let mon = capture::monitor_of(HWND(hwnd as *mut _));
+        l.at(Stage::OpenCapture);
         let mut cap = match Capture::new(mon, wish.height) {
             Ok(c) => c,
             Err(Lost::Fatal(e)) => return Err(format!("Não deu para capturar a tela: {e}")),
             Err(Lost::Again) => {
                 let since = *trouble.get_or_insert_with(Instant::now);
+                l.at(Stage::Idle);
                 if since.elapsed() > Duration::from_secs(1) {
                     say("paused");
                 }
@@ -764,6 +780,7 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
         l.log.line(&format!("prioridade na placa: {}", priority.name()));
         let fps = wish.fps.min(cap.monitor.hz);
         let start_kbps = if wish.auto { adapt.kbps(wish.kbps) } else { wish.kbps };
+        l.at(Stage::OpenEncoder);
         let (mut enc, codec) = Encoder::open(&cap, &wish.codecs, fps, start_kbps)?;
         l.log.line(&format!("captura {}x{} {} a {fps} fps, monitor {} Hz", cap.out[0], cap.out[1], codec.name(), cap.monitor.hz));
         let mut meter = Meter::default();
@@ -798,16 +815,19 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
                 break;
             }
             if l.paused.load(Relaxed) {
+                l.at(Stage::Idle);
                 std::thread::sleep(Duration::from_millis(20));
                 continue;
             }
             // Rede ou envio atrasado: perde-se o quadro, não se acumula atraso.
             if l.queued.load(Relaxed) > 1 {
+                l.watch.stay(Stage::Send, l.ms());
                 meter.busy();
                 std::thread::sleep(Duration::from_micros(300));
                 continue;
             }
             let still = moved.elapsed() > Duration::from_millis(500);
+            l.at(Stage::Capture);
             let changed = match cap.wait(ideal - tick / 2, if still { gap.max(Duration::from_millis(16)) } else { gap }) {
                 Ok(c) => c,
                 Err(Lost::Again) => {
@@ -852,6 +872,7 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
             let stamp = l.us();
             meter.flush(&l.log, &mut cap.presents, kbps);
             let began = Instant::now();
+            l.at(Stage::Convert);
             match cap.convert() {
                 Ok(()) => {}
                 Err(Lost::Again) => {
@@ -863,6 +884,7 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
             }
             let mut data = Vec::with_capacity(kbps as usize * 1000 / 8 / fps as usize * 2 + 64);
             let converted = began.elapsed();
+            l.at(Stage::Encode);
             let key = enc.encode(idr, &mut data)?;
             if data.is_empty() {
                 continue;
@@ -966,7 +988,16 @@ fn listen(l: Arc<Live>, tx: mpsc::Sender<Job>) {
     let mut held = false;
     let mut last_fb = 0u32;
     let mut cut = false;
+    let mut stalled = None::<u64>;
     while !l.over() {
+        match l.watch.stuck(l.ms()) {
+            Some((what, since)) if stalled != Some(since) => {
+                stalled = Some(since);
+                l.log.line(&format!("vídeo parado há {} ms: {what}; {}", l.ms() - since, memory()));
+            }
+            None if stalled.take().is_some() => l.log.line("vídeo voltou a andar"),
+            _ => {}
+        }
         // O Wi-Fi que caiu deixa o TCP aberto e mudo: sem notícia do celular, derruba para discar de novo.
         let heard = l.heard.load(Relaxed);
         let quiet = (l.born.elapsed().as_millis() as u64).saturating_sub(heard);
@@ -1034,6 +1065,16 @@ fn listen(l: Arc<Live>, tx: mpsc::Sender<Job>) {
         let c = l.clock.fetch_add(1, Relaxed);
         wire::seal(wire::T_CLOCK, l.keys.session, c, wire::NONCE_CLOCK, &l.keys.media, &b, &mut pkt);
         let _ = l.sock.send(&pkt);
+    }
+}
+
+/// Memória livre: sem ela a placa e o codificador param sem dar erro.
+fn memory() -> String {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    match unsafe { GlobalMemoryStatusEx(&mut m) } {
+        Ok(()) => format!("livre: {} MB de RAM, {} MB para alocar", m.ullAvailPhys >> 20, m.ullAvailPageFile >> 20),
+        Err(e) => format!("memória ilegível: {}", e.message()),
     }
 }
 

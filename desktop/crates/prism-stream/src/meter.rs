@@ -5,6 +5,7 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Passou disto no começo de uma sessão, o arquivo recomeça.
@@ -28,6 +29,60 @@ impl Log {
             // Hora UTC: basta para casar com o que a pessoa viu.
             let _ = writeln!(f, "{:02}:{:02}:{:02}.{:03} {text}", s / 3600 % 24, s / 60 % 60, s % 60, t.subsec_millis());
         }
+    }
+}
+
+/// Onde a thread de vídeo está. Outra thread lê: uma chamada que não volta não escreve nada sozinha.
+#[derive(Clone, Copy)]
+pub enum Stage {
+    /// Parada de propósito: pausa, jogo abrindo, tela protegida.
+    Idle,
+    Turn,
+    OpenCapture,
+    OpenEncoder,
+    Capture,
+    Convert,
+    Encode,
+    Send,
+}
+
+/// Passou disto na mesma etapa, travou.
+const STUCK_MS: u64 = 2_000;
+
+/// Etapa nos 8 bits de baixo e, acima, o milissegundo em que começou.
+#[derive(Default)]
+pub struct Watch(AtomicU64);
+
+impl Watch {
+    pub fn enter(&self, stage: Stage, now_ms: u64) {
+        self.0.store(now_ms << 8 | stage as u64, Relaxed);
+    }
+
+    /// Como `enter`, mas quem repete a mesma etapa não zera o tempo dela.
+    pub fn stay(&self, stage: Stage, now_ms: u64) {
+        if self.0.load(Relaxed) & 0xff != stage as u64 {
+            self.enter(stage, now_ms);
+        }
+    }
+
+    /// A etapa travada e desde quando.
+    pub fn stuck(&self, now_ms: u64) -> Option<(&'static str, u64)> {
+        let v = self.0.load(Relaxed);
+        let (stage, since) = (v & 0xff, v >> 8);
+        if stage == Stage::Idle as u64 || now_ms.saturating_sub(since) < STUCK_MS {
+            return None;
+        }
+        const NAMES: [&str; 8] = [
+            "parado",
+            "esperando a captura anterior",
+            "abrindo a captura",
+            "abrindo o codificador",
+            "capturando a tela",
+            "convertendo a imagem",
+            "codificando",
+            "esperando a rede levar o quadro",
+        ];
+        Some((NAMES.get(stage as usize).copied().unwrap_or("?"), since))
     }
 }
 
@@ -94,5 +149,24 @@ impl Meter {
         ));
         *presents = 0;
         *self = Meter { last: self.last, ..Meter::default() };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn acusa_so_a_etapa_que_nao_anda() {
+        let w = Watch::default();
+        assert!(w.stuck(10_000).is_none());
+        w.enter(Stage::Encode, 1_000);
+        assert!(w.stuck(2_999).is_none());
+        assert_eq!(w.stuck(3_000), Some(("codificando", 1_000)));
+        w.stay(Stage::Send, 4_000);
+        w.stay(Stage::Send, 9_000);
+        assert_eq!(w.stuck(9_000), Some(("esperando a rede levar o quadro", 4_000)));
+        w.enter(Stage::Idle, 9_000);
+        assert!(w.stuck(60_000).is_none());
     }
 }
