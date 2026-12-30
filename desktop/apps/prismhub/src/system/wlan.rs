@@ -151,6 +151,12 @@ impl Client {
                 }
                 WlanFreeMemory(list as *const c_void);
             }
+            // A lista dá o ponto de acesso mais forte da rede; na conectada vale o que está em uso.
+            if let Some(l) = self.link(adapter) {
+                if let Some(o) = out.iter_mut().find(|o| o.ssid == l.ssid) {
+                    o.signal = Some(l.signal);
+                }
+            }
         }
         out.sort_by(|a, b| {
             (b.connected, b.profile.is_some(), b.signal).cmp(&(a.connected, a.profile.is_some(), a.signal))
@@ -164,26 +170,36 @@ impl Client {
         let current = super::network::wifi_name();
         let mut out: Vec<Network> = Vec::new();
         for adapter in &self.adapters {
-            unsafe {
-                let mut list: *mut WLAN_PROFILE_INFO_LIST = std::ptr::null_mut();
-                if WlanGetProfileList(self.handle, adapter, None, &mut list) != 0 || list.is_null() {
+            for (name, raw) in self.profiles(adapter) {
+                if out.iter().any(|o| o.ssid == name) {
                     continue;
                 }
-                let n = (*list).dwNumberOfItems as usize;
-                for e in std::slice::from_raw_parts((*list).ProfileInfo.as_ptr(), n) {
-                    let end = e.strProfileName.iter().position(|c| *c == 0).unwrap_or(e.strProfileName.len());
-                    let name = String::from_utf16_lossy(&e.strProfileName[..end]);
-                    if out.iter().any(|o| o.ssid == name) {
-                        continue;
-                    }
-                    let connected = current.as_deref() == Some(name.as_str());
-                    out.push(Network { ssid: name.clone(), signal: None, security: self.profile_security(adapter, &e.strProfileName), connected, profile: Some(name) });
-                }
-                WlanFreeMemory(list as *const c_void);
+                let connected = current.as_deref() == Some(name.as_str());
+                out.push(Network { ssid: name.clone(), signal: None, security: self.profile_security(adapter, &raw), connected, profile: Some(name) });
             }
         }
         out.sort_by_key(|n| !n.connected);
         out
+    }
+
+    /// Perfis salvos do adaptador: nome e a forma crua que o Wlan pede de volta.
+    fn profiles(&self, adapter: &GUID) -> Vec<(String, [u16; 256])> {
+        unsafe {
+            let mut list: *mut WLAN_PROFILE_INFO_LIST = std::ptr::null_mut();
+            if WlanGetProfileList(self.handle, adapter, None, &mut list) != 0 || list.is_null() {
+                return Vec::new();
+            }
+            let n = (*list).dwNumberOfItems as usize;
+            let out = std::slice::from_raw_parts((*list).ProfileInfo.as_ptr(), n)
+                .iter()
+                .map(|e| {
+                    let end = e.strProfileName.iter().position(|c| *c == 0).unwrap_or(e.strProfileName.len());
+                    (String::from_utf16_lossy(&e.strProfileName[..end]), e.strProfileName)
+                })
+                .collect();
+            WlanFreeMemory(list as *const c_void);
+            out
+        }
     }
 
     /// Segurança escrita no perfil salvo.
@@ -265,6 +281,28 @@ fn generation(phy: i32) -> Option<&'static str> {
         10 => Some("Wi-Fi 6"),
         11 => Some("Wi-Fi 7"),
         _ => None,
+    }
+}
+
+/// O gerenciador de redes numera as repetidas ("Casa 2"). Devolve o nome de verdade, conferindo com
+/// os perfis salvos, que não dependem da localização.
+pub fn without_copy_number(name: String, adapter: &GUID) -> String {
+    if copy_base(&name).is_none() {
+        return name;
+    }
+    let saved: Vec<String> = Client::open().map(|c| c.profiles(adapter).into_iter().map(|(n, _)| n).collect()).unwrap_or_default();
+    real_name(name, &saved)
+}
+
+fn copy_base(name: &str) -> Option<&str> {
+    let (base, n) = name.rsplit_once(' ')?;
+    (!base.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(base)
+}
+
+fn real_name(name: String, saved: &[String]) -> String {
+    match copy_base(&name) {
+        Some(base) if !saved.contains(&name) && saved.iter().any(|s| s == base) => base.to_string(),
+        _ => name,
     }
 }
 
@@ -465,6 +503,15 @@ mod tests {
         let x = profile_xml("Casa & <Jardim>", Security::Wpa2, "a\"b");
         assert!(x.contains("Casa &amp; &lt;Jardim&gt;") && x.contains("a&quot;b") && x.contains("WPA2PSK"));
         assert!(!profile_xml("x", Security::Open, "").contains("sharedKey"));
+    }
+
+    #[test]
+    fn network_name_loses_only_the_copy_number() {
+        let real = |n: &str, saved: &[&str]| real_name(n.into(), &saved.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(real("Casa 2", &["Casa"]), "Casa");
+        assert_eq!(real("Casa 2", &["Casa", "Casa 2"]), "Casa 2");
+        assert_eq!(real("Apto 302", &["Casa"]), "Apto 302");
+        assert_eq!(real("Casa", &["Casa"]), "Casa");
     }
 
     #[test]

@@ -69,12 +69,17 @@ fn reg_dword(key: PCWSTR, value: PCWSTR) -> Option<u32> {
     rc.is_ok().then_some(v)
 }
 
+/// Bytes em GB como o Explorador e o Gerenciador de Tarefas contam (1024³).
+fn gb(bytes: u64) -> f32 {
+    bytes as f32 / (1024.0 * 1024.0 * 1024.0)
+}
+
 fn ram_gb() -> f32 {
     let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     if unsafe { GlobalMemoryStatusEx(&mut m) }.is_err() {
         return 0.0;
     }
-    m.ullTotalPhys as f32 / (1024.0 * 1024.0 * 1024.0)
+    gb(m.ullTotalPhys)
 }
 
 fn disk_gb() -> Option<(f32, f32)> {
@@ -82,7 +87,6 @@ fn disk_gb() -> Option<(f32, f32)> {
     let wide: Vec<u16> = drive.encode_utf16().chain(std::iter::once(0)).collect();
     let (mut free, mut total) = (0u64, 0u64);
     unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), None, Some(&mut total), Some(&mut free)) }.ok()?;
-    let gb = |b: u64| b as f32 / 1_000_000_000.0;
     Some((gb(free), gb(total)))
 }
 
@@ -113,7 +117,6 @@ fn disks() -> Vec<Disk> {
         } else {
             String::new()
         };
-        let gb = |b: u64| b as f32 / 1_000_000_000.0;
         out.push(Disk { letter, label, free_gb: gb(free), total_gb: gb(total) });
     }
     out.sort_by_key(|d| d.letter != system);
@@ -125,7 +128,9 @@ fn windows_version() -> String {
     let build: u32 = reg_string(key, w!("CurrentBuild")).and_then(|b| b.parse().ok()).unwrap_or(0);
     // ProductName ainda diz "Windows 10" no 11; a versão de verdade vem do build.
     let name = if build >= 22000 { "Windows 11" } else { "Windows 10" };
-    let edition = reg_string(key, w!("EditionID")).unwrap_or_default();
+    // "Windows 10 Home Single Language": daqui só serve o nome da edição.
+    let product = reg_string(key, w!("ProductName")).unwrap_or_default();
+    let edition = product.trim_start_matches("Windows 10").trim_start_matches("Windows 11");
     let display = reg_string(key, w!("DisplayVersion")).unwrap_or_default();
     let ubr = reg_dword(key, w!("UBR")).map(|u| format!(".{u}")).unwrap_or_default();
     format!("{name} {edition} {display} · build {build}{ubr}").split_whitespace().collect::<Vec<_>>().join(" ")

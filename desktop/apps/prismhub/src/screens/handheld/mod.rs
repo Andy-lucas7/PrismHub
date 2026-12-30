@@ -217,6 +217,8 @@ pub struct Handheld {
     drag: Option<Drag>,
     /// Posição do mouse (px da janela), para o destaque de hover.
     hover: Option<[f32; 2]>,
+    /// Teclado ou controle no comando: o mouse parado não acende nada até se mexer de novo.
+    hover_idle: bool,
     hl: std::cell::Cell<[f32; 4]>,
     hl_a: std::cell::Cell<f32>,
     hl_z: std::cell::Cell<u32>,
@@ -387,6 +389,7 @@ impl Handheld {
             radio_set_rx: None,
             drag: None,
             hover: None,
+            hover_idle: false,
             hl: std::cell::Cell::new([0.0; 4]),
             hl_a: std::cell::Cell::new(0.0),
             hl_z: std::cell::Cell::new(0),
@@ -631,6 +634,7 @@ impl Handheld {
 
     /// Ação de navegação (teclado, controle). Pode pedir algo ao app.
     pub fn action(&mut self, a: NavAction, games: &[Game]) -> Option<Command> {
+        self.hover_idle = true;
         if let Some(s) = &mut self.settings {
             let out = s.action(a, &mut self.prefs, &self.status, &mut self.dev, games);
             return self.settings_outcome(out, games);
@@ -1234,11 +1238,16 @@ impl Handheld {
     }
 
     pub fn pointer_move(&mut self, x: f32, y: f32, games: &[Game]) -> Option<Command> {
-        if self.hover.is_none_or(|[hx, hy]| (hx - x).abs() + (hy - y).abs() > 3.0) && (self.hf.is_some() || self.bar.is_some()) {
+        let moved = self.hover.is_none_or(|[hx, hy]| (hx - x).abs() + (hy - y).abs() > 3.0);
+        if moved && (self.hf.is_some() || self.bar.is_some()) {
             self.set_header_focus(None);
             self.bar = None;
         }
-        self.hover = Some([x, y]);
+        self.hover_idle &= !moved;
+        // Parado, guarda de onde saiu: um movimento lento também soma os 3 px.
+        if !self.hover_idle {
+            self.hover = Some([x, y]);
+        }
         // Passar o mouse no botão de desligar e subir abre o menu de energia (sem clicar).
         if self.quick && !self.confirm && !self.power_open && self.drag.is_none() {
             let [_, pr] = self.foot.get();
@@ -1806,7 +1815,7 @@ impl Handheld {
             }
         }
         if target.is_none() && self.hf.is_none() && self.bar.is_none() {
-            if let Some([x, y]) = self.hover.filter(|_| !self.drag.as_ref().is_some_and(|d| d.moved)) {
+            if let Some([x, y]) = self.hover.filter(|_| !self.hover_idle && !self.drag.as_ref().is_some_and(|d| d.moved)) {
                 let mut best: Option<(u32, paint::Rect, Hit)> = None;
                 for (z, r, h) in p.hits.iter() {
                     if x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom() && best.is_none_or(|(bz, _, _)| *z >= bz) {
