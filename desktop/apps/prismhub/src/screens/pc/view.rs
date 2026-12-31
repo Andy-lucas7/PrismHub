@@ -112,7 +112,7 @@ impl PcScreen {
         let k = p.k;
         let mut c = Pen::new(p, BACK);
         c.icons = self.icons.take();
-        c.milk = layout::GLASS[self.lay.look.glass.min(2)].1;
+        c.milk = self.milk();
         let (deep, look, edit) = (self.deep(), self.level(Mode::Look), self.edit.value);
         let page = self.slide.value;
         c.wall = (1.09 + 0.05 * deep, [(page - 4.0) * 16.0 / 1920.0, 0.0]);
@@ -601,7 +601,7 @@ impl PcScreen {
         let mut c = Pen::new(p, SHEET);
         c.icons = self.icons.take();
         c.hits = std::mem::take(&mut self.hits);
-        c.milk = layout::GLASS[self.lay.look.glass.min(2)].1;
+        c.milk = self.milk();
         if self.mode != Mode::Home {
             c.hits.clear();
         }
@@ -949,8 +949,15 @@ impl PcScreen {
         }
         let note = matches!(self.focus[Mode::Quick as usize], Cell::Note(_));
         let bar = matches!(self.focus[Mode::Quick as usize], Cell::Quick(Q::Bright | Q::Volume));
+        let list = match self.focus[Mode::Quick as usize] {
+            Cell::Quick(Q::Wifi) => Some("Redes"),
+            Cell::Quick(Q::Bluetooth) => Some("Aparelhos"),
+            _ => None,
+        };
         if bar {
             c.hints(&[(&[N::Back], "Voltar")], e);
+        } else if let Some(list) = list {
+            c.hints(&[(&[N::Confirm], "Usar"), (&[N::Options], list), (&[N::TabPrev, N::TabNext], "Faixa"), (&[N::Back], "Voltar")], e);
         } else {
             c.hints(&[(&[N::Confirm], if note { "Dispensar" } else { "Usar" }), (&[N::TabPrev, N::TabNext], "Faixa"), (&[N::Back], "Voltar")], e);
         }

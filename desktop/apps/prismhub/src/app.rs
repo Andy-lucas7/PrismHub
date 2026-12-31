@@ -1948,7 +1948,8 @@ impl App {
 
     pub fn open_net(&mut self, which: RadioWhich) {
         self.net.pad = self.input.last_source() == prism_ui::input::InputSource::Gamepad;
-        self.net.open(which);
+        let milk = (!self.overlay.open && self.pc_on()).then(|| self.pc.milk());
+        self.net.open(which, milk);
         self.net_was_open = true;
     }
 
@@ -1959,6 +1960,7 @@ impl App {
             self.net_was_open = false;
             self.handheld.refresh_radios();
             self.overlay.refresh_radios();
+            self.pc.refresh_radios();
             return true;
         }
         moving

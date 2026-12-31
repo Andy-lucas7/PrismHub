@@ -123,6 +123,8 @@ pub struct Painter<'a> {
     pub last: Option<Rect>,
     /// Sem vidro (fundo preto): opacidade fixa dos cartões, para aparecerem.
     pub flat_tint: Option<f32>,
+    /// Desenhando dentro de um cartão que já é vidro claro: os botões só clareiam, sem outro vidro.
+    pub on_glass: bool,
     /// Fundo desfocado do tamanho do alvo: os painéis recortam dele (sobreposição e teclado).
     pub frost: Option<nivra::compositor::TextureId>,
 }
@@ -282,7 +284,7 @@ pub const PANEL_BLUR: f32 = 28.0;
 impl<'a> Painter<'a> {
     /// `s` = escala da interface (1 = 96 DPI). Sem `backdrop` no pincel, os painéis saem sem vidro.
     pub fn new(pen: nivra::Painter<'a>, s: f32) -> Self {
-        Self { pen, s, hot: Vec::new(), last: None, flat_tint: None, frost: None }
+        Self { pen, s, hot: Vec::new(), last: None, flat_tint: None, on_glass: false, frost: None }
     }
 }
 
@@ -325,6 +327,13 @@ impl Painter<'_> {
         self.rect(z, full, 0.0, [0.0, 0.0, 0.0, dark * k]);
     }
 
+    /// Vidro da Home PC: o que está atrás bem desfocado, com um véu leve. `k` = quanto já entrou.
+    pub fn frosted(&mut self, z: u32, r: Rect, radius: f32, blur: f32, dark: f32, k: f32) {
+        let look = GlassLook { blur: blur * k, saturation: 1.0 + 0.5 * k, opacity: (k * 4.0).min(1.0), ..GlassLook::default() };
+        let dark = if self.glass_plate(z, r, radius, look) { dark } else { 0.9 };
+        self.rect(z, r, radius, [0.02, 0.02, 0.035, dark]);
+    }
+
     /// Botão redondo "fechar" (X) no canto, clicável como Voltar.
     pub fn close_button(&mut self, z: u32, r: Rect, glyph: char) {
         let s = self.s;
@@ -344,6 +353,10 @@ impl Painter<'_> {
     /// Painel de vidro do canvas: rgba(28,28,34,.42) com borda branca a 14%. Sobre o fundo
     /// desfocado da sobreposição ele lê como vidro; no hub, como cartão escuro.
     pub fn glass(&mut self, z: u32, r: Rect, radius: f32) {
+        if self.on_glass {
+            let line = self.s;
+            return self.panel(z, r, radius, white(0.1), line, white(0.14));
+        }
         let a = self.flat_tint.unwrap_or(0.66);
         self.glass_alpha(z, r, radius, a);
     }

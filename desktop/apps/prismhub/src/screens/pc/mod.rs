@@ -1244,6 +1244,7 @@ impl PcScreen {
             NavAction::Options => match (self.mode, self.foc()) {
                 (Mode::Apps, Cell::App(i)) => self.put_on_home(i),
                 (Mode::Folder, Cell::Inside(i)) => self.take_out(i),
+                (Mode::Quick, Cell::Quick(q)) => self.open_radio(q),
                 _ => {}
             },
             NavAction::Favorite | NavAction::Dismiss if matches!(self.mode, Mode::Apps | Mode::Folder) => self.type_here(),
@@ -1512,7 +1513,7 @@ impl PcScreen {
                     }
                     Some(_) => {}
                     // Sem rádio que se ligue: a lista de redes diz o que há.
-                    None => self.requests.push(Request::Net(which)),
+                    None => self.open_radio(q),
                 }
             }
             Q::Cast => self.leave_quick(Request::Stream),
@@ -1544,6 +1545,26 @@ impl PcScreen {
                 }
             }
         }
+    }
+
+    /// A lista de redes ou de aparelhos, por cima do painel.
+    fn open_radio(&mut self, q: Q) {
+        match q {
+            Q::Wifi => self.requests.push(Request::Net(RadioWhich::Wifi)),
+            Q::Bluetooth => self.requests.push(Request::Net(RadioWhich::Bluetooth)),
+            _ => {}
+        }
+    }
+
+    pub fn refresh_radios(&mut self) {
+        if self.mode == Mode::Quick {
+            self.radios_rx = Some(radios::read());
+        }
+    }
+
+    /// Dose de branco do vidro escolhido na aparência.
+    pub fn milk(&self) -> f32 {
+        layout::GLASS[self.lay.look.glass.min(2)].1
     }
 
     fn leave_quick(&mut self, r: Request) {
@@ -1621,6 +1642,13 @@ impl PcScreen {
 
     /// Botão direito ou toque longo.
     pub fn secondary(&mut self, x: f32, y: f32) {
+        if self.mode == Mode::Quick {
+            if let Some(c @ Cell::Quick(q)) = self.at(x, y) {
+                self.set_focus(c);
+                self.open_radio(q);
+            }
+            return;
+        }
         if self.mode != Mode::Home || self.held.is_some() || self.launch.is_some() {
             return;
         }
