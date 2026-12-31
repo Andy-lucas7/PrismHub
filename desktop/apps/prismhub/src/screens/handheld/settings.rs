@@ -144,11 +144,11 @@ fn update_row() -> Row {
 fn usb_mouse_row() -> Row {
     use crate::mouse_driver::State;
     let (desc, button) = match crate::mouse_driver::state() {
-        State::None => ("O modo mouse e o teclado virtual passam a valer em todas as janelas, até nas de permissão. O Windows pergunta antes; tenha um mouse por perto só desta vez".into(), "Instalar"),
+        State::None => ("Modo mouse e teclado virtual em todas as janelas, até nas de permissão".into(), "Instalar"),
         State::Ours => ("Instalado: valem em todas as janelas do Windows".into(), "Remover"),
         State::Other => ("Instalado por outro programa: valem em todas as janelas do Windows".into(), "Pronto"),
         State::Downloading => ("Baixando…".into(), "Aguarde"),
-        State::Asking => ("Responda à pergunta do Windows".into(), "Aguarde"),
+        State::Asking => ("Responda ao Windows com um mouse ou teclado comum, só desta vez".into(), "Aguarde"),
         State::Failed(why) => (why, "Instalar"),
     };
     Row::Action { id: "usb_mouse", title: "Mouse e teclado USB", desc, button }
