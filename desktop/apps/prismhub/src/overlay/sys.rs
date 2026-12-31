@@ -302,7 +302,8 @@ pub fn tap_key(vk: u16) {
     });
 }
 
-fn key_event(vk: u16, up: bool) {
+/// Aperta ou solta uma tecla, pelo teclado USB se instalado.
+pub fn key_event(vk: u16, up: bool) {
     if prism_stream::vhid::key(vk, !up) {
         return;
     }

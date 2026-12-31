@@ -227,10 +227,15 @@ pub fn ready() -> bool {
     with(|_| true)
 }
 
+/// Tamanho do monitor principal, o único que a posição do mouse USB alcança (ele começa em 0, 0).
+pub fn screen() -> (i32, i32) {
+    // SAFETY: só consulta.
+    unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+}
+
 /// Ponteiro no pixel (x, y) do monitor principal.
 pub fn move_to(x: i32, y: i32) -> bool {
-    // SAFETY: só consulta.
-    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    let (w, h) = screen();
     drive(|d| d.write(&absolute(to_scale(x, w), to_scale(y, h))))
 }
 
@@ -256,9 +261,24 @@ pub fn button(button: u8, down: bool) -> bool {
     })
 }
 
+/// Solta tudo o que estiver apertado.
+pub fn release() {
+    drive(Device::rest);
+}
+
 /// Aperta ou solta a tecla de código virtual `vk`.
 pub fn key(vk: u16, down: bool) -> bool {
     let Some(usage) = usage_of(vk, layout()) else { return false };
+    if !down && !with(|d| d.holds(usage)) {
+        return false;
+    }
+    drive(|d| d.set_key(usage, down))
+}
+
+/// Aperta ou solta a tecla da posição `scan` (scancode do Windows; `extended` = com o prefixo E0).
+pub fn key_at(scan: u16, extended: bool, down: bool) -> bool {
+    let usage = if extended { usage_of_extended(scan) } else { usage_of_scan(u32::from(scan)) };
+    let Some(usage) = usage else { return false };
     if !down && !with(|d| d.holds(usage)) {
         return false;
     }
@@ -271,8 +291,9 @@ pub fn chord(vks: &[u16]) -> bool {
     let Some(usages) = vks.iter().map(|vk| usage_of(*vk, hkl)).collect::<Option<Vec<u8>>>() else { return false };
     drive(|d| {
         let down = usages.iter().all(|u| d.set_key(*u, true));
-        let up = usages.iter().rev().fold(true, |ok, u| d.set_key(*u, false) && ok);
-        down && up
+        // Solta todas, mesmo que uma falhe.
+        let stuck = usages.iter().rev().filter(|u| !d.set_key(**u, false)).count();
+        down && stuck == 0
     })
 }
 
@@ -399,6 +420,30 @@ fn usage_of_scan(scan: u32) -> Option<u8> {
         0x5A, 0x5B, 0x62, 0x63, 0, 0, 0x64, 0x44, 0x45, // 50: numérico, <>, F11, F12
     ];
     BY_SCAN.get(scan as usize).copied().filter(|u| *u != 0)
+}
+
+fn usage_of_extended(scan: u16) -> Option<u8> {
+    Some(match scan {
+        0x1C => 0x58,
+        0x1D => 0xE4,
+        0x35 => 0x54,
+        0x37 => 0x46,
+        0x38 => 0xE6,
+        0x47 => 0x4A,
+        0x48 => 0x52,
+        0x49 => 0x4B,
+        0x4B => 0x50,
+        0x4D => 0x4F,
+        0x4F => 0x4D,
+        0x50 => 0x51,
+        0x51 => 0x4E,
+        0x52 => 0x49,
+        0x53 => 0x4C,
+        0x5B => 0xE3,
+        0x5C => 0xE7,
+        0x5D => 0x65,
+        _ => return None,
+    })
 }
 
 /// "none": sem driver. "ours": instalado por aqui (dá para remover). "other": já estava no PC.
@@ -620,7 +665,29 @@ mod tests {
             while (p.x, p.y) != (77, 99) && t.elapsed() < Duration::from_secs(2) {
                 let _ = GetCursorPos(&mut p);
             }
+            // O toque e o teclado do celular passam para os aparelhos USB enquanto a pergunta está aberta.
+            use crate::wire::Event;
+            let (w, h) = screen();
+            let mut phone = crate::input::Injector::new(std::sync::Arc::new(|_, _, _| {}));
+            phone.screen = windows::Win32::Foundation::RECT { left: 0, top: 0, right: w, bottom: h };
+            let seen = |ok: &dyn Fn() -> bool| {
+                let t = Instant::now();
+                while !ok() && t.elapsed() < Duration::from_secs(2) {}
+                ok()
+            };
+            // Uma thread nova nasce na área comum, como as do PrismHub: para ela a consulta falha.
+            let steps = std::thread::spawn(move || {
+                phone.apply(vec![Event::MouseAt(32768, 32768), Event::MouseMove(5, 0), Event::Key(15, true)]);
+                phone
+            });
+            let mut phone = steps.join().unwrap();
+            let middle = seen(&|| (at().0 - w / 2 - 5).abs() <= 1 && (at().1 - h / 2).abs() <= 1);
+            let tab = seen(&|| held(VK_TAB));
+            phone.apply(vec![Event::Key(15, false)]);
+            let untab = seen(&|| !held(VK_TAB));
+            println!("celular na outra área: cursor {:?} {middle}, Tab {tab}, solto {untab}", at());
             SwitchDesktop(home).unwrap();
+            assert!(middle && tab && untab);
             assert!(blind, "a consulta devia falhar fora da área de trabalho comum");
             assert!(moved && (p.x, p.y) == (77, 99), "{p:?}");
         })

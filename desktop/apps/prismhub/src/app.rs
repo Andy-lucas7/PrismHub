@@ -1321,10 +1321,10 @@ impl App {
         self.input.wants_tick() || prism_library::info::take_fresh()
     }
 
-    /// O Windows escureceu a tela para pedir permissão. Com o mouse USB dá para responder pelo controle:
+    /// O Windows abriu uma pergunta de permissão. Com o mouse USB dá para responder pelo controle:
     /// o modo mouse liga sozinho e, se não estava ligado antes, sai junto com ela.
     fn follow_prompt(&mut self) -> bool {
-        let prompt = prism_stream::input::pointer().is_err();
+        let prompt = prism_stream::input::prompt_open();
         if prompt && self.mouse.is_none() && prism_stream::vhid::ready() {
             self.mouse = Some(MouseMode::new(true));
             self.input.reset();

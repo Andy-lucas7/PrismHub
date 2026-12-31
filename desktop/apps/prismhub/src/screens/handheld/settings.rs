@@ -342,6 +342,7 @@ impl Settings {
             }
             CONTROLS => vec![
                 usb_mouse_row(),
+                Row::Toggle { id: "prompt_visible", title: "Pergunta do Windows na transmissão", desc: "Abre sem escurecer a tela, para aparecer no celular. Protege menos o PC".into(), on: crate::prompt::visible() },
                 Row::Toggle { id: "swap_ab", title: "Confirmar com o botão da direita", desc: "Troca A e B (B no Xbox, ○ no PlayStation, A no Switch confirma)".into(), on: prefs.swap_confirm },
                 Row::Choice {
                     id: "kbd_combo",
@@ -868,6 +869,10 @@ impl Settings {
             "share" => prefs.share_playing = on,
             "wifi" | "bluetooth" => {
                 self.net.net.toggle_radio();
+                return Outcome::Stay;
+            }
+            "prompt_visible" => {
+                crate::prompt::set_visible(on);
                 return Outcome::Stay;
             }
             "autostart" => {

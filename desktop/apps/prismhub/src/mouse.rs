@@ -3,6 +3,9 @@
 //!
 //! Com o mouse USB instalado ([`prism_stream::vhid`]) tudo sai por ele e vale também nas janelas de
 //! administrador e na tela de permissão; sem ele, pelo `SendInput`.
+//!
+//! O direcional anda como o teclado: direita é Tab, esquerda é Shift+Tab. Vale o último usado: depois
+//! dele o A é Enter; depois do analógico, o A volta a ser clique.
 
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
@@ -17,6 +20,8 @@ use windows::Win32::System::Threading::{
     CreateWaitableTimerExW, GetCurrentThread, SetThreadPriority, SetWaitableTimer, WaitForSingleObject, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
     INFINITE, THREAD_PRIORITY_HIGHEST,
 };
+
+use crate::overlay::sys::key_event;
 
 /// Passo com o analógico em uso e parado.
 const STEP_MS: i64 = 4;
@@ -106,7 +111,7 @@ impl Cursor {
         let known = match seen {
             Ok(Some((x, y))) => self.at.or(Some((x as f32, y as f32))),
             Ok(None) => None,
-            Err(()) => Some(self.at.unwrap_or_else(|| {
+            Err(_) => Some(self.at.unwrap_or_else(|| {
                 let m = monitor(0, 0);
                 (m.right as f32 / 2.0, m.bottom as f32 / 2.0)
             })),
@@ -165,6 +170,37 @@ impl Cursor {
     }
 }
 
+const TAB: u16 = 0x09;
+const ENTER: u16 = 0x0D;
+const SHIFT: u16 = 0x10;
+const ESC: u16 = 0x1B;
+/// Na ordem de `PointerPad::dpad`: cima, baixo, esquerda, direita.
+const DPAD: [&[u16]; 4] = [&[0x26], &[0x28], &[SHIFT, TAB], &[TAB]];
+
+/// Teclas apertadas por um botão do controle, soltas junto com ele.
+#[derive(Default)]
+struct Keys(&'static [u16]);
+
+impl Keys {
+    fn press(&mut self, keys: &'static [u16]) {
+        self.release();
+        self.0 = keys;
+        keys.iter().for_each(|k| key_event(*k, false));
+    }
+
+    fn release(&mut self) {
+        std::mem::take(&mut self.0).iter().rev().for_each(|k| key_event(*k, true));
+    }
+}
+
+/// O que o botão A está segurando.
+#[derive(Clone, Copy, PartialEq)]
+enum Holding {
+    Nothing,
+    Enter,
+    LeftButton,
+}
+
 fn run(stop: &AtomicBool) {
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
@@ -172,8 +208,14 @@ fn run(stop: &AtomicBool) {
     let clock = Clock::new();
     let mut pad = PadPointer::default();
     let mut cursor = Cursor { usb: vhid::ready(), at: None, rest: (0.0, 0.0), soft: 0 };
-    let mut clicks = [Click::default(), Click::default()];
     let mut wheel = Wheel::default();
+    let mut dpad: [(Click, Keys); 4] = Default::default();
+    let (mut south, mut west, mut east) = (Click::default(), Click::default(), Click::default());
+    let (mut enter, mut esc) = (Keys::default(), Keys::default());
+    let mut holding = Holding::Nothing;
+    // Vale o teclado (direcional) ou o cursor. Uma pergunta do Windows começa com um botão já em foco.
+    let mut by_keys = false;
+    let (mut prompt, mut looked) = (false, None::<Instant>);
     let (mut last, mut moved) = (Instant::now(), Instant::now());
     while !stop.load(Relaxed) {
         let now = pad.read();
@@ -188,19 +230,64 @@ fn run(stop: &AtomicBool) {
             // Parado, quem manda na posição é o Windows: outro mouse pode ter mexido.
             cursor.at = None;
         }
-        for (i, held) in [now.south, now.west].into_iter().enumerate() {
-            if let Some(down) = clicks[i].set(held) {
-                cursor.click(i as u8, down);
+        if looked.is_none_or(|t| t.elapsed().as_millis() >= 50) {
+            looked = Some(last);
+            let open = input::prompt_open();
+            by_keys |= open && !prompt;
+            prompt = open;
+        }
+        for ((button, down), (held, keys)) in dpad.iter_mut().zip(now.dpad.into_iter().zip(DPAD)) {
+            match button.set(held) {
+                Some(true) => {
+                    down.press(keys);
+                    by_keys = true;
+                }
+                Some(false) => down.release(),
+                None => {}
             }
+        }
+        by_keys &= !moving;
+        // O A solta o que apertou, mesmo que a vez tenha mudado no meio.
+        match (south.set(now.south), holding) {
+            (Some(true), _) if by_keys => {
+                enter.press(&[ENTER]);
+                holding = Holding::Enter;
+            }
+            (Some(true), _) => {
+                cursor.click(0, true);
+                holding = Holding::LeftButton;
+            }
+            (Some(false), Holding::Enter) => {
+                enter.release();
+                holding = Holding::Nothing;
+            }
+            (Some(false), Holding::LeftButton) => {
+                cursor.click(0, false);
+                holding = Holding::Nothing;
+            }
+            _ => {}
+        }
+        if let Some(down) = west.set(now.west) {
+            cursor.click(1, down);
+        }
+        // Fora da pergunta o B sai do modo mouse, e quem cuida disso é a janela do hub.
+        match east.set(now.east) {
+            Some(true) if prompt => esc.press(&[ESC]),
+            Some(false) => esc.release(),
+            _ => {}
         }
         // O mouse USB só tem dentes inteiros; o `SendInput` aceita um quarto, que rola mais macio.
         let turn = wheel.turn(now.right_y, dt, if cursor.usb { 1.0 } else { 0.25 });
         cursor.wheel(turn);
         clock.sleep(if moving || now.right_y != 0.0 { STEP_MS } else { IDLE_MS });
     }
-    for (i, c) in clicks.iter_mut().enumerate() {
-        if c.set(false).is_some() {
-            cursor.click(i as u8, false);
-        }
+    dpad.iter_mut().for_each(|(_, k)| k.release());
+    enter.release();
+    esc.release();
+    if holding == Holding::LeftButton {
+        cursor.click(0, false);
+    }
+    if west.set(false).is_some() {
+        cursor.click(1, false);
     }
 }

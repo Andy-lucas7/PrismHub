@@ -242,6 +242,9 @@ pub struct PointerPad {
     pub right_y: f32,
     pub south: bool,
     pub west: bool,
+    pub east: bool,
+    /// Direcional: cima, baixo, esquerda, direita.
+    pub dpad: [bool; 4],
 }
 
 impl PadPointer {
@@ -265,8 +268,19 @@ impl PadPointer {
                     let axis = |a| g::SDL_GetGamepadAxis(pad, a);
                     self.left.set(key, axis(g::SDL_GAMEPAD_AXIS_LEFTX), axis(g::SDL_GAMEPAD_AXIS_LEFTY));
                     self.right.set(key, 0, axis(g::SDL_GAMEPAD_AXIS_RIGHTY));
-                    out.south |= g::SDL_GetGamepadButton(pad, g::SDL_GAMEPAD_BUTTON_SOUTH);
-                    out.west |= g::SDL_GetGamepadButton(pad, g::SDL_GAMEPAD_BUTTON_WEST);
+                    let held = |b| g::SDL_GetGamepadButton(pad, b);
+                    out.south |= held(g::SDL_GAMEPAD_BUTTON_SOUTH);
+                    out.west |= held(g::SDL_GAMEPAD_BUTTON_WEST);
+                    out.east |= held(g::SDL_GAMEPAD_BUTTON_EAST);
+                    let dpad = [
+                        g::SDL_GAMEPAD_BUTTON_DPAD_UP,
+                        g::SDL_GAMEPAD_BUTTON_DPAD_DOWN,
+                        g::SDL_GAMEPAD_BUTTON_DPAD_LEFT,
+                        g::SDL_GAMEPAD_BUTTON_DPAD_RIGHT,
+                    ];
+                    for (on, b) in out.dpad.iter_mut().zip(dpad) {
+                        *on |= held(b);
+                    }
                 }
                 SDL_free(ids.cast());
             }

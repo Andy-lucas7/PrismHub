@@ -13,6 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorInfo, GetSystemMetrics, CURSORINFO, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
+use crate::vhid;
 use crate::wire::{Event, Pad};
 
 pub type Rumble = Arc<dyn Fn(u8, u8, u8) + Send + Sync>;
@@ -36,6 +37,11 @@ pub struct Injector {
     keys: BTreeSet<u16>,
     buttons: BTreeSet<u8>,
     rumble: Rumble,
+    /// Uma pergunta do Windows está aberta: o mouse e o teclado do celular vão pelos aparelhos USB.
+    usb: bool,
+    /// Quando se procurou a pergunta, e onde o cursor está nela, que o Windows não diz.
+    looked: Option<Instant>,
+    prompt_at: Option<(i32, i32)>,
     /// Monitor transmitido, para o toque direto.
     pub screen: RECT,
 }
@@ -169,12 +175,27 @@ pub fn turn_wheel(delta: i32) {
     send(&[mouse(0, 0, delta, MOUSEEVENTF_WHEEL)]);
 }
 
-/// Onde está o ponteiro. `Err`: o Windows está na tela de permissão, que não se deixa consultar;
-/// `Ok(None)`: um jogo o escondeu.
-pub fn pointer() -> Result<Option<(i32, i32)>, ()> {
+/// O Windows está na tela de permissão (ou na de bloqueio), que não se deixa consultar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Prompt;
+
+/// Onde está o ponteiro. `Ok(None)`: um jogo o escondeu.
+pub fn pointer() -> Result<Option<(i32, i32)>, Prompt> {
     let mut c = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
-    unsafe { GetCursorInfo(&mut c) }.map_err(|_| ())?;
+    unsafe { GetCursorInfo(&mut c) }.map_err(|_| Prompt)?;
     Ok((c.flags.0 != 0 && !c.hCursor.is_invalid()).then_some((c.ptScreenPos.x, c.ptScreenPos.y)))
+}
+
+/// O Windows está perguntando algo que só um mouse ou teclado de verdade responde: a tela escurecida, ou a
+/// mesma janela sem o escurecimento.
+pub fn prompt_open() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
+    if pointer().is_err() {
+        return true;
+    }
+    let mut name = [0u16; 64];
+    let n = unsafe { GetClassNameW(GetForegroundWindow(), &mut name) }.max(0) as usize;
+    String::from_utf16_lossy(&name[..n]) == "Credential Dialog Xaml Host"
 }
 
 /// Texto pelo teclado USB, se ele está instalado e o layout alcança a letra; senão como teclas Unicode,
@@ -186,7 +207,7 @@ pub fn type_text(s: &str) {
     for c in s.chars() {
         if short {
             send(&std::mem::take(&mut v));
-            if crate::vhid::type_char(c) {
+            if vhid::type_char(c) {
                 continue;
             }
         }
@@ -219,6 +240,9 @@ impl Injector {
             keys: BTreeSet::new(),
             buttons: BTreeSet::new(),
             rumble,
+            usb: false,
+            looked: None,
+            prompt_at: None,
             screen: RECT::default(),
         }
     }
@@ -227,7 +251,11 @@ impl Injector {
         let mut v = Vec::new();
         // Onde o ponteiro estará depois do que já está em `v`.
         let mut pointer = None;
+        self.look();
         for e in events {
+            if self.by_usb(&e) {
+                continue;
+            }
             match e {
                 Event::Pad(i, p) => self.pad(i, p),
                 Event::PadGone(i) => {
@@ -277,6 +305,44 @@ impl Injector {
             }
         }
         send(&v);
+    }
+
+    fn look(&mut self) {
+        if self.looked.is_some_and(|t| t.elapsed() < Duration::from_millis(50)) {
+            return;
+        }
+        self.looked = Some(Instant::now());
+        let usb = prompt_open() && vhid::ready();
+        if usb && !self.usb {
+            self.prompt_at = None;
+        }
+        self.usb = usb;
+    }
+
+    /// O comando saiu pelo mouse ou teclado USB. O que foi apertado por eles também é solto por eles,
+    /// mesmo depois de a pergunta fechar.
+    fn by_usb(&mut self, e: &Event) -> bool {
+        match *e {
+            Event::MouseButton(b @ 1..=3, false) => !self.buttons.contains(&b) && vhid::button(b - 1, false),
+            Event::Key(k, false) => !self.keys.contains(&k) && scan(k).is_some_and(|(sc, ext)| vhid::key_at(sc, ext, false)),
+            _ if !self.usb => false,
+            Event::MouseMove(x, y) => {
+                let (w, h) = vhid::screen();
+                let from = self.prompt_at.or_else(|| pointer().ok().flatten()).unwrap_or((w / 2, h / 2));
+                let to = ((from.0 + i32::from(x)).clamp(0, w - 1), (from.1 + i32::from(y)).clamp(0, h - 1));
+                self.prompt_at = Some(to);
+                vhid::move_to(to.0, to.1)
+            }
+            Event::MouseAt(x, y) => {
+                let to = self.at(x, y);
+                self.prompt_at = Some(to);
+                vhid::move_to(to.0, to.1)
+            }
+            Event::MouseButton(b @ 1..=3, true) => vhid::button(b - 1, true),
+            Event::Wheel(y, _) => vhid::wheel(i32::from(y) / 120),
+            Event::Key(k, true) => scan(k).is_some_and(|(sc, ext)| vhid::key_at(sc, ext, true)),
+            _ => false,
+        }
     }
 
     /// Ponto do monitor transmitido, em pixels.
@@ -358,6 +424,9 @@ impl Injector {
 
     /// Solta tudo o que ficou apertado. Os controles seguem ligados, em repouso.
     pub fn release(&mut self) {
+        if self.usb {
+            vhid::release();
+        }
         let mut v: Vec<INPUT> = std::mem::take(&mut self.keys).into_iter().filter_map(|k| key_input(k, false)).collect();
         v.extend(std::mem::take(&mut self.buttons).into_iter().filter_map(|b| button_input(b, false)));
         send(&v);
