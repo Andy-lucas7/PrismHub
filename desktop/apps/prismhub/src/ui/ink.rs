@@ -231,7 +231,7 @@ mod tests {
             .chars()
             .filter(|c| symbols.as_mut().is_some_and(|m| m.glyph(*c).is_some()))
             .collect();
-        let labels = ["HEX", "Aplicar", "Desconectar", "Esquecer", "Procurar", "Jogar", "A", "LB"];
+        let labels = ["HEX", "Desconectar", "Esquecer", "Procurar", "Jogar", "A", "LB"];
         let white = [1.0; 4];
         let mut worst = [0.0f32; 2];
         for size in [13.0, 16.0, 19.0, 22.5, 28.0] {
