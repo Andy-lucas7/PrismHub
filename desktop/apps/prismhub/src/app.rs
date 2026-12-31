@@ -1795,7 +1795,11 @@ impl App {
                     self.after_overlay_closed();
                 }
             }
-            overlay::Out::ShowHub => {
+            overlay::Out::ExitGame(hwnd) => {
+                match self.overlay.running(false) {
+                    Some(r) => self.resume.close(r),
+                    None => overlay::sys::end_window(hwnd, |_| {}),
+                }
                 crate::startlog::write(format_args!("janela mostrada: pedido da sobreposição"));
                 self.overlay.keep_focus();
                 self.after_overlay_closed();

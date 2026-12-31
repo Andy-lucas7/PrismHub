@@ -91,6 +91,23 @@ impl ResumeCard {
         self.since = None;
     }
 
+    /// Fecha já, sem pedir de novo ("Sair do jogo", confirmado na sobreposição): o card
+    /// acompanha e avisa se não der.
+    pub fn close(&mut self, running: Running) {
+        let hwnd = running.hwnd;
+        self.set(running, false);
+        self.end(hwnd);
+    }
+
+    fn end(&mut self, hwnd: isize) {
+        self.confirm = false;
+        let closing = Arc::new(OnceLock::new());
+        self.closing = Some(Arc::clone(&closing));
+        sys::end_window(hwnd, move |ok| {
+            let _ = closing.set(ok);
+        });
+    }
+
     pub fn focused(&self) -> bool {
         self.card.is_some() && self.focus.is_some()
     }
@@ -113,12 +130,7 @@ impl ResumeCard {
         } else if self.closing.as_ref().is_some_and(|c| c.get().is_none()) {
             // Já está fechando.
         } else if self.confirm {
-            self.confirm = false;
-            let closing = Arc::new(OnceLock::new());
-            self.closing = Some(Arc::clone(&closing));
-            sys::end_window(hwnd, move |ok| {
-                let _ = closing.set(ok);
-            });
+            self.end(hwnd);
         } else {
             self.closing = None;
             self.confirm = true;

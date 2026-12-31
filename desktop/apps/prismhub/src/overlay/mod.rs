@@ -131,8 +131,8 @@ impl Ctl {
 /// Pedidos ao app.
 pub enum Out {
     None,
-    /// Mostrar o hub.
-    ShowHub,
+    /// "Sair do jogo" confirmado: fechar a janela e mostrar o hub.
+    ExitGame(isize),
     /// Mostrar o hub deixando o jogo aberto.
     Suspend,
     /// Abrir o teclado virtual sobre este programa (a sobreposição já fechou).
@@ -1267,10 +1267,9 @@ impl Overlay {
             Ctl::Resume => self.close(),
             Ctl::Exit => {
                 if let (true, Some((_, h))) = (self.confirmed(c), pid_hwnd) {
-                    sys::close_window(h);
                     self.open = false;
                     self.save_notes();
-                    return Out::ShowHub;
+                    return Out::ExitGame(h);
                 }
             }
             Ctl::Shot => {
