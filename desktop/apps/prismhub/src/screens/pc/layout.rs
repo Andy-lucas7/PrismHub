@@ -119,6 +119,22 @@ impl Turn {
     pub const ALL: [(Turn, &'static str); 4] = [(Turn::Slide, "Deslizar"), (Turn::Fade, "Esmaecer"), (Turn::Depth, "Profundidade"), (Turn::Cube, "Cubo")];
 }
 
+/// O que fica atrás dos ícones dos apps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Plate {
+    /// Nada: só o ícone, como no Windows.
+    #[default]
+    Bare,
+    Graphite,
+    White,
+    /// A cor do próprio ícone.
+    Tinted,
+}
+
+impl Plate {
+    pub const ALL: [(Plate, &'static str); 4] = [(Plate::Bare, "Só o ícone"), (Plate::Graphite, "Grafite"), (Plate::White, "Branco"), (Plate::Tinted, "Cor do app")];
+}
+
 /// Fontes do relógio (a família de cada uma e o peso embutido).
 pub const FONTS: [&str; 4] = ["Outfit", "Inter", "Space Grotesk", "JetBrains Mono"];
 /// Quanto de branco o vidro leva.
@@ -134,11 +150,12 @@ pub struct Look {
     pub font: usize,
     pub turn: Turn,
     pub glass: usize,
+    pub plate: Plate,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { wall: 0, animated: false, photo: None, font: 0, turn: Turn::Slide, glass: 1 }
+        Self { wall: 0, animated: false, photo: None, font: 0, turn: Turn::Slide, glass: 1, plate: Plate::Bare }
     }
 }
 
@@ -454,5 +471,11 @@ mod tests {
         assert_eq!(serde_json::from_slice::<Layout>(&serde_json::to_vec(&l).unwrap()).unwrap(), l);
         // Um arquivo de antes, sem os campos novos, continua abrindo.
         assert_eq!(serde_json::from_str::<Layout>("{}").unwrap(), Layout::default());
+    }
+
+    #[test]
+    fn pagina_antiga_abre_com_so_o_icone() {
+        let l: Layout = serde_json::from_str(r#"{"look":{"wall":2,"glass":0},"seeded":true}"#).unwrap();
+        assert_eq!((l.look.plate, l.look.wall), (Plate::Bare, 2));
     }
 }

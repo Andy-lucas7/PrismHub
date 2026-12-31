@@ -7,6 +7,7 @@ mod icons;
 mod layout;
 mod live;
 mod media;
+mod panel;
 mod pen;
 mod view;
 pub mod walls;
@@ -22,11 +23,13 @@ use prism_ui::motion::Spring;
 use prism_ui::Direction;
 
 use crate::overlay::apps::{self, App};
+use crate::system::audio::Endpoints;
 use crate::system::controls::{self, Brightness};
 use crate::system::radios::{self, RadioWhich, Radios};
 use crate::system::DeviceStatus;
 use crate::ui::{fx, TextField};
-use layout::{AppRef, Item, Kind, Layout, Turn, Widget, COLS, MAX_PAGES, ROWS};
+use layout::{AppRef, Item, Kind, Layout, Plate, Turn, Widget, COLS, MAX_PAGES, ROWS};
+use panel::{Change, Energy};
 use pen::R;
 
 /// Fontes do relógio que o hub ainda não tinha.
@@ -45,6 +48,15 @@ const CONFIRM: f32 = 3.0;
 const APPS_FRESH: Duration = Duration::from_secs(120);
 const PAD_EVERY: Duration = Duration::from_secs(30);
 const MAX_PICTURES: usize = 80;
+/// Quanto um dente da roda, uma seta ou um passo do analógico muda no brilho e no volume.
+const NOTCH: f32 = 0.05;
+/// Avisos à vista no painel rápido.
+const NOTES: usize = 3;
+/// Lugares em `bars`.
+const BRIGHT: usize = 0;
+const VOLUME: usize = 1;
+/// Largura da casa do brilho e do volume no painel, e o começo e o tamanho da barra nela.
+const SLIDER: (f32, f32, f32) = (572.0, 47.0, 424.0);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(crate) enum Mode {
@@ -84,6 +96,12 @@ pub(crate) enum Q {
     Music,
     Game,
     Pad,
+    Output,
+    Energy,
+    Mic,
+    Files,
+    Tasks,
+    Windows,
     Lock,
     Sleep,
     Restart,
@@ -95,7 +113,6 @@ pub(crate) enum Q {
 pub(crate) enum Cell {
     Cat,
     Console,
-    Pc,
     Item(u32),
     Name,
     Inside(usize),
@@ -108,6 +125,7 @@ pub(crate) enum Cell {
     Font(usize),
     Turn(usize),
     Glass(usize),
+    Plate(usize),
     Do(Do),
     New(Widget),
     File,
@@ -122,6 +140,8 @@ pub enum Request {
     Settings,
     Stream,
     Net(RadioWhich),
+    /// Silenciar (ou religar) os microfones.
+    Mute(bool),
     Toast(String),
     /// Escolher uma imagem pela janela do Windows.
     PickImage,
@@ -209,6 +229,17 @@ pub struct PcScreen {
     bright_rx: Option<mpsc::Receiver<Option<u8>>>,
     /// Brilho e volume do painel, de 0 a 1.
     bars: [Option<Spring>; 2],
+    /// Volume de antes do mudo.
+    loud: f32,
+    /// Barra que o ponteiro está arrastando, e se ela já segue o dedo.
+    drag: Option<(Cell, bool)>,
+    /// Último lugar do ponteiro, em px.
+    mouse: (f32, f32),
+    outputs: Endpoints,
+    energy: Option<Energy>,
+    /// Microfones mudos? `None` = não há nenhum.
+    pub muted: Option<bool>,
+    panel_rx: Option<mpsc::Receiver<panel::State>>,
     armed: Option<(Q, Instant)>,
     launch: Option<Launch>,
     old_wall: Option<OldWall>,
@@ -241,6 +272,10 @@ fn rect_of(c: i32, r: i32, w: i32, h: i32) -> R {
     R::new(96.0 + c as f32 * 174.4, 132.0 + r as f32 * 170.4, w as f32 * 174.4 - 16.0, h as f32 * 170.4 - 16.0)
 }
 
+fn bar(v: f32) -> Spring {
+    Spring::tactile(v).with_rest(0.002, 0.01)
+}
+
 fn folder_rect(apps: usize) -> R {
     let rows = apps.div_ceil(4).max(1) as f32;
     let h = 176.0 + rows * 184.0;
@@ -256,7 +291,7 @@ impl PcScreen {
             veil: 0.0,
             lay: Layout::default(),
             mode: Mode::Home,
-            focus: [Cell::Pc, Cell::Inside(0), Cell::App(0), Cell::Wall(0), Cell::Do(Do::Move), Cell::New(Widget::Clock), Cell::Pic(0), Cell::Quick(Q::Wifi)],
+            focus: [Cell::Console, Cell::Inside(0), Cell::App(0), Cell::Wall(0), Cell::Do(Do::Move), Cell::New(Widget::Clock), Cell::Pic(0), Cell::Quick(Q::Wifi)],
             level: std::array::from_fn(|_| level()),
             editing: false,
             edit: level(),
@@ -291,6 +326,13 @@ impl PcScreen {
             bright: None,
             bright_rx: None,
             bars: [None, None],
+            loud: 0.5,
+            drag: None,
+            mouse: (-1.0, -1.0),
+            outputs: Endpoints::default(),
+            energy: None,
+            muted: None,
+            panel_rx: None,
             armed: None,
             launch: None,
             old_wall: None,
@@ -444,6 +486,7 @@ impl PcScreen {
         }
         any |= self.icons.as_mut().is_some_and(|i| i.poll());
         any |= self.live.as_mut().is_some_and(|l| l.poll());
+        any |= self.follow_volume();
         any |= self.media.as_mut().is_some_and(|m| m.poll());
         if let Some(r) = self.radios_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.radios = r;
@@ -460,7 +503,17 @@ impl PcScreen {
         }
         if let Some(b) = self.bright_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.bright_rx = None;
-            self.bars[0] = b.map(|v| Spring::tactile(f32::from(v) / 100.0).with_rest(0.002, 0.01));
+            self.bars[0] = b.map(|v| bar(f32::from(v) / 100.0));
+            any = true;
+        }
+        if let Some(s) = self.panel_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.panel_rx = None;
+            // Com outra saída, o volume é o dela.
+            self.read_volume();
+            (self.outputs, self.energy, self.muted) = (s.outputs, s.energy, s.muted);
+            if !s.ok {
+                self.toast("O Windows não deixou mudar isso");
+            }
             any = true;
         }
         if let Some(list) = self.pics_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -581,7 +634,7 @@ impl PcScreen {
 
         let seen = |w: Widget| self.lay.items.iter().any(|i| i.page == self.page && i.kind == Kind::Widget(w));
         let quick = self.mode == Mode::Quick;
-        let want = live::Want { system: seen(Widget::System) && !quick, volume: seen(Widget::Volume) || quick };
+        let want = live::Want { system: seen(Widget::System) || quick, volume: seen(Widget::Volume) || quick };
         let (music, pad_seen) = (seen(Widget::Music) || quick || self.mode == Mode::Add, seen(Widget::Pad) || quick || self.mode == Mode::Add);
         if let Some(l) = self.live.as_mut().filter(|_| front) {
             l.want(want);
@@ -627,7 +680,7 @@ impl PcScreen {
     }
 
     fn first_item(&self) -> Cell {
-        self.lay.items.iter().filter(|i| i.page == self.page).min_by_key(|i| (!i.is_icon(), i.r, i.c)).map_or(Cell::Pc, |i| Cell::Item(i.uid))
+        self.lay.items.iter().filter(|i| i.page == self.page).min_by_key(|i| (!i.is_icon(), i.r, i.c)).map_or(Cell::Cat, |i| Cell::Item(i.uid))
     }
 
     fn inside(&self) -> &[AppRef] {
@@ -663,8 +716,7 @@ impl PcScreen {
             Mode::Home => {
                 if !self.editing {
                     out.push((Cell::Cat, R::new(96.0, 38.0, 64.0, 64.0)));
-                    out.push((Cell::Console, R::new(800.0, 40.0, 160.0, 60.0)));
-                    out.push((Cell::Pc, R::new(960.0, 40.0, 160.0, 60.0)));
+                    out.push((Cell::Console, R::new(176.0, 38.0, 64.0, 64.0)));
                 }
                 out.extend(self.lay.items.iter().filter(|i| i.page == self.page).map(|i| (Cell::Item(i.uid), rect_of(i.c, i.r, i.w, i.h))));
             }
@@ -685,8 +737,16 @@ impl PcScreen {
                     out.push((c, R::new(x + at, y + 338.0, w, 54.0)));
                 }
                 out.extend((0..4).map(|i| (Cell::Font(i), R::new(x + (i % 2) as f32 * 288.0, y + 454.0 + (i / 2) as f32 * 66.0, 272.0, 54.0))));
-                out.extend((0..4).map(|i| (Cell::Turn(i), R::new(x + (i % 2) as f32 * 288.0, y + 636.0 + (i / 2) as f32 * 66.0, 272.0, 54.0))));
-                out.extend((0..3).map(|i| (Cell::Glass(i), R::new(x + i as f32 * 192.0, y + 818.0, 176.0, 54.0))));
+                let mut row = |y: f32, wide: [f32; 4], c: fn(usize) -> Cell| {
+                    let mut x = x;
+                    for (i, w) in wide.into_iter().enumerate() {
+                        out.push((c(i), R::new(x, y, w, 54.0)));
+                        x += w + 12.0;
+                    }
+                };
+                row(y + 632.0, [118.0, 130.0, 170.0, 106.0], Cell::Turn);
+                row(y + 744.0, [138.0, 118.0, 114.0, 154.0], Cell::Plate);
+                out.extend((0..3).map(|i| (Cell::Glass(i), R::new(x + i as f32 * 192.0, y + 856.0, 176.0, 54.0))));
             }
             Mode::Menu => {
                 let r = self.menu_rect();
@@ -712,22 +772,27 @@ impl PcScreen {
                 let mut y = 580.0;
                 for (i, c) in [Q::Bright, Q::Volume].into_iter().enumerate() {
                     if self.bars[i].is_some() {
-                        q(c, 96.0, y, 572.0, 116.0);
+                        q(c, 96.0, y, SLIDER.0, 116.0);
                         y += 136.0;
                     }
                 }
                 for (i, c) in [Q::Lock, Q::Sleep, Q::Restart, Q::Off].into_iter().enumerate() {
                     q(c, 96.0 + i as f32 * 148.0, y, 128.0, 128.0);
                 }
-                let mut y = 372.0;
+                for (i, c) in [Q::Files, Q::Tasks, Q::Windows].into_iter().enumerate() {
+                    q(c, 760.0 + i as f32 * 226.0, 852.0, 208.0, 128.0);
+                }
+                let mut y = 136.0;
+                for (c, has) in [(Q::Output, !self.outputs.list.is_empty()), (Q::Energy, self.energy.is_some()), (Q::Mic, self.muted.is_some()), (Q::Pad, self.pad.is_some())] {
+                    if has {
+                        q(c, 1460.0, y, 364.0, 128.0);
+                        y += 148.0;
+                    }
+                }
                 if self.last.is_some() {
-                    q(Q::Game, 1460.0, y, 364.0, 280.0);
-                    y += 296.0;
+                    q(Q::Game, 1460.0, y, 364.0, (980.0 - y).min(280.0));
                 }
-                if self.pad.is_some() {
-                    q(Q::Pad, 1460.0, y, 364.0, 280.0);
-                }
-                let notes = crate::ui::notices().len().min(4);
+                let notes = crate::ui::notices().len().min(NOTES);
                 out.extend((0..notes).map(|i| (Cell::Note(i), R::new(760.0, 372.0 + i as f32 * 148.0, 660.0, 132.0))));
             }
         }
@@ -747,8 +812,8 @@ impl PcScreen {
             return None;
         }
         match self.focus[0] {
-            Cell::Pc => Some(true),
-            Cell::Cat | Cell::Console => Some(false),
+            Cell::Console => Some(true),
+            Cell::Cat => Some(false),
             _ => None,
         }
     }
@@ -846,7 +911,10 @@ impl PcScreen {
         self.typing = false;
         self.mode = Mode::Quick;
         self.radios_rx = Some(radios::read());
-        self.bars[1] = controls::volume().map(|v| Spring::tactile(v).with_rest(0.002, 0.01));
+        self.read_volume();
+        if self.panel_rx.is_none() {
+            self.panel_rx = Some(panel::run(None));
+        }
         if self.bright.is_none() {
             self.bright = Some(Brightness::start());
         }
@@ -993,7 +1061,7 @@ impl PcScreen {
             return false;
         };
         match (w, a) {
-            (Widget::Volume, NavAction::Move(d @ (Direction::Up | Direction::Down))) => self.nudge_volume(if d == Direction::Up { 0.05 } else { -0.05 }),
+            (Widget::Volume, NavAction::Move(d @ (Direction::Up | Direction::Down))) => self.nudge(VOLUME, if d == Direction::Up { NOTCH } else { -NOTCH }),
             (Widget::Music, NavAction::Move(Direction::Left)) => self.tap_media(media::Tap::Previous),
             (Widget::Music, NavAction::Move(Direction::Right)) => self.tap_media(media::Tap::Next),
             (Widget::Music, NavAction::Confirm) => self.tap_media(media::Tap::Toggle),
@@ -1012,24 +1080,12 @@ impl PcScreen {
         }
     }
 
-    fn nudge_volume(&mut self, by: f32) {
-        let Some(l) = &mut self.live else { return };
-        let now = f32::from(l.now.volume.unwrap_or(0)) / 100.0;
-        let v = (now + by).clamp(0.0, 1.0);
-        if controls::set_volume(v) {
-            l.now.volume = Some((v * 100.0).round() as u8);
-        }
-        if let Some(b) = &mut self.bars[1] {
-            b.set_target(v);
-        }
-    }
-
     /// Leva o foco para o vizinho daquele lado.
     fn walk(&mut self, d: Direction) {
         let cells = self.cells(self.mode);
         let cur = self.foc();
         let side = matches!(d, Direction::Left | Direction::Right);
-        let top = |c: Cell| matches!(c, Cell::Cat | Cell::Console | Cell::Pc);
+        let top = |c: Cell| matches!(c, Cell::Cat | Cell::Console);
         let Some(&(_, from)) = cells.iter().find(|c| c.0 == cur) else {
             if side && self.mode == Mode::Home {
                 return self.flip(if d == Direction::Right { 1 } else { -1 }, true);
@@ -1091,7 +1147,7 @@ impl PcScreen {
             let x = if by > 0 { i.c } else { COLS - i.c - i.w };
             if edge { (i.r - from).abs() * 4 + x } else { i.r * COLS + i.c }
         });
-        self.focus[0] = next.map_or(Cell::Pc, |i| Cell::Item(i.uid));
+        self.focus[0] = next.map_or(Cell::Cat, |i| Cell::Item(i.uid));
     }
 
     // ───────────────────────── Edição ─────────────────────────
@@ -1243,8 +1299,8 @@ impl PcScreen {
     fn nav_sheet(&mut self, a: NavAction) {
         match a {
             NavAction::Move(d) => {
-                if let (Cell::Quick(q @ (Q::Bright | Q::Volume)), Direction::Left | Direction::Right) = (self.foc(), d) {
-                    return self.nudge(q, if d == Direction::Right { 0.05 } else { -0.05 });
+                if let (Some(at), Direction::Left | Direction::Right) = (self.bar_of(self.foc()), d) {
+                    return self.nudge(at, if d == Direction::Right { NOTCH } else { -NOTCH });
                 }
                 self.walk(d);
             }
@@ -1348,22 +1404,56 @@ impl PcScreen {
         }
     }
 
-    fn nudge(&mut self, q: Q, by: f32) {
-        let at = usize::from(q == Q::Volume);
-        let Some(v) = self.bars[at].as_ref().map(|b| (b.target + by).clamp(0.0, 1.0)) else { return };
-        self.slide_to(q, v);
+    fn nudge(&mut self, at: usize, by: f32) {
+        if let Some(v) = self.bars[at].as_ref().map(|b| b.target + by) {
+            self.slide(at, v, false);
+        }
     }
 
-    fn slide_to(&mut self, q: Q, v: f32) {
-        let at = usize::from(q == Q::Volume);
-        if let Some(b) = &mut self.bars[at] {
+    /// Põe a barra `at` em `v` e manda o valor. `now` = ela está debaixo do ponteiro e não atrasa.
+    fn slide(&mut self, at: usize, v: f32, now: bool) {
+        let v = v.clamp(0.0, 1.0);
+        let Some(b) = &mut self.bars[at] else { return };
+        let same = (b.target - v).abs() < 0.001;
+        if now {
+            b.snap(v);
+        } else {
             b.set_target(v);
         }
-        if q == Q::Volume {
+        if same {
+            return;
+        }
+        if at == VOLUME {
             controls::set_volume(v);
+            if let Some(l) = &mut self.live {
+                l.volume_is(v);
+            }
         } else if let Some(b) = &self.bright {
             b.set((v * 100.0).round() as u8);
         }
+    }
+
+    /// Lê o volume já, da saída que o Windows usa agora.
+    fn read_volume(&mut self) {
+        let v = controls::volume();
+        if let (Some(v), Some(l)) = (v, &mut self.live) {
+            l.volume_is(v);
+        }
+        match (v, &mut self.bars[VOLUME]) {
+            (Some(v), Some(b)) => b.set_target(v),
+            (v, b) => *b = v.map(bar),
+        }
+    }
+
+    /// O volume mudou por fora (teclado, outro programa): a barra vai atrás.
+    fn follow_volume(&mut self) -> bool {
+        let Some(v) = self.live.as_ref().and_then(|l| l.now.volume).map(|v| f32::from(v) / 100.0) else { return false };
+        match &mut self.bars[VOLUME] {
+            Some(b) if (b.target - v).abs() < 0.01 => return false,
+            Some(b) => b.set_target(v),
+            b => *b = Some(bar(v)),
+        }
+        true
     }
 
     /// A (ou o clique) em cima de `c`.
@@ -1372,7 +1462,7 @@ impl PcScreen {
         match c {
             Cell::Cat => self.open_quick(),
             Cell::Console => self.go(false),
-            Cell::Pc | Cell::Search | Cell::Name if self.mode != Mode::Home => self.type_here(),
+            Cell::Search | Cell::Name if self.mode != Mode::Home => self.type_here(),
             Cell::Item(uid) => self.open_item(uid),
             Cell::Inside(i) => {
                 if let Some(a) = self.inside().get(i).cloned() {
@@ -1418,6 +1508,10 @@ impl PcScreen {
                 self.lay.look.glass = i;
                 self.dirty = true;
             }
+            Cell::Plate(i) => {
+                self.lay.look.plate = Plate::ALL[i].0;
+                self.dirty = true;
+            }
             Cell::Do(d) => self.do_it(d),
             Cell::New(w) => match self.lay.add(Kind::Widget(w), self.page) {
                 Some(uid) => {
@@ -1443,10 +1537,10 @@ impl PcScreen {
                 if let Some((_, at)) = crate::ui::notices().get(i) {
                     crate::ui::dismiss_notice(*at);
                 }
-                let left = crate::ui::notices().len().min(4);
+                let left = crate::ui::notices().len().min(NOTES);
                 self.set_focus(if left == 0 { Cell::Quick(Q::Wifi) } else { Cell::Note(i.min(left - 1)) });
             }
-            Cell::Pc | Cell::Search | Cell::Name => {}
+            Cell::Search | Cell::Name => {}
         }
     }
 
@@ -1508,7 +1602,7 @@ impl PcScreen {
                     .iter()
                     .filter(|i| i.page == it.page && i.uid != it.uid)
                     .min_by_key(|i| (i.c - it.c).abs() + (i.r - it.r).abs())
-                    .map_or(Cell::Pc, |i| Cell::Item(i.uid));
+                    .map_or(Cell::Cat, |i| Cell::Item(i.uid));
                 self.lay.remove(it.uid);
                 self.focus[0] = next;
                 self.dirty = true;
@@ -1541,10 +1635,36 @@ impl PcScreen {
             Q::Look => self.mode = Mode::Look,
             Q::Music => self.tap_media(media::Tap::Toggle),
             Q::Volume => {
-                let to = if self.bars[1].as_ref().is_some_and(|b| b.target > 0.0) { 0.0 } else { 0.5 };
-                self.slide_to(Q::Volume, to);
+                let now = self.bars[VOLUME].as_ref().map_or(0.0, |b| b.target);
+                if now > 0.0 {
+                    self.loud = now;
+                }
+                self.slide(VOLUME, if now > 0.0 { 0.0 } else { self.loud }, false);
             }
-            Q::Bright | Q::Pad => {}
+            Q::Bright => {}
+            Q::Pad => self.leave_quick(Request::Settings),
+            Q::Output if self.outputs.list.len() < 2 => self.toast("Só há uma saída de som ligada"),
+            Q::Output if self.panel_rx.is_none() => {
+                self.outputs.current = (self.outputs.current + 1) % self.outputs.list.len();
+                self.panel_rx = Some(panel::run(Some(Change::Output(self.outputs.list[self.outputs.current].0.clone()))));
+            }
+            Q::Energy if self.panel_rx.is_none() => {
+                if let Some((next, change)) = self.energy.as_ref().map(Energy::next) {
+                    self.energy = Some(next);
+                    self.panel_rx = Some(panel::run(Some(change)));
+                }
+            }
+            // A troca anterior ainda não terminou.
+            Q::Output | Q::Energy => {}
+            Q::Mic => {
+                if let Some(m) = &mut self.muted {
+                    *m = !*m;
+                    self.requests.push(Request::Mute(*m));
+                }
+            }
+            Q::Files => self.uri("explorer.exe", "O Explorador de Arquivos"),
+            Q::Tasks => self.uri("taskmgr.exe", "O Gerenciador de Tarefas"),
+            Q::Windows => self.uri("ms-settings:", "As configurações do Windows"),
             Q::Game => {
                 if let Some(id) = self.last.as_ref().map(|g| g.id.clone()) {
                     self.leave_quick(Request::Game(id));
@@ -1605,10 +1725,76 @@ impl PcScreen {
         (at(x / self.k - g.x, g.w, w), at(y / self.k - g.y, g.h, h))
     }
 
-    pub fn pointer_move(&mut self, x: f32, y: f32) {
+    /// Barra que `c` mexe: a do brilho, a do volume, ou nenhuma.
+    fn bar_of(&self, c: Cell) -> Option<usize> {
+        let at = match c {
+            Cell::Quick(Q::Bright) => BRIGHT,
+            Cell::Quick(Q::Volume) => VOLUME,
+            Cell::Item(uid) if self.mode == Mode::Home && !self.editing && self.lay.get(uid).is_some_and(|i| i.kind == Kind::Widget(Widget::Volume)) => VOLUME,
+            _ => return None,
+        };
+        self.bars[at].is_some().then_some(at)
+    }
+
+    /// Quanto a barra de `c` marca no lugar do ponteiro; passa de 0 e de 1 fora dela.
+    fn value_at(&self, c: Cell, x: f32, y: f32) -> Option<f32> {
+        let (r, _) = self.hits.iter().rev().find(|h| h.1 == c)?;
+        let (x, y) = (x / self.k, y / self.k);
+        Some(if matches!(c, Cell::Quick(_)) {
+            let s = r.w / SLIDER.0;
+            (x - r.x - SLIDER.1 * s) / (SLIDER.2 * s)
+        } else {
+            (r.y + r.h - y) / r.h
+        })
+    }
+
+    /// Botão ou dedo encostou. Numa barra ela já vai para o ponto; com o dedo no widget, só ao andar
+    /// ou soltar, porque segurar abre as opções dele.
+    pub fn pointer_down(&mut self, x: f32, y: f32, touch: bool) {
+        self.drag = None;
+        self.mouse = (x, y);
+        if self.launch.is_some() || self.held.is_some() {
+            return;
+        }
+        let Some((c, at)) = self.at(x, y).and_then(|c| Some((c, self.bar_of(c)?))) else { return };
+        let Some(v) = self.value_at(c, x, y) else { return };
+        // Depois da ponta da barra fica o ícone, que é um botão.
+        if v > 1.05 {
+            return;
+        }
+        let now = !touch || matches!(c, Cell::Quick(_));
+        self.set_focus(c);
+        self.drag = Some((c, now));
+        if now {
+            self.slide(at, v, false);
+        }
+    }
+
+    /// Soltou. `true` = era uma barra, e não há clique.
+    pub fn pointer_up(&mut self, x: f32, y: f32) -> bool {
+        let Some((c, on)) = self.drag.take() else { return false };
+        if !on {
+            if let (Some(at), Some(v)) = (self.bar_of(c), self.value_at(c, x, y)) {
+                self.slide(at, v, false);
+            }
+        }
+        true
+    }
+
+    /// `held` = o botão continua apertado.
+    pub fn pointer_move(&mut self, x: f32, y: f32, held: bool) {
+        let from = std::mem::replace(&mut self.mouse, (x, y));
         if self.launch.is_some() {
             return;
         }
+        if let Some((c, _)) = self.drag.filter(|_| held) {
+            if let (Some(at), Some(v), true) = (self.bar_of(c), self.value_at(c, x, y), from != (x, y)) {
+                self.drag = Some((c, true));
+                self.slide(at, v, true);
+            }
+            return;
+        }
+        self.drag = None;
         if let Some((w, h)) = self.held.as_ref().and_then(|h| h.undo.get(h.uid)).map(|i| (i.w, i.h)) {
             let (c, r) = self.slot(x, y, w, h);
             let (c, r) = (c.clamp(0, COLS - w), r.clamp(0, ROWS - h));
@@ -1646,13 +1832,6 @@ impl PcScreen {
             return;
         };
         self.set_focus(c);
-        if let Cell::Quick(q @ (Q::Bright | Q::Volume)) = c {
-            if let Some((r, _)) = self.hits.iter().rev().find(|h| h.1 == c) {
-                let v = ((x / self.k - r.x - 47.0) / (424.0 - 34.0)).clamp(0.0, 1.0);
-                self.slide_to(q, v);
-            }
-            return;
-        }
         match c {
             Cell::Item(uid) if self.editing => self.pick_up(uid),
             _ => self.press(c),
@@ -1661,6 +1840,7 @@ impl PcScreen {
 
     /// Botão direito ou toque longo.
     pub fn secondary(&mut self, x: f32, y: f32) {
+        self.drag = None;
         if self.mode == Mode::Quick {
             if let Some(c @ Cell::Quick(q)) = self.at(x, y) {
                 self.set_focus(c);
@@ -1679,7 +1859,15 @@ impl PcScreen {
         }
     }
 
-    pub fn wheel(&mut self, notches: f32) {
+    /// Roda do mouse, ou o analógico direito (`pad`). Numa barra ela ajusta; fora, passa a página ou
+    /// rola a lista.
+    pub fn wheel(&mut self, notches: f32, pad: bool) {
+        let on = if pad { Some(self.foc()) } else { self.at(self.mouse.0, self.mouse.1) };
+        if self.launch.is_none() && self.held.is_none() {
+            if let Some(at) = on.and_then(|c| self.bar_of(c)) {
+                return self.nudge(at, notches * NOTCH);
+            }
+        }
         let by = if notches > 0.0 { -1.0 } else { 1.0 };
         match self.mode {
             Mode::Home => self.flip(by as i32, false),
@@ -1727,4 +1915,42 @@ fn pictures() -> Vec<PathBuf> {
     found.dedup_by(|a, b| a.1 == b.1);
     found.truncate(MAX_PICTURES);
     found.into_iter().map(|f| f.1).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_barra_vale_o_ponto_tocado() {
+        let mut s = PcScreen::new();
+        s.k = 2.0;
+        // O foco aumenta a casa: a conta acompanha o tamanho desenhado.
+        let grown = 1.03;
+        let r = R::new(100.0, 580.0, SLIDER.0 * grown, 116.0 * grown);
+        s.hits.push((r, Cell::Quick(Q::Volume)));
+        let x = |v: f32| (r.x + (SLIDER.1 + SLIDER.2 * v) * grown) * s.k;
+        for v in [0.0, 0.25, 0.8, 1.0] {
+            assert!((s.value_at(Cell::Quick(Q::Volume), x(v), 1200.0).unwrap() - v).abs() < 0.001);
+        }
+        // O widget enche de baixo para cima.
+        s.hits.push((R::new(1000.0, 400.0, 160.0, 300.0), Cell::Item(7)));
+        assert!((s.value_at(Cell::Item(7), 2100.0, (400.0 + 75.0) * s.k).unwrap() - 0.75).abs() < 0.001);
+        assert!(s.value_at(Cell::Item(8), 0.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn so_barras_com_aparelho_ajustam() {
+        let mut s = PcScreen::new();
+        assert_eq!(s.bar_of(Cell::Quick(Q::Bright)), None);
+        s.bars = [Some(bar(0.4)), Some(bar(0.6))];
+        assert_eq!(s.bar_of(Cell::Quick(Q::Bright)), Some(BRIGHT));
+        assert_eq!(s.bar_of(Cell::Quick(Q::Volume)), Some(VOLUME));
+        assert_eq!(s.bar_of(Cell::Quick(Q::Lock)), None);
+        let uid = s.lay.add(Kind::Widget(Widget::Volume), 0).unwrap();
+        assert_eq!(s.bar_of(Cell::Item(uid)), Some(VOLUME));
+        // Editando, o clique pega o widget em vez de mudar o volume.
+        s.editing = true;
+        assert_eq!(s.bar_of(Cell::Item(uid)), None);
+    }
 }
