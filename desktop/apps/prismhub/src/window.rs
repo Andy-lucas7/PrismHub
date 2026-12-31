@@ -535,6 +535,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let _ = InvalidateRect(hwnd, None, false);
                 return LRESULT(0);
             }
+            // Na medição sem aparecer não há controle para ir à Home PC e voltar: F8 faz isso.
+            if wparam.0 == 0x77 && !repeat && crate::system::test_offscreen() {
+                with_app(|app| app.switch_home());
+                let _ = InvalidateRect(hwnd, None, false);
+                return LRESULT(0);
+            }
             with_app(|app| {
                 app.touch();
                 app.key_down(wparam.0 as u32, repeat);

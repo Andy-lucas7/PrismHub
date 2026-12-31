@@ -77,15 +77,17 @@ fn set_ex(hwnd: HWND, hud: bool) {
 /// Mostra em tela cheia no monitor `r` e toma o foco do jogo.
 pub fn show_full(hwnd: HWND, r: RECT) {
     unsafe {
-        set_ex(hwnd, false);
-        let _ = SetWindowPos(hwnd, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_SHOWWINDOW);
-        // O Windows só deixa trocar o primeiro plano de quem recebeu a última entrada: com o
-        // controle (SDL) não fomos nós, então junta a fila de entrada da janela da frente.
         if crate::system::test_offscreen() {
+            set_ex(hwnd, true);
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             let _ = SetTimer(hwnd, HUD_TIMER, 250, None);
             let _ = InvalidateRect(hwnd, None, false);
             return;
         }
+        set_ex(hwnd, false);
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_SHOWWINDOW);
+        // O Windows só deixa trocar o primeiro plano de quem recebeu a última entrada: com o
+        // controle (SDL) não fomos nós, então junta a fila de entrada da janela da frente.
         let fg = GetForegroundWindow();
         let fg_thread = GetWindowThreadProcessId(fg, None);
         let me = GetCurrentThreadId();

@@ -1785,6 +1785,11 @@ impl App {
 
     // ───────────────────────── Sobreposição ─────────────────────────
 
+    /// Troca entre a Home de jogos e a Home PC.
+    pub fn switch_home(&mut self) {
+        self.pc.go(!self.pc.shown);
+    }
+
     pub fn toggle_overlay(&mut self) {
         if self.overlay.open {
             self.close_overlay();
