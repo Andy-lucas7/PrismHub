@@ -106,8 +106,7 @@ fn move_to(x: i32, y: i32) -> INPUT {
 /// some o desenho. Depois de um toque na tela o Windows o marca como suprimido, e ele volta no primeiro
 /// movimento.
 fn visible_pointer() -> Option<POINT> {
-    let mut c = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
-    (unsafe { GetCursorInfo(&mut c) }.is_ok() && c.flags.0 != 0 && !c.hCursor.is_invalid()).then_some(c.ptScreenPos)
+    pointer().ok().flatten().map(|(x, y)| POINT { x, y })
 }
 
 /// Movimento relativo do celular. Com o ponteiro à vista vira posição absoluta: o `SendInput` relativo
@@ -150,10 +149,47 @@ fn button_input(b: u8, down: bool) -> Option<INPUT> {
     Some(mouse(0, 0, data, if down { d } else { u }))
 }
 
-/// Texto como teclas Unicode. Quebra de linha e apagar viram as teclas de verdade.
+/// Leva o ponteiro ao pixel (x, y) da área de todos os monitores.
+pub fn point_at(x: i32, y: i32) {
+    send(&[move_to(x, y)]);
+}
+
+/// Movimento relativo, o que um jogo com o ponteiro escondido lê.
+pub fn nudge(dx: i32, dy: i32) {
+    send(&[mouse(dx, dy, 0, MOUSEEVENTF_MOVE)]);
+}
+
+/// Botão do mouse pelo `SendInput`: 1 esquerdo, 2 direito, 3 do meio.
+pub fn press_button(b: u8, down: bool) {
+    send(&button_input(b, down).map_or_else(Vec::new, |i| vec![i]));
+}
+
+/// Roda do mouse; 120 = um dente para cima.
+pub fn turn_wheel(delta: i32) {
+    send(&[mouse(0, 0, delta, MOUSEEVENTF_WHEEL)]);
+}
+
+/// Onde está o ponteiro. `Err`: o Windows está na tela de permissão, que não se deixa consultar;
+/// `Ok(None)`: um jogo o escondeu.
+pub fn pointer() -> Result<Option<(i32, i32)>, ()> {
+    let mut c = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+    unsafe { GetCursorInfo(&mut c) }.map_err(|_| ())?;
+    Ok((c.flags.0 != 0 && !c.hCursor.is_invalid()).then_some((c.ptScreenPos.x, c.ptScreenPos.y)))
+}
+
+/// Texto pelo teclado USB, se ele está instalado e o layout alcança a letra; senão como teclas Unicode,
+/// com quebra de linha e apagar pelas teclas de verdade.
 pub fn type_text(s: &str) {
     let mut v = Vec::new();
+    // Um texto colado do celular entra de uma vez; tecla por tecla demoraria.
+    let short = s.chars().take(33).count() <= 32;
     for c in s.chars() {
+        if short {
+            send(&std::mem::take(&mut v));
+            if crate::vhid::type_char(c) {
+                continue;
+            }
+        }
         let evdev = match c {
             '\n' | '\r' => 28,
             '\u{8}' => 14,

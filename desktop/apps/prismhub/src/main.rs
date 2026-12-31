@@ -15,6 +15,10 @@ mod wave;
 #[cfg(windows)]
 mod launch;
 mod launch_wait;
+#[cfg(windows)]
+mod mouse;
+#[cfg(windows)]
+mod mouse_driver;
 mod prof;
 #[cfg(windows)]
 mod saber;
@@ -63,6 +67,9 @@ fn main() {
         }
         Some(a) if a == prism_stream::vdriver::INSTALL_ARG || a == prism_stream::vdriver::REMOVE_ARG => {
             std::process::exit(vdriver_job::elevated(a == prism_stream::vdriver::INSTALL_ARG, &args.collect::<Vec<_>>()));
+        }
+        Some(a) if a == prism_stream::vhid::INSTALL_ARG || a == prism_stream::vhid::REMOVE_ARG => {
+            std::process::exit(mouse_driver::elevated(a == prism_stream::vhid::INSTALL_ARG, &args.collect::<Vec<_>>()));
         }
         _ => {}
     }

@@ -193,6 +193,11 @@ fn dolphin_load(n: u8) -> Vec<u16> {
 }
 
 /// Atalhos padrão pelo id do emulador (`Launch::Emulator.emulator`).
+/// O programa é um emulador conhecido.
+pub fn is_emulator(f: &super::Foreground) -> bool {
+    f.exe.as_ref().and_then(|e| e.file_stem()).is_some_and(|s| emu_keys(&s.to_string_lossy()).is_some())
+}
+
 pub fn emu_keys(id: &str) -> Option<EmuKeys> {
     let id = id.to_ascii_lowercase();
     let k = match id.as_str() {

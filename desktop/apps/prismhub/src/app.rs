@@ -60,11 +60,19 @@ const DESIGN: (f32, f32) = (1920.0, 1080.0);
 const VIEWS_Z: u32 = 1000;
 
 struct MouseMode {
-    last: Instant,
-    /// A e X segurados (botão esquerdo e direito).
-    held: [bool; 2],
-    /// Sobra de movimento menor que um pixel.
-    acc: (f32, f32),
+    started: Instant,
+    /// A thread que anda o cursor; parada enquanto o teclado de tela usa o controle.
+    drive: Option<crate::mouse::Drive>,
+    /// O programa que estava na frente quando o modo começou, e quando se conferiu a frente.
+    seen: Option<(u32, Instant)>,
+    /// Ligou sozinho porque o Windows abriu a tela de permissão; sai com ela.
+    for_prompt: bool,
+}
+
+impl MouseMode {
+    fn new(for_prompt: bool) -> Self {
+        Self { started: Instant::now(), drive: None, seen: None, for_prompt }
+    }
 }
 
 /// Acorda o laço da janela (InvalidateRect) a partir de qualquer thread.
@@ -1247,9 +1255,14 @@ impl App {
                 overlay::win::invalidate(HWND(ov.hwnd as _));
             }
         }
+        let prompt = self.follow_prompt();
         let keys_window = self.ov.as_ref().is_some_and(|o| o.shown == Shown::Keys);
-        if self.mouse.is_some() && !self.overlay.open && !keys_window {
-            return self.drive_mouse();
+        if self.mouse.is_some() && (prompt || (!self.overlay.open && !keys_window)) {
+            return self.drive_mouse(prompt);
+        }
+        // O teclado de tela usa o controle: o cursor espera.
+        if let Some(m) = &mut self.mouse {
+            m.drive = None;
         }
         if !self.overlay.open && (keys_window || !self.we_are_foreground()) {
             let mut acts = std::mem::take(&mut self.actions);
@@ -1308,72 +1321,93 @@ impl App {
         self.input.wants_tick() || prism_library::info::take_fresh()
     }
 
-    /// Modo mouse: analógico esquerdo move, A clica, X botão direito, analógico direito rola,
-    /// Y abre o teclado, B ou Guide saem.
-    /// O controle está movendo o cursor agora (o laço da janela acelera o relógio).
-    pub fn mouse_active(&self) -> bool {
-        self.mouse.is_some() && !self.overlay.open && !self.ov.as_ref().is_some_and(|o| o.shown == Shown::Keys)
+    /// O Windows escureceu a tela para pedir permissão. Com o mouse USB dá para responder pelo controle:
+    /// o modo mouse liga sozinho e, se não estava ligado antes, sai junto com ela.
+    fn follow_prompt(&mut self) -> bool {
+        let prompt = prism_stream::input::pointer().is_err();
+        if prompt && self.mouse.is_none() && prism_stream::vhid::ready() {
+            self.mouse = Some(MouseMode::new(true));
+            self.input.reset();
+        } else if !prompt && self.mouse.as_ref().is_some_and(|m| m.for_prompt) {
+            self.leave_mouse();
+            // Era o pedido para remover o próprio mouse USB: ninguém pode estar com ele aberto.
+            if crate::mouse_driver::busy() {
+                prism_stream::vhid::close();
+            }
+        }
+        prompt && self.mouse.is_some()
     }
 
-    fn drive_mouse(&mut self) -> bool {
-        use overlay::sys::{mouse_button, mouse_move, mouse_wheel};
+    fn leave_mouse(&mut self) {
+        // Solta os botões do mouse antes de o controle voltar a valer.
+        self.mouse = None;
+        self.input.reset();
+        if let Some(p) = &mut self.pads {
+            p.take_presses();
+        }
+    }
+
+    /// Modo mouse: analógico esquerdo move, A clica, X botão direito, analógico direito rola
+    /// ([`crate::mouse`]); Y abre o teclado, B ou Guide saem, e um jogo que toma a tela também.
+    fn drive_mouse(&mut self, prompt: bool) -> bool {
         let Some(mut m) = self.mouse.take() else { return false };
         let mut acts = std::mem::take(&mut self.actions);
-        let now = Instant::now();
-        let dt = now.duration_since(m.last).as_secs_f32().min(0.05);
-        m.last = now;
-        self.input.poll(dt, &mut acts);
+        self.input.poll(0.016, &mut acts);
         let guide = acts.contains(&NavAction::Home);
         acts.clear();
         self.actions = acts;
-        let (mut presses, mut held) = (Vec::new(), [false; 2]);
-        if let Some(p) = &mut self.pads {
-            presses = p.take_presses();
-            held = [p.is_held(PadButton::South), p.is_held(PadButton::West)];
-        }
-        for (i, (was, is)) in m.held.iter().zip(held).enumerate() {
-            if *was != is {
-                mouse_button(i == 1, is);
-            }
-        }
-        m.held = held;
-        // Curva quadrática: perto do centro é preciso, no fim atravessa a tela.
-        let (x, y) = self.input.stick_raw();
-        let k = x.hypot(y).min(1.0) * 1500.0 * dt;
-        m.acc = (m.acc.0 + x * k, m.acc.1 + y * k);
-        let (dx, dy) = (m.acc.0.trunc(), m.acc.1.trunc());
-        if dx != 0.0 || dy != 0.0 {
-            mouse_move(dx as i32, dy as i32);
-            m.acc = (m.acc.0 - dx, m.acc.1 - dy);
-        }
-        let rows = self.input.take_scroll(dt * 3.0);
-        if rows != 0 {
-            mouse_wheel(-rows);
-        }
-        let exit = guide || presses.contains(&PadButton::East);
-        let keyboard = presses.contains(&PadButton::North);
-        if exit || keyboard {
-            for (i, on) in m.held.iter().enumerate() {
-                if *on {
-                    mouse_button(i == 1, false);
-                }
-            }
-            self.input.reset();
-            if keyboard {
-                let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize;
-                self.pin_keys(fg);
-                // Ao fechar o teclado, o controle volta a ser mouse.
-                self.mouse = Some(m);
-            } else {
+        let presses = self.pads.as_mut().map(|p| p.take_presses()).unwrap_or_default();
+        // Na tela de permissão nada do hub aparece: o controle é só mouse.
+        if !prompt {
+            if guide || presses.contains(&PadButton::East) {
+                drop(m);
+                self.leave_mouse();
                 self.toast.show("Modo mouse desligado");
                 if guide {
                     self.open_overlay();
                 }
+                return true;
             }
-            return true;
+            if presses.contains(&PadButton::North) {
+                m.drive = None;
+                self.input.reset();
+                let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize;
+                self.pin_keys(fg);
+                // Ao fechar o teclado, o controle volta a ser mouse.
+                self.mouse = Some(m);
+                return true;
+            }
+            if self.game_took_over(&mut m) {
+                drop(m);
+                self.leave_mouse();
+                // Por cima do jogo não há aviso na tela: a vibração diz que o controle voltou a ser dele.
+                if let Some(p) = &mut self.pads {
+                    p.rumble(0x3000, 0x3000, 60);
+                }
+                return true;
+            }
+        }
+        if m.drive.is_none() {
+            m.drive = crate::mouse::Drive::start();
         }
         self.mouse = Some(m);
         false
+    }
+
+    /// Um jogo que não estava na frente quando o modo começou agora ocupa a tela. No que já estava, a
+    /// pessoa ligou o mouse porque quis.
+    fn game_took_over(&self, m: &mut MouseMode) -> bool {
+        // A sobreposição acabou de sair, e o foco ainda está voltando para quem estava na frente.
+        if m.started.elapsed() < Duration::from_millis(600) {
+            return false;
+        }
+        if m.seen.is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(250)) {
+            return false;
+        }
+        let Some(f) = overlay::sys::foreground() else { return false };
+        let first = m.seen.map_or(f.pid, |(pid, _)| pid);
+        m.seen = Some((first, Instant::now()));
+        f.pid != first && f.pid != std::process::id() && self.overlay.game_on_screen(&f)
     }
 
     fn handheld_pointer(&self) -> bool {
@@ -1823,7 +1857,8 @@ impl App {
                 if let Some(p) = &mut self.pads {
                     p.take_presses();
                 }
-                self.mouse = Some(MouseMode { last: Instant::now(), held: [false; 2], acc: (0.0, 0.0) });
+                self.mouse = Some(MouseMode::new(false));
+                crate::mouse_driver::refresh();
             }
             overlay::Out::Suspend => {
                 crate::startlog::write(format_args!("janela mostrada: jogo suspenso pela sobreposição"));

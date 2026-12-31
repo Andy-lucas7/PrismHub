@@ -227,6 +227,58 @@ impl SdlGamepads {
     }
 }
 
+/// Os analógicos e botões do modo mouse, lidos direto do SDL. Serve a outra thread: a que desenha para
+/// a cada quadro, e o cursor não pode esperar por ela. Só existe depois de [`SdlGamepads::new`].
+#[derive(Default)]
+pub struct PadPointer {
+    left: StickMux<u32>,
+    right: StickMux<u32>,
+}
+
+/// Um instante do controle em uso. Y cresce para baixo.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PointerPad {
+    pub left: (f32, f32),
+    pub right_y: f32,
+    pub south: bool,
+    pub west: bool,
+}
+
+impl PadPointer {
+    pub fn read(&mut self) -> PointerPad {
+        use sdl3::sys::{gamepad as g, joystick as j, stdinc::SDL_free};
+        let mut out = PointerPad::default();
+        // SAFETY: estas funções valem em qualquer thread. A trava mantém vivos os controles abertos por
+        // `SdlGamepads` enquanto são lidos, e a lista devolvida é liberada aqui.
+        unsafe {
+            g::SDL_UpdateGamepads();
+            j::SDL_LockJoysticks();
+            let mut n = 0;
+            let ids = g::SDL_GetGamepads(&mut n);
+            if !ids.is_null() {
+                for id in std::slice::from_raw_parts(ids, n.max(0) as usize) {
+                    let pad = g::SDL_GetGamepadFromID(*id);
+                    if pad.is_null() {
+                        continue;
+                    }
+                    let key = u32::from(*id);
+                    let axis = |a| g::SDL_GetGamepadAxis(pad, a);
+                    self.left.set(key, axis(g::SDL_GAMEPAD_AXIS_LEFTX), axis(g::SDL_GAMEPAD_AXIS_LEFTY));
+                    self.right.set(key, 0, axis(g::SDL_GAMEPAD_AXIS_RIGHTY));
+                    out.south |= g::SDL_GetGamepadButton(pad, g::SDL_GAMEPAD_BUTTON_SOUTH);
+                    out.west |= g::SDL_GetGamepadButton(pad, g::SDL_GAMEPAD_BUTTON_WEST);
+                }
+                SDL_free(ids.cast());
+            }
+            j::SDL_UnlockJoysticks();
+        }
+        let (x, y) = self.left.value();
+        out.left = (norm(x), norm(y));
+        out.right_y = norm(self.right.value().1);
+        out
+    }
+}
+
 fn norm(v: i16) -> f32 {
     (f32::from(v) / 32767.0).clamp(-1.0, 1.0)
 }
