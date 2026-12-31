@@ -65,11 +65,7 @@ impl SetupState {
     }
     fn save(&self) {
         if let Ok(b) = serde_json::to_vec_pretty(self) {
-            let p = Self::path();
-            if let Some(d) = p.parent() {
-                let _ = std::fs::create_dir_all(d);
-            }
-            let _ = crate::write_whole(&p, &b);
+            crate::saves::later(Self::path(), b, "primeira abertura");
         }
     }
     /// Passos da primeira abertura que faltam.

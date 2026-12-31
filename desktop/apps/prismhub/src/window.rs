@@ -163,6 +163,8 @@ pub fn restart_after_gpu_loss(hwnd: isize) {
     if hidden {
         again.arg(crate::system::controls::MINIMIZED_ARG);
     }
+    // A cópia nova lê as preferências ao abrir.
+    crate::saves::flush();
     if again.spawn().is_ok() {
         crate::tray::remove(HWND(hwnd as _));
         std::process::exit(0);

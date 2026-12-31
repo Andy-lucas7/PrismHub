@@ -1597,10 +1597,10 @@ impl Handheld {
         match out {
             settings::Outcome::Stay => None,
             settings::Outcome::Close => {
-                self.prefs.save();
+                crate::prof::span("gravar preferências", || self.prefs.save());
                 self.settings_out = self.settings.take();
                 self.settings_t.set_target(0.0);
-                self.sync_games(games);
+                crate::prof::span("refazer a lista", || self.sync_games(games));
                 None
             }
             settings::Outcome::Rescan => Some(Command::Rescan),

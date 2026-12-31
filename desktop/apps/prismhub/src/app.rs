@@ -2885,9 +2885,12 @@ impl App {
         let Some(out) = crate::ui::dialogs::save(self.hwnd, "Salvar o backup do PrismHub", "PrismHub-backup.zip") else { return };
         self.toast.show("Salvando o backup…");
         // As capas passam de dezenas de MB: fora da thread da tela.
-        std::thread::spawn(move || match prism_library::backup::export(&Library::default_dir(), &out) {
-            Ok(m) => crate::update::notify(format!("Backup salvo: {} jogos", m.games)),
-            Err(e) => crate::update::notify(format!("Não deu para salvar o backup: {e}")),
+        std::thread::spawn(move || {
+            crate::saves::flush();
+            match prism_library::backup::export(&Library::default_dir(), &out) {
+                Ok(m) => crate::update::notify(format!("Backup salvo: {} jogos", m.games)),
+                Err(e) => crate::update::notify(format!("Não deu para salvar o backup: {e}")),
+            }
         });
     }
 
