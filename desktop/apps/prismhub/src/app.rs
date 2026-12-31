@@ -336,6 +336,7 @@ impl App {
         svc.send(Cmd::Refresh);
         crate::update::watch(Arc::clone(&waker));
         crate::wave::warm();
+        crate::mouse_driver::refresh();
 
         let status_waker = Arc::clone(&waker);
         let monitor = StatusMonitor::start(Duration::from_secs(3), Arc::new(move || status_waker()));
