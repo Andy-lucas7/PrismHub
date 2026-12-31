@@ -64,7 +64,7 @@ impl<'a> Painter<'a> {
     /// Imagem cobrindo `r` (`object-fit: cover`, `object-position` = `focus`). `false` se ainda não carregou.
     pub fn image_cover(&mut self, z: u32, path: &Path, r: R, radius: f32, opacity: f32, focus: (f32, f32), clip: Option<(R, f32)>) -> bool {
         let size = Need::Cover(r.w * self.k, r.h * self.k);
-        let Some(img) = self.image_for(path, size) else { return false };
+        let Some(img) = crate::prof::span("imagem", || self.image_for(path, size)) else { return false };
         let tint = [1.0, 1.0, 1.0, opacity];
         // Fundo de tela cheia com arte pequena ou vertical (só o ícone do exe): o fundo é a própria
         // arte desfocada e a imagem nítida fica num cartão à direita, sem esticar nem pixelar.
@@ -116,7 +116,7 @@ impl<'a> Painter<'a> {
 
     /// Tamanho (largura, altura) que `text` ocuparia, sem desenhar.
     pub fn measure(&mut self, slot: &str, s: &str, font: &'static str, size: f32, weight: u16, anchor: Anchor, max_w: f32) -> (f32, f32) {
-        let l = self.pen.layout(slot, s, Font::new(font, size, weight), max_w, anchor.align());
+        let l = crate::prof::span(format_args!("texto {s:?}"), || self.pen.layout(slot, s, Font::new(font, size, weight), max_w, anchor.align()));
         (l.width / self.k, l.height / self.k)
     }
 
@@ -143,7 +143,7 @@ impl<'a> Painter<'a> {
             return (0.0, 0.0);
         }
         let font = Font::new(font, size, weight).caps(self.letter_em);
-        let l = self.pen.layout(slot, s, font, max_w, anchor.align());
+        let l = crate::prof::span(format_args!("texto {s:?}"), || self.pen.layout(slot, s, font, max_w, anchor.align()));
         let k = self.k;
         if !l.empty {
             let left = match anchor {

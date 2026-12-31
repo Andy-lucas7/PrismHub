@@ -77,7 +77,7 @@ pub fn frame_start(now: Instant, rested: bool) {
     });
 }
 
-/// Mede um trecho da thread da janela; só o que passa de 3 ms é guardado.
+/// Mede um trecho da thread da janela; só o que passa de 1 ms é guardado.
 pub fn span<R>(what: impl std::fmt::Display, f: impl FnOnce() -> R) -> R {
     if !P.with(|p| p.borrow().on) {
         return f();
@@ -85,7 +85,7 @@ pub fn span<R>(what: impl std::fmt::Display, f: impl FnOnce() -> R) -> R {
     let t = Instant::now();
     let r = f();
     let ms = t.elapsed().as_secs_f32() * 1000.0;
-    if ms > 3.0 {
+    if ms > 1.0 {
         P.with(|p| {
             let _ = std::fmt::Write::write_fmt(&mut p.borrow_mut().notes, format_args!(" {what} {ms:.1};"));
         });

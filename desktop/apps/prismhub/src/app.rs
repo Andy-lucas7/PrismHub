@@ -133,6 +133,15 @@ struct Portal {
     fade: f32,
 }
 
+/// O relógio das animações logo depois de acordar: parado no primeiro quadro e um passo só no seguinte.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Held {
+    #[default]
+    No,
+    First,
+    Next,
+}
+
 /// Recurso de GPU, que só existe com o PrismHub acordado (`wake`/`sleep`): com a janela fechada
 /// o processo solta o device inteiro e fica quase sem memória.
 struct Awake<T>(Option<T>);
@@ -270,6 +279,7 @@ pub struct App {
     saber: Option<SaberHum>,
     /// Mixer dos sons da interface (o stream de áudio fica vivo enquanto o app roda).
     _sfx: Option<sfx::Engine>,
+    first_frame: Held,
     snd: SoundTrack,
     actions: Vec<NavAction>,
     /// Passo de cada quadro da janela principal, no ritmo da tela.
@@ -403,6 +413,7 @@ impl App {
             pads,
             saber: None,
             _sfx: None,
+            first_frame: Held::No,
             snd: SoundTrack::default(),
             actions: Vec::with_capacity(16),
             clock: FrameClock::default(),
@@ -437,6 +448,8 @@ impl App {
         crate::ui::baked::register(&mut gfx.images);
         gfx.warm();
         gfx.text.set_fonts(fonts.ok().and_then(|t| t.join().ok()).unwrap_or_else(crate::ui::ink::font_book));
+        // O quadro tem prioridade: numa tela nova, as letras que não couberem nele entram no seguinte.
+        gfx.text.set_budget(Some(Duration::from_millis(2)));
         self.ov = self.ov_handles.and_then(|(h, nh)| {
             let (w, hgt) = (640, 360);
             match gfx.gpu.create_surface(nh, w, hgt) {
@@ -479,6 +492,7 @@ impl App {
         }
         self.idle = true;
         self.woke = Instant::now();
+        self.first_frame = Held::First;
         self.handheld.status.rest(false);
         crate::window::input_pace(self.hwnd, false);
         eprintln!("[prismhub] acordou em {} ms", t.elapsed().as_millis());
@@ -2219,7 +2233,7 @@ impl App {
             self.gpu_lost();
             return false;
         }
-        let again = (full && (moving | prof::why("direção segurada", self.input.wants_tick()) | prof::why("imagem chegou", self.gfx.images.take_completed()))) || status == FrameStatus::Retry;
+        let again = (full && (moving | prof::why("direção segurada", self.input.wants_tick()) | prof::why("imagem chegou", self.gfx.images.take_completed()))) || status == FrameStatus::Retry || prof::why("letras", self.gfx.text.has_pending());
         ovw.rested = !again;
         again
     }
@@ -2257,7 +2271,7 @@ impl App {
             self.gpu_lost();
             return false;
         }
-        let again = moving || status == FrameStatus::Retry;
+        let again = moving || status == FrameStatus::Retry || prof::why("letras", self.gfx.text.has_pending());
         ovw.rested = !again;
         again
     }
@@ -2310,8 +2324,15 @@ impl App {
         self.gfx.wait_frame(&mut self.surface);
         let now = Instant::now();
         // Depois de uma pausa o tempo parado não é tempo de animação: o primeiro quadro anda um só.
-        let dt = self.clock.tick(now, self.idle);
-        prof::frame_start(now, self.idle);
+        // O primeiro quadro depois de acordar faz tudo pela primeira vez (textos, blur, texturas): sai com
+        // o relógio parado, e a abertura só começa a andar com ele pronto.
+        let held = std::mem::take(&mut self.first_frame);
+        let step = self.clock.tick(now, self.idle || held != Held::No);
+        let dt = if held == Held::First { 0.0 } else { step };
+        if held == Held::First {
+            self.first_frame = Held::Next;
+        }
+        prof::frame_start(now, self.idle || held != Held::No);
         prof::mark("");
 
         self.poll_library();
@@ -2399,6 +2420,7 @@ impl App {
             | moving
             | prof::why("direção segurada", self.input.wants_tick())
             | prof::why("imagem chegou", self.gfx.images.take_completed())
+            | prof::why("letras", self.gfx.text.has_pending())
             | prof::why("GPU integrada acordada", hot);
         self.idle = !again;
         // Só depois de a primeira tela assentar, para a compilação não disputar com a abertura. Numa
