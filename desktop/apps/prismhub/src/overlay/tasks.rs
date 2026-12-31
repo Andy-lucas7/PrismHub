@@ -239,6 +239,11 @@ pub struct Shot {
 
 /// Miniaturas e ícones numa thread (uma janela lenta não trava a sobreposição).
 pub fn shots(tasks: &[Task]) -> mpsc::Receiver<Shot> {
+    shots_sized(tasks, THUMB)
+}
+
+/// Como [`shots`], com a miniatura cabendo em `max`.
+pub fn shots_sized(tasks: &[Task], max: (u32, u32)) -> mpsc::Receiver<Shot> {
     let (tx, rx) = mpsc::channel();
     let tasks: Vec<(isize, Option<PathBuf>)> = tasks.iter().map(|t| (t.hwnd, t.exe.clone())).collect();
     let _ = std::thread::Builder::new().name("prismhub-tasks".into()).spawn(move || {
@@ -246,7 +251,7 @@ pub fn shots(tasks: &[Task]) -> mpsc::Receiver<Shot> {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
         for (hwnd, exe) in tasks {
-            let shot = Shot { hwnd, thumb: capture(hwnd), icon: exe.as_deref().and_then(super::apps::exe_icon) };
+            let shot = Shot { hwnd, thumb: capture(hwnd, max), icon: exe.as_deref().and_then(super::apps::exe_icon) };
             if tx.send(shot).is_err() {
                 return;
             }
@@ -256,7 +261,7 @@ pub fn shots(tasks: &[Task]) -> mpsc::Receiver<Shot> {
 }
 
 /// Imagem de uma janela, mesmo coberta, já reduzida.
-fn capture(hwnd: isize) -> Option<Frame> {
+fn capture(hwnd: isize, max: (u32, u32)) -> Option<Frame> {
     let hwnd = HWND(hwnd as _);
     unsafe {
         if IsIconic(hwnd).as_bool() || IsHungAppWindow(hwnd).as_bool() {
@@ -284,7 +289,7 @@ fn capture(hwnd: isize) -> Option<Frame> {
         } else {
             img
         };
-        let k = (THUMB.0 as f32 / img.width() as f32).min(THUMB.1 as f32 / img.height() as f32).min(1.0);
+        let k = (max.0 as f32 / img.width() as f32).min(max.1 as f32 / img.height() as f32).min(1.0);
         let (tw, th) = (((img.width() as f32 * k) as u32).max(1), ((img.height() as f32 * k) as u32).max(1));
         let small = image::imageops::thumbnail(&img, tw, th);
         Some(Frame { w: tw, h: th, rgba: small.into_raw() })

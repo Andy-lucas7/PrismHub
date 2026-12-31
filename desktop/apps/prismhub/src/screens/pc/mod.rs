@@ -3,6 +3,7 @@
 //!
 //! Só existe enquanto está à vista: fora dela não há textura, medição nem quadro.
 
+mod deck;
 mod icons;
 mod layout;
 mod live;
@@ -45,6 +46,8 @@ const CONFIRM: f32 = 3.0;
 const APPS_FRESH: Duration = Duration::from_secs(120);
 const PAD_EVERY: Duration = Duration::from_secs(30);
 const MAX_PICTURES: usize = 80;
+/// O botão dos apps abertos, ao lado do gato.
+const TASKS: R = R::new(180.0, 38.0, 64.0, 64.0);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(crate) enum Mode {
@@ -56,9 +59,11 @@ pub(crate) enum Mode {
     Add,
     Pics,
     Quick,
+    /// Os apps abertos, em cartas.
+    Deck,
 }
 
-const MODES: usize = 8;
+const MODES: usize = 9;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(crate) enum Do {
@@ -114,6 +119,10 @@ pub(crate) enum Cell {
     Pic(usize),
     Quick(Q),
     Note(usize),
+    /// O botão dos apps abertos, a carta de um deles e o X dela (pela janela).
+    Tasks,
+    Card(isize),
+    CardClose(isize),
 }
 
 /// O que a tela pede ao app.
@@ -163,6 +172,7 @@ struct OldWall {
 
 pub struct PcScreen {
     pub shown: bool,
+    deck: deck::Deck,
     want: bool,
     /// 0 a 1: desfoque da troca com o Console.
     pub veil: f32,
@@ -252,11 +262,12 @@ impl PcScreen {
         let level = || Spring::expand(0.0).with_rest(0.002, 0.02);
         Self {
             shown: false,
+            deck: deck::Deck::default(),
             want: false,
             veil: 0.0,
             lay: Layout::default(),
             mode: Mode::Home,
-            focus: [Cell::Pc, Cell::Inside(0), Cell::App(0), Cell::Wall(0), Cell::Do(Do::Move), Cell::New(Widget::Clock), Cell::Pic(0), Cell::Quick(Q::Wifi)],
+            focus: [Cell::Pc, Cell::Inside(0), Cell::App(0), Cell::Wall(0), Cell::Do(Do::Move), Cell::New(Widget::Clock), Cell::Pic(0), Cell::Quick(Q::Wifi), Cell::Card(0)],
             level: std::array::from_fn(|_| level()),
             editing: false,
             edit: level(),
@@ -390,6 +401,7 @@ impl PcScreen {
         self.save();
         self.walls_drawn.clear();
         self.wall_ready = None;
+        self.deck.close();
         self.rest_watch();
     }
 
@@ -492,6 +504,7 @@ impl PcScreen {
     /// Anda as molas e o que tem hora marcada. `front` = o hub é o programa da frente.
     pub fn step(&mut self, dt: f32, front: bool, pad: impl FnOnce() -> Option<(u8, bool)>, last: Option<&Game>) -> bool {
         let mut moving = self.turn(dt);
+        moving |= self.step_deck(dt, front);
         if !self.shown {
             return moving;
         }
@@ -663,11 +676,14 @@ impl PcScreen {
             Mode::Home => {
                 if !self.editing {
                     out.push((Cell::Cat, R::new(96.0, 38.0, 64.0, 64.0)));
+                    out.push((Cell::Tasks, TASKS));
                     out.push((Cell::Console, R::new(800.0, 40.0, 160.0, 60.0)));
                     out.push((Cell::Pc, R::new(960.0, 40.0, 160.0, 60.0)));
                 }
                 out.extend(self.lay.items.iter().filter(|i| i.page == self.page).map(|i| (Cell::Item(i.uid), rect_of(i.c, i.r, i.w, i.h))));
             }
+            // O baralho se move: o ponteiro usa o que foi desenhado e as setas, `nav_deck`.
+            Mode::Deck => {}
             Mode::Folder => {
                 let n = self.inside().len();
                 let f = folder_rect(n);
@@ -748,7 +764,7 @@ impl PcScreen {
         }
         match self.focus[0] {
             Cell::Pc => Some(true),
-            Cell::Cat | Cell::Console => Some(false),
+            Cell::Cat | Cell::Tasks | Cell::Console => Some(false),
             _ => None,
         }
     }
@@ -860,6 +876,74 @@ impl PcScreen {
         crate::ui::mark::wink();
     }
 
+    // ───────────────────────── Apps abertos ─────────────────────────
+
+    fn open_deck(&mut self) {
+        self.finish_edit();
+        self.typing = false;
+        self.grab = None;
+        self.deck.open();
+        self.mode = Mode::Deck;
+        crate::sfx::intent(prism_cat::sound::Sfx::Open);
+    }
+
+    fn nav_deck(&mut self, a: NavAction) {
+        match a {
+            NavAction::Move(Direction::Right | Direction::Down) | NavAction::TabNext => self.deck.next(),
+            NavAction::Move(Direction::Left | Direction::Up) | NavAction::TabPrev => self.deck.prev(),
+            NavAction::Confirm => {
+                if let Some(h) = self.deck.front() {
+                    self.switch_to(h);
+                }
+            }
+            // X no controle e Delete no teclado.
+            NavAction::Options | NavAction::Dismiss => {
+                if let Some(h) = self.deck.front() {
+                    self.deck.close_app(h);
+                }
+            }
+            NavAction::Back => self.mode = Mode::Home,
+            _ => {}
+        }
+    }
+
+    /// Vai para o app: o hub fica atrás, na página.
+    fn switch_to(&mut self, hwnd: isize) {
+        crate::sfx::intent(prism_cat::sound::Sfx::Enter);
+        self.mode = Mode::Home;
+        crate::overlay::sys::focus_window(hwnd);
+    }
+
+    fn step_deck(&mut self, dt: f32, front: bool) -> bool {
+        let open = self.mode == Mode::Deck;
+        // Fechado e já sumido da tela: solta a lista e as miniaturas.
+        if !open && self.level[Mode::Deck as usize].value < 0.004 {
+            self.deck.close();
+            return false;
+        }
+        let moving = self.deck.step(dt, front && open);
+        for e in self.deck.take_errors() {
+            self.toast(e);
+        }
+        // O foco acompanha a carta da frente (o som de navegar sai daí).
+        if let Some(h) = self.deck.front() {
+            self.focus[Mode::Deck as usize] = Cell::Card(h);
+        }
+        moving
+    }
+
+    pub fn take_thumb(&mut self) -> Option<(isize, crate::overlay::sys::Frame)> {
+        self.deck.take_thumb()
+    }
+
+    pub fn put_thumb(&mut self, hwnd: isize, id: nivra::compositor::TextureId, w: u32, h: u32) {
+        self.deck.put_thumb(hwnd, id, w, h);
+    }
+
+    pub fn take_dead_thumbs(&mut self) -> Vec<nivra::compositor::TextureId> {
+        self.deck.take_dead()
+    }
+
     pub fn open_search(&mut self, type_now: bool) {
         if self.launch.is_some() {
             return;
@@ -961,6 +1045,7 @@ impl PcScreen {
             return self.typed();
         }
         match self.mode {
+            Mode::Deck => self.nav_deck(a),
             Mode::Home if self.held.is_some() => self.nav_held(a),
             Mode::Home if self.editing => self.nav_edit(a),
             Mode::Home => self.nav_home(a),
@@ -1371,6 +1456,7 @@ impl PcScreen {
         self.pressed = Some((c, Instant::now()));
         match c {
             Cell::Cat => self.open_quick(),
+            Cell::Tasks => self.open_deck(),
             Cell::Console => self.go(false),
             Cell::Pc | Cell::Search | Cell::Name if self.mode != Mode::Home => self.type_here(),
             Cell::Item(uid) => self.open_item(uid),
@@ -1446,7 +1532,8 @@ impl PcScreen {
                 let left = crate::ui::notices().len().min(4);
                 self.set_focus(if left == 0 { Cell::Quick(Q::Wifi) } else { Cell::Note(i.min(left - 1)) });
             }
-            Cell::Pc | Cell::Search | Cell::Name => {}
+            // As cartas são do baralho: `click` e `nav_deck`.
+            Cell::Pc | Cell::Search | Cell::Name | Cell::Card(_) | Cell::CardClose(_) => {}
         }
     }
 
@@ -1605,9 +1692,28 @@ impl PcScreen {
         (at(x / self.k - g.x, g.w, w), at(y / self.k - g.y, g.h, h))
     }
 
+    pub fn pointer_down(&mut self, x: f32, y: f32) {
+        if self.mode == Mode::Deck {
+            let on = match self.at(x, y) {
+                Some(Cell::Card(h)) => Some(h),
+                _ => None,
+            };
+            self.deck.press([x / self.k, y / self.k], on);
+        }
+    }
+
+    /// `true` = era um arrasto, e não um clique.
+    pub fn pointer_up(&mut self) -> bool {
+        self.mode == Mode::Deck && self.deck.release()
+    }
+
     pub fn pointer_move(&mut self, x: f32, y: f32) {
         if self.launch.is_some() {
             return;
+        }
+        if self.mode == Mode::Deck {
+            let over = matches!(self.at(x, y), Some(Cell::Card(_) | Cell::CardClose(_)));
+            return self.deck.hover([x / self.k, y / self.k], over);
         }
         if let Some((w, h)) = self.held.as_ref().and_then(|h| h.undo.get(h.uid)).map(|i| (i.w, i.h)) {
             let (c, r) = self.slot(x, y, w, h);
@@ -1645,6 +1751,12 @@ impl PcScreen {
             }
             return;
         };
+        match c {
+            Cell::Card(h) if self.deck.front() == Some(h) => return self.switch_to(h),
+            Cell::Card(h) => return self.deck.bring(h),
+            Cell::CardClose(h) => return self.deck.close_app(h),
+            _ => {}
+        }
         self.set_focus(c);
         if let Cell::Quick(q @ (Q::Bright | Q::Volume)) = c {
             if let Some((r, _)) = self.hits.iter().rev().find(|h| h.1 == c) {
@@ -1661,6 +1773,7 @@ impl PcScreen {
 
     /// Botão direito ou toque longo.
     pub fn secondary(&mut self, x: f32, y: f32) {
+        self.deck.cancel_drag();
         if self.mode == Mode::Quick {
             if let Some(c @ Cell::Quick(q)) = self.at(x, y) {
                 self.set_focus(c);
@@ -1682,6 +1795,8 @@ impl PcScreen {
     pub fn wheel(&mut self, notches: f32) {
         let by = if notches > 0.0 { -1.0 } else { 1.0 };
         match self.mode {
+            Mode::Deck if by > 0.0 => self.deck.next(),
+            Mode::Deck => self.deck.prev(),
             Mode::Home => self.flip(by as i32, false),
             Mode::Apps => {
                 let max = (self.found.len().div_ceil(8) as f32 - 3.0).max(0.0);

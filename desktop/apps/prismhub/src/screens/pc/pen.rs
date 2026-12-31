@@ -98,6 +98,19 @@ impl<'a> Pen<'a> {
         out
     }
 
+    /// Como [`Pen::with`], com o lado direito caído `skew` (tangente do ângulo), como uma carta.
+    pub fn skewed<T>(&mut self, pivot: [f32; 2], sc: f32, rot: f32, skew: f32, alpha: f32, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.with(pivot, sc, rot, [0.0; 2], alpha, |p| {
+            let (old, m) = (p.xf, p.xf.m);
+            let c = p.map(pivot[0], pivot[1]);
+            let m = [m[0] + m[2] * skew, m[1] + m[3] * skew, m[2], m[3]];
+            p.xf = Xf { m, t: [c[0] - m[0] * pivot[0] - m[2] * pivot[1], c[1] - m[1] * pivot[0] - m[3] * pivot[1]] };
+            let out = f(p);
+            p.xf = old;
+            out
+        })
+    }
+
     /// Face do cubo: gira `angle` em volta da linha vertical `hinge`, em perspectiva de verdade.
     pub fn face(&mut self, hinge: f32, by: f32, angle: f32, alpha: f32, f: impl FnOnce(&mut Self)) {
         let (old, o) = (self.xf, self.p.opacity);
