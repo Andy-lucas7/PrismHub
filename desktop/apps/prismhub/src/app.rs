@@ -1263,6 +1263,14 @@ impl App {
             p.pump(&mut self.input);
         }
         let pressed = self.pads.as_mut().is_some_and(|p| p.take_activity());
+        self.overlay.held = self.pads.as_ref().is_some_and(|p| p.any_held());
+        self.overlay.hold_game(self.game_pid);
+        if let Some(out) = self.overlay.run_pending() {
+            self.handle_overlay_out(out);
+            if let Some(ov) = &self.ov {
+                overlay::win::invalidate(HWND(ov.hwnd as _));
+            }
+        }
         let (sx, sy) = self.input.stick_raw();
         let moved = self.input.wants_tick() || sx.abs().max(sy.abs()) > 0.3;
         if moved {
