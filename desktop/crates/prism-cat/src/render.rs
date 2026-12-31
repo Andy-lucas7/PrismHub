@@ -75,7 +75,16 @@ pub struct CatAssets {
     ellipse: TextureId,
     halo: TextureId,
     blob: TextureId,
+    gloss: TextureId,
+    gloss_box: [f32; 4],
 }
+
+/// Inclinação do reflexo que passa pela logo e pelo gato no verso das cartas (px na horizontal
+/// por px na vertical).
+pub const GLOSS_SLANT: f32 = 0.45;
+/// A silhueta do reflexo é só máscara de luz: 3 px por unidade, sem mips (o reflexo passa da
+/// figura, e nos mips a beirada deixaria de ser transparente).
+const GLOSS_RES: f32 = 3.0;
 
 /// Resolução das texturas nítidas (px por unidade): ~3× a entrada a 1080p, com mips para baixo.
 const SHARP_RES: f32 = 20.0;
@@ -96,16 +105,21 @@ impl CatAssets {
         let glow_frame = Frame::new(BODY_BOX, 3.5 * GLOW_SIGMA, GLOW_RES);
         let body_poly = raster::smooth_polygon(&BODY, 8);
         let ear_poly = raster::smooth_polygon(&EAR, 8);
+        let mid = (BODY_BOX[1] + BODY_BOX[3]) * 0.5;
+        let reach = (BODY_BOX[3] - BODY_BOX[1]) * 0.5 * GLOSS_SLANT;
+        let gloss_frame = Frame::new([BODY_BOX[0] - reach, BODY_BOX[1], BODY_BOX[2] + reach, BODY_BOX[3]], 1.0, GLOSS_RES);
+        let shear = |poly: &[[f32; 2]]| poly.iter().map(|p| [p[0] + GLOSS_SLANT * (p[1] - mid), p[1]]).collect::<Vec<_>>();
         // Em paralelo: o PrismHub refaz as texturas a cada vez que acorda, e isso entra no tempo
         // de abrir a sobreposição.
-        let (body, ear, glow) = std::thread::scope(|t| {
+        let (body, ear, glow, gloss) = std::thread::scope(|t| {
+            let gloss = t.spawn(|| raster::bake_silhouette(&shear(&body_poly), &shear(&ear_poly), gloss_frame));
             let body = t.spawn(|| raster::bake_body(&body_poly, BODY_BOX, body_frame));
             let ear = t.spawn(|| raster::bake_ear(&ear_poly, EAR_BOX, ear_frame, 1.3));
             let silhouette = raster::bake_silhouette(&body_poly, &ear_poly, glow_frame);
             let glow = raster::kawase_blur(&silhouette, &raster::kawase_passes(GLOW_SIGMA * GLOW_RES));
-            (body.join(), ear.join(), glow)
+            (body.join(), ear.join(), glow, gloss.join())
         });
-        let (body, ear) = (body.ok()?, ear.ok()?);
+        let (body, ear, gloss) = (body.ok()?, ear.ok()?, gloss.ok()?);
         let mut upload = |img: &Image, mipped: bool| {
             let rgba = img.to_rgba8();
             if mipped {
@@ -124,6 +138,8 @@ impl CatAssets {
             ellipse: upload(&raster::bake_ellipse(128), true)?,
             halo: upload(&raster::bake_halo(256), false)?,
             blob: upload(&raster::bake_gaussian(128), false)?,
+            gloss: upload(&gloss, false)?,
+            gloss_box: gloss_frame.covered(),
         })
     }
 
@@ -136,9 +152,18 @@ impl CatAssets {
             self.ellipse,
             self.halo,
             self.blob,
+            self.gloss,
         ] {
             compositor.release_texture(id);
         }
+    }
+
+    /// Silhueta inclinada do gato parado, para o reflexo: a textura, o centro (px, a partir do
+    /// centro do gato em `place`) e o meio tamanho. Vai na base cisalhada por [`GLOSS_SLANT`].
+    pub fn gloss(&self, place: CatPlacement) -> (TextureId, [f32; 2], [f32; 2]) {
+        let [x0, y0, x1, y1] = self.gloss_box;
+        let u = place.unit;
+        (self.gloss, [((x0 + x1) * 0.5 - 50.0) * u, ((y0 + y1) * 0.5 - 50.0) * u], [(x1 - x0) * 0.5 * u, (y1 - y0) * 0.5 * u])
     }
 
     /// Desenha a pose em `z..=z+3` (halo, brilho, corpo, olhos).
