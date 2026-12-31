@@ -180,6 +180,8 @@ pub struct App {
     ov_handles: Option<(isize, NativeHandles)>,
     /// Desde quando não há nada nosso na tela.
     idle_since: Option<Instant>,
+    /// Quando a GPU foi ligada.
+    woke: Instant,
     size: (u32, u32),
     scale: f32,
     /// Escala do Windows (DPI); `scale` é ela vezes a escala escolhida nas configurações.
@@ -344,6 +346,7 @@ impl App {
             handles,
             ov_handles: overlay_handles,
             idle_since: None,
+            woke: Instant::now(),
             size: (width, height),
             scale,
             dpi_scale: scale,
@@ -473,6 +476,7 @@ impl App {
             self._sfx = sfx::Engine::new(a).map_err(|e| eprintln!("[prismhub] sons da interface: {e}")).ok();
         }
         self.idle = true;
+        self.woke = Instant::now();
         self.handheld.status.rest(false);
         crate::window::input_pace(self.hwnd, false);
         eprintln!("[prismhub] acordou em {} ms", t.elapsed().as_millis());
@@ -2379,6 +2383,12 @@ impl App {
         };
         let again = retry || moving || self.input.wants_tick() || self.gfx.images.take_completed() || hot;
         self.idle = !again;
+        // Só depois de a primeira tela assentar, para a compilação não disputar com a abertura. Numa
+        // tela que nunca para de se mexer, 5 s bastam.
+        let settled = (!again && !self.scanning) || self.woke.elapsed() > Duration::from_secs(5);
+        if settled && !self.cat.intro_active() && self.splash_alpha() <= 0.0 {
+            pc::walls::warm(self.gfx.gpu.device());
+        }
         again
     }
 

@@ -2,6 +2,7 @@
 //! miniaturas da Aparência. Parado, desenha uma vez e pronto; animado, um quadro a cada ~30 ms.
 //! Fora da tela, as texturas são soltas.
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use nivra::compositor::{Compositor2D, TextureId};
@@ -87,6 +88,10 @@ struct Scenes {
 }
 
 static GPU: Mutex<Option<Gpu>> = Mutex::new(None);
+/// Muda a cada GPU solta: shaders de uma que já caiu são descartados.
+static LIFE: AtomicU64 = AtomicU64::new(0);
+/// A compilação já foi pedida para esta GPU.
+static ASKED: AtomicBool = AtomicBool::new(false);
 
 fn gpu() -> std::sync::MutexGuard<'static, Option<Gpu>> {
     GPU.lock().unwrap_or_else(|e| e.into_inner())
@@ -111,6 +116,31 @@ fn target(device: &wgpu::Device, c: &mut Compositor2D, old: Option<TextureId>, s
     let view = texture(device, size);
     let id = c.bind_view(device, old, &view);
     Target { view, id, size }
+}
+
+/// Compila os shaders fora da thread de desenho. No DX12 eles levam mais de um segundo, e a primeira
+/// ida para a Home PC parava esse tempo todo. Pedir de novo não custa nada; quem entra na página antes
+/// da hora também pede (`frame`), e vê o fundo liso até ficarem prontos.
+pub fn warm(device: &wgpu::Device) {
+    if ASKED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let life = LIFE.load(Ordering::SeqCst);
+    let device = device.clone();
+    let made = std::thread::Builder::new().name("prismhub-walls".into()).spawn(move || {
+        let t = std::time::Instant::now();
+        let made = Gpu::new(&device);
+        eprintln!("[prismhub] fundos da Home PC compilados em {} ms", t.elapsed().as_millis());
+        let mut lock = gpu();
+        if LIFE.load(Ordering::SeqCst) == life {
+            *lock = Some(made);
+            drop(lock);
+            nivra::images::wake();
+        }
+    });
+    if let Err(e) = made {
+        eprintln!("[prismhub] sem os fundos da Home PC: {e}");
+    }
 }
 
 impl Gpu {
@@ -200,7 +230,7 @@ fn resolution(layers: &[Layer], (w, h): (u32, u32)) -> (u32, u32) {
 }
 
 /// Pede os fundos deste quadro e devolve as texturas onde eles vão estar. `None` = ainda nada
-/// para mostrar (a foto está decodificando).
+/// para mostrar (a foto está decodificando ou os shaders ainda compilam).
 pub fn frame(p: &mut nivra::Painter<'_>, layers: Vec<Layer>) -> Option<Ready> {
     let screen = p.viewport;
     let mut sized = Vec::with_capacity(layers.len());
@@ -223,7 +253,10 @@ pub fn frame(p: &mut nivra::Painter<'_>, layers: Vec<Layer>) -> Option<Ready> {
         sized.push((l, photo));
     }
     let mut lock = gpu();
-    let g = lock.get_or_insert_with(|| Gpu::new(p.device));
+    let Some(g) = lock.as_mut() else {
+        warm(p.device);
+        return None;
+    };
     let shown = |s: &Scenes| Ready { sharp: s.sharp.id, frost: s.frost.id };
     if sized.is_empty() || waiting {
         return g.scenes.as_ref().filter(|s| !s.drawn.is_empty()).map(shown);
@@ -285,7 +318,10 @@ pub fn close(c: &mut Compositor2D) {
 
 /// Solta tudo junto com a GPU.
 pub fn release() {
-    *gpu() = None;
+    let mut lock = gpu();
+    LIFE.fetch_add(1, Ordering::SeqCst);
+    ASKED.store(false, Ordering::SeqCst);
+    *lock = None;
 }
 
 fn block(size: (u32, u32), l: &Layer, low: bool, alpha: f32, pair: [f32; 2]) -> [f32; 128] {
