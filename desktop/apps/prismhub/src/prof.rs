@@ -99,7 +99,7 @@ fn note(what: impl std::fmt::Display, ms: f32) {
 /// Junta às notas as partes que a Nivra mede.
 pub fn listen() {
     if P.with(|p| p.borrow().on) {
-        nivra::trace::listen(|what, ms| note(what, ms));
+        nivra::trace::listen(note);
     }
 }
 
