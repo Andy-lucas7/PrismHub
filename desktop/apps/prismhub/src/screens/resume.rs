@@ -77,6 +77,9 @@ fn island(t: f32) -> (f32, f32, f32) {
     (drop, open, sweep)
 }
 
+/// Quando a última luz de `island` termina de passar.
+const ENTER: f32 = 1.6;
+
 fn inside(r: Rect, x: f32, y: f32) -> bool {
     x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
 }
@@ -112,9 +115,18 @@ impl ResumeCard {
         self.card.is_some() && self.focus.is_some()
     }
 
-    /// O card está na tela (a borda pulsa: pede quadros).
     pub fn visible(&self) -> bool {
         self.card.is_some()
+    }
+
+    /// O card está na tela e ainda entra. Depois só a borda pulsa, devagar: meia taxa basta, e só com o
+    /// hub na frente.
+    pub fn moving(&self) -> bool {
+        if self.card.is_none() {
+            return false;
+        }
+        crate::ui::fx::slow_frame();
+        self.since.is_some_and(|t| t.elapsed().as_secs_f32() < ENTER)
     }
 
     pub fn take_focus(&mut self) {

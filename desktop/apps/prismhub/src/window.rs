@@ -34,6 +34,11 @@ use windows::Win32::UI::WindowsAndMessaging::{MsgWaitForMultipleObjectsEx, MWMO_
 use crate::app::App;
 use nivra::gpu::NativeHandles;
 
+thread_local! {
+    /// Última posição e botões do mouse na janela do hub.
+    static MOUSE_AT: std::cell::Cell<Option<(isize, usize)>> = const { std::cell::Cell::new(None) };
+}
+
 const CLASS_NAME: PCWSTR = w!("PrismHubWindow");
 /// Tamanho inicial em px lógicos (96 DPI).
 const INITIAL_SIZE: (i32, i32) = (1280, 720);
@@ -475,6 +480,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         // Mouse e toque (o Windows entrega o toque como mouse: toque = clique, arrasto = arrasto).
         WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
+            // O Windows repete a posição quando uma janela muda ou aparece embaixo do cursor. Mouse que
+            // não andou não pede quadro nem toma o foco do controle.
+            let last = MOUSE_AT.replace(Some((lparam.0, wparam.0)));
+            if msg == WM_MOUSEMOVE && last == Some((lparam.0, wparam.0)) {
+                return LRESULT(0);
+            }
             let (x, y) = (f32::from(lparam.0 as u16 as i16), f32::from((lparam.0 >> 16) as u16 as i16));
             let mut redraw = false;
             with_app(|app| app.touch());
