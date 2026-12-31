@@ -38,6 +38,20 @@ pub fn test_offscreen() -> bool {
     *ON.get_or_init(|| std::env::var_os("PRISM_TESTE").is_some_and(|v| v == "fora"))
 }
 
+/// Responde ao `WM_WINDOWPOSCHANGING` das janelas do hub: na cópia que mede sem aparecer, nenhum pedido de
+/// posição a traz para um monitor nem para a frente, venha de onde vier.
+///
+/// # Safety
+/// `lparam` tem de ser o dessa mensagem.
+pub unsafe fn keep_offscreen(lparam: windows::Win32::Foundation::LPARAM) {
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, WINDOWPOS};
+    if test_offscreen() {
+        let pos = &mut *(lparam.0 as *mut WINDOWPOS);
+        (pos.x, pos.y) = (-20000, 0);
+        pos.flags |= SWP_NOACTIVATE | SWP_NOZORDER;
+    }
+}
+
 /// Fotografia do estado do aparelho.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeviceStatus {

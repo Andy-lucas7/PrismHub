@@ -155,7 +155,7 @@ pub fn shift(font: Font, text: &str, layout: &TextLayout, k: f32, center: bool) 
 }
 
 fn put(p: &mut Painter<'_>, z: u32, slot: &str, text: &str, font: Font, max_w: f32, at: impl FnOnce(f32, f32) -> [f32; 2], center: bool, color: [f32; 4]) -> (f32, f32) {
-    let l = p.layout(slot, text, font, max_w, TextAlignment::Start);
+    let l = crate::prof::span(format_args!("texto {text:?}"), || p.layout(slot, text, font, max_w, TextAlignment::Start));
     let k = p.k;
     let (w, h) = (l.width / k, l.height / k);
     if !l.empty && color[3] > 0.001 {
@@ -180,7 +180,7 @@ pub fn centered(p: &mut Painter<'_>, z: u32, slot: &str, text: &str, font: Font,
 /// Texto numa linha, cortado com reticências para caber em `max_w`.
 #[allow(clippy::too_many_arguments)]
 pub fn ellipsis(p: &mut Painter<'_>, z: u32, slot: &str, s: &str, font: Font, max_w: f32, pos: [f32; 2], color: [f32; 4]) -> (f32, f32) {
-    let w = p.layout(slot, s, font, 0.0, TextAlignment::Start).width / p.k;
+    let w = crate::prof::span(format_args!("texto {s:?}"), || p.layout(slot, s, font, 0.0, TextAlignment::Start)).width / p.k;
     let count = s.chars().count();
     if w <= max_w || count < 4 {
         return text(p, z, slot, s, font, 0.0, pos, color);

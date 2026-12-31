@@ -2133,7 +2133,9 @@ impl App {
             // Restaurar só a minimizada: numa maximizada, SW_RESTORE a encolheria.
             let min = IsIconic(HWND(self.hwnd as _)).as_bool();
             let _ = ShowWindow(HWND(self.hwnd as _), if min { SW_RESTORE } else { SW_SHOW });
-            let _ = SetForegroundWindow(HWND(self.hwnd as _));
+            if !crate::system::test_offscreen() {
+                let _ = SetForegroundWindow(HWND(self.hwnd as _));
+            }
         }
     }
 

@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, LoadCursorW, PeekMessageW, PM_QS_INPUT, PM_QS_POSTMESSAGE, PM_QS_SENDMESSAGE, PM_REMOVE, WM_QUIT, WaitMessage,
     PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW,
     CS_VREDRAW, CW_USEDEFAULT, HMENU, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
-    WINDOW_EX_STYLE, ChangeWindowMessageFilterEx, MSGFLT_ALLOW, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_PAINT, WM_SIZE, WM_TIMER, SetTimer,
+    WINDOW_EX_STYLE, ChangeWindowMessageFilterEx, MSGFLT_ALLOW, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_PAINT, WM_SIZE, WM_WINDOWPOSCHANGING, WM_TIMER, SetTimer,
     WM_MOUSEWHEEL, WM_MOUSEHWHEEL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETFOCUS, DestroyWindow,
     WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WM_CHAR, WM_HOTKEY,
 };
@@ -320,7 +320,9 @@ pub fn run() -> Result<(), WindowError> {
         let overlay = crate::overlay::win::create(hinstance)
             .and_then(|h| native_handles(h, hinstance).ok().map(|nh| (h.0 as isize, nh)));
         let app = App::new(handles, raw, overlay, width, height, scale, waker, minimized).map_err(WindowError::Gpu)?;
-        let _ = RegisterHotKey(hwnd, OVERLAY_HOTKEY, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 0x48);
+        if !away {
+            let _ = RegisterHotKey(hwnd, OVERLAY_HOTKEY, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 0x48);
+        }
         // Controles (SDL3) não acordam o laço Win32: consulta a cada ~16 ms, barato sem eventos.
         input_pace(hwnd.0 as isize, false);
         let full = app.wants_fullscreen();
@@ -466,6 +468,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             crate::startlog::write(format_args!("janela mostrada: outra abertura do PrismHub"));
             with_app(|app| app.show_hub());
             LRESULT(0)
+        }
+        WM_WINDOWPOSCHANGING => {
+            crate::system::keep_offscreen(lparam);
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_SIZE => {
             let width = (lparam.0 & 0xFFFF) as u32;
@@ -712,6 +718,9 @@ thread_local! {
 
 /// F11: alterna entre a janela e a tela cheia sem borda no monitor atual.
 fn toggle_fullscreen(hwnd: HWND) {
+    if crate::system::test_offscreen() {
+        return;
+    }
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, WS_VISIBLE};
     unsafe {
