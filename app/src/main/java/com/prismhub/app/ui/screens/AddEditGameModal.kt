@@ -780,7 +780,7 @@ private fun PreviewRail(
     // The preview decodes its own draft art; it must not push draft bitmaps into the hub's shared cache.
     val previewFetching = rememberUpdatedState(if (fetchingArt) setOf(entry.id) else emptySet())
     val previewHooks = remember {
-        ArtworkHooks(request = {}, visible = { _, _ -> }, fetching = previewFetching, failed = mutableStateOf(emptySet()), retry = {})
+        ArtworkHooks(request = {}, visible = { _, _ -> }, preload = {}, fetching = previewFetching, failed = mutableStateOf(emptySet()), retry = {})
     }
     Column(
         modifier = modifier,

@@ -447,7 +447,7 @@ fun PrismHubAppRoot(
 
     val popupBlur = rememberPrismPopupBlur()
     val artworkHooks = remember(artworkFetching, artworkFailed) {
-        ArtworkHooks(viewModel::ensureArtwork, PrismArtworkCache::onScreen, artworkFetching, artworkFailed, viewModel::retryArtwork)
+        ArtworkHooks(viewModel::ensureArtwork, PrismArtworkCache::onScreen, viewModel::preloadArtwork, artworkFetching, artworkFailed, viewModel::retryArtwork)
     }
     CompositionLocalProvider(
         LocalInputMode provides inputMode,

@@ -55,6 +55,7 @@ import androidx.compose.ui.util.lerp
 import com.prismhub.app.data.ArtworkTable
 import com.prismhub.app.model.HubEntry
 import com.prismhub.app.model.HubLayoutMode
+import com.prismhub.app.ui.components.PreloadAround
 import com.prismhub.app.ui.components.PrismGameCard
 import com.prismhub.app.ui.theme.PrismColors
 import com.prismhub.app.ui.theme.PrismFonts
@@ -64,6 +65,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
 import kotlin.math.floor
+
+/** Pages composed on each side of the centre one. */
+private const val PAGES_BEYOND = 3
 
 /**
  * Prism carousel (same physics/vocabulary as the PrismLock Hub):
@@ -116,6 +120,8 @@ fun CarouselViewport(
             .distinctUntilChanged()
             .collect { page -> if (userSwipe && page != currentSelected) currentOnSelect(page) }
     }
+
+    PreloadAround(items) { pagerState.currentPage.let { it - PAGES_BEYOND..it + PAGES_BEYOND } }
 
     // Portrait cards (reference: modern 3D coverflow); neighbours turn away in perspective
     val cardAspect = if (isLandscape) 3f / 4f else 4f / 5f
@@ -192,7 +198,7 @@ private fun CarouselPager(
 
     HorizontalPager(
         state = pagerState,
-        beyondViewportPageCount = 3,
+        beyondViewportPageCount = PAGES_BEYOND,
         flingBehavior = flingBehavior,
         key = { index -> items.getOrNull(index)?.id ?: index },
         contentPadding = PaddingValues(horizontal = hPad),

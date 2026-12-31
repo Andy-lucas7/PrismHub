@@ -57,6 +57,7 @@ import com.prismhub.app.data.ArtworkTable
 import com.prismhub.app.data.EntryArtworkBundle
 import com.prismhub.app.model.HubEntry
 import com.prismhub.app.ui.components.ProceduralConsoleBackdrop
+import com.prismhub.app.ui.components.PreloadAround
 import com.prismhub.app.ui.components.RequestArtwork
 import com.prismhub.app.ui.components.gamePrimaryColor
 import com.prismhub.app.ui.components.lateArtFade
@@ -107,6 +108,8 @@ fun OrbitViewport(
     val swayAmount = if (reducedMotion) 0f else 1f
     // Draw order changes only every half step, so composition doesn't run every frame
     val halfStep by remember { derivedStateOf { (pos.value * 2f).roundToInt() } }
+
+    PreloadAround(items) { (halfStep / 2).let { it - VISIBLE_RANGE..it + VISIBLE_RANGE + 1 } }
 
     Column(modifier = Modifier.fillMaxSize()) {
         BoxWithConstraints(

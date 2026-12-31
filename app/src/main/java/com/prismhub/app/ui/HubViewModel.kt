@@ -246,6 +246,11 @@ class HubViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Art of a card about to scroll in (PreloadAround). */
+    suspend fun preloadArtwork(entry: HubEntry) {
+        if (artworks[entry.id] == null) publish(entry.id, PrismArtworkCache.loadOrGenerate(appCtx, entry))
+    }
+
     private suspend fun preloadArtworks(items: List<HubEntry>) {
         // Decode in parallel (bounded) and publish progressively so visible cards get art quickly.
         // First in the library's order until the memory budget is full; the rest loads as it scrolls in.
