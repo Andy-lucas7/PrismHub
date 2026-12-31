@@ -293,6 +293,12 @@ fn shadow(p: &mut Painter<'_>, z: u32, area: Rect, pose: &Pose) {
     p.shadow(z, contact, 5.0 * u, 9.0 * u, 3.0 * u, [0.0, 0.0, 0.0, 0.6 * (1.0 - 0.45 * lift)]);
 }
 
+/// Cor da caixa, tirada da capa: decodificar a capa custava quadros inteiros ao abrir a Estante.
+fn base_color(cover: &std::path::Path) -> Option<[f32; 3]> {
+    static COLORS: crate::ui::later::Later<std::path::PathBuf, [f32; 3]> = crate::ui::later::Later::new();
+    COLORS.get(cover, |c| prism_library::art::base_color(c))
+}
+
 /// Desenha a caixa em `z` e devolve a área dela na tela. `slot` separa as texturas de texto.
 pub(super) fn draw(p: &mut Painter<'_>, z: u32, slot: usize, g: &Game, pose: &Pose) -> Rect {
     let u = pose.u;
@@ -300,7 +306,7 @@ pub(super) fn draw(p: &mut Painter<'_>, z: u32, slot: usize, g: &Game, pose: &Po
     let edges: Vec<Edge> = edges(pose).collect();
     let area = bounds(faces.iter().flatten().chain(edges.iter().map(|e| &e.face)));
     let cover = cover_art(g);
-    let base = cover.as_deref().and_then(prism_library::art::base_color).unwrap_or([0.12, 0.12, 0.16]);
+    let base = cover.as_deref().and_then(base_color).unwrap_or([0.12, 0.12, 0.16]);
     let blur = blurred_art(g);
     let radius = corner(pose);
     shadow(p, z, area, pose);

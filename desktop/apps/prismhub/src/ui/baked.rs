@@ -76,6 +76,10 @@ impl Recipe for Card {
 struct Fade(Option<Effect>);
 
 impl Recipe for Fade {
+    fn warm(&mut self, run: &BakeRun<'_>) {
+        self.0.get_or_insert_with(|| run.effect(SHADERS, "fs_fade"));
+    }
+
     fn source(&self, args: &str) -> Option<RecipeSource> {
         Some(RecipeSource { path: PathBuf::from(args), need: Need::Cover(320.0, 242.0), required: true })
     }
@@ -113,6 +117,10 @@ impl Recipe for Blur {
 struct Console(Option<Effect>);
 
 impl Recipe for Console {
+    fn warm(&mut self, run: &BakeRun<'_>) {
+        self.0.get_or_insert_with(|| run.effect(SHADERS, "fs_console"));
+    }
+
     fn source(&self, args: &str) -> Option<RecipeSource> {
         // Logo que não abre: a arte sai sem ele.
         let logo = args.splitn(5, '|').nth(4).filter(|p| !p.is_empty())?;

@@ -1,8 +1,9 @@
 //! Logos dos consoles (os mesmos do app Android) e ícones das lojas para as etiquetas.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::OnceLock;
+
+use super::later::Later;
 
 const LOGOS: &[(&str, &str, &[u8])] = &[
     ("gc", "gamecube", include_bytes!("../../assets/consoles/gamecube.webp")),
@@ -28,31 +29,40 @@ fn dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("PrismHub").join("consolelogos")
 }
 
-/// Caminho do logo do console (extraído do executável na primeira vez).
+/// Caminho do logo do console (extraído do executável na primeira vez). O disco só é consultado uma
+/// vez por logo: cada card pede o dele a cada quadro.
 pub fn logo(platform_key: &str) -> Option<PathBuf> {
-    let (_, name, bytes) = LOGOS.iter().find(|(k, _, _)| *k == platform_key)?;
-    let p = dir().join(format!("{name}.webp"));
-    if !p.is_file() {
-        std::fs::create_dir_all(dir()).ok()?;
-        std::fs::write(&p, bytes).ok()?;
-    }
-    Some(p)
-}
-
-static STORE: Mutex<Option<HashMap<String, Option<PathBuf>>>> = Mutex::new(None);
-
-/// Ícone do iniciador da loja (do exe instalado), em cache.
-pub fn store_icon(source_key: &str) -> Option<PathBuf> {
-    let mut g = STORE.lock().ok()?;
-    let m = g.get_or_insert_with(HashMap::new);
-    m.entry(source_key.to_string())
-        .or_insert_with(|| {
-            let exe = prism_library::sources::launcher_exe(source_key)?;
-            let art = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?.join("PrismHub").join("art");
-            let icon = prism_library::art::icon::exe_icon(&exe, &art)?;
-            white_silhouette(&icon, source_key)
+    static PATHS: [OnceLock<Option<PathBuf>>; LOGOS.len()] = [const { OnceLock::new() }; LOGOS.len()];
+    let i = LOGOS.iter().position(|(k, _, _)| *k == platform_key)?;
+    let (_, name, bytes) = LOGOS[i];
+    PATHS[i]
+        .get_or_init(|| {
+            let p = dir().join(format!("{name}.webp"));
+            if !p.is_file() {
+                std::fs::create_dir_all(dir()).ok()?;
+                std::fs::write(&p, bytes).ok()?;
+            }
+            Some(p)
         })
         .clone()
+}
+
+/// Deixa os logos prontos fora da thread de desenho, ao abrir.
+pub fn warm() {
+    for (key, _, _) in LOGOS {
+        logo(key);
+    }
+}
+
+/// Ícone do iniciador da loja (do exe instalado), em cache. `None` também enquanto é extraído.
+pub fn store_icon(source_key: &str) -> Option<PathBuf> {
+    static STORE: Later<String, PathBuf> = Later::new();
+    STORE.get(source_key, |key| {
+        let exe = prism_library::sources::launcher_exe(key)?;
+        let art = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?.join("PrismHub").join("art");
+        let icon = prism_library::art::icon::exe_icon(&exe, &art)?;
+        white_silhouette(&icon, key)
+    })
 }
 
 /// Ícone branco vazado: a silhueta (canal alfa) do ícone da loja, sem cor nem fundo.

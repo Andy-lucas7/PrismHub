@@ -78,13 +78,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.prismhub.app.data.GameInfoStore
+import com.prismhub.app.data.GridCoverCache
 import com.prismhub.app.data.ArtworkTable
 import com.prismhub.app.data.EntryArtworkBundle
 import com.prismhub.app.data.rememberGridCover
 import com.prismhub.app.model.HubEntry
 import com.prismhub.app.ui.components.ConsolePlatformBadge
 import com.prismhub.app.ui.components.ProceduralConsoleBackdrop
+import com.prismhub.app.ui.components.PreloadAround
 import com.prismhub.app.ui.components.RequestArtwork
+import com.prismhub.app.ui.components.around
 import com.prismhub.app.ui.components.gamePrimaryColor
 import com.prismhub.app.ui.components.lateArtFade
 import com.prismhub.app.ui.components.verticalSpine
@@ -136,6 +139,15 @@ fun ShelfViewport(
             val currentIndex by rememberUpdatedState(safeIndex)
             val currentOnSelect by rememberUpdatedState(onSelectIndex)
             LaunchedEffect(safeIndex) { rowState.animateScrollToItem(safeIndex) }
+            PreloadAround(items) {
+                val shown = rowState.layoutInfo.visibleItemsInfo
+                if (shown.isEmpty()) IntRange.EMPTY else shown.first().index..shown.last().index
+            }
+            // The neighbours' covers are ready before their cases turn to the front
+            val appContext = LocalContext.current.applicationContext
+            LaunchedEffect(safeIndex, items) {
+                around(safeIndex..safeIndex, items.size, ahead = 2).forEach { GridCoverCache.preload(appContext, items[it]) }
+            }
             // Finger drag: every spine-width the finger travels moves the selection one volume
             // (a quick flick moves several), so the volume in the middle is always the selected one.
             val density = LocalDensity.current

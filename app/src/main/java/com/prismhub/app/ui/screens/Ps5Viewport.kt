@@ -85,6 +85,7 @@ import com.prismhub.app.ui.components.ConsolePlatformBadge
 import com.prismhub.app.ui.components.KeyHint
 import com.prismhub.app.ui.components.LocalInputMode
 import com.prismhub.app.ui.components.PrimaryPillButton
+import com.prismhub.app.ui.components.PreloadAround
 import com.prismhub.app.ui.components.RequestArtwork
 import com.prismhub.app.ui.components.ProceduralConsoleBackdrop
 import com.prismhub.app.ui.theme.PrismColors
@@ -322,6 +323,10 @@ private fun IconRow(
     val mode = LocalInputMode.current
     LaunchedEffect(safeIndex) { rowState.animateScrollToItem((safeIndex - 1).coerceAtLeast(0)) }
     val big = tile * 1.4f
+    PreloadAround(items) {
+        val shown = rowState.layoutInfo.visibleItemsInfo
+        if (shown.isEmpty()) IntRange.EMPTY else shown.first().index..shown.last().index
+    }
 
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (mode != InputMode.TOUCH) KeyHint(ControllerAction.MOVE_LEFT, Modifier.padding(end = 8.dp))

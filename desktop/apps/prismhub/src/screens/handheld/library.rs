@@ -88,13 +88,7 @@ pub(super) fn draw(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], scann
         let mut all = true;
         for k in visible(hh, 3.5) {
             let g = &games[hh.list[k]];
-            let (path, (w, h)) = match want {
-                LibraryStyle::Orbit => (wide_art(g), ORBIT_CARD),
-                LibraryStyle::Shelf => (wide_art(g), (FOCUS_H, SPINE_W)),
-                LibraryStyle::Row => (cover_art(g), ROW_FOCUS),
-                LibraryStyle::Gallery => (cover_art(g), GRID_CARD),
-                _ => (cover_art(g), CAROUSEL_CARD),
-            };
+            let (path, (w, h)) = art_of(want, g);
             if let Some(path) = path {
                 all &= p.image_for(&path, Need::Cover(f.s(w), f.s(h))).is_some();
             }
@@ -124,6 +118,17 @@ pub(super) fn draw(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], scann
         } else {
             hh.entered.1 = None;
         }
+    }
+}
+
+/// A arte que o card de cada estilo mostra e o tamanho em que ela aparece, no canvas.
+fn art_of(style: LibraryStyle, g: &Game) -> (Option<std::path::PathBuf>, (f32, f32)) {
+    match style {
+        LibraryStyle::Orbit => (wide_art(g), ORBIT_CARD),
+        LibraryStyle::Shelf => (wide_art(g), (FOCUS_H, SPINE_W)),
+        LibraryStyle::Row => (cover_art(g), ROW_FOCUS),
+        LibraryStyle::Gallery => (cover_art(g), GRID_CARD),
+        _ => (cover_art(g), CAROUSEL_CARD),
     }
 }
 

@@ -37,6 +37,13 @@ object GridCoverCache {
         return cover
     }
 
+    /** Decodes a cover that is already on disk; one still to download waits for its case to be opened. */
+    suspend fun preload(context: Context, entry: HubEntry) {
+        if (memory.get(entry.id) != null) return
+        val saved = withContext(Dispatchers.IO) { OnlineArtworkFetcher.gridCoverFile(context, entry.id).length() > 0 }
+        if (saved) load(context, entry)
+    }
+
     private fun decodeDownsampled(file: File): ImageBitmap? = runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)

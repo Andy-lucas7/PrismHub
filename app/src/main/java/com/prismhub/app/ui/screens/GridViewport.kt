@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import com.prismhub.app.data.ArtworkTable
 import com.prismhub.app.model.HubEntry
 import com.prismhub.app.model.HubLayoutMode
+import com.prismhub.app.ui.components.PreloadAround
 import com.prismhub.app.ui.components.PrismGameCard
 import com.prismhub.app.ui.theme.PrismShapes
 import com.prismhub.app.ui.theme.pressAndFocusScale
@@ -59,6 +60,11 @@ fun GridViewport(
         }
     }
     val staggerEntrance = rememberStaggerEntranceActive()
+    // Two rows past each edge
+    PreloadAround(items, ahead = hubGridColumns(isLandscape) * 2) {
+        val shown = gridState.layoutInfo.visibleItemsInfo
+        if (shown.isEmpty()) IntRange.EMPTY else shown.first().index..shown.last().index
+    }
 
     LazyVerticalGrid(
         state = gridState,

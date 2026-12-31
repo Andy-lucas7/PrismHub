@@ -15,6 +15,7 @@ pub mod goo;
 pub mod ink;
 pub mod keys;
 pub mod knob;
+pub mod later;
 pub mod net;
 pub mod netmenu;
 pub mod paint;

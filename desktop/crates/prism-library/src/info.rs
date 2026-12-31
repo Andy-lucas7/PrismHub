@@ -57,6 +57,11 @@ fn file() -> PathBuf {
     Library::default_dir().join("info.json")
 }
 
+/// Lê as fichas guardadas agora, para o primeiro `get` (no desenho) não esperar o arquivo.
+pub fn warm() {
+    store();
+}
+
 static FRESH: AtomicBool = AtomicBool::new(false);
 
 /// `true` uma vez depois que uma ficha chega (a tela redesenha).
@@ -76,9 +81,15 @@ pub fn get(g: &Game, online: bool) -> Option<Info> {
         let g = g.clone();
         let _ = std::thread::Builder::new().name("prismhub-info".into()).spawn(move || {
             let Some(info) = fetch(&g) else { return };
-            let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
-            s.map.insert(key, info);
-            if let Ok(b) = serde_json::to_vec(&s.map) {
+            // Uma gravação por vez, e fora da trava das fichas: o desenho a pega a cada quadro.
+            static SAVING: Mutex<()> = Mutex::new(());
+            let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+            let map = {
+                let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
+                s.map.insert(key, info);
+                s.map.clone()
+            };
+            if let Ok(b) = serde_json::to_vec(&map) {
                 let _ = std::fs::write(file(), b);
             }
             FRESH.store(true, Ordering::Relaxed);
