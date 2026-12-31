@@ -584,7 +584,21 @@ pub struct InputRouter {
     right_acc: f32,
     /// Remap: the right face button confirms and the bottom one goes back.
     swap_confirm: bool,
+    /// Cards on screen take the left stick's vertical axis: it tilts and flips them instead of
+    /// moving the focus (the d-pad still does).
+    card_mode: bool,
+    /// Seconds since the stick left the centre; `None` while it rests there.
+    away: Option<f32>,
+    /// Pending flip: -1 up, 1 down.
+    flick: Option<f32>,
 }
+
+/// A flip is a flick: from the centre to (almost) the top or bottom within this time. Slower
+/// moves and circles around the edge only tilt.
+const FLICK_SECS: f32 = 0.15;
+const FLICK_REST: f32 = 0.25;
+const FLICK_REACH: f32 = 0.85;
+const FLICK_SIDE: f32 = 0.45;
 
 impl Default for InputRouter {
     fn default() -> Self {
@@ -608,7 +622,22 @@ impl InputRouter {
             right_y: 0.0,
             right_acc: 0.0,
             swap_confirm: false,
+            card_mode: false,
+            away: None,
+            flick: None,
         }
+    }
+
+    pub fn set_card_mode(&mut self, on: bool) {
+        self.card_mode = on;
+        if !on {
+            self.flick = None;
+        }
+    }
+
+    /// The flip asked since the last call: -1 up, 1 down.
+    pub fn take_flick(&mut self) -> Option<f32> {
+        self.flick.take()
     }
 
     pub fn last_source(&self) -> InputSource {
@@ -616,7 +645,12 @@ impl InputRouter {
     }
 
     pub fn wants_tick(&self) -> bool {
-        self.held.is_some() || !self.queue.is_empty() || self.touch.is_some() || self.right_y != 0.0
+        self.held.is_some()
+            || !self.queue.is_empty()
+            || self.touch.is_some()
+            || self.right_y != 0.0
+            // The flick window is measured in frames.
+            || (self.card_mode && self.away.is_some_and(|t| t <= FLICK_SECS))
     }
 
     pub fn pad_kind(&self) -> PadKind {
@@ -848,6 +882,26 @@ impl InputRouter {
         let dz = |v: f32| if v.abs() < 0.12 { 0.0 } else { v };
         self.stick_raw = (dz(x), dz(y));
         let mag = x.abs().max(y.abs());
+        if mag < FLICK_REST {
+            self.away = None;
+        } else {
+            let age = *self.away.get_or_insert(0.0);
+            if x.abs() >= FLICK_SIDE {
+                // Went sideways first: this excursion only tilts.
+                self.away = Some(f32::INFINITY);
+            } else if self.card_mode && age <= FLICK_SECS && y.abs() >= FLICK_REACH {
+                self.flick = Some(y.signum());
+                self.away = Some(f32::INFINITY);
+                self.last_source = InputSource::Gamepad;
+                self.publish();
+            }
+        }
+        if self.card_mode && y.abs() > x.abs() {
+            if let Some(cur) = self.stick_dir.take() {
+                self.release_action(NavAction::Move(cur));
+            }
+            return;
+        }
         let dir = if x.abs() >= y.abs() {
             if x > 0.0 { Direction::Right } else { Direction::Left }
         } else if y > 0.0 {
@@ -894,6 +948,9 @@ impl InputRouter {
         if let Some(t) = &mut self.touch {
             t.age += dt.max(0.0);
         }
+        if let Some(t) = &mut self.away {
+            *t += dt.clamp(0.0, 0.05);
+        }
         if let Some(h) = &mut self.held {
             h.held_for += dt.max(0.0);
             let mut fired = 0;
@@ -918,6 +975,8 @@ impl InputRouter {
         self.touch = None;
         self.wheel_acc = 0.0;
         self.stick_raw = (0.0, 0.0);
+        self.away = None;
+        self.flick = None;
         self.right_y = 0.0;
         self.right_acc = 0.0;
     }
@@ -926,6 +985,50 @@ impl InputRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn card_mode_flicks_flip_and_slow_or_circular_moves_only_tilt() {
+        let mut r = InputRouter::new();
+        let mut out = vec![];
+        r.set_card_mode(true);
+        r.stick(0.0, -0.6);
+        r.poll(0.016, &mut out);
+        r.stick(0.05, -1.0);
+        assert_eq!(r.take_flick(), Some(-1.0));
+        r.stick(0.0, -1.0);
+        assert_eq!(r.take_flick(), None, "held: one flip only");
+        r.poll(0.5, &mut out);
+        assert!(out.is_empty(), "vertical does not navigate");
+
+        // Slow push.
+        r.stick(0.0, 0.0);
+        for k in 3..=10 {
+            r.stick(0.0, k as f32 * 0.1);
+            r.poll(0.05, &mut out);
+        }
+        assert_eq!(r.take_flick(), None);
+
+        // Circle along the edge, starting sideways.
+        r.stick(0.0, 0.0);
+        for k in 0..20 {
+            let a = k as f32 * 0.3;
+            r.stick(a.cos(), a.sin());
+            r.poll(0.016, &mut out);
+        }
+        assert_eq!(r.take_flick(), None);
+
+        // Sideways still moves between games; without cards the vertical moves again.
+        r.stick(0.0, 0.0);
+        r.stick(1.0, 0.0);
+        r.poll(0.016, &mut out);
+        assert!(out.contains(&NavAction::Move(Direction::Right)));
+        r.stick(0.0, 0.0);
+        r.set_card_mode(false);
+        r.stick(0.0, -1.0);
+        r.poll(0.016, &mut out);
+        assert!(out.contains(&NavAction::Move(Direction::Up)));
+        assert_eq!(r.take_flick(), None);
+    }
 
     #[test]
     fn press_emits_once_then_repeats_after_delay() {

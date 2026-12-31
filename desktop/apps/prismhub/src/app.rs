@@ -653,6 +653,11 @@ impl App {
         self.setup.is_open() || self.edit.is_open() || self.search.is_open() || self.add.is_open() || self.stream.is_open() || self.net.is_open()
     }
 
+    /// A biblioteca portátil está à frente, sem nada por cima que use o analógico.
+    fn cards_live(&self) -> bool {
+        self.handheld.cards_live() && !self.overlay.open && !self.keys.open && !self.any_view_open() && !self.cat.intro_active() && self.mouse.is_none()
+    }
+
     /// Algo cobre o hub (a entrada, o tutorial, uma tela, as configurações)?
     fn covered(&self) -> bool {
         self.covered_by_views() || self.handheld.settings_open() || self.handheld.quick_open()
@@ -1269,6 +1274,9 @@ impl App {
     }
 
     fn poll_pads(&mut self) -> bool {
+        // Com cartas em foco, o eixo vertical do analógico é delas.
+        let cards = self.cards_live() && self.we_are_foreground();
+        self.input.set_card_mode(cards);
         if let Some(p) = &mut self.pads {
             p.pump(&mut self.input);
         }
@@ -2598,6 +2606,14 @@ impl App {
             match self.input.touch_point() {
                 Some(t) => self.cat.pull((t.x - 0.5) * 2.0, (t.y - 0.5) * 2.0),
                 None => self.cat.pull(sx, sy),
+            }
+        }
+        // Analógico esquerdo nas cartas: inclina, e um toque seco para cima ou para baixo vira.
+        let (sx, sy) = if self.cards_live() { self.input.stick_raw() } else { (0.0, 0.0) };
+        self.handheld.lean(sx, sy);
+        if let Some(dir) = self.input.take_flick() {
+            if self.cards_live() && self.handheld.flick(dir) {
+                sfx::intent(prism_cat::sound::Sfx::Open);
             }
         }
         // Analógico direito: o mesmo efeito da roda nas grades (linhas visíveis).

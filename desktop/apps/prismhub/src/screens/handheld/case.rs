@@ -39,6 +39,8 @@ pub(super) struct Pose {
     pub open: f32,
     /// 0 = capa; 1 = contracapa.
     pub flip: f32,
+    /// Balanço com o analógico: (guinada, arfagem) em rad.
+    pub tilt: [f32; 2],
     /// Ponto de fuga.
     pub vanish: [f32; 2],
     /// px de tela por px do canvas.
@@ -47,7 +49,7 @@ pub(super) struct Pose {
 
 impl Pose {
     fn yaw(&self) -> f32 {
-        FACING_YAW * (1.0 - self.open) + std::f32::consts::PI * self.flip
+        FACING_YAW * (1.0 - self.open) + std::f32::consts::PI * self.flip + self.tilt[0]
     }
 }
 
@@ -117,6 +119,8 @@ const BOTTOM: usize = 5;
 struct Lens {
     sin: f32,
     cos: f32,
+    /// Seno e cosseno da arfagem, aplicada depois da guinada.
+    pitch: (f32, f32),
     near: f32,
     shear: [f32; 2],
     cam: f32,
@@ -133,12 +137,16 @@ impl Lens {
         // Oblíqua: cada px de profundidade anda para a esquerda e para baixo.
         let k = if d > 0.0 { pose.u / d * pose.open } else { 0.0 };
         let world = [pose.center[0] - pose.vanish[0], pose.center[1] - pose.vanish[1]];
-        Self { sin, cos, near, shear: [-DEPTH_X * k, DEPTH_Y * k], cam: CAMERA * pose.u, world, vanish: pose.vanish }
+        Self { sin, cos, pitch: pose.tilt[1].sin_cos(), near, shear: [-DEPTH_X * k, DEPTH_Y * k], cam: CAMERA * pose.u, world, vanish: pose.vanish }
     }
 
     /// Plano de centro `o`, eixos `u` e `v` e meio tamanho `half`, no espaço da caixa.
     fn plane(&self, o: [f32; 3], u: [f32; 3], v: [f32; 3], half: [f32; 2]) -> Option<Face> {
-        let rot = |[x, y, z]: [f32; 3]| [x * self.cos - z * self.sin, y, x * self.sin + z * self.cos];
+        let (sa, ca) = self.pitch;
+        let rot = |[x, y, z]: [f32; 3]| {
+            let (x, z) = (x * self.cos - z * self.sin, x * self.sin + z * self.cos);
+            [x, y * ca - z * sa, y * sa + z * ca]
+        };
         let shear = |[x, y, z]: [f32; 3]| [x + self.shear[0] * z, y + self.shear[1] * z, z];
         let (o, u, v) = (rot(o), rot(u), rot(v));
         // z da normal (u×v aponta para dentro da caixa: para o fundo, na face virada para nós).
@@ -513,7 +521,7 @@ mod tests {
     use super::*;
 
     fn pose(open: f32, flip: f32) -> Pose {
-        Pose { center: [900.0, 400.0], size: [358.0, 538.0, 64.0], open, flip, vanish: [640.0, 390.0], u: 1.0 }
+        Pose { center: [900.0, 400.0], size: [358.0, 538.0, 64.0], open, flip, tilt: [0.0; 2], vanish: [640.0, 390.0], u: 1.0 }
     }
 
     #[test]

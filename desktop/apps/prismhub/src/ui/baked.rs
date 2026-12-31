@@ -13,6 +13,23 @@ pub fn register(images: &mut ImageCache) {
     images.register_recipe("fade", Box::new(Fade(None)));
     images.register_recipe("blur", Box::new(Blur));
     images.register_recipe("console", Box::new(Console(None)));
+    images.register_recipe("back", Box::new(Card(None, "fs_back")));
+    images.register_recipe("foil", Box::new(Card(None, "fs_foil")));
+}
+
+/// Verso de carta: fundo escuro com os tons da capa `art` (sem ela, os do PrismHub).
+pub fn card_back_path(art: Option<&Path>, size: (u32, u32)) -> PathBuf {
+    baked_path("back", &card_args(art, size))
+}
+
+/// Folha holográfica do verso, desenhada por cima e deslizada com a inclinação.
+pub fn foil_path(art: Option<&Path>, size: (u32, u32)) -> PathBuf {
+    baked_path("foil", &card_args(art, size))
+}
+
+fn card_args(art: Option<&Path>, size: (u32, u32)) -> String {
+    let art = art.map(|p| p.display().to_string()).unwrap_or_default();
+    format!("{}|{}|{art}", size.0, size.1)
 }
 
 /// Sombra borrada de uma capa da Espiral.
@@ -29,6 +46,31 @@ pub fn blur_path(art: &Path) -> PathBuf {
 pub fn console_path(colors: (u32, u32), size: (u32, u32), logo: Option<&Path>) -> PathBuf {
     let logo = logo.map(|p| p.display().to_string()).unwrap_or_default();
     baked_path("console", &format!("{}|{}|{}|{}|{logo}", colors.0, colors.1, size.0, size.1))
+}
+
+struct Card(Option<Effect>, &'static str);
+
+impl Recipe for Card {
+    fn source(&self, args: &str) -> Option<RecipeSource> {
+        // Só as cores interessam: a capa entra bem pequena.
+        let art = args.splitn(3, '|').nth(2).filter(|p| !p.is_empty())?;
+        Some(RecipeSource { path: PathBuf::from(art), need: Need::Cover(48.0, 64.0), required: false })
+    }
+
+    fn draw(&mut self, run: &mut BakeRun<'_>, args: &str, source: Option<&SourceImage>) -> Option<(wgpu::TextureView, (u32, u32))> {
+        let mut n = args.split('|').map(|v| v.parse::<u32>().unwrap_or(0));
+        let size = (n.next()?.clamp(1, 1024), n.next()?.clamp(1, 1024));
+        let tones = match source {
+            Some(src) => {
+                let small = run.copy(&src.view, [0.0, 0.0, 1.0, 1.0], 1.0, (12, 16));
+                run.blur(&small, 1.6, (12, 16))
+            }
+            None => run.blank(),
+        };
+        let p = Params { c: [size.0 as f32, size.1 as f32, if source.is_some() { 1.0 } else { 0.0 }, 0.0], ..Params::default() };
+        let fx = self.0.get_or_insert_with(|| run.effect(SHADERS, self.1));
+        Some((run.apply(fx, &tones, &tones, p, size), size))
+    }
 }
 
 struct Fade(Option<Effect>);
