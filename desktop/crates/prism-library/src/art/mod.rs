@@ -226,9 +226,20 @@ fn first_saved(urls: &[String], dir: &Path, stem: &str, ok: impl Fn(&Img) -> boo
 
 /// A capa salva é limpa (sem logo impresso)? Como o marcador `gridHasLogo` do Android, ao contrário:
 /// um arquivo `.clean` ao lado da capa diz que o logo do jogo deve ser posto por cima.
+/// O disco só é consultado uma vez por capa (os cards perguntam a cada quadro); quem regrava o
+/// marcador ([`write_mark`]) atualiza a resposta.
 pub fn cover_is_clean(cover: &Path) -> bool {
-    cover.with_extension("clean").exists()
+    let mut g = CLEAN.lock().unwrap_or_else(|e| e.into_inner());
+    let map = g.get_or_insert_with(Default::default);
+    if let Some(v) = map.get(cover) {
+        return *v;
+    }
+    let v = cover.with_extension("clean").exists();
+    map.insert(cover.to_path_buf(), v);
+    v
 }
+
+static CLEAN: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, bool>>> = std::sync::Mutex::new(None);
 
 /// Grava ao lado da capa se o logo do jogo está impresso nela (`.printed`) ou não (`.clean`).
 /// `clean` é o palpite da origem. Se o OCR lê o nome do jogo impresso na imagem, isso é prova e vale
@@ -249,7 +260,8 @@ fn write_mark(c: &Path, guess_clean: bool, title: &str) {
     let other = c.with_extension("printed");
     let (keep, drop) = if clean { (m, other) } else { (other, m) };
     let _ = std::fs::remove_file(drop);
-    let _ = std::fs::write(keep, if verified { "4" } else { "1" });
+    let saved = std::fs::write(keep, if verified { "4" } else { "1" }).is_ok();
+    CLEAN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(c.to_path_buf(), clean && saved);
 }
 
 /// Marcador que ainda não foi conferido pela imagem (ou ausente): precisa ser relido.
@@ -315,37 +327,26 @@ fn cover_is_legacy(cover: &Path) -> bool {
     auto && !cover.with_extension("clean").exists() && !cover.with_extension("printed").exists()
 }
 
-/// Cor base da imagem (média em miniatura, mais viva e escura), em cache: a caixa da Estante
-/// usa para o fundo entre a lombada e a capa. Lê o arquivo na primeira vez.
+/// Cor base da imagem (média em miniatura, mais viva e escura): a caixa da Estante usa para o fundo
+/// entre a lombada e a capa. Decodifica o arquivo: chame fora da thread de desenho.
 pub fn base_color(path: &Path) -> Option<[f32; 3]> {
-    use std::collections::HashMap;
-    use std::sync::Mutex;
-    static CACHE: Mutex<Option<HashMap<PathBuf, Option<[f32; 3]>>>> = Mutex::new(None);
-    if let Some(c) = CACHE.lock().ok()?.as_ref().and_then(|m| m.get(path).copied()) {
-        return c;
+    let small = image::open(path).ok()?.thumbnail(12, 12).to_rgba8();
+    let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
+    for px in small.pixels() {
+        let a = f32::from(px[3]) / 255.0;
+        for i in 0..3 {
+            sum[i] += f32::from(px[i]) / 255.0 * a;
+        }
+        n += a;
     }
-    let calc = || -> Option<[f32; 3]> {
-        let small = image::open(path).ok()?.thumbnail(12, 12).to_rgba8();
-        let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
-        for px in small.pixels() {
-            let a = f32::from(px[3]) / 255.0;
-            for i in 0..3 {
-                sum[i] += f32::from(px[i]) / 255.0 * a;
-            }
-            n += a;
-        }
-        if n < 1.0 {
-            return None;
-        }
-        let avg = [sum[0] / n, sum[1] / n, sum[2] / n];
-        let lum = 0.3 * avg[0] + 0.59 * avg[1] + 0.11 * avg[2];
-        // Um pouco mais viva, e escura o bastante para a capa se destacar.
-        let k = (0.30 / lum.max(0.05)).clamp(0.5, 1.4);
-        Some([0, 1, 2].map(|i| ((lum + (avg[i] - lum) * 1.25) * k).clamp(0.0, 1.0)))
-    };
-    let v = calc();
-    CACHE.lock().ok()?.get_or_insert_with(Default::default).insert(path.to_path_buf(), v);
-    v
+    if n < 1.0 {
+        return None;
+    }
+    let avg = [sum[0] / n, sum[1] / n, sum[2] / n];
+    let lum = 0.3 * avg[0] + 0.59 * avg[1] + 0.11 * avg[2];
+    // Um pouco mais viva, e escura o bastante para a capa se destacar.
+    let k = (0.30 / lum.max(0.05)).clamp(0.5, 1.4);
+    Some([0, 1, 2].map(|i| ((lum + (avg[i] - lum) * 1.25) * k).clamp(0.0, 1.0)))
 }
 
 fn stem(kind: &str, id: &str) -> String {

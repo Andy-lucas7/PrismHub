@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
-use windows::Win32::System::Threading::{CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE};
+use windows::Win32::System::Threading::{CreateWaitableTimerExW, GetCurrentThread, SetThreadPriority, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, THREAD_PRIORITY_ABOVE_NORMAL};
 use windows::Win32::UI::WindowsAndMessaging::{MsgWaitForMultipleObjectsEx, MWMO_INPUTAVAILABLE, QS_ALLINPUT};
 
 use crate::app::App;
@@ -232,6 +232,15 @@ pub fn run() -> Result<(), WindowError> {
         if prism_library::Library::unreadable(&prism_library::Library::default_dir()) {
             crate::update::notify("A biblioteca salva estava corrompida e foi refeita. Cópia em library.bin.ilegivel.bak".to_string());
         }
+        // O quadro passa na frente das threads que carregam capas e listas quando a CPU está cheia.
+        // Subir esta, e não baixar aquelas: elas dividem travas do driver com o desenho, e baixa ela
+        // seguraria a trava parada.
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        // O que a primeira tela leria do disco no meio do quadro.
+        let _ = std::thread::Builder::new().name("prismhub-warm".into()).spawn(|| {
+            prism_library::info::warm();
+            crate::ui::consoles::warm();
+        });
         let module = GetModuleHandleW(None).map_err(|e| WindowError::Os(e.to_string()))?;
         let hinstance = HINSTANCE(module.0);
 

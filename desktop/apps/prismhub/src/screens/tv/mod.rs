@@ -999,6 +999,7 @@ impl TvScreen {
         } else {
             self.draw_row(p);
         }
+        self.preload(p);
         if self.grid {
         } else if let Some(g) = &cur {
             self.draw_info(p, g);
@@ -1299,6 +1300,42 @@ impl TvScreen {
         p.mid(41, "tv.more", "⋯", SYM, 28.0, 700, more.x + 33.0, more.y + 33.0, Anchor::Center, ink(lm, 1.0));
         self.hits.push((favr, Hit::Fav));
         self.hits.push((more, Hit::More));
+    }
+
+    /// Carrega antes o que a próxima seta mostra: as capas logo fora da tela e a arte de fundo dos
+    /// jogos vizinhos ao em foco, no mesmo tamanho em que vão aparecer.
+    fn preload(&self, p: &mut Painter) {
+        let (w, h, k) = (p.w * p.k, p.h * p.k, p.k);
+        let game = |vi: usize| self.view.get(vi).map(|g| &self.games[*g]);
+        let near = [self.i + 1, self.i.wrapping_sub(1), self.i + 2];
+        for g in near.into_iter().filter_map(game) {
+            if let Some(hero) = hero_path(g) {
+                p.prefetch(&hero, Need::Cover(w, h));
+            }
+            if let Some(l) = g.art.logo.as_deref().filter(|l| !self.grid && is_image(l)) {
+                p.prefetch(l, Need::Contain(620.0 * k, 170.0 * k));
+            }
+        }
+        if self.grid {
+            let cols = self.grid_cols.max(1);
+            let top = self.grid_top.max(0.0) as usize;
+            let below = (top + self.grid_rows) * cols;
+            let above = top.saturating_sub(1) * cols..top * cols;
+            for g in (below..below + cols).chain(above).filter_map(game) {
+                let path = g.art.cover.clone().filter(|c| is_image(c)).or_else(|| tile_path(g));
+                if let Some(path) = path {
+                    p.prefetch(&path, Need::Cover(170.0 * k, 255.0 * k));
+                }
+            }
+        } else {
+            // Até 15 cards cabem na fileira; com o foco no meio, ela mostra uns 8 para cada lado.
+            let side = 168.0 * k;
+            for g in (self.i.saturating_sub(12)..self.i + 13).filter_map(game) {
+                if let Some(t) = tile_path(g) {
+                    p.prefetch(&t, Need::Cover(side, side));
+                }
+            }
+        }
     }
 
     fn draw_row(&mut self, p: &mut Painter) {
