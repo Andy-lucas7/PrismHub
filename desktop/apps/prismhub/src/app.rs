@@ -468,6 +468,7 @@ impl App {
         self.handheld.gpu_name = gpu.adapter_name().to_string();
         let mut gfx = Renderer::new(gpu, surface.format());
         crate::ui::baked::register(&mut gfx.images);
+        crate::prof::listen();
         gfx.warm();
         gfx.text.set_fonts(fonts.ok().and_then(|t| t.join().ok()).unwrap_or_else(crate::ui::ink::font_book));
         // O quadro tem prioridade: numa tela nova, as letras que não couberem nele entram no seguinte.
