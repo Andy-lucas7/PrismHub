@@ -24,13 +24,15 @@ struct P {
     wake_gaps: String,
     /// Trechos demorados desde o quadro anterior (sai junto do engasgo).
     notes: String,
+    /// `montar` e `gpu+present` do quadro anterior.
+    last_cost: (f32, f32),
 }
 
 thread_local! {
     static P: RefCell<P> = RefCell::new(P {
         on: std::env::var_os("PRISM_PROF").is_some(),
         t0: Instant::now(), last: None, start: Instant::now(), built: Instant::now(),
-        frames: 0, gap_sum: 0.0, gap_max: 0.0, build_sum: 0.0, build_max: 0.0, gpu_sum: 0.0, gpu_max: 0.0, slow: 0, gaps: Vec::new(), wake: 0, wake_gaps: String::new(), notes: String::new(),
+        frames: 0, gap_sum: 0.0, gap_max: 0.0, build_sum: 0.0, build_max: 0.0, gpu_sum: 0.0, gpu_max: 0.0, slow: 0, gaps: Vec::new(), wake: 0, wake_gaps: String::new(), notes: String::new(), last_cost: (0.0, 0.0),
     });
 }
 
@@ -50,8 +52,9 @@ pub fn frame_start(now: Instant, rested: bool) {
                 if g > 25.0 {
                     p.slow += 1;
                 }
-                if g > 18.0 {
-                    eprintln!("[prof] engasgo {g:.1} ms:{}", p.notes);
+                // Passou de um quadro da tela mais rápida que se usa (120 Hz), com a folga do relógio.
+                if g > 8.5 {
+                    eprintln!("[prof] engasgo {g:.1} ms: montar {:.1}; gpu+present {:.1};{}", p.last_cost.0, p.last_cost.1, p.notes);
                 }
                 if p.wake > 0 {
                     p.wake -= 1;
@@ -105,6 +108,7 @@ pub fn frame_end() {
         let now = Instant::now();
         let b = p.built.duration_since(p.start).as_secs_f32() * 1000.0;
         let g = now.duration_since(p.built).as_secs_f32() * 1000.0;
+        p.last_cost = (b, g);
         p.frames += 1;
         p.build_sum += b;
         p.build_max = p.build_max.max(b);
