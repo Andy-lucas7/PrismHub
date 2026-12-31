@@ -17,19 +17,28 @@ pub fn register(images: &mut ImageCache) {
     images.register_recipe("foil", Box::new(Card(None, "fs_foil")));
 }
 
-/// Verso de carta: fundo escuro com os tons da capa `art` (sem ela, os do PrismHub).
-pub fn card_back_path(art: Option<&Path>, size: (u32, u32)) -> PathBuf {
-    baked_path("back", &card_args(art, size))
+/// Desenho do verso de uma carta: as duas cores (ver `card_color`), a semente do jogo (que escolhe
+/// o padrão) e o tamanho.
+#[derive(Clone, Copy)]
+pub struct CardLook {
+    pub colors: super::card_color::Colors,
+    pub seed: u32,
+    pub size: (u32, u32),
+}
+
+/// Fundo do verso: a cor principal com o padrão do jogo e a borda na cor do detalhe.
+pub fn card_back_path(look: CardLook) -> PathBuf {
+    baked_path("back", &card_args(look))
 }
 
 /// Folha holográfica do verso, desenhada por cima e deslizada com a inclinação.
-pub fn foil_path(art: Option<&Path>, size: (u32, u32)) -> PathBuf {
-    baked_path("foil", &card_args(art, size))
+pub fn foil_path(look: CardLook) -> PathBuf {
+    baked_path("foil", &card_args(look))
 }
 
-fn card_args(art: Option<&Path>, size: (u32, u32)) -> String {
-    let art = art.map(|p| p.display().to_string()).unwrap_or_default();
-    format!("{}|{}|{art}", size.0, size.1)
+fn card_args(look: CardLook) -> String {
+    let hex = |c: [f32; 3]| c.iter().fold(0u32, |v, &x| (v << 8) | (x.clamp(0.0, 1.0) * 255.0).round() as u32);
+    format!("{}|{}|{}|{}|{}", look.size.0, look.size.1, hex(look.colors[0]), hex(look.colors[1]), look.seed)
 }
 
 /// Sombra borrada de uma capa da Espiral.
@@ -51,25 +60,22 @@ pub fn console_path(colors: (u32, u32), size: (u32, u32), logo: Option<&Path>) -
 struct Card(Option<Effect>, &'static str);
 
 impl Recipe for Card {
-    fn source(&self, args: &str) -> Option<RecipeSource> {
-        // Só as cores interessam: a capa entra bem pequena.
-        let art = args.splitn(3, '|').nth(2).filter(|p| !p.is_empty())?;
-        Some(RecipeSource { path: PathBuf::from(art), need: Need::Cover(48.0, 64.0), required: false })
+    fn source(&self, _args: &str) -> Option<RecipeSource> {
+        None
     }
 
-    fn draw(&mut self, run: &mut BakeRun<'_>, args: &str, source: Option<&SourceImage>) -> Option<(wgpu::TextureView, (u32, u32))> {
+    fn draw(&mut self, run: &mut BakeRun<'_>, args: &str, _source: Option<&SourceImage>) -> Option<(wgpu::TextureView, (u32, u32))> {
         let mut n = args.split('|').map(|v| v.parse::<u32>().unwrap_or(0));
         let size = (n.next()?.clamp(1, 1024), n.next()?.clamp(1, 1024));
-        let tones = match source {
-            Some(src) => {
-                let small = run.copy(&src.view, [0.0, 0.0, 1.0, 1.0], 1.0, (12, 16));
-                run.blur(&small, 1.6, (12, 16))
-            }
-            None => run.blank(),
-        };
-        let p = Params { c: [size.0 as f32, size.1 as f32, if source.is_some() { 1.0 } else { 0.0 }, 0.0], ..Params::default() };
+        let rgb = |h: u32| [((h >> 16) & 0xff) as f32 / 255.0, ((h >> 8) & 0xff) as f32 / 255.0, (h & 0xff) as f32 / 255.0, 1.0];
+        let (main, accent) = (rgb(n.next()?), rgb(n.next()?));
+        let seed = n.next()?;
+        // Padrão (0..5) e um número 0..1 que muda ângulo, centro e passo dele.
+        let variant = [(seed % 5) as f32, ((seed >> 8) % 1000) as f32 / 1000.0, 0.0, 0.0];
+        let p = Params { a: main, b: accent, c: [size.0 as f32, size.1 as f32, 0.0, 0.0], d: variant };
+        let blank = run.blank();
         let fx = self.0.get_or_insert_with(|| run.effect(SHADERS, self.1));
-        Some((run.apply(fx, &tones, &tones, p, size), size))
+        Some((run.apply(fx, &blank, &blank, p, size), size))
     }
 }
 

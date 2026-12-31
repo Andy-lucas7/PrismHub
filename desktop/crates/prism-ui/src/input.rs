@@ -584,10 +584,11 @@ pub struct InputRouter {
     right_acc: f32,
     /// Remap: the right face button confirms and the bottom one goes back.
     swap_confirm: bool,
-    /// Cards on screen take the left stick's vertical axis: it tilts and flips them instead of
-    /// moving the focus (the d-pad still does).
+    /// Cards on screen take the right stick: it tilts and flips them instead of scrolling rows.
     card_mode: bool,
-    /// Seconds since the stick left the centre; `None` while it rests there.
+    /// Raw right stick (x right, y down).
+    right_raw: (f32, f32),
+    /// Seconds since the right stick left the centre; `None` while it rests there.
     away: Option<f32>,
     /// Pending flip: -1 up, 1 down.
     flick: Option<f32>,
@@ -623,6 +624,7 @@ impl InputRouter {
             right_acc: 0.0,
             swap_confirm: false,
             card_mode: false,
+            right_raw: (0.0, 0.0),
             away: None,
             flick: None,
         }
@@ -630,6 +632,9 @@ impl InputRouter {
 
     pub fn set_card_mode(&mut self, on: bool) {
         self.card_mode = on;
+        if on {
+            (self.right_y, self.right_acc) = (0.0, 0.0);
+        }
         if !on {
             self.flick = None;
         }
@@ -850,8 +855,36 @@ impl InputRouter {
         }
     }
 
-    /// Right stick vertical axis (-1..=1, down positive).
-    pub fn right_stick(&mut self, y: f32) {
+    /// Raw right stick (x right, y down), -1..1.
+    pub fn right_raw(&self) -> (f32, f32) {
+        self.right_raw
+    }
+
+    /// Right stick, axes in -1..=1 (down positive).
+    pub fn right_stick(&mut self, x: f32, y: f32) {
+        let dz = |v: f32| if v.abs() < 0.12 { 0.0 } else { v };
+        self.right_raw = (dz(x), dz(y));
+        if x.abs().max(y.abs()) < FLICK_REST {
+            self.away = None;
+        } else {
+            let age = *self.away.get_or_insert(0.0);
+            if x.abs() >= FLICK_SIDE {
+                // Went sideways first: this excursion only tilts.
+                self.away = Some(f32::INFINITY);
+            } else if self.card_mode && age <= FLICK_SECS && y.abs() >= FLICK_REACH {
+                self.flick = Some(y.signum());
+                self.away = Some(f32::INFINITY);
+                self.last_source = InputSource::Gamepad;
+                self.publish();
+            }
+        }
+        if self.card_mode {
+            if x.abs().max(y.abs()) >= 0.35 {
+                self.last_source = InputSource::Gamepad;
+            }
+            (self.right_y, self.right_acc) = (0.0, 0.0);
+            return;
+        }
         let y = if y.abs() < 0.35 { 0.0 } else { y };
         if y != 0.0 {
             self.last_source = InputSource::Gamepad;
@@ -882,26 +915,6 @@ impl InputRouter {
         let dz = |v: f32| if v.abs() < 0.12 { 0.0 } else { v };
         self.stick_raw = (dz(x), dz(y));
         let mag = x.abs().max(y.abs());
-        if mag < FLICK_REST {
-            self.away = None;
-        } else {
-            let age = *self.away.get_or_insert(0.0);
-            if x.abs() >= FLICK_SIDE {
-                // Went sideways first: this excursion only tilts.
-                self.away = Some(f32::INFINITY);
-            } else if self.card_mode && age <= FLICK_SECS && y.abs() >= FLICK_REACH {
-                self.flick = Some(y.signum());
-                self.away = Some(f32::INFINITY);
-                self.last_source = InputSource::Gamepad;
-                self.publish();
-            }
-        }
-        if self.card_mode && y.abs() > x.abs() {
-            if let Some(cur) = self.stick_dir.take() {
-                self.release_action(NavAction::Move(cur));
-            }
-            return;
-        }
         let dir = if x.abs() >= y.abs() {
             if x > 0.0 { Direction::Right } else { Direction::Left }
         } else if y > 0.0 {
@@ -975,6 +988,7 @@ impl InputRouter {
         self.touch = None;
         self.wheel_acc = 0.0;
         self.stick_raw = (0.0, 0.0);
+        self.right_raw = (0.0, 0.0);
         self.away = None;
         self.flick = None;
         self.right_y = 0.0;
@@ -987,46 +1001,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn card_mode_flicks_flip_and_slow_or_circular_moves_only_tilt() {
+    fn card_mode_gives_the_right_stick_to_the_cards_and_leaves_the_left_alone() {
         let mut r = InputRouter::new();
         let mut out = vec![];
         r.set_card_mode(true);
-        r.stick(0.0, -0.6);
+        r.right_stick(0.0, -0.6);
         r.poll(0.016, &mut out);
-        r.stick(0.05, -1.0);
+        r.right_stick(0.05, -1.0);
         assert_eq!(r.take_flick(), Some(-1.0));
-        r.stick(0.0, -1.0);
+        r.right_stick(0.0, -1.0);
         assert_eq!(r.take_flick(), None, "held: one flip only");
-        r.poll(0.5, &mut out);
-        assert!(out.is_empty(), "vertical does not navigate");
+        assert_eq!(r.take_scroll(1.0), 0, "rows do not scroll");
 
         // Slow push.
-        r.stick(0.0, 0.0);
+        r.right_stick(0.0, 0.0);
         for k in 3..=10 {
-            r.stick(0.0, k as f32 * 0.1);
+            r.right_stick(0.0, k as f32 * 0.1);
             r.poll(0.05, &mut out);
         }
         assert_eq!(r.take_flick(), None);
 
         // Circle along the edge, starting sideways.
-        r.stick(0.0, 0.0);
+        r.right_stick(0.0, 0.0);
         for k in 0..20 {
             let a = k as f32 * 0.3;
-            r.stick(a.cos(), a.sin());
+            r.right_stick(a.cos(), a.sin());
             r.poll(0.016, &mut out);
         }
         assert_eq!(r.take_flick(), None);
 
-        // Sideways still moves between games; without cards the vertical moves again.
-        r.stick(0.0, 0.0);
-        r.stick(1.0, 0.0);
-        r.poll(0.016, &mut out);
-        assert!(out.contains(&NavAction::Move(Direction::Right)));
-        r.stick(0.0, 0.0);
-        r.set_card_mode(false);
+        // The left stick still moves up and down.
         r.stick(0.0, -1.0);
         r.poll(0.016, &mut out);
         assert!(out.contains(&NavAction::Move(Direction::Up)));
+        r.stick(0.0, 0.0);
+
+        // Without cards the right stick scrolls again.
+        r.set_card_mode(false);
+        r.right_stick(0.0, 0.0);
+        r.right_stick(0.0, 1.0);
+        assert_eq!(r.take_scroll(0.016), 1);
         assert_eq!(r.take_flick(), None);
     }
 

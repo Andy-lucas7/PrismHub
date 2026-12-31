@@ -67,27 +67,8 @@ fn fs_console(v: V) -> @location(0) vec4<f32> {
 }
 
 // ── Verso das cartas ──
-// c = tamanho em px (xy) e se há capa (z). t0 = capa minúscula e borrada.
-
-// Três tons vivos: os da capa, ou violeta, ciano e rosa do PrismHub.
-fn tone(i: i32) -> vec3<f32> {
-    var own = array<vec3<f32>, 3>(vec3<f32>(0.55, 0.45, 1.0), vec3<f32>(0.35, 0.82, 1.0), vec3<f32>(1.0, 0.52, 0.82));
-    var at = array<vec2<f32>, 3>(vec2<f32>(0.28, 0.24), vec2<f32>(0.72, 0.52), vec2<f32>(0.36, 0.8));
-    let s = textureSampleLevel(t0, samp, at[i], 0.0).rgb;
-    let lum = dot(s, vec3<f32>(0.299, 0.587, 0.114));
-    let vivid = max(mix(vec3<f32>(lum), s, 1.8), vec3<f32>(0.0));
-    let top = max(max(vivid.r, vivid.g), max(vivid.b, 0.12));
-    // Capa quase cinza ou preta: puxa um pouco do tom padrão para o brilho não sumir.
-    let cover = mix(own[i], vivid / top, clamp(top * 2.2, 0.25, 1.0));
-    return select(own[i], cover, p.c.z > 0.5);
-}
-
-// Os três tons em roda, t em voltas.
-fn wheel(t: f32) -> vec3<f32> {
-    let x = fract(t) * 3.0;
-    let i = i32(floor(x)) % 3;
-    return mix(tone(i), tone((i + 1) % 3), smoothstep(0.0, 1.0, fract(x)));
-}
+// a = cor principal, b = cor do detalhe (só na borda), c = tamanho em px, d.x = padrão (0..4),
+// d.y = variação 0..1 do jogo.
 
 fn hash2(c: vec2<f32>) -> f32 {
     return fract(sin(dot(c, vec2<f32>(127.1, 311.7))) * 43758.5453);
@@ -102,62 +83,136 @@ fn line_at(d: f32, width: f32) -> f32 {
     return clamp(width * 0.5 + 0.5 - abs(d), 0.0, 1.0);
 }
 
+fn spin(q: vec2<f32>, a: f32) -> vec2<f32> {
+    return vec2<f32>(q.x * cos(a) - q.y * sin(a), q.x * sin(a) + q.y * cos(a));
+}
+
+// Cristal lapidado: a célula de Voronoi mais próxima (id) e a distância até a divisa.
+fn shards(g: vec2<f32>) -> vec3<f32> {
+    let base = floor(g);
+    var best = 8.0;
+    var next = 8.0;
+    var id = vec2<f32>(0.0);
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let c = base + vec2<f32>(f32(x), f32(y));
+            let d = distance(g, c + vec2<f32>(hash2(c), hash2(c + 19.7)));
+            if (d < best) {
+                next = best;
+                best = d;
+                id = c;
+            } else if (d < next) {
+                next = d;
+            }
+        }
+    }
+    return vec3<f32>(id, next - best);
+}
+
+// Quanto o padrão acende o ponto `q` (px a partir do meio): x = preenchimento, y = fios.
+fn pattern(q: vec2<f32>, small: f32) -> vec2<f32> {
+    let kind = i32(p.d.x);
+    let v = p.d.y;
+    if (kind == 0) {
+        // Cristais.
+        let s = shards(spin(q, v * 6.28) / (small * (0.17 + 0.08 * v)) + v * 31.0);
+        let facet = hash2(s.xy);
+        return vec2<f32>(facet * facet, 1.0 - smoothstep(0.0, 0.05, s.z));
+    }
+    if (kind == 1) {
+        // Ondas de duas fontes que se cruzam.
+        let a = length(q - vec2<f32>(-0.55 + v * 0.3, -0.7) * small) / (small * 0.085);
+        let b = length(q - vec2<f32>(0.6, 0.55 + v * 0.3) * small) / (small * 0.085);
+        let w = sin(a * 3.14159) * sin(b * 3.14159);
+        return vec2<f32>(smoothstep(-0.2, 1.0, w), pow(1.0 - abs(w), 14.0));
+    }
+    if (kind == 2) {
+        // Colmeia.
+        let g = spin(q, v * 1.05) / (small * 0.11);
+        let cell = vec2<f32>(1.0, 1.7320508);
+        let a = (fract(g / cell) - 0.5) * cell;
+        let b = (fract((g - cell * 0.5) / cell) - 0.5) * cell;
+        var h = a;
+        if (dot(b, b) < dot(a, a)) {
+            h = b;
+        }
+        let edge = max(abs(h.x), dot(abs(h), vec2<f32>(0.5, 0.8660254)));
+        let id = floor((g - h) * 2.0 + 0.5);
+        let lit = hash2(id);
+        return vec2<f32>(lit * lit * lit, smoothstep(0.43, 0.49, edge));
+    }
+    if (kind == 3) {
+        // Curvas de nível que ondulam (aurora).
+        let g = spin(q, v * 6.28) / small;
+        let h = g.y * 5.0 + sin(g.x * (3.0 + 3.0 * v)) * 1.3 + sin(g.x * 7.0 + g.y * 4.0 + v * 9.0) * 0.45;
+        let band = 0.5 + 0.5 * sin(h * 3.14159);
+        return vec2<f32>(band * band, pow(1.0 - abs(fract(h * 1.5) * 2.0 - 1.0), 18.0));
+    }
+    // Prismas: triângulos em três eixos.
+    let g = spin(q, v * 1.05) / (small * 0.15);
+    let t = vec3<f32>(g.x, dot(g, vec2<f32>(-0.5, 0.8660254)), dot(g, vec2<f32>(-0.5, -0.8660254)));
+    let f = abs(fract(t) - 0.5);
+    let lit = hash2(vec2<f32>(floor(t.x) * 3.0 + floor(t.y), floor(t.z) * 5.0 + floor(t.x)));
+    return vec2<f32>(lit * lit, 1.0 - smoothstep(0.0, 0.035, 0.5 - max(f.x, max(f.y, f.z))));
+}
+
 @fragment
 fn fs_back(v: V) -> @location(0) vec4<f32> {
     let size = p.c.xy;
-    let px = v.uv * size;
-    let q = px - size * 0.5;
+    let q = v.uv * size - size * 0.5;
     let small = min(size.x, size.y);
-    let r = length(q);
-    let diag = (v.uv.x + v.uv.y) * 0.5;
+    let main = p.a.rgb;
+    let lift = mix(main, vec3<f32>(1.0), 0.45);
 
-    var c = vec3<f32>(0.030, 0.032, 0.048);
-    c += tone(0) * 0.20 * exp(-pow(length(q - vec2<f32>(-0.3, -0.34) * size) / (small * 0.75), 2.0));
-    c += tone(1) * 0.16 * exp(-pow(length(q - vec2<f32>(0.34, 0.36) * size) / (small * 0.75), 2.0));
-    c += tone(2) * 0.08 * exp(-pow(r / (small * 0.55), 2.0));
+    // Fundo fundo e escuro na cor principal, com uma luz vinda de um canto que muda por jogo.
+    let lamp = vec2<f32>((p.d.y - 0.5) * 0.9, -0.28) * size;
+    var c = main * (0.10 + 0.34 * exp(-pow(length(q - lamp) / (small * 0.85), 2.0)));
+    c += main * 0.12 * exp(-pow(length(q + lamp) / (small * 0.6), 2.0));
 
-    // Raios a partir do centro e malha de losangos.
-    let ray = smoothstep(0.55, 1.0, cos(atan2(q.y, q.x) * 28.0));
-    let medal = small * 0.33;
-    c += wheel(diag) * ray * 0.055 * smoothstep(medal, medal * 1.6, r);
-    let cell = small * 0.085;
-    let net = abs(fract(vec2<f32>(q.x + q.y, q.x - q.y) / cell) - vec2<f32>(0.5)) * cell;
-    c += wheel(diag + 0.3) * 0.075 * clamp(1.2 - (cell * 0.5 - max(net.x, net.y)), 0.0, 1.0);
+    let pat = pattern(q, small);
+    let fall = 0.45 + 0.55 * exp(-pow(length(q - lamp * 0.4) / (small * 1.1), 2.0));
+    c += main * pat.x * 0.26 * fall;
+    c += lift * pat.y * 0.30 * fall;
 
-    // Medalhão do logo: disco escuro e dois anéis.
-    c = mix(c, c * 0.45, 1.0 - smoothstep(medal * 0.92, medal, r));
-    c = mix(c, wheel(diag + atan2(q.y, q.x) / 6.2831853), 0.75 * line_at(r - medal, small * 0.008));
-    c = mix(c, vec3<f32>(1.0), 0.16 * line_at(r - medal * 1.12, 1.2));
+    // Sombra macia atrás da logo, sem contorno.
+    c *= 1.0 - 0.55 * exp(-pow(length(q * vec2<f32>(1.0, 1.6)) / (small * 0.55), 4.0));
 
-    // Moldura de carta: faixa holográfica e um fio claro por dentro.
-    let out = box_sdf(q, size * 0.5 - vec2<f32>(small * 0.045), small * 0.055);
-    c = mix(c, wheel(diag * 2.0), 0.9 * line_at(out, small * 0.016));
-    let inner = box_sdf(q, size * 0.5 - vec2<f32>(small * 0.078), small * 0.035);
-    c = mix(c, vec3<f32>(1.0), 0.20 * line_at(inner, 1.2));
+    // Borda de metal na cor do detalhe: faixa, fio interno e cantoneiras.
+    let sweep = 0.5 + 0.5 * sin((q.x + q.y * 0.8) / small * 6.5 + p.d.y * 6.0);
+    let metal = mix(p.b.rgb * 0.55, mix(p.b.rgb, vec3<f32>(1.0), 0.65), pow(sweep, 3.0));
+    let out = box_sdf(q, size * 0.5 - vec2<f32>(small * 0.042), small * 0.052);
     if (out > 0.0) {
-        c = mix(c, wheel(diag) * 0.22, 0.65);
+        c = main * 0.09;
     }
+    c = mix(c, metal, line_at(out, small * 0.022));
+    let inner = box_sdf(q, size * 0.5 - vec2<f32>(small * 0.076), small * 0.03);
+    c = mix(c, metal, 0.75 * line_at(inner, 1.4));
+    let at = abs(q) - (size * 0.5 - vec2<f32>(small * 0.076));
+    let gem = abs(at.x + small * 0.035) + abs(at.y + small * 0.035);
+    c = mix(c, metal, clamp(small * 0.020 - gem + 0.5, 0.0, 1.0));
     return vec4<f32>(c, 1.0);
 }
 
-// A folha é 1,5 vez a carta: faixas de arco-íris nos tons da capa e faíscas. Soma luz (alfa baixo).
+// A folha é 1,5 vez a carta: faixas de luz na cor principal e faíscas brancas. Soma luz.
 @fragment
 fn fs_foil(v: V) -> @location(0) vec4<f32> {
     let px = v.uv * p.c.xy * 1.5;
     let small = min(p.c.x, p.c.y);
-    let along = (px.x * 0.82 + px.y * 0.57) / small;
-    let warp = 0.09 * sin((px.x * 0.57 - px.y * 0.82) / small * 7.0);
+    let turn = 0.4 + p.d.y * 0.8;
+    let along = (px.x * cos(turn) + px.y * sin(turn)) / small;
+    let warp = 0.09 * sin((px.x * sin(turn) - px.y * cos(turn)) / small * 7.0);
     let band = pow(0.5 + 0.5 * sin((along + warp) * 9.0), 5.0);
     let fine = 0.5 + 0.5 * sin((px.x - px.y) * 0.55);
-    var light = wheel(along * 0.9 + warp) * band * (0.20 + 0.09 * fine);
+    let pearl = mix(p.a.rgb, vec3<f32>(1.0), 0.25 + 0.3 * sin(along * 4.0));
+    var light = pearl * band * (0.16 + 0.08 * fine);
 
     let g = px / (small * 0.055);
     let cell = floor(g);
-    let h = hash2(cell);
-    if (h > 0.86) {
+    let h = hash2(cell + p.d.y * 50.0);
+    if (h > 0.9) {
         let d = fract(g) - vec2<f32>(0.3) - 0.4 * vec2<f32>(hash2(cell + 3.1), hash2(cell + 7.7));
         let star = max(exp(-dot(d, d) * 160.0), exp(-abs(d.x) * 40.0 - abs(d.y) * 7.0) + exp(-abs(d.y) * 40.0 - abs(d.x) * 7.0));
-        light += mix(wheel(h * 9.0), vec3<f32>(1.0), 0.6) * min(star, 1.0) * (0.25 + 0.75 * band);
+        light += mix(p.a.rgb, vec3<f32>(1.0), 0.7) * min(star, 1.0) * (0.2 + 0.8 * band);
     }
     let a = clamp(max(max(light.r, light.g), light.b) * 0.35, 0.0, 1.0);
     return vec4<f32>(light, a);

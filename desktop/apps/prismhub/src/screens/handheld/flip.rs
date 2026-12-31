@@ -171,27 +171,41 @@ impl Plane {
     }
 }
 
-/// Texturas do verso para um jogo: (fundo, brilho, logo). Sem logo, o verso padrão do PrismHub.
+/// Cores do verso sem logo (o padrão do PrismHub): violeta com borda azul-clara.
+const OWN: crate::ui::card_color::Colors = [[0.55, 0.42, 1.0], [0.45, 0.85, 1.0]];
+
+/// Texturas do verso para um jogo: (fundo, brilho) quando as cores já foram calculadas, e a logo.
 struct BackArt<'g> {
-    base: std::path::PathBuf,
-    foil: std::path::PathBuf,
+    sheets: Option<[std::path::PathBuf; 2]>,
     logo: Option<&'g std::path::Path>,
+}
+
+/// Número fixo do jogo (FNV-1a), que escolhe o padrão do verso dele.
+fn seed(id: &str) -> u32 {
+    id.bytes().fold(0x811c_9dc5, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
 }
 
 fn art(g: &Game, size: (f32, f32)) -> BackArt<'_> {
     let logo = g.art.logo.as_deref().filter(|l| is_image(l));
-    // As cores do verso saem da capa do jogo; o padrão tem as do PrismHub.
-    let tones = logo.and_then(|_| cover_art(g));
-    let tones = tones.as_deref();
-    let px = ((size.0 * 1.4) as u32, (size.1 * 1.4) as u32);
-    BackArt { base: crate::ui::baked::card_back_path(tones, px), foil: crate::ui::baked::foil_path(tones, px), logo }
+    let colors = match logo {
+        Some(l) => crate::ui::card_color::of(cover_art(g).as_deref(), l),
+        None => Some(OWN),
+    };
+    let sheets = colors.map(|colors| {
+        // Sem logo, um padrão só (cristais); com logo, o do jogo.
+        let seed = logo.map_or(0, |_| seed(g.id.as_str()));
+        let look = crate::ui::baked::CardLook { colors, seed, size: ((size.0 * 1.4) as u32, (size.1 * 1.4) as u32) };
+        [crate::ui::baked::card_back_path(look), crate::ui::baked::foil_path(look)]
+    });
+    BackArt { sheets, logo }
 }
 
 /// Pede o verso enquanto a frente ainda está à vista, para ele chegar pronto na metade do giro.
 pub(super) fn prefetch(p: &mut Painter<'_>, g: &Game, size: (f32, f32), half: [f32; 2]) {
     let a = art(g, size);
-    p.image_for(&a.base, Need::Full);
-    p.image_for(&a.foil, Need::Full);
+    for sheet in a.sheets.iter().flatten() {
+        p.image_for(sheet, Need::Full);
+    }
     if let Some(l) = a.logo {
         p.image_for(l, Need::Contain(half[0] * 1.5, half[1] * 0.6));
     }
@@ -204,9 +218,11 @@ pub(super) fn back(p: &mut Painter<'_>, z: u32, g: &Game, size: (f32, f32), cent
     let a = art(g, size);
     let tint = [op, op, op, 1.0];
     p.rect_xf(z, center, half, xf, radius, [0.035 * op, 0.037 * op, 0.055 * op, 1.0]);
-    p.image_cover_xf(z, &a.base, center, half, xf, radius, tint);
+    if let Some([base, _]) = &a.sheets {
+        p.image_cover_xf(z, base, center, half, xf, radius, tint);
+    }
     // Brilho: uma folha maior que a carta, de que se vê uma janela que anda com a inclinação.
-    if let Some(img) = p.image_for(&a.foil, Need::Full) {
+    if let Some(img) = a.sheets.as_ref().and_then(|[_, foil]| p.image_for(foil, Need::Full)) {
         let slide = |v: f32| (0.5 + v / TILT * 0.5).clamp(0.0, 1.0) / 3.0;
         let (u, v) = (slide(lean[0]), slide(lean[1]));
         let q = QuadInstance::new(center, half, xf, 1.0).kind(QuadKind::Texture).uv([u, v, u + 2.0 / 3.0, v + 2.0 / 3.0]).radius(radius).color(tint);
@@ -217,7 +233,12 @@ pub(super) fn back(p: &mut Painter<'_>, z: u32, g: &Game, size: (f32, f32), cent
     p.sheen_xf(z, center, half, xf, radius, (0.5 + (glare[0] + glare[1]) / (half[0] + half[1]) * 0.5).clamp(0.0, 1.0), [1.0, 1.0, 1.0, 0.10 * op]);
     match a.logo {
         Some(l) => {
-            p.image_contain_xf(z + 1, l, center, [half[0] * 0.66, half[1] * 0.24], xf, [op, op, op, op]);
+            // A logo com a própria sombra, para se soltar do fundo da mesma cor.
+            let size = [half[0] * 0.78, half[1] * 0.3];
+            let drop = half[1] * 0.018;
+            let below = [center[0] + xf[2] * drop, center[1] + xf[3] * drop];
+            p.image_contain_xf(z + 1, l, below, size, xf, [0.0, 0.0, 0.0, 0.6 * op]);
+            p.image_contain_xf(z + 1, l, center, size, xf, [op, op, op, op]);
         }
         None => cat(p, z + 1, center, half, xf, op, motion.eyes()),
     }
