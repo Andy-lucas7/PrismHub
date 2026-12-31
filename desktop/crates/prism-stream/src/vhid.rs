@@ -594,9 +594,9 @@ mod tests {
             let n = GetWindowTextW(edit, &mut buf) as usize;
             println!("digitado: {:?}", String::from_utf16_lossy(&buf[..n]));
             assert_eq!(String::from_utf16_lossy(&buf[..n]), text);
-            assert!(chord(&[0x11, 0x41]) && key(0x2E, true) && key(0x2E, false));
+            assert!(chord(&[0x10, 0x24]) && key(0x2E, true) && key(0x2E, false));
             pump(300);
-            assert_eq!(GetWindowTextW(edit, &mut buf), 0, "Ctrl+A e Delete apagam tudo");
+            assert_eq!(GetWindowTextW(edit, &mut buf), 0, "Shift+Home e Delete apagam tudo");
             let _ = DestroyWindow(edit);
         }
 
