@@ -103,6 +103,7 @@ pub(crate) enum Cell {
     App(usize),
     Wall(usize),
     Photo,
+    Desktop,
     Animated(bool),
     Font(usize),
     Turn(usize),
@@ -193,6 +194,8 @@ pub struct PcScreen {
     pics_scroll: Spring,
     /// A imagem escolhida vai para o fundo (e não para o widget).
     pics_wall: bool,
+    /// A imagem que o Windows usa de papel de parede, lida ao entrar.
+    desktop: Option<PathBuf>,
     icons: Option<icons::Icons>,
     live: Option<live::Live>,
     media: Option<media::Media>,
@@ -275,6 +278,7 @@ impl PcScreen {
             pics_rx: None,
             pics_scroll: Spring::carousel(0.0).with_rest(0.002, 0.01),
             pics_wall: false,
+            desktop: None,
             icons: None,
             live: None,
             media: None,
@@ -330,7 +334,13 @@ impl PcScreen {
         if !self.lay.seeded && self.lay.items.is_empty() {
             self.lay = Layout::load();
         }
-        // Quem chega cai num item, não nas abas.
+        if self.lay.look.wall == walls::DESKTOP {
+            self.desktop = controls::wallpaper();
+            if self.desktop.is_none() {
+                self.lay.look.wall = 0;
+            }
+        }
+        // Quem chega cai num app, não nas abas.
         if self.focused_item().is_none_or(|i| i.page != self.page) {
             self.focus[0] = self.first_item();
         }
@@ -617,7 +627,7 @@ impl PcScreen {
     }
 
     fn first_item(&self) -> Cell {
-        self.lay.items.iter().filter(|i| i.page == self.page).min_by_key(|i| (i.r, i.c)).map_or(Cell::Pc, |i| Cell::Item(i.uid))
+        self.lay.items.iter().filter(|i| i.page == self.page).min_by_key(|i| (!i.is_icon(), i.r, i.c)).map_or(Cell::Pc, |i| Cell::Item(i.uid))
     }
 
     fn inside(&self) -> &[AppRef] {
@@ -671,8 +681,8 @@ impl PcScreen {
             Mode::Look => {
                 let (x, y) = (1216.0 + 40.0, 48.0);
                 out.extend((0..8).map(|i| (Cell::Wall(i), R::new(x + (i % 4) as f32 * 146.0, y + 142.0 + (i / 4) as f32 * 96.0, 132.0, 82.0))));
-                for (i, c) in [Cell::Animated(true), Cell::Animated(false), Cell::Photo].into_iter().enumerate() {
-                    out.push((c, R::new(x + i as f32 * 192.0, y + 338.0, 176.0, 54.0)));
+                for (c, at, w) in [(Cell::Animated(true), 0.0, 128.0), (Cell::Animated(false), 140.0, 116.0), (Cell::Desktop, 268.0, 176.0), (Cell::Photo, 456.0, 104.0)] {
+                    out.push((c, R::new(x + at, y + 338.0, w, 54.0)));
                 }
                 out.extend((0..4).map(|i| (Cell::Font(i), R::new(x + (i % 2) as f32 * 288.0, y + 454.0 + (i / 2) as f32 * 66.0, 272.0, 54.0))));
                 out.extend((0..4).map(|i| (Cell::Turn(i), R::new(x + (i % 2) as f32 * 288.0, y + 636.0 + (i / 2) as f32 * 66.0, 272.0, 54.0))));
@@ -1376,6 +1386,15 @@ impl PcScreen {
             }
             Cell::Wall(i) => self.swap_wall(i, None),
             Cell::Photo => self.open_pics(true),
+            Cell::Desktop => {
+                self.desktop = controls::wallpaper();
+                if self.desktop.is_some() {
+                    self.swap_wall(walls::DESKTOP, None);
+                } else {
+                    self.toast("O Windows não está usando uma imagem de fundo");
+                }
+            }
+            Cell::Animated(true) if !walls::moves(self.lay.look.wall) => self.toast("Este fundo só existe parado"),
             Cell::Animated(on) => {
                 self.lay.look.animated = on;
                 self.wall_at = Instant::now();

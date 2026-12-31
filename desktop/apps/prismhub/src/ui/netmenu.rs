@@ -274,7 +274,7 @@ impl NetMenu {
         };
         p.frosted(z, full, 0.0, 90.0 * s, 0.24, k);
         p.shadow(z + 1, r, radius, 60.0 * s, 30.0 * s, [0.0, 0.0, 0.0, 0.34]);
-        p.frosted(z + 1, r, radius, 34.0 * s, 0.2, k);
+        p.frosted(z + 1, r, radius, 68.0 * s, 0.16, k);
         p.gradient(z + 1, r, radius, white(milk * 0.8), white(milk * 0.4), [0.0, 1.0]);
         p.stroke(z + 1, r, radius, 1.5 * s, white(0.18));
     }

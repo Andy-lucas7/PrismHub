@@ -254,7 +254,7 @@ impl<'a> Pen<'a> {
     /// Painel solto de vidro (menu, pasta, aparência).
     pub fn panel(&mut self, r: R, radius: f32, a: f32) {
         self.fade(a, |p| p.shadow(r, radius, 60.0, 30.0, 0.34));
-        self.plate(r, radius, 34.0, 0.2, a);
+        self.plate(r, radius, 68.0, 0.16, a);
         let milk = self.milk;
         self.fade(a, |p| {
             p.gradient(r, radius, white(milk * 0.8), white(milk * 0.4), [0.0, 1.0]);
@@ -323,13 +323,13 @@ impl<'a> Pen<'a> {
 
     /// Anel do foco: aceso `t` em volta de `r`, sempre no lugar do próprio item.
     pub fn ring(&mut self, r: R, radius: f32, t: f32) {
-        self.stroke(r, radius, 5.0, white(t));
+        self.stroke(r, radius, 4.0, white(t));
     }
 
     /// Dicas de botão no canto de baixo, da direita para a esquerda.
     pub fn hints(&mut self, list: &[(&[NavAction], &str)], a: f32) {
         let mut x = 1824.0;
-        let (words, cap) = (Font::new(HEAD, 24.0, 500), Font::new(HEAD, 20.0, 600));
+        let (words, cap) = (Font::new(HEAD, 21.0, 500), Font::new(HEAD, 18.0, 600));
         self.fade(a, |p| {
             for (keys, what) in list.iter().rev() {
                 let caps: Vec<&str> = keys.iter().map(|k| prism_ui::input::hint(*k)).filter(|g| !g.is_empty()).collect();
@@ -337,13 +337,13 @@ impl<'a> Pen<'a> {
                     continue;
                 }
                 x -= p.measure(what, words)[0];
-                p.label(what, words, x, 1028.0, At::Left, 1.0);
-                x -= 12.0;
+                p.label(what, words, x, 1028.0, At::Left, 0.8);
+                x -= 10.0;
                 for g in caps.iter().rev() {
-                    let w = (p.measure(g, cap)[0] + 22.0).max(36.0);
+                    let w = (p.measure(g, cap)[0] + 20.0).max(32.0);
                     x -= w;
-                    p.rect(R::new(x, 1010.0, w, 36.0), 18.0, white(0.92));
-                    p.text(g, cap, x + w * 0.5, 1028.0, At::Mid, [0.0, 0.0, 0.0, 1.0]);
+                    p.rect(R::new(x, 1012.0, w, 32.0), 16.0, white(0.2));
+                    p.text(g, cap, x + w * 0.5, 1028.0, At::Mid, white(0.95));
                     x -= 6.0;
                 }
                 x -= 28.0;

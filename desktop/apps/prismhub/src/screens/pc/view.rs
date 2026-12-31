@@ -146,7 +146,7 @@ impl PcScreen {
     fn draw_wall(&mut self, c: &mut Ctx) {
         let look = &self.lay.look;
         let covered = self.launch.as_ref().is_some_and(|l| l.grow.value > 0.98) || [Mode::Apps, Mode::Add, Mode::Pics, Mode::Quick].iter().any(|m| self.level(*m) > 0.6);
-        let alive = look.wall != walls::PHOTO && look.animated && !fx::still() && !covered;
+        let alive = walls::moves(look.wall) && look.animated && !fx::still() && !covered;
         let gone = self.wall_at.elapsed();
         if alive && gone >= WALL_EVERY {
             // Depois de uma pausa ele continua de onde parou, sem pulo.
@@ -157,10 +157,14 @@ impl PcScreen {
             fx::slow_frame();
         }
         let layer = |wall: usize, photo: &Option<std::path::PathBuf>, alpha: f32| walls::Layer {
-            wall,
-            t: if wall == walls::PHOTO { 0.0 } else { walls::start(wall) + self.wall_t },
+            wall: wall.min(walls::PHOTO),
+            t: if walls::moves(wall) { walls::start(wall) + self.wall_t } else { 0.0 },
             alpha,
-            photo: photo.clone().filter(|_| wall == walls::PHOTO),
+            photo: match wall {
+                walls::PHOTO => photo.clone(),
+                walls::DESKTOP => self.desktop.clone(),
+                _ => None,
+            },
         };
         let mut list = Vec::with_capacity(2);
         if let Some(o) = &self.old_wall {
@@ -241,7 +245,11 @@ impl PcScreen {
             let goal = fx::on(("pc.into", it.uid), held.is_some_and(|h| h.1 == Some(it.uid)));
             // Em cima de outro ícone ele fica de lado: dá para ver com quem vai se juntar.
             let aside = fx::on(("pc.aside", it.uid), mine && held.is_some_and(|h| h.1.is_some()));
-            let size = if it.is_icon() { 0.12 } else { 0.02 };
+            let size = match it.kind {
+                Kind::Widget(Widget::Clock | Widget::Cat) => 0.04,
+                Kind::Widget(_) => 0.02,
+                _ => 0.12,
+            };
             let sc = (1.0 + size * f + 0.08 * up - 0.18 * goal) * self.push(cell) * lerp(0.6, 1.0, born);
             let rot = ((self.beat * 6.5 + it.uid as f32 * 1.7).sin() * 0.006 * edit) * (1.0 - up);
             c.z = if mine { HELD } else { BACK };
@@ -305,8 +313,8 @@ impl PcScreen {
             for (i, (cell, name)) in [(Cell::Console, "Console"), (Cell::Pc, "PC")].into_iter().enumerate() {
                 let r = R::new(804.0 + i as f32 * 156.0, 44.0, 156.0, 52.0);
                 let on = fx::on(("pc.tab", i), (i == 1) == self.want);
-                c.rect(r, 26.0, white(0.94 * on));
-                c.text(name, head(24.0, 600), r.x + r.w * 0.5, 70.0, At::Mid, on_color(on));
+                c.rect(r, 26.0, white(0.24 * on));
+                c.text(name, head(24.0, 600), r.x + r.w * 0.5, 70.0, At::Mid, white(0.72 + 0.28 * on));
                 c.ring(grow(r, 6.0), 32.0, self.lit(Mode::Home, cell));
             }
 
@@ -385,7 +393,9 @@ impl PcScreen {
 
     /// Widget `w` em `r`. O conteúdo é composto no tamanho final `size` e só escala na passagem.
     fn draw_widget(&self, c: &mut Ctx, w: Widget, r: R, size: [f32; 2], f: f32, grab: bool, cat: f32) {
-        if w != Widget::Cat {
+        // O relógio e o gato ficam soltos sobre o fundo, sem painel.
+        let loose = matches!(w, Widget::Clock | Widget::Cat);
+        if !loose {
             c.tile(r, 44.0);
         }
         let sc = (r.w / size[0]).min(r.h / size[1]);
@@ -403,7 +413,12 @@ impl PcScreen {
         });
         let on = fx::on(("pc.grab", w), grab);
         c.z += 8;
-        c.ring(grow(r, 7.0), 51.0, f);
+        if loose {
+            // Um contorno viraria o painel que eles não têm: o foco é um traço embaixo.
+            c.rect(R::new(r.x + 8.0, r.y + r.h + 1.0, 96.0, 8.0), 4.0, white(f));
+        } else {
+            c.ring(grow(r, 7.0), 51.0, f);
+        }
         if on > 0.01 {
             c.stroke(grow(r, 14.0), 58.0, 3.0, white(0.45 * on));
         }
@@ -444,16 +459,20 @@ impl PcScreen {
     }
 
     fn w_clock(&self, p: &mut Pen, r: R) {
-        let size = (r.w * 0.39).min(r.h * 0.68).round();
-        let font = Font::new(self.clock_font(), size, 600);
         let with_date = r.h > 180.0;
-        let y = r.y + r.h * if with_date { 0.44 } else { 0.5 };
-        self.time(p, font, r.x + r.w * 0.5, y, At::Mid);
+        // Largura dos cinco sinais na fonte: a hora vai de ponta a ponta do widget.
+        let one = Font::new(self.clock_font(), 100.0, 600);
+        let wide = p.measure("00:00", one)[0].max(1.0);
+        let size = ((r.w - 12.0) * 100.0 / wide).min(r.h * if with_date { 0.82 } else { 1.05 }).round();
+        let f = head((r.w * 0.058).clamp(20.0, 40.0).round(), 500);
+        let y = r.y + r.h * 0.5 + if with_date { f.size * 0.62 } else { 0.0 };
+        // Sem painel, só um escurecido largo e sem borda segura a leitura num fundo claro.
+        p.shadow(grow(r, -r.h * 0.2), r.h * 0.3, r.h * 0.5, 0.0, 0.2);
         if with_date {
-            let f = head((r.w * 0.062).clamp(20.0, 34.0).round(), 500);
-            let s = p.fit(&self.date(), f, r.w - 40.0);
-            p.text(&s, f, r.x + r.w * 0.5, y + size * 0.5 + f.size * 0.7, At::Mid, white(0.86));
+            let s = p.fit(&self.date(), f, r.w);
+            p.label(&s, f, r.x + 6.0, y - size * 0.5 - f.size * 0.42, At::Left, 0.92);
         }
+        self.time(p, Font::new(self.clock_font(), size, 600), r.x + 2.0, y, At::Left);
     }
 
     /// O gato marca a hora com os olhos: a pupila da esquerda aponta a hora e a da direita, os
@@ -771,8 +790,9 @@ impl PcScreen {
                 }
                 _ => {
                     let (on, name, font) = match cell {
-                        Cell::Animated(a) => (look.wall != walls::PHOTO && look.animated == a, if a { "Animado" } else { "Parado" }, HEAD),
+                        Cell::Animated(a) => ((walls::moves(look.wall) && look.animated) == a, if a { "Animado" } else { "Parado" }, HEAD),
                         Cell::Photo => (look.wall == walls::PHOTO, "Foto…", HEAD),
+                        Cell::Desktop => (look.wall == walls::DESKTOP, "Do Windows", HEAD),
                         Cell::Font(i) => (look.font == i, layout::FONTS[i], layout::FONTS[i]),
                         Cell::Turn(i) => (look.turn == Turn::ALL[i].0, Turn::ALL[i].1, HEAD),
                         Cell::Glass(i) => (look.glass == i, layout::GLASS[i].0, HEAD),

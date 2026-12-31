@@ -7,20 +7,32 @@ use std::sync::Mutex;
 use nivra::compositor::{Compositor2D, TextureId};
 use nivra::Need;
 
-pub const NAMES: [&str; 8] = ["Seda", "Duna", "Grafite", "Canelado", "Aurora", "Luzes", "Mar", "Relevo"];
+pub const NAMES: [&str; 8] = ["Dobras", "Gotas", "Amanhecer", "Deserto", "Aurora", "Luzes", "Mar", "Grafite"];
 /// Uma imagem do usuário no lugar de um fundo gerado.
 pub const PHOTO: usize = 8;
+/// O papel de parede que o Windows está usando.
+pub const DESKTOP: usize = 9;
+/// O raio que varre as dunas custa caro: este só existe parado.
+pub const DUNES: usize = 3;
+const LIGHTS: usize = 5;
 const SEA: usize = 6;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Um texel por célula de 15 px do Mar, com folga para telas 32:9.
 const SEA_SIZE: (u32, u32) = (272, 76);
-const LOW: (u32, u32) = (480, 270);
+const LOW: (u32, u32) = (240, 135);
 const FROST: (u32, u32) = (960, 540);
 const THUMB: (u32, u32) = (264, 164);
+/// Passo entre as amostras do desfoque, em texels de `LOW`.
+const BLUR: f32 = 0.92;
 /// Bytes por bloco de uniforme (`U` do shader, arredondado ao alinhamento de deslocamento).
 const SLOT: u64 = 512;
-const SLOTS: u64 = 16;
+const SLOTS: u64 = 24;
+
+/// Este fundo tem versão animada?
+pub fn moves(wall: usize) -> bool {
+    wall < NAMES.len() && wall != DUNES
+}
 
 /// Um fundo a desenhar: qual, em que instante e com que opacidade.
 #[derive(Clone, Debug, PartialEq)]
@@ -53,12 +65,20 @@ struct Gpu {
     scenes: Option<Scenes>,
 }
 
+struct Dunes {
+    view: wgpu::TextureView,
+    size: (u32, u32),
+    drawn: bool,
+}
+
 struct Scenes {
     sharp: Target,
     frost: Target,
     sea: wgpu::TextureView,
     low: wgpu::TextureView,
     mid: wgpu::TextureView,
+    /// As dunas prontas, para o raio não varrer tudo de novo a cada quadro de uma troca de fundo.
+    dunes: Option<Dunes>,
     thumbs: Option<Target>,
     wanted: Option<Vec<(Layer, Option<(wgpu::TextureView, [f32; 2])>)>>,
     want_thumbs: bool,
@@ -170,10 +190,10 @@ impl Gpu {
     }
 }
 
-/// Resolução do fundo nítido: os lisos saem pela metade (a ampliação não se vê), os de traço fino
+/// Resolução do fundo nítido: as Luzes, lisas, saem pela metade (a ampliação não se vê); os outros,
 /// na da tela, até 1440p.
 fn resolution(layers: &[Layer], (w, h): (u32, u32)) -> (u32, u32) {
-    let fine = layers.iter().any(|l| l.wall >= SEA);
+    let fine = layers.iter().any(|l| l.wall != LIGHTS);
     let (cw, ch) = if fine { (3440.0, 1440.0) } else { (1720.0, 720.0) };
     let k = (cw / w.max(1) as f32).min(ch / h.max(1) as f32).min(if fine { 1.0 } else { 0.5 });
     (((w as f32 * k).round() as u32).max(1), ((h as f32 * k).round() as u32).max(1))
@@ -218,6 +238,7 @@ pub fn frame(p: &mut nivra::Painter<'_>, layers: Vec<Layer>) -> Option<Ready> {
         sea: texture(p.device, SEA_SIZE),
         low: texture(p.device, LOW),
         mid: texture(p.device, LOW),
+        dunes: None,
         thumbs: None,
         wanted: None,
         want_thumbs: false,
@@ -226,6 +247,11 @@ pub fn frame(p: &mut nivra::Painter<'_>, layers: Vec<Layer>) -> Option<Ready> {
     if s.sharp.size != size {
         s.sharp = target(p.device, p.compositor, Some(s.sharp.id), size);
         s.drawn.clear();
+    }
+    if !list.iter().any(|l| l.wall == DUNES) {
+        s.dunes = None;
+    } else if s.dunes.as_ref().is_none_or(|d| d.size != size) {
+        s.dunes = Some(Dunes { view: texture(p.device, size), size, drawn: false });
     }
     if s.drawn != list {
         s.wanted = Some(sized);
@@ -265,7 +291,7 @@ pub fn release() {
 fn block(size: (u32, u32), l: &Layer, low: bool, alpha: f32, pair: [f32; 2]) -> [f32; 128] {
     let mut u = [0.0f32; 128];
     u[..8].copy_from_slice(&[size.0 as f32, size.1 as f32, l.t, l.wall as f32, f32::from(u8::from(low)), alpha, pair[0], pair[1]]);
-    if l.wall == 5 {
+    if l.wall == LIGHTS {
         for (i, a) in prism_cat::ambient_lights(l.t % prism_cat::AMBIENT_SECS).iter().enumerate() {
             u[8 + i * 4..12 + i * 4].copy_from_slice(&[a.pos[0], a.pos[1], a.sigma[0], a.sigma[1]]);
             u[44 + i * 4..48 + i * 4].copy_from_slice(&[a.color[0], a.color[1], a.color[2], a.strength]);
@@ -334,19 +360,34 @@ pub fn flush(device: &wgpu::Device, queue: &wgpu::Queue) {
                 let at = slot(block(s.sharp.size, l, false, 1.0, [0.0; 2]));
                 pass(&s.sea, &g.plain[0], &g.bind(device, &s.low), at, true, None);
             }
-            let own = photo.as_ref().map(|(view, _)| g.bind(device, view));
-            let (bind, pair) = (own.as_ref().unwrap_or(&sea), photo.as_ref().map_or([0.0; 2], |p| p.1));
+            let dunes = s.dunes.as_ref().filter(|_| l.wall == DUNES);
+            if let Some(d) = dunes.filter(|d| !d.drawn) {
+                let at = slot(block(d.size, l, false, 1.0, [0.0; 2]));
+                pass(&d.view, &g.paint, &sea, at, true, None);
+            }
+            // Daqui em diante elas são uma imagem que cobre a tela, como a foto.
+            let as_photo = Layer { wall: PHOTO, ..l.clone() };
+            let l = if dunes.is_some() { &as_photo } else { l };
+            let own = photo.as_ref().map(|(view, _)| view).or(dunes.map(|d| &d.view)).map(|v| g.bind(device, v));
+            let (bind, pair) = (own.as_ref().unwrap_or(&sea), photo.as_ref().map_or([1.0; 2], |p| p.1));
+            let pair = if l.wall == PHOTO { pair } else { [0.0; 2] };
             let at = slot(block(s.sharp.size, l, false, l.alpha, pair));
             pass(&s.sharp.view, &g.paint, bind, at, i == 0, None);
             let at = slot(block(LOW, l, true, l.alpha, pair));
             pass(&s.low, &g.paint, bind, at, i == 0, None);
         }
         let l = &list[0].0;
-        // ~23 px de desfoque a 1080p: o bastante para fosco, sem apagar o desenho do fundo.
-        let at = slot(block(LOW, l, false, 1.0, [0.8 / LOW.0 as f32, 0.0]));
-        pass(&s.mid, &g.plain[1], &g.bind(device, &s.low), at, true, None);
-        let at = slot(block(FROST, l, false, 1.0, [0.0, 0.8 / LOW.1 as f32]));
-        pass(&s.frost.view, &g.plain[1], &g.bind(device, &s.mid), at, true, None);
+        // ~62 px de desfoque a 1080p: o desenho do fundo vira só cor, como num vidro grosso.
+        // Em duas voltas, para as amostras ficarem juntas e a borda não se repetir.
+        let (across, down) = ([BLUR / LOW.0 as f32, 0.0], [0.0, BLUR / LOW.1 as f32]);
+        let (low, mid) = (g.bind(device, &s.low), g.bind(device, &s.mid));
+        let at = slot(block(LOW, l, false, 1.0, across));
+        pass(&s.mid, &g.plain[1], &low, at, true, None);
+        let down_at = slot(block(LOW, l, false, 1.0, down));
+        pass(&s.low, &g.plain[1], &mid, down_at, true, None);
+        pass(&s.mid, &g.plain[1], &low, at, true, None);
+        let at = slot(block(FROST, l, true, 1.0, down));
+        pass(&s.frost.view, &g.plain[1], &mid, at, true, None);
     }
     let bytes: Vec<u8> = blocks.iter().flat_map(|v| v.to_le_bytes()).collect();
     debug_assert!(bytes.len() as u64 <= SLOT * SLOTS);
@@ -354,5 +395,8 @@ pub fn flush(device: &wgpu::Device, queue: &wgpu::Queue) {
     queue.submit([enc.finish()]);
     if let (Some(list), Some(s)) = (wanted, lock.as_mut().and_then(|g| g.scenes.as_mut())) {
         s.drawn = list.into_iter().map(|(l, _)| l).collect();
+        if let Some(d) = &mut s.dunes {
+            d.drawn = true;
+        }
     }
 }

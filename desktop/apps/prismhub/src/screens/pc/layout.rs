@@ -127,7 +127,7 @@ pub const GLASS: [(&str, f32); 3] = [("Cristal", 0.06), ("Fosco", 0.14), ("Claro
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Look {
-    /// Índice em `walls::NAMES`; `walls::PHOTO` usa a imagem de `photo`.
+    /// Índice em `walls::NAMES`; `walls::PHOTO` usa a imagem de `photo` e `walls::DESKTOP`, a do Windows.
     pub wall: usize,
     pub animated: bool,
     pub photo: Option<PathBuf>,
@@ -138,7 +138,7 @@ pub struct Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Self { wall: 3, animated: false, photo: None, font: 0, turn: Turn::Slide, glass: 1 }
+        Self { wall: 0, animated: false, photo: None, font: 0, turn: Turn::Slide, glass: 1 }
     }
 }
 
@@ -201,6 +201,9 @@ impl Layout {
         }
         self.items = out.items;
         self.look.font = self.look.font.min(FONTS.len() - 1);
+        if self.look.wall > super::walls::DESKTOP {
+            self.look.wall = 0;
+        }
         self.look.glass = self.look.glass.min(GLASS.len() - 1);
     }
 
@@ -326,15 +329,21 @@ impl Layout {
             uid += 1;
         };
         put(&mut self.items, 0, 0, 0, Widget::Clock);
-        put(&mut self.items, 0, 4, 0, Widget::Music);
-        put(&mut self.items, 0, 8, 0, Widget::Calendar);
-        put(&mut self.items, 0, 6, 2, Widget::Volume);
+        put(&mut self.items, 0, 6, 0, Widget::Music);
         put(&mut self.items, 0, 7, 2, Widget::LastGame);
+        put(&mut self.items, 0, 6, 3, Widget::Volume);
         put(&mut self.items, 1, 0, 0, Widget::Cat);
         put(&mut self.items, 1, 4, 0, Widget::System);
         put(&mut self.items, 1, 8, 0, Widget::Pad);
-        for a in apps {
-            self.add(Kind::App(a.clone()), 0);
+        put(&mut self.items, 1, 8, 2, Widget::Calendar);
+        // Os apps em duas fileiras embaixo, com respiro sob o relógio; o resto vai para a segunda.
+        for (i, a) in (0..).zip(apps) {
+            let kind = Kind::App(a.clone());
+            if i < 12 {
+                self.items.push(Item { uid: self.next_uid(), page: 0, c: i % 6, r: 3 + i / 6, w: 1, h: 1, kind });
+            } else {
+                self.add(kind, 1);
+            }
         }
     }
 }

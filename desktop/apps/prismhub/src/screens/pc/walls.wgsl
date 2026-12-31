@@ -3,7 +3,7 @@
 struct U {
     // largura, altura, tempo, fundo
     a: vec4<f32>,
-    // baixa resolução (1 = a base do vidro), opacidade, e o par de cada passada: direção do
+    // 1 = a base do vidro (ou a última passada do desfoque), opacidade, e o par de cada passada: direção do
     // desfoque, canto da miniatura ou recorte da foto
     b: vec4<f32>,
     place: array<vec4<f32>, 9>,
@@ -127,31 +127,220 @@ fn fs_sea(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(max(pow(tone, 2.2) * 0.36, w), clamp(height * 0.1764, -0.48, 0.48) + 0.5, 0.0, 1.0);
 }
 
-fn r3(t: f32, a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, m: f32) -> vec3<f32> {
-    if (t < m) { return mix(a, b, t / m); }
-    return mix(b, c, (t - m) / (1.0 - m));
-}
-
-struct Silk { s: vec3<f32>, cs: vec2<f32>, f: f32, un: vec2<f32>, mx: f32, a0: vec3<f32>, a1: vec3<f32>, a2: vec3<f32>, b0: vec3<f32>, b1: vec3<f32>, b2: vec3<f32> }
-
-fn silk(p: vec2<f32>, k: Silk) -> vec3<f32> {
-    let t = u.a.z;
-    let x = p.x * k.cs.x + p.y * k.cs.y;
-    var y = -p.x * k.cs.y + p.y * k.cs.x;
-    y += 0.16 * sin(1.7 * x + k.s.x + t * 0.17) + 0.07 * sin(3.1 * x + 1.3 * y + k.s.y - t * 0.13);
-    let q = k.f * y + 0.55 * sin(1.2 * x + 2.0 * y + k.s.z + t * 0.11) + 0.05 * sin(t * 0.21);
-    var f = fract(q);
-    if (f < 0.8) { f = pow(f / 0.8, 1.7); } else { f = 1.0 - pow((f - 0.8) / 0.2, 0.8); }
-    f = sat(f);
-    f = f * f * (3.0 - 2.0 * f);
-    var w = pow(sat((x - k.un.x) / k.un.y + 0.12 * sin(2.0 * y)), k.mx);
-    w = w * w * (3.0 - 2.0 * w);
-    return mix(r3(f, k.a0, k.a1, k.a2, 0.5), r3(f, k.b0, k.b1, k.b2, 0.5), w) / 255.0;
-}
-
 fn blob(p: vec2<f32>, c: vec2<f32>, r: f32) -> f32 {
     let d = p - c;
     return exp(-dot(d, d) / (r * r));
+}
+
+// ───────────────────────── Fundos gerados ─────────────────────────
+// Uma folha de papel curva: até onde ela vai e a inclinação da borda.
+fn edge(x: f32, i: f32, t: f32) -> vec2<f32> {
+    let a = 1.15 + 0.17 * i;
+    let b = 2.3 + 0.31 * i;
+    let u1 = x * a + i * 1.9 + 0.25 * sin(t * 0.09 + i);
+    let u2 = x * b - i * 2.7 - t * 0.05;
+    return vec2<f32>(0.17 * sin(u1) + 0.055 * sin(u2), 0.17 * a * cos(u1) + 0.055 * b * cos(u2));
+}
+
+// Folhas sobrepostas, cada uma com a sombra dela na de trás e a luz correndo pela borda.
+fn tone(k: f32) -> vec3<f32> {
+    var c = array<vec3<f32>, 8>(
+        vec3<f32>(0.035, 0.045, 0.16), vec3<f32>(0.06, 0.13, 0.46), vec3<f32>(0.1, 0.3, 0.86), vec3<f32>(0.36, 0.28, 0.92),
+        vec3<f32>(0.8, 0.25, 0.7), vec3<f32>(1.0, 0.34, 0.42), vec3<f32>(1.0, 0.58, 0.3), vec3<f32>(1.0, 0.84, 0.56));
+    let x = clamp(k, 0.0, 6.999);
+    let f = fract(x);
+    return mix(c[i32(x)], c[i32(x) + 1], f * f * (3.0 - 2.0 * f));
+}
+
+fn sheets(p: vec2<f32>, wide: f32, px: f32, gray: bool) -> vec3<f32> {
+    let t = u.a.z;
+    let cs = vec2<f32>(0.914, 0.407);
+    let m = p - vec2<f32>(wide * 0.5, 0.5);
+    let q = vec2<f32>(m.x * cs.x - m.y * cs.y, m.x * cs.y + m.y * cs.x);
+    let along = sat(q.x / wide + 0.5);
+    var c = mix(vec3<f32>(0.018, 0.022, 0.07), vec3<f32>(0.04, 0.06, 0.2), along);
+    for (var i = 0; i < 7; i++) {
+        let f = f32(i);
+        let e = edge(q.x, f, t);
+        let d = (q.y - (-0.56 + 0.175 * f + e.x)) / sqrt(1.0 + e.y * e.y);
+        c *= 1.0 - 0.62 * exp(-max(-d, 0.0) / 0.055) * (1.0 - sat(d / px + 0.5));
+        let k = f * 0.82 + along * 1.9 - 0.7;
+        let near = tone(k);
+        let far = mix(near, tone(k - 1.0), 0.75) * 0.5;
+        var body = mix(near, far, smoothstep(0.0, 0.34, d + 0.05 * e.y));
+        // A folha vira para a luz onde a borda desce.
+        body *= 0.86 + 0.3 * sat(0.5 - e.y * 1.2);
+        body += (vec3<f32>(1.0) - body) * 0.42 * exp(-max(d, 0.0) / 0.012) * sat(0.55 - e.y);
+        c = mix(c, body, sat(d / px + 0.5));
+    }
+    if (gray) {
+        let l = dot(c, vec3<f32>(0.3, 0.5, 0.2));
+        c = mix(vec3<f32>(0.05, 0.052, 0.06), vec3<f32>(0.8, 0.81, 0.84), pow(l, 1.25));
+    }
+    return c;
+}
+
+fn glow(p: vec2<f32>, wide: f32) -> vec3<f32> {
+    let a = u.a.z * 0.1;
+    var c = mix(vec3<f32>(0.05, 0.07, 0.2), vec3<f32>(0.02, 0.02, 0.07), p.y);
+    c = mix(c, vec3<f32>(0.08, 0.36, 0.95), blob(p, vec2<f32>(wide * 0.16 + 0.05 * sin(a), 0.3), 0.6));
+    c = mix(c, vec3<f32>(0.56, 0.2, 0.92), 0.9 * blob(p, vec2<f32>(wide * 0.5, 0.86 + 0.05 * cos(a * 1.2)), 0.48));
+    c = mix(c, vec3<f32>(1.0, 0.36, 0.34), 0.95 * blob(p, vec2<f32>(wide * 0.82 + 0.05 * cos(a), 0.62), 0.44));
+    c = mix(c, vec3<f32>(1.0, 0.74, 0.4), 0.9 * blob(p, vec2<f32>(wide * 0.95, 0.9 + 0.04 * sin(a * 0.8)), 0.3));
+    return c;
+}
+
+// Gotas de vidro: cada uma entorta a luz do fundo e acende na beirada.
+fn drops(p: vec2<f32>, wide: f32, px: f32) -> vec3<f32> {
+    let a = u.a.z * 0.12;
+    var c = glow(p, wide);
+    var ball = array<vec3<f32>, 5>(
+        vec3<f32>(wide * 0.86, 0.2, 0.17), vec3<f32>(wide * 0.13, 0.86, 0.3), vec3<f32>(wide * 0.63, 0.52, 0.4),
+        vec3<f32>(wide * 0.36, 0.3, 0.2), vec3<f32>(wide * 0.9, 0.83, 0.23));
+    for (var i = 0; i < 5; i++) {
+        let f = f32(i);
+        let o = ball[i].xy + 0.018 * vec2<f32>(sin(a + f * 2.1), cos(a * 1.2 + f * 1.3));
+        let r = ball[i].z;
+        let v = (p - o) / r;
+        let l = length(v);
+        c *= 1.0 - 0.34 * exp(-max(length(p - o - vec2<f32>(0.0, 0.07 * r)) - r, 0.0) / (0.16 * r)) * step(1.0, l);
+        if (l < 1.0 + px / r) {
+            let z = sqrt(max(1.0 - l * l, 0.0));
+            // Perto da beirada o vidro mostra o lado oposto do fundo.
+            let bend = pow(1.0 - z, 1.6);
+            var g = glow(o + v * r * (1.0 - 2.3 * bend), wide);
+            g = mix(vec3<f32>(dot(g, vec3<f32>(0.3, 0.59, 0.11))), g, 1.25) * (0.74 + 0.42 * z);
+            let n = vec3<f32>(v, z);
+            let rim = pow(1.0 - z, 3.0);
+            let up = sat(dot(n, normalize(vec3<f32>(-0.45, -0.8, 0.4))));
+            g += vec3<f32>(0.62, 0.74, 1.0) * rim * (0.14 + 0.75 * up * up);
+            g += vec3<f32>(1.0, 0.72, 0.6) * rim * 0.5 * pow(sat(dot(n.xy, vec2<f32>(0.5, 0.86))), 3.0);
+            c = mix(c, g, sat((1.0 - l) * r / px + 0.5));
+        }
+    }
+    c = 1.0 - exp(-c * 1.7);
+    return mix(vec3<f32>(dot(c, vec3<f32>(0.3, 0.59, 0.11))), c, 1.16);
+}
+
+fn fbm(p: vec2<f32>, s: f32) -> f32 {
+    return 0.52 * ns(p, s, 4096) + 0.26 * ns(p * 2.03 + 7.1, s, 4096) + 0.13 * ns(p * 4.1 + 3.7, s, 4096) + 0.07 * ns(p * 8.3 + 1.9, s, 4096);
+}
+
+// A borda de um planeta no nascer do sol.
+fn dawn(p: vec2<f32>, wide: f32, at: vec2<f32>) -> vec3<f32> {
+    let t = u.a.z;
+    let big = 2.35;
+    let o = vec2<f32>(wide * 0.42, 0.67 + big);
+    let v = p - o;
+    let d = length(v) - big;
+    let ang = atan2(v.x, -v.y);
+    let sun = 0.24 + 0.05 * sin(t * 0.03);
+    let s = (ang - sun) * big;
+    let lit = exp(-s * s * 0.75);
+    let wideLit = exp(-abs(s) * 0.62);
+    var c = mix(vec3<f32>(0.006, 0.01, 0.028), vec3<f32>(0.012, 0.03, 0.08), sat(p.y * 1.3));
+    // Estrelas: mais raras perto da luz.
+    let cell = floor(at / 9.0);
+    let h = h3(i32(cell.x), i32(cell.y), 21);
+    if (h > 0.985 && d > 0.0) {
+        let c0 = (cell + 0.5 + 0.6 * (vec2<f32>(h3(i32(cell.x), i32(cell.y), 22), h3(i32(cell.x), i32(cell.y), 23)) - 0.5)) * 9.0;
+        let mag = h3(i32(cell.x), i32(cell.y), 24);
+        let blink = 0.8 + 0.2 * sin(t * (0.5 + mag) + h * 900.0);
+        c += vec3<f32>(0.8, 0.88, 1.0) * exp(-dot(at - c0, at - c0) / (0.6 + 2.4 * mag * mag * mag)) * (0.3 + 0.9 * mag * mag) * blink * sat(d * 5.0) * (1.0 - 0.8 * lit);
+    }
+    if (d > 0.0) {
+        c += vec3<f32>(0.1, 0.34, 1.0) * exp(-d / 0.055) * (0.12 + 1.0 * wideLit);
+        c += vec3<f32>(0.35, 0.62, 1.0) * exp(-d / 0.016) * (0.1 + 1.3 * wideLit);
+        c += vec3<f32>(1.0, 0.62, 0.34) * exp(-d / 0.012) * lit * 1.5;
+    } else {
+        // O chão: nuvens que pegam luz rasante perto da borda.
+        let depth = -d;
+        let g = vec2<f32>(s * 2.2, sqrt(depth) * 9.0);
+        let cloud = smoothstep(0.42, 0.78, fbm(vec2<f32>(g.x * 1.6 + 0.4 * g.y, g.y * 1.5), t * 0.02));
+        let ray = exp(-depth / 0.1) * wideLit;
+        c = vec3<f32>(0.004, 0.009, 0.024);
+        c += vec3<f32>(0.05, 0.16, 0.42) * exp(-depth / 0.2) * (0.16 + 0.8 * wideLit);
+        c += mix(vec3<f32>(0.35, 0.55, 1.0), vec3<f32>(1.0, 0.7, 0.5), lit) * cloud * (ray * 0.75 + 0.022);
+        c += vec3<f32>(0.6, 0.8, 1.0) * exp(-depth / 0.006) * (0.1 + 1.1 * wideLit);
+    }
+    // O sol: miolo, halo e o risco fino na horizontal.
+    let at0 = o + vec2<f32>(sin(sun), -cos(sun)) * (big + 0.004);
+    let w = p - at0;
+    let r = length(w);
+    c += vec3<f32>(1.0, 0.92, 0.82) * (0.003 / (r * r + 0.001)) * select(0.35, 1.0, d > -0.004);
+    c += vec3<f32>(1.0, 0.6, 0.36) * exp(-r / 0.17) * 0.5;
+    c += vec3<f32>(0.5, 0.7, 1.0) * exp(-abs(w.y) / 0.004) * exp(-abs(w.x) / 0.34) * 0.35;
+    return 1.0 - exp(-c * 1.25);
+}
+
+// Altura da areia: dunas com um lado longo e o outro caindo de uma vez.
+fn sand(p: vec2<f32>, fine: f32) -> f32 {
+    let w = vec2<f32>(ns(p * 0.32, 3.0, 4096), ns(p * 0.32 + 17.0, 5.0, 4096)) - 0.5;
+    let q = p + w * 3.2;
+    let a = fract(q.x * 0.21 + q.y * 0.12);
+    var h = select(1.0 - (a - 0.72) / 0.28, a / 0.72, a < 0.72);
+    h = h * h * (3.0 - 2.0 * h) * (0.35 + 0.75 * ns(p * 0.23 + 4.0, 9.0, 4096));
+    let b = fract(q.x * 0.5 - q.y * 0.17 + 0.3);
+    var h2 = select(1.0 - (b - 0.7) / 0.3, b / 0.7, b < 0.7);
+    h += 0.22 * h2 * h2 * (3.0 - 2.0 * h2) * ns(p * 0.5 + 9.0, 2.0, 4096);
+    if (fine > 0.0) { h += 0.0011 * fine * sin(q.x * 62.0 + q.y * 15.0 + 5.0 * ns(p * 2.0, 1.0, 4096)) * smoothstep(0.25, 0.6, ns(p * 0.9 + 2.0, 6.0, 4096)); }
+    return h * 1.25;
+}
+
+// Dunas no fim da tarde, por ray marching. Cara demais para animar: só parada.
+fn dunes(p: vec2<f32>, wide: f32) -> vec3<f32> {
+    let sun = normalize(vec3<f32>(-0.82, 0.24, 0.52));
+    let eye = vec3<f32>(3.1, 2.35, 0.0);
+    let v = vec2<f32>(p.x - wide * 0.5, 0.5 - p.y);
+    let ray = normalize(vec3<f32>(v.x, v.y - 0.2, 1.05));
+    let up = max(ray.y, 0.0);
+    let toSun = sat(dot(ray, sun));
+    var sky = mix(vec3<f32>(0.98, 0.62, 0.42), vec3<f32>(0.42, 0.36, 0.6), sat(up * 3.4));
+    sky = mix(sky, vec3<f32>(0.1, 0.13, 0.34), sat(up * 2.2 - 0.25));
+    sky += vec3<f32>(1.0, 0.55, 0.25) * pow(toSun, 6.0) * 0.4;
+    var t = 0.4;
+    var hit = false;
+    for (var i = 0; i < 150; i++) {
+        let q = eye + ray * t;
+        let g = q.y - sand(q.xz, 0.0);
+        if (g < 0.0015 * t) { hit = true; break; }
+        if (t > 60.0 || q.y > 3.4) { break; }
+        t += g * 0.38 + 0.0015 * t;
+    }
+    if (!hit) { return sky; }
+    let q = eye + ray * t;
+    let e = 0.004 + 0.0016 * t;
+    let near = exp(-t * 0.32);
+    let h = sand(q.xz, near);
+    let n = normalize(vec3<f32>(h - sand(q.xz + vec2<f32>(e, 0.0), near), e, h - sand(q.xz + vec2<f32>(0.0, e), near)));
+    var shade = 1.0;
+    var k = 0.03;
+    for (var i = 0; i < 40; i++) {
+        let s = q + sun * k + vec3<f32>(0.0, 0.004, 0.0);
+        shade = min(shade, 9.0 * (s.y - sand(s.xz, 0.0)) / k);
+        if (shade < 0.0) { break; }
+        k *= 1.16;
+    }
+    let l = sat(dot(n, sun)) * sat(shade);
+    let base = vec3<f32>(0.84, 0.42, 0.25);
+    var c = base * (vec3<f32>(1.9, 1.32, 0.86) * l + vec3<f32>(0.17, 0.17, 0.44) * (0.55 + 0.45 * n.y));
+    c += vec3<f32>(1.0, 0.7, 0.45) * pow(1.0 - sat(-dot(ray, n)), 4.0) * 0.16 * sat(shade);
+    c = c / (1.0 + 0.42 * c);
+    return mix(sky, c, exp(-t * 0.05));
+}
+
+// Serra escura embaixo da aurora.
+fn ridge(c: vec3<f32>, p: vec2<f32>, wide: f32, px: f32) -> vec3<f32> {
+    var o = c;
+    for (var i = 0; i < 2; i++) {
+        let f = f32(i);
+        let x = p.x * (1.5 + 0.9 * f) + f * 9.0;
+        let h = 0.8 + 0.09 * f - 0.13 * (1.0 - f * 0.4) * fbm(vec2<f32>(x, f * 5.0), 0.0) - 0.05 * abs(ns(vec2<f32>(x * 3.0, 3.0), 0.0, 4096) - 0.5) - 0.012 * ns(vec2<f32>(x * 17.0, 1.0), 0.0, 4096);
+        let d = p.y - h;
+        let rock = mix(vec3<f32>(0.03, 0.09, 0.11), vec3<f32>(0.008, 0.02, 0.032), sat(f * 0.75 + d * 4.0));
+        o = mix(o, rock, sat(d / px + 0.5));
+    }
+    return o;
 }
 
 @fragment
@@ -162,37 +351,30 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let low = u.b.x > 0.5;
     if (kind == 8) {
         // Foto cobrindo a tela; `b.zw` = a fração dela que aparece em cada eixo.
-        return vec4<f32>(textureSampleLevel(tex, smp, 0.5 + (pos.xy / res - 0.5) * u.b.zw, 0.0).rgb, u.b.y);
+        // Na base do vidro cada ponto cobre muitos da foto: a média de 16 evita pontos soltos.
+        let n = select(1, 4, low);
+        var s = vec3<f32>(0.0);
+        for (var i = 0; i < n * n; i++) {
+            let o = (vec2<f32>(f32(i % n), f32(i / n)) + 0.5) / f32(n) - 0.5;
+            s += textureSampleLevel(tex, smp, 0.5 + ((pos.xy + o) / res - 0.5) * u.b.zw, 0.0).rgb;
+        }
+        return vec4<f32>(s / f32(n * n), u.b.y);
     }
     // `b.zw` = canto da miniatura dentro da folha delas.
     let at0 = pos.xy - u.b.zw;
     let p = at0 / res.y;
     var c = vec3<f32>(0.0);
+    let wide = res.x / res.y;
+    // Um pixel, para as bordas saírem lisas.
+    let px = 1.0 / res.y;
     if (kind == 0) {
-        c = silk(p, Silk(vec3<f32>(0.292, 1.735, 4.326), vec2<f32>(0.8139, -0.581), 1.25, vec2<f32>(-0.581, 2.028), 1.5,
-            vec3<f32>(58.0, 74.0, 108.0), vec3<f32>(108.0, 128.0, 170.0), vec3<f32>(178.0, 192.0, 220.0),
-            vec3<f32>(104.0, 70.0, 84.0), vec3<f32>(196.0, 132.0, 112.0), vec3<f32>(226.0, 184.0, 162.0)));
+        c = sheets(p, wide, px, false);
     } else if (kind == 1) {
-        c = silk(p, Silk(vec3<f32>(5.802, 3.283, 5.836), vec2<f32>(0.8525, 0.5227), 1.5, vec2<f32>(0.0, 2.038), 1.1,
-            vec3<f32>(9.0, 22.0, 30.0), vec3<f32>(20.0, 66.0, 80.0), vec3<f32>(96.0, 160.0, 166.0),
-            vec3<f32>(48.0, 14.0, 14.0), vec3<f32>(176.0, 66.0, 36.0), vec3<f32>(250.0, 186.0, 132.0)));
+        c = drops(p, wide, px);
     } else if (kind == 2) {
-        c = silk(p, Silk(vec3<f32>(0.925, 4.44, 1.58), vec2<f32>(0.9394, 0.3429), 1.6, vec2<f32>(0.0, 2.013), 1.0,
-            vec3<f32>(10.0, 10.0, 12.0), vec3<f32>(44.0, 45.0, 50.0), vec3<f32>(150.0, 152.0, 160.0),
-            vec3<f32>(16.0, 16.0, 18.0), vec3<f32>(70.0, 71.0, 76.0), vec3<f32>(206.0, 206.0, 212.0)));
+        c = dawn(p, wide, at0 * 1080.0 / res.y);
     } else if (kind == 3) {
-        let n = 15.0;
-        let k = p.x * n;
-        let f = fract(k) - 0.5;
-        let q = vec2<f32>((floor(k) + 0.5 + f * -2.6) / n, p.y + 0.05 * f);
-        let a = t * 0.16;
-        c = vec3<f32>(0.055, 0.05, 0.12);
-        c = mix(c, vec3<f32>(0.14, 0.2, 0.62), blob(q, vec2<f32>(0.28 + 0.12 * sin(a), 0.25 + 0.1 * cos(a * 1.3)), 0.62));
-        c = mix(c, vec3<f32>(0.93, 0.36, 0.24), 0.92 * blob(q, vec2<f32>(1.12 + 0.16 * cos(a * 0.9), 0.86 + 0.1 * sin(a)), 0.5));
-        c = mix(c, vec3<f32>(0.97, 0.66, 0.5), 0.75 * blob(q, vec2<f32>(1.36 + 0.12 * sin(a * 1.1), 0.98), 0.27));
-        c = mix(c, vec3<f32>(0.5, 0.22, 0.62), 0.8 * blob(q, vec2<f32>(0.76 + 0.14 * sin(a * 0.7 + 1.0), 0.6 + 0.12 * cos(a)), 0.36));
-        c *= 0.8 + 0.26 * smoothstep(-0.5, 0.5, f);
-        c += 0.05 * smoothstep(0.36, 0.5, f);
+        c = dunes(p, wide);
     } else if (kind == 4) {
         c = mix(vec3<f32>(0.012, 0.03, 0.075), vec3<f32>(0.02, 0.085, 0.13), p.y);
         for (var i = 0; i < 3; i++) {
@@ -207,7 +389,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             let col = mix(vec3<f32>(0.18, 0.86, 0.6), mix(vec3<f32>(0.16, 0.5, 0.86), vec3<f32>(0.55, 0.26, 0.8), sat(k * 1.4 - 0.3)), sat(k * 1.7));
             c += col * up * ray * (0.62 - 0.14 * z) * smoothstep(-0.05, 0.35, ns(vec2<f32>(e * 1.1 + z * 4.0, 2.0), t * 0.08, 4096));
         }
-        c = 1.0 - exp(-c * 1.15);
+        c = ridge(1.0 - exp(-c * 1.3), p, wide, px);
     } else if (kind == 5) {
         let q = (at0 - res * 0.5) / min(res.x, res.y);
         for (var i = 0; i < 9; i++) {
@@ -237,25 +419,15 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
         c = vec3<f32>(w) * 0.6 + vec3<f32>(0.018, 0.019, 0.024);
     } else {
-        let q = p * 1.05 + vec2<f32>(3.0, 1.0);
-        let a = t * 0.07;
-        let h = ns(q * 1.25 + 0.35 * vec2<f32>(sin(a), cos(a)), a, 4096) * 0.68 + ns(q * 2.7 + 7.0, a * 1.3, 4096) * 0.24 + ns(q * 5.6 + 3.0, a * 1.6, 4096) * 0.05;
-        let v = h * 20.0;
-        let w = max(fwidth(v), 1e-4);
-        let l = abs(fract(v) - 0.5);
-        var ln = 1.0 - smoothstep(0.55, 1.55, (0.5 - l) / w);
-        if (low) { ln = 0.09; }
-        let big = abs(floor(v + 0.5) % 5.0) < 0.5;
-        c = mix(vec3<f32>(0.05, 0.054, 0.066), vec3<f32>(0.19, 0.2, 0.235), smoothstep(0.25, 0.8, h));
-        c += ln * select(0.15, 0.4, big);
+        c = sheets(p, wide, px, true);
     }
     // Pontilhado de meio nível: sem ele os degradês escuros aparecem em faixas.
     c += (fract(52.9829189 * fract(dot(pos.xy, vec2<f32>(0.06711056, 0.00583715)))) - 0.5) / 200.0;
     return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), u.b.y);
 }
 
-// Gaussiana em duas passadas (`b.zw` = um texel na direção dela). A segunda dá um pouco mais de cor
-// e segura os claros, para o texto branco continuar legível sobre o vidro.
+// Gaussiana numa direção (`b.zw` = o passo dela). A última passada (`b.x` = 1) dá mais cor e segura
+// os claros, para o texto branco continuar legível sobre o vidro.
 @fragment
 fn fs_blur(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let at = pos.xy / u.a.xy;
@@ -265,10 +437,10 @@ fn fs_blur(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let d = u.b.zw * (f32(k) * 2.0 - 0.5);
         s += (textureSampleLevel(tex, smp, at + d, 0.0).rgb + textureSampleLevel(tex, smp, at - d, 0.0).rgb) * w[k - 1] * 1.19;
     }
-    if (u.b.z == 0.0) {
+    if (u.b.x > 0.5) {
         let y = dot(s, vec3<f32>(0.299, 0.587, 0.114));
-        s = clamp(mix(vec3<f32>(y), s, 1.45), vec3<f32>(0.0), vec3<f32>(1.0));
-        s *= 0.92 - 0.24 * smoothstep(0.35, 0.8, y);
+        s = clamp(mix(vec3<f32>(y), s, 1.6), vec3<f32>(0.0), vec3<f32>(1.0));
+        s = s * (0.96 - 0.3 * smoothstep(0.3, 0.8, y)) + 0.02;
         // Grão fino do vidro fosco.
         s += (h3(i32(pos.x), i32(pos.y), 3) - 0.5) * 0.026;
     }
