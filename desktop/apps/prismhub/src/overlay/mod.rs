@@ -131,8 +131,8 @@ impl Ctl {
 /// Pedidos ao app.
 pub enum Out {
     None,
-    /// Mostrar o hub.
-    ShowHub,
+    /// "Sair do jogo" confirmado: fechar a janela e mostrar o hub.
+    ExitGame(isize),
     /// Mostrar o hub deixando o jogo aberto.
     Suspend,
     /// Abrir o teclado virtual sobre este programa (a sobreposição já fechou).
@@ -171,6 +171,8 @@ pub struct Overlay {
     pub back: Backdrop,
     /// Janela que recebe o foco de volta quando o painel terminar de sumir.
     refocus: Option<isize>,
+    /// O hub, quando ele estava na frente ao abrir: fechando, o foco volta para ele.
+    hub: Option<isize>,
     /// Troca de página ao lado do painel (seção, pesquisa ou código), de 0 a 1.
     turn: Spring,
     turn_key: (usize, bool),
@@ -285,6 +287,7 @@ impl Overlay {
             shot: None,
             back: Backdrop::default(),
             refocus: None,
+            hub: None,
             turn: Spring::expand(1.0),
             turn_key: (0, false),
             tab: 0,
@@ -435,7 +438,9 @@ impl Overlay {
     }
     /// Abre sobre o que está em primeiro plano. `own` = janelas do próprio hub (sem jogo).
     pub fn open(&mut self, own: &[isize]) -> Option<sys::Foreground> {
-        let fg = sys::foreground().filter(|f| !own.contains(&f.hwnd));
+        let front = sys::foreground();
+        self.hub = front.as_ref().map(|f| f.hwnd).filter(|h| own.first() == Some(h));
+        let fg = front.filter(|f| !own.contains(&f.hwnd));
         let rect = sys::monitor_rect(fg.as_ref().map_or(own.first().copied().unwrap_or(0), |f| f.hwnd));
         self.shot = sys::capture(rect);
         if fg.as_ref().map(|f| f.pid) != self.fg.as_ref().map(|f| f.pid) {
@@ -505,7 +510,7 @@ impl Overlay {
         // A página aberta fica como está até o painel sumir.
         self.save_notes();
         // Só depois do sumiço: sem o primeiro plano o driver de vídeo limita os quadros.
-        self.refocus = self.fg.as_ref().map(|f| f.hwnd);
+        self.refocus = self.fg.as_ref().map(|f| f.hwnd).or(self.hub);
         self.shot = None;
     }
 
@@ -1176,7 +1181,7 @@ impl Overlay {
         }
         let apps = self.tab == APPS;
         match a {
-            NavAction::Back | NavAction::Home => {
+            NavAction::Back | NavAction::Home | NavAction::Help => {
                 if self.confirm.is_some() {
                     self.confirm = None;
                 } else {
@@ -1262,10 +1267,9 @@ impl Overlay {
             Ctl::Resume => self.close(),
             Ctl::Exit => {
                 if let (true, Some((_, h))) = (self.confirmed(c), pid_hwnd) {
-                    sys::close_window(h);
                     self.open = false;
                     self.save_notes();
-                    return Out::ShowHub;
+                    return Out::ExitGame(h);
                 }
             }
             Ctl::Shot => {
