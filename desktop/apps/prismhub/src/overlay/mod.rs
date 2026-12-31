@@ -42,7 +42,7 @@ use crate::system::radios::{self, RadioWhich, Radios};
 use crate::ui::knob;
 use crate::ui::{TextField, Toast};
 use sensor::{Ask, Reading, Sensor};
-use settings::{emu_keys, EmuKeys, Hud, OverlaySettings, Power, Shortcut, MAX_SHORTCUTS, SHORTCUT_KEYS};
+use settings::{emu_keys, is_emulator, EmuKeys, Hud, OverlaySettings, Power, Shortcut, MAX_SHORTCUTS, SHORTCUT_KEYS};
 use sys::{Foreground, Frame, Stats};
 
 /// Linhas de resultado na pesquisa de apps.
@@ -1169,10 +1169,17 @@ impl Overlay {
         };
         let Some(sc) = hit(true).or_else(|| hit(false)) else { return };
         let Some(f) = sys::foreground().filter(|f| !own.contains(&f.hwnd)) else { return };
-        let emulator = f.exe.as_ref().and_then(|e| e.file_stem()).is_some_and(|s| emu_keys(&s.to_string_lossy()).is_some());
-        if emulator || self.match_game(&f).is_some() {
+        if is_emulator(&f) || self.match_game(&f).is_some() {
             sys::tap_key(sc.key);
         }
+    }
+
+    /// Um jogo (e não o lançador dele) ocupa a tela.
+    pub fn game_on_screen(&self, f: &Foreground) -> bool {
+        sys::fills_screen(f.hwnd)
+            && (is_emulator(f)
+                || f.exe.as_deref().and_then(|e| self.recognize(e, f.pid)).is_some_and(|(_, launcher)| !launcher)
+                || sys::exclusive_fullscreen())
     }
 
     fn apply_gamma(&mut self) {
@@ -2089,7 +2096,8 @@ impl Overlay {
 
         let row = |y: f32, h: f32| Rect::new(bx, y, iw, h * s);
         let card = Rect::new(x, top, w, 118.0 * s);
-        let y = Self::card(p, s, "ov.in.c", "Sem largar o controle", card);
+        let cap = if crate::mouse_driver::installed() { "Sem largar o controle" } else { "Mouse USB em Configurações › Controles" };
+        let y = Self::card(p, s, "ov.in.c", cap, card);
         self.button_row(p, s, "ov.in", row(y, 56.0), &[(Ctl::Keyboard, "Teclado", Some(ic::KEYBOARD)), (Ctl::Mouse, "Modo mouse", Some('\u{E962}'))], None, ctls);
         top = card.bottom() + 16.0 * s;
 

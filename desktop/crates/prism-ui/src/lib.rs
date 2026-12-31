@@ -26,6 +26,7 @@ pub mod focus;
 pub mod input;
 pub mod layout;
 pub mod motion;
+pub mod pointer;
 pub mod tokens;
 
 #[cfg(feature = "sdl3")]

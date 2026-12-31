@@ -30,6 +30,8 @@ pub mod session;
 pub mod vdisplay;
 #[cfg(windows)]
 pub mod vdriver;
+#[cfg(windows)]
+pub mod vhid;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Codec {

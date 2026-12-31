@@ -15,6 +15,10 @@ mod wave;
 #[cfg(windows)]
 mod launch;
 mod launch_wait;
+#[cfg(windows)]
+mod mouse;
+#[cfg(windows)]
+mod mouse_driver;
 mod prof;
 #[cfg(windows)]
 mod saber;
@@ -66,6 +70,9 @@ fn main() {
             std::process::exit(vdriver_job::elevated(a == prism_stream::vdriver::INSTALL_ARG, &args.collect::<Vec<_>>()));
         }
         Some(a) if a == overlay::tasks::KILL_ARG => std::process::exit(overlay::tasks::kill_elevated(&args.collect::<Vec<_>>())),
+        Some(a) if a == prism_stream::vhid::INSTALL_ARG || a == prism_stream::vhid::REMOVE_ARG => {
+            std::process::exit(mouse_driver::elevated(a == prism_stream::vhid::INSTALL_ARG, &args.collect::<Vec<_>>()));
+        }
         _ => {}
     }
     prism_stream::vdisplay::recover(&prism_library::Library::default_dir().join("tela-virtual.txt"));

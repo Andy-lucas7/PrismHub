@@ -224,6 +224,25 @@ pub fn monitor_rect(hwnd: isize) -> RECT {
     }
 }
 
+/// A janela ocupa a tela, ou quase: um jogo, e não o lançador dele.
+pub fn fills_screen(hwnd: isize) -> bool {
+    let mut r = RECT::default();
+    // SAFETY: só consulta; janela inexistente devolve erro.
+    if unsafe { IsIconic(HWND(hwnd as _)).as_bool() || windows::Win32::UI::WindowsAndMessaging::GetWindowRect(HWND(hwnd as _), &mut r).is_err() } {
+        return false;
+    }
+    let m = monitor_rect(hwnd);
+    let area = |l: i32, t: i32, r: i32, b: i32| i64::from((r - l).max(0)) * i64::from((b - t).max(0));
+    let seen = area(r.left.max(m.left), r.top.max(m.top), r.right.min(m.right), r.bottom.min(m.bottom));
+    seen * 10 >= area(m.left, m.top, m.right, m.bottom) * 6
+}
+
+/// Um programa tomou a tela em modo exclusivo.
+pub fn exclusive_fullscreen() -> bool {
+    use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
+    unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
+}
+
 /// Quadro da tela (RGBA, alpha 255).
 pub struct Frame {
     pub w: u32,
@@ -308,8 +327,11 @@ pub fn screenshots_dir() -> PathBuf {
 
 // ───────────────────────── Teclas ─────────────────────────
 
-/// Aperta a combinação (modificadores primeiro, soltos na ordem inversa).
+/// Aperta a combinação (modificadores primeiro, soltos na ordem inversa), pelo teclado USB se instalado.
 pub fn send_keys(keys: &[u16]) {
+    if prism_stream::vhid::chord(keys) {
+        return;
+    }
     let key = |vk: u16, up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -339,7 +361,11 @@ pub fn tap_key(vk: u16) {
     });
 }
 
-fn key_event(vk: u16, up: bool) {
+/// Aperta ou solta uma tecla, pelo teclado USB se instalado.
+pub fn key_event(vk: u16, up: bool) {
+    if prism_stream::vhid::key(vk, !up) {
+        return;
+    }
     let i = INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -616,33 +642,6 @@ pub fn mute_mics(on: bool, mut levels: std::collections::HashMap<String, f32>) -
         let _ = tx.send(super::MicDone { muted: mic_muted(), levels, ok });
     });
     rx
-}
-
-fn mouse(flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) {
-    let i = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, mouseData: data as u32, dwFlags: flags, time: 0, dwExtraInfo: 0 } } };
-    unsafe {
-        SendInput(&[i], std::mem::size_of::<INPUT>() as i32);
-    }
-}
-
-pub fn mouse_move(dx: i32, dy: i32) {
-    mouse(MOUSEEVENTF_MOVE, dx, dy, 0);
-}
-
-pub fn mouse_button(right: bool, down: bool) {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP};
-    let f = match (right, down) {
-        (false, true) => MOUSEEVENTF_LEFTDOWN,
-        (false, false) => MOUSEEVENTF_LEFTUP,
-        (true, true) => MOUSEEVENTF_RIGHTDOWN,
-        (true, false) => MOUSEEVENTF_RIGHTUP,
-    };
-    mouse(f, 0, 0, 0);
-}
-
-/// Roda do mouse; `notches` positivo = para cima.
-pub fn mouse_wheel(notches: i32) {
-    mouse(windows::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_WHEEL, 0, 0, notches * 120);
 }
 
 /// Projeção de tela do Windows (o mesmo que Win+P): `/internal`, `/clone`, `/extend`, `/external`.

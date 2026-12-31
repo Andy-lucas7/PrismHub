@@ -141,6 +141,19 @@ fn update_row() -> Row {
     Row::Action { id: "update", title: "Atualização", desc, button }
 }
 
+fn usb_mouse_row() -> Row {
+    use crate::mouse_driver::State;
+    let (desc, button) = match crate::mouse_driver::state() {
+        State::None => ("Modo mouse e teclado virtual em todas as janelas, até nas de permissão".into(), "Instalar"),
+        State::Ours => ("Instalado: valem em todas as janelas do Windows".into(), "Remover"),
+        State::Other => ("Instalado por outro programa: valem em todas as janelas do Windows".into(), "Pronto"),
+        State::Downloading => ("Baixando…".into(), "Aguarde"),
+        State::Asking => ("Responda ao Windows com um mouse ou teclado comum, só desta vez".into(), "Aguarde"),
+        State::Failed(why) => (why, "Instalar"),
+    };
+    Row::Action { id: "usb_mouse", title: "Mouse e teclado USB", desc, button }
+}
+
 const SCALES: [(&str, f32); 5] = [("80%", 0.8), ("90%", 0.9), ("100%", 1.0), ("110%", 1.1), ("120%", 1.2)];
 
 pub struct Settings {
@@ -338,6 +351,7 @@ impl Settings {
                 v
             }
             CONTROLS => vec![
+                usb_mouse_row(),
                 Row::Toggle { id: "swap_ab", title: "Confirmar com o botão da direita", desc: "Troca A e B (B no Xbox, ○ no PlayStation, A no Switch confirma)".into(), on: prefs.swap_confirm },
                 Row::Choice {
                     id: "kbd_combo",
@@ -660,6 +674,7 @@ impl Settings {
                                 prefs.binds = Default::default();
                                 return Outcome::PrefsChanged;
                             }
+                            "usb_mouse" => crate::mouse_driver::press(),
                             "rescan" => return Outcome::Rescan,
                             "setup" => return Outcome::Setup,
                             "add" => return Outcome::Add,
@@ -956,6 +971,9 @@ impl Settings {
                 prism_ui::input::cancel_capture();
                 let _ = kind;
             }
+        }
+        if self.cat == CONTROLS && crate::mouse_driver::busy() {
+            fx::slow_frame();
         }
         if let Some(rx) = &self.brightness_rx {
             fx::slow_frame();

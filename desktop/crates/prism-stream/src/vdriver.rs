@@ -22,34 +22,50 @@ pub const SHA256: &str = "9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d
 pub const INSTALL_ARG: &str = "--instalar-tela";
 pub const REMOVE_ARG: &str = "--remover-tela";
 
-const HARDWARE_ID: &str = r"Root\MttVDD";
+/// Dispositivo "de raiz": não há hardware que o Windows detecte, então quem instala o cria.
+pub(crate) struct Root {
+    pub hardware_id: &'static str,
+    pub class: GUID,
+    pub class_name: PCWSTR,
+}
+
 /// Classe "Adaptadores de vídeo".
-const DISPLAY_CLASS: GUID = GUID::from_u128(0x4d36e968_e325_11ce_bfc1_08002be10318);
+const SCREEN: Root =
+    Root { hardware_id: r"Root\MttVDD", class: GUID::from_u128(0x4d36e968_e325_11ce_bfc1_08002be10318), class_name: w!("Display") };
 const DATA: &str = r"C:\VirtualDisplayDriver";
 
+/// Os erros de instalação de driver não têm texto no Windows: o código diz qual foi.
+fn why(e: &windows::core::Error) -> String {
+    format!("{} (0x{:08X})", e.message(), e.code().0).trim_start().to_owned()
+}
+
 pub fn verified(zip: &[u8]) -> bool {
-    Sha256::digest(zip).iter().map(|b| format!("{b:02x}")).collect::<String>() == SHA256
+    hash_is(zip, SHA256)
+}
+
+pub(crate) fn hash_is(bytes: &[u8], sha256: &str) -> bool {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>() == sha256
 }
 
 /// Pasta só de administrador onde ficam os arquivos que o PrismHub instalou.
-fn home() -> Result<PathBuf, String> {
+pub(crate) fn home(what: &str) -> Result<PathBuf, String> {
     // Pela API, e não pela variável de ambiente, que a pessoa comum consegue trocar.
-    let p = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None) }.map_err(|e| e.message())?;
+    let p = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None) }.map_err(|e| why(&e))?;
     let dir = unsafe { p.to_string() }.map_err(|e| e.to_string());
     unsafe { CoTaskMemFree(Some(p.0.cast())) };
-    Ok(Path::new(&dir?).join("PrismHub").join("tela"))
+    Ok(Path::new(&dir?).join("PrismHub").join(what))
 }
 
 /// "none": sem driver. "ours": instalado por aqui (dá para remover). "other": já estava no PC.
 pub fn state() -> &'static str {
-    match (vdisplay::installed(), home().is_ok_and(|d| d.join("MttVDD.inf").exists())) {
+    match (vdisplay::installed(), home("tela").is_ok_and(|d| d.join("MttVDD.inf").exists())) {
         (false, _) => "none",
         (true, true) => "ours",
         (true, false) => "other",
     }
 }
 
-fn system(exe: &str) -> Result<PathBuf, String> {
+pub(crate) fn system(exe: &str) -> Result<PathBuf, String> {
     let mut buf = [0u16; 260];
     let n = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
     if n == 0 || n >= buf.len() {
@@ -79,11 +95,11 @@ fn empty_device() -> SP_DEVINFO_DATA {
     SP_DEVINFO_DATA { cbSize: size_of::<SP_DEVINFO_DATA>() as u32, ..Default::default() }
 }
 
-/// Os dispositivos de vídeo com o identificador do driver, presentes ou não.
-fn devices() -> Result<(Devices, Vec<SP_DEVINFO_DATA>), String> {
-    let fail = |e: windows::core::Error| e.message();
+/// Os dispositivos com o identificador do driver, presentes ou não.
+fn devices(root: &Root) -> Result<(Devices, Vec<SP_DEVINFO_DATA>), String> {
+    let fail = |e: windows::core::Error| why(&e);
     unsafe {
-        let set = Devices(SetupDiGetClassDevsW(Some(&DISPLAY_CLASS), PCWSTR::null(), HWND::default(), SETUP_DI_GET_CLASS_DEVS_FLAGS(0)).map_err(fail)?);
+        let set = Devices(SetupDiGetClassDevsW(Some(&root.class), PCWSTR::null(), HWND::default(), SETUP_DI_GET_CLASS_DEVS_FLAGS(0)).map_err(fail)?);
         let mut found = Vec::new();
         for i in 0.. {
             let mut d = empty_device();
@@ -95,7 +111,7 @@ fn devices() -> Result<(Devices, Vec<SP_DEVINFO_DATA>), String> {
                 continue;
             }
             let wide: Vec<u16> = buf.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
-            if wide.split(|c| *c == 0).any(|id| String::from_utf16_lossy(id).eq_ignore_ascii_case(HARDWARE_ID)) {
+            if wide.split(|c| *c == 0).any(|id| String::from_utf16_lossy(id).eq_ignore_ascii_case(root.hardware_id)) {
                 found.push(d);
             }
         }
@@ -103,15 +119,15 @@ fn devices() -> Result<(Devices, Vec<SP_DEVINFO_DATA>), String> {
     }
 }
 
-/// Cria o dispositivo "de raiz" (não há hardware que o Windows detecte) e instala o driver nele.
-fn add_device(inf: &Path) -> Result<bool, String> {
-    let fail = |e: windows::core::Error| e.message();
-    let id: Vec<u8> = HARDWARE_ID.encode_utf16().chain([0, 0]).flat_map(u16::to_le_bytes).collect();
+/// Cria o dispositivo e instala o driver nele. `false`: ele já existia.
+pub(crate) fn add_device(root: &Root, inf: &Path) -> Result<bool, String> {
+    let fail = |e: windows::core::Error| why(&e);
+    let id: Vec<u8> = root.hardware_id.encode_utf16().chain([0, 0]).flat_map(u16::to_le_bytes).collect();
     unsafe {
-        let made = if devices()?.1.is_empty() {
-            let set = Devices(SetupDiCreateDeviceInfoList(Some(&DISPLAY_CLASS), HWND::default()).map_err(fail)?);
+        let made = if devices(root)?.1.is_empty() {
+            let set = Devices(SetupDiCreateDeviceInfoList(Some(&root.class), HWND::default()).map_err(fail)?);
             let mut d = empty_device();
-            SetupDiCreateDeviceInfoW(set.0, w!("Display"), &DISPLAY_CLASS, PCWSTR::null(), HWND::default(), DICD_GENERATE_ID, Some(&mut d)).map_err(fail)?;
+            SetupDiCreateDeviceInfoW(set.0, root.class_name, &root.class, PCWSTR::null(), HWND::default(), DICD_GENERATE_ID, Some(&mut d)).map_err(fail)?;
             SetupDiSetDeviceRegistryPropertyW(set.0, &mut d, SPDRP_HARDWAREID, Some(&id)).map_err(fail)?;
             SetupDiCallClassInstaller(DIF_REGISTERDEVICE, set.0, Some(&d)).map_err(fail)?;
             true
@@ -119,13 +135,13 @@ fn add_device(inf: &Path) -> Result<bool, String> {
             false
         };
         let mut reboot = BOOL(0);
-        let r = UpdateDriverForPlugAndPlayDevicesW(HWND::default(), &HSTRING::from(HARDWARE_ID), &HSTRING::from(inf.as_os_str()), INSTALLFLAG_FORCE, Some(&mut reboot));
+        let r = UpdateDriverForPlugAndPlayDevicesW(HWND::default(), &HSTRING::from(root.hardware_id), &HSTRING::from(inf.as_os_str()), INSTALLFLAG_FORCE, Some(&mut reboot));
         if let Err(e) = r {
             // Não deixa para trás um dispositivo sem driver.
             if made {
-                let _ = remove_devices();
+                let _ = remove_devices(root);
             }
-            return Err(format!("o Windows não instalou o driver: {}", e.message()));
+            return Err(format!("o Windows não instalou o driver: {}", why(&e)));
         }
         Ok(made)
     }
@@ -133,8 +149,8 @@ fn add_device(inf: &Path) -> Result<bool, String> {
 
 /// Reinicia o dispositivo: é quando o driver lê o arquivo de modos.
 fn restart_devices() -> Result<(), String> {
-    let fail = |e: windows::core::Error| format!("o monitor virtual não reiniciou: {}. Reinicie o PC.", e.message());
-    let (set, found) = devices()?;
+    let fail = |e: windows::core::Error| format!("o monitor virtual não reiniciou: {}. Reinicie o PC.", why(&e));
+    let (set, found) = devices(&SCREEN)?;
     for d in found {
         let change = SP_PROPCHANGE_PARAMS {
             ClassInstallHeader: SP_CLASSINSTALL_HEADER { cbSize: size_of::<SP_CLASSINSTALL_HEADER>() as u32, InstallFunction: DIF_PROPERTYCHANGE },
@@ -160,19 +176,22 @@ unsafe fn published(set: HDEVINFO, d: &SP_DEVINFO_DATA) -> Option<Vec<u16>> {
     r.is_ok().then(|| buf[..len as usize / 2].iter().copied().take_while(|c| *c != 0).chain([0]).collect())
 }
 
-fn remove_devices() -> Result<(), String> {
-    let (set, found) = devices()?;
-    for mut d in found {
+/// `true`: só termina quando o Windows reiniciar.
+pub(crate) fn remove_devices(root: &Root) -> Result<bool, String> {
+    let (set, found) = devices(root)?;
+    let mut pending = false;
+    for d in found {
         unsafe {
             let inf = published(set.0, &d);
-            SetupDiCallClassInstaller(DIF_REMOVE, set.0, Some(&d)).map_err(|e| e.message())?;
+            let mut reboot = BOOL(0);
+            DiUninstallDevice(HWND::default(), set.0, &d, 0, Some(&mut reboot)).map_err(|e| why(&e))?;
+            pending |= reboot.as_bool();
             if let Some(inf) = inf {
                 let _ = SetupUninstallOEMInfW(PCWSTR(inf.as_ptr()), SUOI_FORCEDELETE, None);
             }
         }
-        let _ = &mut d;
     }
-    Ok(())
+    Ok(pending)
 }
 
 /// Instala, ou reinstala para acrescentar `modes` (largura, altura) de outro celular.
@@ -183,7 +202,7 @@ pub fn install(zip: &Path, modes: &[(u32, u32)]) -> Result<(), String> {
         return Err("o pacote baixado não é o esperado".into());
     }
     // Daqui em diante só a cópia na pasta de administrador, que ninguém troca no meio.
-    let dir = home()?;
+    let dir = home("tela")?;
     std::fs::create_dir_all(&dir).map_err(io)?;
     let copy = dir.join("driver.zip");
     std::fs::write(&copy, &bytes).map_err(io)?;
@@ -201,7 +220,7 @@ pub fn install(zip: &Path, modes: &[(u32, u32)]) -> Result<(), String> {
     }
     std::fs::write(&settings, xml).map_err(io)?;
     // Criado agora, o dispositivo já lê o arquivo; um que já existia precisa reiniciar.
-    if !add_device(&dir.join("MttVDD.inf"))? {
+    if !add_device(&SCREEN, &dir.join("MttVDD.inf"))? {
         restart_devices()?;
     }
     let until = Instant::now() + Duration::from_secs(20);
@@ -221,8 +240,8 @@ pub fn remove() -> Result<(), String> {
     if state() == "other" {
         return Err("esse driver não foi instalado pelo PrismHub".into());
     }
-    remove_devices()?;
+    remove_devices(&SCREEN)?;
     let _ = std::fs::remove_dir_all(DATA);
-    let _ = std::fs::remove_dir_all(home()?);
+    let _ = std::fs::remove_dir_all(home("tela")?);
     Ok(())
 }
