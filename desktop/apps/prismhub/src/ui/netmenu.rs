@@ -44,17 +44,20 @@ pub struct NetMenu {
     /// Linha cuja lixeira está sob o mouse.
     bin: Option<usize>,
     pub pad: bool,
+    /// Aberto na Home PC: vidro claro sobre a página bem desfocada, com esta dose de branco. Fica
+    /// até o próximo abrir, para o menu sumir com a mesma cara.
+    milk: Option<f32>,
 }
 
 impl Default for NetMenu {
     fn default() -> Self {
-        Self { net: Net::default(), appear: Spring::expand(0.0), focus: Focus::Switch, first_row: 0, visible_rows: 6, bin: None, pad: false }
+        Self { net: Net::default(), appear: Spring::expand(0.0), focus: Focus::Switch, first_row: 0, visible_rows: 6, bin: None, pad: false, milk: None }
     }
 }
 
 impl NetMenu {
-    pub fn open(&mut self, which: RadioWhich) {
-        *self = Self { pad: self.pad, ..Self::default() };
+    pub fn open(&mut self, which: RadioWhich, milk: Option<f32>) {
+        *self = Self { pad: self.pad, milk, ..Self::default() };
         self.net.open(which);
         self.appear.set_target(1.0);
     }
@@ -256,19 +259,39 @@ impl NetMenu {
         if !self.visible() {
             return;
         }
+        p.on_glass = self.milk.is_some();
+        self.draw_menu(p, z);
+        p.on_glass = false;
+        p.set_opacity(1.0);
+    }
+
+    /// Fundo e cartão do menu.
+    fn draw_card(&self, p: &mut Painter, z: u32, s: f32, full: Rect, r: Rect, k: f32) {
+        let radius = 32.0 * s;
+        let Some(milk) = self.milk else {
+            p.rect(z, full, 0.0, [0.0, 0.0, 0.0, 0.55]);
+            return p.glass_alpha(z + 1, r, radius, 0.92);
+        };
+        p.frosted(z, full, 0.0, 90.0 * s, 0.24, k);
+        p.shadow(z + 1, r, radius, 60.0 * s, 30.0 * s, [0.0, 0.0, 0.0, 0.34]);
+        p.frosted(z + 1, r, radius, 68.0 * s, 0.16, k);
+        p.gradient(z + 1, r, radius, white(milk * 0.8), white(milk * 0.4), [0.0, 1.0]);
+        p.stroke(z + 1, r, radius, 1.5 * s, white(0.18));
+    }
+
+    fn draw_menu(&mut self, p: &mut Painter, z: u32) {
         let k = self.appear.value.clamp(0.0, 1.0);
         let (w, h) = (p.w(), p.h());
         let s = p.s * (h / (1080.0 * p.s)).clamp(0.6, 1.4);
         p.set_opacity(k);
         let full = Rect::new(0.0, 0.0, w, h);
-        p.rect(z, full, 0.0, [0.0, 0.0, 0.0, 0.55]);
         p.hot(z, full, HOT_SCRIM);
         let pw = (640.0 * s).min(w - 32.0 * s);
         let ph = (760.0 * s).min(h - 32.0 * s);
         let r = Rect::new((w - pw) * 0.5, (h - ph) * 0.5 + (1.0 - k) * 24.0 * s, pw, ph);
         // Com o teclado aberto embaixo, o cartão da senha sobe.
         let r = if self.net.pass.is_some() && self.pad { Rect::new(r.x, 24.0 * s, r.w, (h * 0.5).max(360.0 * s).min(ph)) } else { r };
-        p.glass_alpha(z + 1, r, 32.0 * s, 0.92);
+        self.draw_card(p, z, s, full, r, k);
         p.hot(z + 1, r, HOT_PANEL);
         let x = r.x + 28.0 * s;
         let iw = r.w - 56.0 * s;
@@ -279,12 +302,10 @@ impl NetMenu {
         p.hot(z + 3, close, HOT_CLOSE);
         if self.net.pass.is_some() {
             self.draw_password(p, z + 2, s, r);
-            p.set_opacity(1.0);
             return;
         }
         if let Some(pin) = &self.net.pin {
             self.draw_pin(p, z + 2, s, r, pin);
-            p.set_opacity(1.0);
             return;
         }
         // Atualizar e liga/desliga.
@@ -361,7 +382,6 @@ impl NetMenu {
             "Clique para conectar · Esc fecha".into()
         };
         p.text(z + 2, "nm.hint", &hint, Txt::new(12.0 * s, 600, TEXT3).align(Align::Center), r.x + r.w * 0.5, r.bottom() - 30.0 * s);
-        p.set_opacity(1.0);
     }
 
     fn round(&self, p: &mut Painter, z: u32, slot: &str, glyph: char, r: Rect, focus: bool, s: f32) {

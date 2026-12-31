@@ -108,6 +108,17 @@ impl SdlGamepads {
         self.pads.first().and_then(|p| p.name())
     }
 
+    /// Battery of the first pad that has one: percent, and whether it is charging.
+    pub fn battery(&self) -> Option<(u8, bool)> {
+        use sdl3::joystick::PowerLevel;
+        self.pads.iter().find_map(|p| {
+            let i = p.power_info();
+            let charging = matches!(i.state, PowerLevel::Charging | PowerLevel::Charged);
+            (charging || matches!(i.state, PowerLevel::OnBattery)).then_some(())?;
+            Some((u8::try_from(i.percentage).ok()?.min(100), charging))
+        })
+    }
+
     /// Light rumble for focus bumps / confirmations. Ignored if unsupported.
     pub fn rumble(&mut self, low: u16, high: u16, ms: u32) {
         for p in &mut self.pads {

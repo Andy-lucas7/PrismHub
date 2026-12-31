@@ -36,6 +36,8 @@ pub enum TvRequest {
     Fav(GameId),
     /// Próximo estilo da biblioteca (com transição).
     Style,
+    /// Home PC.
+    Pc,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -56,6 +58,8 @@ enum Hit {
     More,
     Collapse,
     Style,
+    /// Botão que vai para a Home PC.
+    Pc,
     /// Painel de uma seção da página com ação (abrir pasta, página da loja, configuração).
     Panel(usize),
     HomeLogo,
@@ -365,7 +369,7 @@ impl TvScreen {
     /// Foco na linha do topo; sair do gato faz ele piscar (como no portátil).
     /// Foco no cabeçalho? O valor diz se está no último botão dele.
     pub fn header_end(&self) -> Option<bool> {
-        (!self.expanded() && self.zone == Zone::Header).then(|| self.hf == self.tabs.len() + 1)
+        (!self.expanded() && self.zone == Zone::Header).then(|| self.hf == self.tabs.len() + 2)
     }
 
     fn set_header(&mut self, f: Option<usize>) {
@@ -477,7 +481,7 @@ impl TvScreen {
         self.hits.iter().filter(|(_, h)| *h != Hit::HomeScrim).map(move |(r, h)| {
             let z = match h {
                 Hit::Tile(_) => 32,
-                Hit::Tab(_) | Hit::Style | Hit::HomeLogo => 22,
+                Hit::Tab(_) | Hit::Style | Hit::Pc | Hit::HomeLogo => 22,
                 _ if page => 110,
                 _ => 42,
             };
@@ -657,7 +661,7 @@ impl TvScreen {
             return;
         }
         if self.zone == Zone::Header {
-            let last = self.tabs.len() + 1;
+            let last = self.tabs.len() + 2;
             match a {
                 Move(Direction::Left) => self.set_header(Some(self.hf.saturating_sub(1))),
                 Move(Direction::Right) => self.set_header(Some((self.hf + 1).min(last))),
@@ -668,6 +672,9 @@ impl TvScreen {
                         self.set_header(None);
                         self.open_home();
                     } else if self.hf == last {
+                        self.set_header(None);
+                        self.requests.push(TvRequest::Pc);
+                    } else if self.hf == last - 1 {
                         self.requests.push(TvRequest::Style);
                     } else {
                         self.select_tab(self.hf - 1);
@@ -947,6 +954,7 @@ impl TvScreen {
             Some(Hit::Collapse) => self.collapse(),
             Some(Hit::Panel(k)) => self.open_panel(k),
             Some(Hit::Style) => self.requests.push(TvRequest::Style),
+            Some(Hit::Pc) => self.requests.push(TvRequest::Pc),
             Some(Hit::HomeLogo) => self.open_home(),
             Some(Hit::HomeScrim) => {}
             Some(Hit::CancelSplash) => self.splash_op.set_target(0.0),
@@ -1055,7 +1063,8 @@ impl TvScreen {
         } else {
             match self.zone {
                 Zone::Header if self.hf == 0 => Some(Hit::HomeLogo),
-                Zone::Header if self.hf > self.tabs.len() => Some(Hit::Style),
+                Zone::Header if self.hf == self.tabs.len() + 1 => Some(Hit::Style),
+                Zone::Header if self.hf > self.tabs.len() => Some(Hit::Pc),
                 Zone::Header => Some(Hit::Tab(self.hf - 1)),
                 Zone::Buttons => Some([Hit::Play, Hit::Fav, Hit::More][self.button.min(2)]),
                 _ => None,
@@ -1077,7 +1086,7 @@ impl TvScreen {
         let button = if page {
             matches!(h, Hit::Play | Hit::Collapse | Hit::Fav | Hit::Edit)
         } else {
-            matches!(h, Hit::Play | Hit::Fav | Hit::More | Hit::Tab(_) | Hit::Style | Hit::HomeLogo)
+            matches!(h, Hit::Play | Hit::Fav | Hit::More | Hit::Tab(_) | Hit::Style | Hit::Pc | Hit::HomeLogo)
         };
         button.then(|| (r, z(h), h))
     }
@@ -1158,11 +1167,20 @@ impl TvScreen {
         }
         crate::screens::style_icon::draw(p, 21, crate::screens::handheld::paint::Rect::new(sb.x + 14.0, sb.y + 14.0, 24.0, 24.0), self.style, ink(lit, 1.0));
         self.hits.push((sb, Hit::Style));
+        // Home PC, ao lado dele.
+        let pb = R::new(sb.x + sb.w + 12.0, sb.y, sb.w, sb.h);
+        p.glass(19, pb, rail_h * 0.5, self.bg_cur.as_deref(), tint, 1.0, false);
+        let lit = self.lit(Hit::Pc);
+        if lit > 0.0 {
+            p.rect(20, pb, rail_h * 0.5, white(lit));
+        }
+        p.mid(21, "tv.pc", "\u{E7F4}", crate::ui::paint::icon_font(), 21.0, 400, pb.x + pb.w * 0.5, pb.y + pb.h * 0.5, Anchor::Center, ink(lit, 1.0));
+        self.hits.push((pb, Hit::Pc));
         if let Some((a, b)) = crate::screens::style_icon::name_phase(self.style) {
             p.letter_em = 0.09;
             let label = self.style.label();
             let (_, th) = p.measure("tv.style.name", label, HEAD, 20.0, 400, Anchor::Start, 0.0);
-            let (x, y) = (sb.x + sb.w + 18.0, sb.y + sb.h * 0.5 - th * 0.5);
+            let (x, y) = (pb.x + pb.w + 18.0, sb.y + sb.h * 0.5 - th * 0.5);
             let spread = 7.0 * b;
             if b > 0.02 {
                 for (dx, dy) in [(spread, 0.0), (-spread, 0.0), (0.0, spread), (0.0, -spread)] {

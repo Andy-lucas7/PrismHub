@@ -92,12 +92,21 @@ fn header(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     }
     crate::screens::style_icon::draw(p, z + 1, ib, hh.style(), ink(lit, 1.0));
     p.hit(z + 1, sb, Hit::StyleCycle);
+    // Home PC, ao lado dele.
+    let pb = Rect::new(sb.right() + f.s(12.0), sb.y, sb.w, sb.h);
+    p.glass(z - 10, pb, pb.h * 0.5, GlassLook::chrome(f.u));
+    let lit = hh.lit(Hit::Pc);
+    if lit > 0.0 {
+        p.rect(z, pb, pb.h * 0.5, alpha(WHITE, lit));
+    }
+    p.text_centered(z + 1, "hh.pc", "\u{E7F4}", Font::new(crate::ui::paint::icon_font(), 21.0 * f.u, 400), pb.center(), ink(lit, 1.0));
+    p.hit(z + 1, pb, Hit::Pc);
     // Nome do estilo ao lado do botão por 1,5 s, com fade e borrão ao entrar e sair.
     if let Some((a, b)) = crate::screens::style_icon::name_phase(hh.style()) {
         let font = Font::new(DISPLAY, 17.0 * f.u, 400).caps(0.09);
         let label = hh.style().label();
         let w = p.measure("hh.style.name", label, font, 0.0).width;
-        let c = [sb.right() + f.s(16.0) + w * 0.5, sb.center()[1]];
+        let c = [pb.right() + f.s(16.0) + w * 0.5, sb.center()[1]];
         // Borrão de verdade: o texto entra na cena (palco de trás) e uma placa de vidro sem tinta
         // da frente borra a cena naquele retângulo, com o raio seguindo a animação (sem cópias).
         p.text_centered(FRONT_Z - 20, "hh.style.name", label, font, c, alpha(WHITE, a));

@@ -21,7 +21,7 @@ pub enum NavAction {
     /// LT/RT, PageUp/PageDown: jump a page/shelf.
     PagePrev,
     PageNext,
-    /// Guide / Home key: quick panel.
+    /// Home key: quick panel. On a pad the hub gives Guide to the overlay and View to the panel.
     Home,
     /// Start: settings.
     Start,
