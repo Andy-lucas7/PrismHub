@@ -459,9 +459,9 @@ pub fn remove() -> Result<(), String> {
     }
     // O PrismHub que pediu ainda está soltando o aparelho, que respondeu à pergunta do Windows.
     std::thread::sleep(Duration::from_secs(1));
-    vdriver::remove_devices(&DEVICE)?;
+    let pending = vdriver::remove_devices(&DEVICE)?;
     let _ = std::fs::remove_dir_all(dir);
-    Ok(())
+    if pending { Err("Reinicie o PC para terminar de remover".into()) } else { Ok(()) }
 }
 
 /// Solta o aparelho, com tudo desapertado: o Windows não remove o driver de um aparelho aberto.
@@ -628,7 +628,8 @@ mod tests {
         .unwrap();
 
         close();
-        remove().unwrap();
+        println!("remoção: {:?}", remove());
+        std::thread::sleep(REOPEN);
         assert_eq!(state(), "none");
     }
 }

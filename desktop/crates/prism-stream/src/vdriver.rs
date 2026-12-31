@@ -176,19 +176,22 @@ unsafe fn published(set: HDEVINFO, d: &SP_DEVINFO_DATA) -> Option<Vec<u16>> {
     r.is_ok().then(|| buf[..len as usize / 2].iter().copied().take_while(|c| *c != 0).chain([0]).collect())
 }
 
-pub(crate) fn remove_devices(root: &Root) -> Result<(), String> {
+/// `true`: só termina quando o Windows reiniciar.
+pub(crate) fn remove_devices(root: &Root) -> Result<bool, String> {
     let (set, found) = devices(root)?;
-    for mut d in found {
+    let mut pending = false;
+    for d in found {
         unsafe {
             let inf = published(set.0, &d);
-            SetupDiCallClassInstaller(DIF_REMOVE, set.0, Some(&d)).map_err(|e| why(&e))?;
+            let mut reboot = BOOL(0);
+            DiUninstallDevice(HWND::default(), set.0, &d, 0, Some(&mut reboot)).map_err(|e| why(&e))?;
+            pending |= reboot.as_bool();
             if let Some(inf) = inf {
                 let _ = SetupUninstallOEMInfW(PCWSTR(inf.as_ptr()), SUOI_FORCEDELETE, None);
             }
         }
-        let _ = &mut d;
     }
-    Ok(())
+    Ok(pending)
 }
 
 /// Instala, ou reinstala para acrescentar `modes` (largura, altura) de outro celular.
