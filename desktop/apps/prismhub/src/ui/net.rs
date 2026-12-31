@@ -287,8 +287,11 @@ impl Net {
         if self.open && self.which == RadioWhich::Bluetooth && idle && self.pass.is_none() && self.refreshed.elapsed() > Duration::from_secs(6) {
             self.reload(false);
         }
-        // Enquanto há algo no ar, o quadro continua (os resultados chegam por canal).
-        again || (self.open && (!self.loaded || !idle || self.pending.radios.is_some() || self.pending.switch.is_some() || self.pending.location.is_some()))
+        // Com algo no ar basta olhar os canais de vez em quando: o Windows leva segundos numa procura.
+        if self.open && (!self.loaded || !idle || self.pending.radios.is_some() || self.pending.switch.is_some() || self.pending.location.is_some()) {
+            super::fx::slow_frame();
+        }
+        again
     }
 
     fn start(&mut self, name: String, verb: &'static str, op: Receiver<Result<(), String>>) {

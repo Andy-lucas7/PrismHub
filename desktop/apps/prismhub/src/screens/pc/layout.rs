@@ -184,9 +184,7 @@ impl Layout {
 
     pub fn save(&self) {
         if let Ok(b) = serde_json::to_vec_pretty(self) {
-            if let Err(e) = crate::write_whole(&Self::path(), &b) {
-                eprintln!("[prismhub] Home PC não foi salva: {e}");
-            }
+            crate::saves::later(Self::path(), b, "Home PC");
         }
     }
 

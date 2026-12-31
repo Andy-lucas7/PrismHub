@@ -267,13 +267,7 @@ impl Prefs {
             out.push_str(f);
             out.push('\n');
         }
-        let path = Self::path();
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Err(e) = crate::write_whole(&path, out.as_bytes()) {
-            eprintln!("[prismhub] preferências não salvas: {e}");
-        }
+        crate::saves::later(Self::path(), out.into_bytes(), "preferências");
     }
 }
 

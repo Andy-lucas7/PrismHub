@@ -168,8 +168,11 @@ pub struct Settings {
     row: usize,
     /// Linha em foco pela identidade (`Row::key`).
     row_key: Option<String>,
-    info: DeviceInfo,
+    /// `None` até a leitura chegar.
+    info: Option<DeviceInfo>,
+    start_rx: Option<std::sync::mpsc::Receiver<Start>>,
     volume: Option<f32>,
+    volume_rx: Option<std::sync::mpsc::Receiver<Option<f32>>>,
     brightness: Option<u8>,
     brightness_rx: Option<std::sync::mpsc::Receiver<Option<u8>>>,
     brightness_ctl: Option<controls::Brightness>,
@@ -218,6 +221,13 @@ struct Page {
 /// Escala de quem entra ou sai numa troca (`PrismMotion.Scale.ENTER`).
 const PAGE_SCALE: f32 = 0.96;
 
+/// O que a aba Sistema mostra e não muda com ela aberta.
+struct Start {
+    info: DeviceInfo,
+    autostart: bool,
+    minimized: bool,
+}
+
 /// Remapeamento esperando a próxima tecla ou botão (volta sozinho depois de 5 s).
 struct Capture {
     action: NavAction,
@@ -246,6 +256,14 @@ impl Settings {
         let _ = std::thread::Builder::new().name("prismhub-settings-brightness".into()).spawn(move || {
             let _ = tx.send(controls::read_brightness());
         });
+        // Registro, discos e som: um disco dormindo segura a resposta por segundos.
+        let (start_tx, start_rx) = std::sync::mpsc::channel();
+        let gpu = gpu.to_string();
+        let _ = std::thread::Builder::new().name("prismhub-settings-info".into()).spawn(move || {
+            let (autostart, minimized) = (controls::autostart_enabled(), controls::autostart_minimized());
+            let _ = start_tx.send(Start { info: DeviceInfo::read(&gpu), autostart, minimized });
+        });
+        let (volume, volume_rx) = controls::volume_later();
         Self {
             phones: Vec::new(),
             forget: None,
@@ -254,13 +272,15 @@ impl Settings {
             close_f: false,
             row: 0,
             row_key: None,
-            info: DeviceInfo::read(gpu),
-            volume: controls::volume(),
+            info: None,
+            start_rx: Some(start_rx),
+            volume,
+            volume_rx: Some(volume_rx),
             brightness: None,
             brightness_rx: Some(rx),
             brightness_ctl: None,
-            autostart: controls::autostart_enabled(),
-            autostart_min: controls::autostart_minimized(),
+            autostart: false,
+            autostart_min: false,
             nav_y: super::PillFade::new(0),
             scroll: Spring::carousel(0.0).with_rest(0.5, 1.0),
             free_y: None,
@@ -398,7 +418,7 @@ impl Settings {
                 info("Ajuda", "F1"),
             ],
             _ => {
-                let i = &self.info;
+                let Some(i) = &self.info else { return Vec::new() };
                 let mut v = vec![Row::Header("PrismHub"), update_row()];
                 v.push(Row::Toggle { id: "autostart", title: "Abrir com o Windows", desc: "O PrismHub abre sozinho ao entrar".into(), on: self.autostart });
                 if self.autostart {
@@ -439,7 +459,7 @@ impl Settings {
             CONTROLS => String::new(),
             _ => match update::state() {
                 update::State::Available(r) => format!("Nova versão {}", r.version),
-                _ => format!("v{}", self.info.app_version),
+                _ => concat!("v", env!("CARGO_PKG_VERSION")).into(),
             },
         }
     }
@@ -934,9 +954,9 @@ impl Settings {
                 }
             }
             "volume" => {
-                if controls::set_volume(v) {
-                    self.volume = Some(v);
-                }
+                controls::volume_to(v);
+                self.volume = Some(v);
+                self.volume_rx = None;
             }
             "mic_level" => self.system.set_mic_level(v),
             "warmth" => {
@@ -996,6 +1016,22 @@ impl Settings {
         }
         if self.cat == CONTROLS && crate::mouse_driver::busy() {
             fx::slow_frame();
+        }
+        if let Some(rx) = &self.start_rx {
+            fx::slow_frame();
+            if let Ok(s) = rx.try_recv() {
+                (self.info, self.autostart, self.autostart_min) = (Some(s.info), s.autostart, s.minimized);
+                self.start_rx = None;
+                moving = true;
+            }
+        }
+        if let Some(rx) = &self.volume_rx {
+            fx::slow_frame();
+            if let Ok(v) = rx.try_recv() {
+                self.volume = v;
+                self.volume_rx = None;
+                moving = true;
+            }
         }
         if let Some(rx) = &self.brightness_rx {
             fx::slow_frame();

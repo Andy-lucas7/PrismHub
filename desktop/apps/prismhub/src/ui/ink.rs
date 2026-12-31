@@ -7,10 +7,13 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 use nivra::text::{TextAlignment, TextLayout};
 use nivra::{Font, Painter};
 use ttf_parser::Face;
+
+use crate::screens::tv::paint::SYMBOL_FONT;
 
 /// Outfit (títulos) e Inter (corpo) por peso, como no canvas. Instâncias estáticas: o motor de
 /// texto não aplica o eixo `wght` de fontes variáveis.
@@ -26,6 +29,40 @@ pub const FONTS: [(&str, u16, &[u8]); 10] = [
     ("Inter", 600, include_bytes!("../../assets/fonts/inter-600.ttf")),
     ("Inter", 700, include_bytes!("../../assets/fonts/inter-700.ttf")),
 ];
+
+/// Todas as fontes do app, já lidas. Custa dezenas de milissegundos: rode fora da thread da janela.
+/// As setas não existem nas fontes do app; escrevê-las aqui deixa pronta a fonte do Windows que as tem.
+pub fn font_book() -> nivra::text::FontBook {
+    let mut book = nivra::text::FontBook::new();
+    for data in FONTS.iter().map(|f| f.2).chain(crate::screens::pc::FONT_FILES) {
+        book.register_font_static(data);
+    }
+    let faces: Vec<(&str, u16)> = FONTS.iter().map(|f| (f.0, f.1)).chain([("Space Grotesk", 600), ("JetBrains Mono", 600)]).collect();
+    book.warm(&faces, "Aç0·•…←↑→↓");
+    let icons = super::paint::icon_font();
+    book.warm(&[(icons, 400)], "\u{E713}");
+    book.warm(&[(SYMBOL_FONT, 400), (SYMBOL_FONT, 600)], "★");
+    // Um caractere que nenhuma delas tem (o ○ e o □ das Configurações, um nome de jogo em japonês) faz
+    // procurar em todas, uma por uma. Este não existe em nenhuma: depois dele todas já foram lidas.
+    book.warm(&[("Outfit", 600), ("Inter", 600)], "○□\u{F8FF}");
+    for family in [icons, SYMBOL_FONT] {
+        file(family);
+    }
+    book
+}
+
+/// Arquivo de uma fonte do Windows: lido uma vez e guardado pela vida do app, como as embutidas.
+fn file(family: &str) -> Option<&'static [u8]> {
+    static READ: Mutex<Vec<(String, Option<&'static [u8]>)>> = Mutex::new(Vec::new());
+    let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, data)) = read.iter().find(|f| f.0 == family) {
+        return *data;
+    }
+    let path = nivra::system_fonts::resolve_font_files(family).into_iter().next();
+    let data = path.and_then(|p| std::fs::read(p).ok()).map(|d| &*Box::leak(d.into_boxed_slice()));
+    read.push((family.to_owned(), data));
+    data
+}
 
 /// Altura da linha da Nivra, em tamanhos de fonte.
 const LINE: f32 = 1.06;
@@ -52,8 +89,7 @@ impl Metrics {
         let ours = FONTS.iter().filter(|f| f.0 == family).min_by_key(|f| f.1.abs_diff(weight));
         let data = match ours {
             Some(f) => f.2,
-            // Uma vez por fonte e pela vida do app, como as embutidas.
-            None => Box::leak(std::fs::read(nivra::system_fonts::resolve_font_files(family).first()?).ok()?.into_boxed_slice()),
+            None => file(family)?,
         };
         let face = Face::parse(data, 0).ok()?;
         let em = f32::from(face.units_per_em());
@@ -119,7 +155,7 @@ pub fn shift(font: Font, text: &str, layout: &TextLayout, k: f32, center: bool) 
 }
 
 fn put(p: &mut Painter<'_>, z: u32, slot: &str, text: &str, font: Font, max_w: f32, at: impl FnOnce(f32, f32) -> [f32; 2], center: bool, color: [f32; 4]) -> (f32, f32) {
-    let l = p.layout(slot, text, font, max_w, TextAlignment::Start);
+    let l = crate::prof::span(format_args!("texto {text:?}"), || p.layout(slot, text, font, max_w, TextAlignment::Start));
     let k = p.k;
     let (w, h) = (l.width / k, l.height / k);
     if !l.empty && color[3] > 0.001 {
@@ -144,7 +180,7 @@ pub fn centered(p: &mut Painter<'_>, z: u32, slot: &str, text: &str, font: Font,
 /// Texto numa linha, cortado com reticências para caber em `max_w`.
 #[allow(clippy::too_many_arguments)]
 pub fn ellipsis(p: &mut Painter<'_>, z: u32, slot: &str, s: &str, font: Font, max_w: f32, pos: [f32; 2], color: [f32; 4]) -> (f32, f32) {
-    let w = p.layout(slot, s, font, 0.0, TextAlignment::Start).width / p.k;
+    let w = crate::prof::span(format_args!("texto {s:?}"), || p.layout(slot, s, font, 0.0, TextAlignment::Start)).width / p.k;
     let count = s.chars().count();
     if w <= max_w || count < 4 {
         return text(p, z, slot, s, font, 0.0, pos, color);
@@ -157,13 +193,12 @@ pub fn ellipsis(p: &mut Painter<'_>, z: u32, slot: &str, s: &str, font: Font, ma
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use nivra::gpu::{ExternalPresenter, FrameStatus, GpuContext, EXTERNAL_SURFACE_FORMAT};
     use nivra::Renderer;
 
     use super::*;
-    use crate::screens::tv::paint::SYMBOL_FONT;
     use crate::ui::paint::{icon_font, Align, Painter as UiPainter, Txt};
 
     const W: u32 = 1920;
@@ -214,6 +249,51 @@ mod tests {
         Some([axis(w, h, &|i, j| at(x0 + i, y0 + j))?, axis(h, w, &|j, i| at(x0 + i, y0 + j))?])
     }
 
+    /// `cargo test --release fontes_no_primeiro_uso -- --ignored --nocapture`: medição, sem janela. Quanto
+    /// o primeiro uso de cada fonte custa a quem desenha, com as fontes frias e com `font_book`.
+    #[test]
+    #[ignore]
+    fn fontes_no_primeiro_uso() {
+        for warm in [false, true] {
+            let mut gfx = Renderer::new(GpuContext::new_headless().expect("GPU"), EXTERNAL_SURFACE_FORMAT);
+            if warm {
+                let t = std::time::Instant::now();
+                gfx.text.set_fonts(std::thread::spawn(font_book).join().unwrap());
+                println!("preparar (outra thread) {:.1} ms", t.elapsed().as_secs_f32() * 1000.0);
+            } else {
+                for data in FONTS.iter().map(|f| f.2).chain(crate::screens::pc::FONT_FILES) {
+                    gfx.text.register_font_static(data);
+                }
+            }
+            for (what, family, weight, text) in [
+                ("primeiro texto", "Outfit", 600, "Tudo"),
+                ("ícone", icon_font(), 400, "\u{E713}"),
+                ("corpo", "Inter", 500, "Ligado"),
+                ("setas", "Inter", 600, "←"),
+                ("aba Controles", "Inter", 500, "B no Xbox, ○ no PlayStation, X é □"),
+                ("japonês", "Outfit", 600, "ゼルダの伝説"),
+                ("relógio da Home PC", "Space Grotesk", 600, "16:41"),
+            ] {
+                let spec = nivra::text::TextSpec {
+                    text,
+                    font_id: family,
+                    size_px: 22.0,
+                    weight,
+                    line_spacing: 0.0,
+                    letter_spacing_em: 0.0,
+                    align: TextAlignment::Start,
+                    max_width_px: 0.0,
+                    stretch: 1.0,
+                    stem_compensation: 1.0,
+                };
+                let device = gfx.gpu.device().clone();
+                let t = std::time::Instant::now();
+                gfx.text.update(&device, what, &spec);
+                println!("{} | {what}: {:.2} ms", if warm { "prontas" } else { "frias" }, t.elapsed().as_secs_f32() * 1000.0);
+            }
+        }
+    }
+
     /// `cargo test -- --ignored --nocapture`: precisa de GPU e das fontes do Windows. Desenha cada
     /// ícone e vários rótulos e mede, no quadro pronto, a distância do meio da tinta ao meio da caixa.
     #[test]
@@ -223,9 +303,7 @@ mod tests {
         let out = Arc::new(Mutex::new(Vec::new()));
         let mut surface = gpu.create_external_surface(Box::new(Capture(out.clone())), W, H);
         let mut gfx = Renderer::new(gpu, EXTERNAL_SURFACE_FORMAT);
-        for (_, _, data) in FONTS {
-            gfx.text.register_font_static(data);
-        }
+        gfx.text.set_fonts(font_book());
         let mut symbols = Metrics::load(icon_font(), 400);
         let icons: Vec<char> = "\u{E701}\u{E702}\u{E710}\u{E711}\u{E713}\u{E714}\u{E719}\u{E71B}\u{E720}\u{E721}\u{E722}\u{E72B}\u{E72C}\u{E739}\u{E73A}\u{E73E}\u{E74D}\u{E74E}\u{E74F}\u{E765}\u{E767}\u{E768}\u{E76B}\u{E76C}\u{E770}\u{E774}\u{E790}\u{E7B3}\u{E7C8}\u{E7F4}\u{E7F6}\u{E7F8}\u{E7FC}\u{E80F}\u{E823}\u{E872}\u{E873}\u{E874}\u{E892}\u{E893}\u{E8B7}\u{E8EA}\u{E8F1}\u{E945}\u{E958}\u{E962}\u{E967}\u{E995}\u{EA80}\u{EB9D}\u{EC15}\u{EC4A}\u{EC54}\u{ECAA}\u{ED1A}"
             .chars()

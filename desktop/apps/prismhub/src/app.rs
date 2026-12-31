@@ -141,6 +141,25 @@ struct Portal {
     fade: f32,
 }
 
+/// O fundo da sobreposição (fraco, forte e nítido) já na memória que a GPU lê. A nítida tem o tamanho da
+/// tela e chega até 60 vezes por segundo: a cópia é feita na thread da captura.
+struct FrostPixels([Option<nivra::compositor::Pixels>; 3]);
+
+impl FrostPixels {
+    fn new(up: &nivra::compositor::Uploader, f: &Frost) -> Self {
+        Self([Some(&f.weak), Some(&f.strong), f.sharp.as_ref()].map(|i| i.and_then(|i| up.pixels(i.w, i.h, &i.rgba))))
+    }
+}
+
+/// O relógio das animações logo depois de acordar: parado no primeiro quadro e um passo só no seguinte.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Held {
+    #[default]
+    No,
+    First,
+    Next,
+}
+
 /// Recurso de GPU, que só existe com o PrismHub acordado (`wake`/`sleep`): com a janela fechada
 /// o processo solta o device inteiro e fica quase sem memória.
 struct Awake<T>(Option<T>);
@@ -260,7 +279,7 @@ pub struct App {
     /// Relógio do Windows no último uso do controle (0 = nunca).
     pad_tick: u32,
     /// Captura contínua atrás da sobreposição ou do teclado.
-    ov_live: Option<prism_stream::live::Live>,
+    ov_live: Option<prism_stream::live::Live<FrostPixels>>,
     /// Onde está a janela do teclado sobre outro programa.
     keys_rect: windows::Win32::Foundation::RECT,
     /// Teclado aberto a pedido (atalho ou botão): não depende de um campo de texto.
@@ -280,6 +299,7 @@ pub struct App {
     saber: Option<SaberHum>,
     /// Mixer dos sons da interface (o stream de áudio fica vivo enquanto o app roda).
     _sfx: Option<sfx::Engine>,
+    first_frame: Held,
     snd: SoundTrack,
     actions: Vec<NavAction>,
     /// Passo de cada quadro da janela principal, no ritmo da tela.
@@ -414,6 +434,7 @@ impl App {
             pads,
             saber: None,
             _sfx: None,
+            first_frame: Held::No,
             snd: SoundTrack::default(),
             actions: Vec::with_capacity(16),
             clock: FrameClock::default(),
@@ -436,18 +457,20 @@ impl App {
         }
         let t = Instant::now();
         let (width, height) = self.size;
+        // A GPU leva quase um segundo para ligar; as fontes ficam prontas ao lado, e não no primeiro quadro.
+        let fonts = std::thread::Builder::new().name("prismhub-fonts".into()).spawn(|| {
+            crate::screens::status::wifi_files();
+            crate::ui::ink::font_book()
+        });
         let (gpu, surface) = GpuContext::new(self.handles, width.max(1), height.max(1)).map_err(|e| e.to_string())?;
         eprintln!("[prismhub] adapter: {}", gpu.adapter_name());
         self.handheld.gpu_name = gpu.adapter_name().to_string();
         let mut gfx = Renderer::new(gpu, surface.format());
         crate::ui::baked::register(&mut gfx.images);
         gfx.warm();
-        for (_, _, data) in crate::ui::ink::FONTS {
-            gfx.text.register_font_static(data);
-        }
-        for data in pc::FONT_FILES {
-            gfx.text.register_font_static(data);
-        }
+        gfx.text.set_fonts(fonts.ok().and_then(|t| t.join().ok()).unwrap_or_else(crate::ui::ink::font_book));
+        // O quadro tem prioridade: numa tela nova, as letras que não couberem nele entram no seguinte.
+        gfx.text.set_budget(Some(Duration::from_micros(1500)));
         self.ov = self.ov_handles.and_then(|(h, nh)| {
             let (w, hgt) = (640, 360);
             match gfx.gpu.create_surface(nh, w, hgt) {
@@ -490,6 +513,7 @@ impl App {
         }
         self.idle = true;
         self.woke = Instant::now();
+        self.first_frame = Held::First;
         self.handheld.status.rest(false);
         crate::window::input_pace(self.hwnd, false);
         eprintln!("[prismhub] acordou em {} ms", t.elapsed().as_millis());
@@ -540,14 +564,6 @@ impl App {
     /// Superfícies antes do device.
     fn drop_gpu(&mut self) {
         self.end_frost();
-        // Um quadro pego em `wait_frame` e não desenhado precisa voltar antes da superfície cair: a Nivra
-        // solta a superfície primeiro, e o quadro que sobra derruba o app.
-        if let Some(gfx) = &self.gfx.0 {
-            let hub = self.surface.0.as_mut();
-            for surface in self.ov.as_mut().map(|o| &mut o.surface).into_iter().chain(hub) {
-                surface.render_with(&gfx.gpu, |_, _| {});
-            }
-        }
         self.ov = None;
         self.surface = Awake(None);
         crate::ui::goo::release();
@@ -849,7 +865,7 @@ impl App {
     /// O hub ou a sobreposição estão na frente.
     fn we_are_foreground(&self) -> bool {
         let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize;
-        fg == self.hwnd || self.ov.as_ref().is_some_and(|o| o.hwnd == fg)
+        crate::system::test_offscreen() || fg == self.hwnd || self.ov.as_ref().is_some_and(|o| o.hwnd == fg)
     }
 
     /// Lê os controles (SDL3). `true` = algo chegou e a tela deve redesenhar.
@@ -1012,8 +1028,9 @@ impl App {
     /// Fundo da janela da sobreposição em `r`: a foto de agora e, quando dá, a captura contínua.
     fn begin_frost(&mut self, r: windows::Win32::Foundation::RECT, still: Option<Frost>) {
         self.end_frost();
+        let up = self.gfx.compositor.uploader(self.gfx.gpu.device());
         if let Some(f) = still {
-            self.set_frost(f);
+            self.set_frost(FrostPixels::new(&up, &f));
         }
         let Some(ov) = &self.ov else { return };
         let hwnd = ov.hwnd;
@@ -1023,21 +1040,18 @@ impl App {
             return;
         }
         let monitor = unsafe { MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST) };
-        self.ov_live = Some(prism_stream::live::Live::start(monitor, r, move || unsafe {
+        self.ov_live = Some(prism_stream::live::Live::start(monitor, r, move |f| FrostPixels::new(&up, &f), move || unsafe {
             let _ = InvalidateRect(HWND(hwnd as _), None, false);
         }));
     }
 
-    fn set_frost(&mut self, f: Frost) {
+    fn set_frost(&mut self, f: FrostPixels) {
         let g: &mut Renderer = &mut self.gfx;
         let back = &mut self.overlay.back;
-        let parts = [(&mut back.weak, Some(f.weak)), (&mut back.strong, Some(f.strong)), (&mut back.sharp, f.sharp)];
-        for (slot, image) in parts {
-            let Some(i) = image else { continue };
-            if let Some(old) = slot.take() {
-                g.compositor.release_texture(old);
+        for (slot, pixels) in [&mut back.weak, &mut back.strong, &mut back.sharp].into_iter().zip(&f.0) {
+            if let Some(p) = pixels {
+                g.compositor.put_pixels(g.gpu.device(), g.gpu.queue(), slot, p);
             }
-            *slot = g.compositor.create_texture_rgba(g.gpu.device(), g.gpu.queue(), i.w, i.h, &i.rgba);
         }
     }
 
@@ -1879,6 +1893,11 @@ impl App {
 
     // ───────────────────────── Sobreposição ─────────────────────────
 
+    /// Troca entre a Home de jogos e a Home PC.
+    pub fn switch_home(&mut self) {
+        self.pc.go(!self.pc.shown);
+    }
+
     pub fn toggle_overlay(&mut self) {
         if self.overlay.open {
             self.close_overlay();
@@ -2246,7 +2265,9 @@ impl App {
             // Restaurar só a minimizada: numa maximizada, SW_RESTORE a encolheria.
             let min = IsIconic(HWND(self.hwnd as _)).as_bool();
             let _ = ShowWindow(HWND(self.hwnd as _), if min { SW_RESTORE } else { SW_SHOW });
-            let _ = SetForegroundWindow(HWND(self.hwnd as _));
+            if !crate::system::test_offscreen() {
+                let _ = SetForegroundWindow(HWND(self.hwnd as _));
+            }
         }
     }
 
@@ -2260,6 +2281,7 @@ impl App {
             return self.render_keys();
         }
         let dt = ovw.pace(&self.gfx);
+        prof::overlay_start();
         self.poll_library();
         if self.overlay.open {
             self.handle_input(dt);
@@ -2270,8 +2292,10 @@ impl App {
             self.after_overlay_closed();
             return false;
         }
+        prof::mark("passos");
         self.pull_frost(!self.overlay.open || self.overlay.alpha() < 0.99);
         self.sync_thumbs();
+        prof::mark("fundo ao vivo");
         let Some(ovw) = &mut self.ov else { return false };
         if ovw.shown == Shown::Hidden {
             return false;
@@ -2325,12 +2349,14 @@ impl App {
                 None => fx::drop_press(1),
             }
         }
+        prof::mark("montar");
         let status = self.gfx.present_canvas(&mut ovw.canvas, &mut ovw.surface, [0.0, 0.0, 0.0, 1.0]);
+        prof::mark("enviar");
         if status == FrameStatus::DeviceLost {
             self.gpu_lost();
             return false;
         }
-        let again = (full && (moving | prof::why("direção segurada", self.input.wants_tick()) | prof::why("imagem chegou", self.gfx.images.take_completed()))) || status == FrameStatus::Retry;
+        let again = (full && (moving | prof::why("direção segurada", self.input.wants_tick()) | prof::why("imagem chegou", self.gfx.images.take_completed()))) || status == FrameStatus::Retry || prof::why("letras", self.gfx.text.has_pending());
         ovw.rested = !again;
         again
     }
@@ -2368,7 +2394,7 @@ impl App {
             self.gpu_lost();
             return false;
         }
-        let again = moving || status == FrameStatus::Retry;
+        let again = moving || status == FrameStatus::Retry || prof::why("letras", self.gfx.text.has_pending());
         ovw.rested = !again;
         again
     }
@@ -2421,8 +2447,16 @@ impl App {
         self.gfx.wait_frame(&mut self.surface);
         let now = Instant::now();
         // Depois de uma pausa o tempo parado não é tempo de animação: o primeiro quadro anda um só.
-        let dt = self.clock.tick(now, self.idle);
-        prof::frame_start(now, self.idle);
+        // O primeiro quadro depois de acordar faz tudo pela primeira vez (textos, blur, texturas): sai com
+        // o relógio parado, e a abertura só começa a andar com ele pronto.
+        let held = std::mem::take(&mut self.first_frame);
+        let step = self.clock.tick(now, self.idle || held != Held::No);
+        let dt = if held == Held::First { 0.0 } else { step };
+        if held == Held::First {
+            self.first_frame = Held::Next;
+        }
+        prof::frame_start(now, self.idle || held != Held::No);
+        prof::mark("");
 
         self.poll_library();
         let mut moving = false;
@@ -2451,8 +2485,13 @@ impl App {
         if self.pc.shown {
             self.pc.dev = self.handheld.dev.clone();
         }
+        prof::mark("entrada");
         let front = self.we_are_foreground();
+        let was = self.pc.shown;
         moving |= prof::why("Home PC", self.pc.step(dt, front, || self.pads.as_ref().and_then(|p| p.battery()), self.overlay.last_game()));
+        if self.pc.shown != was {
+            self.first_frame = Held::Next;
+        }
         self.handheld.away = self.pc.shown;
         self.pc_requests();
         self.sync_deck();
@@ -2484,6 +2523,7 @@ impl App {
         // assim que o hub para, e o toque seguinte pagava a subida. Por isso a cena é redesenhada
         // mesmo parada.
         let hot = now < self.hot_until && self.we_are_foreground();
+        prof::mark("passos");
         self.gfx.keep_busy = hot && !moving;
         moving |= prof::why("desenho", self.build_frame());
         moving |= prof::why("voltar ao jogo", self.resume.moving());
@@ -2508,6 +2548,7 @@ impl App {
             | moving
             | prof::why("direção segurada", self.input.wants_tick())
             | prof::why("imagem chegou", self.gfx.images.take_completed())
+            | prof::why("letras", self.gfx.text.has_pending())
             | prof::why("GPU integrada acordada", hot);
         self.idle = !again;
         // Só depois de a primeira tela assentar, para a compilação não disputar com a abertura. Numa
@@ -2964,9 +3005,12 @@ impl App {
         let Some(out) = crate::ui::dialogs::save(self.hwnd, "Salvar o backup do PrismHub", "PrismHub-backup.zip") else { return };
         self.toast.show("Salvando o backup…");
         // As capas passam de dezenas de MB: fora da thread da tela.
-        std::thread::spawn(move || match prism_library::backup::export(&Library::default_dir(), &out) {
-            Ok(m) => crate::update::notify(format!("Backup salvo: {} jogos", m.games)),
-            Err(e) => crate::update::notify(format!("Não deu para salvar o backup: {e}")),
+        std::thread::spawn(move || {
+            crate::saves::flush();
+            match prism_library::backup::export(&Library::default_dir(), &out) {
+                Ok(m) => crate::update::notify(format!("Backup salvo: {} jogos", m.games)),
+                Err(e) => crate::update::notify(format!("Não deu para salvar o backup: {e}")),
+            }
         });
     }
 
@@ -3050,6 +3094,7 @@ impl App {
             rings_busy |= self.tv.scroll_pending();
         }
 
+        prof::mark("fundo");
         // 2) Modo portátil (ou só as configurações por cima do modo tela).
         {
             let mut pen = self.gfx.both(1.0, FRONT_Z);
@@ -3058,6 +3103,7 @@ impl App {
             rings_busy |= self.handheld.draw(&mut p, &self.games, self.scanning, self.scale);
         }
 
+        prof::mark("portátil");
         // 3) Telas por cima (adicionar, busca, edição, primeira abertura) com vidro sobre a cena.
         {
             let s = self.scale;
@@ -3142,7 +3188,9 @@ impl App {
             }
         }
 
+        prof::mark("telas por cima");
         self.gfx.finish();
+        prof::mark("textos e vidro");
         rings_busy
     }
 }

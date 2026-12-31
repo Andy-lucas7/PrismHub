@@ -237,6 +237,7 @@ pub struct PcScreen {
     radio_rx: Option<mpsc::Receiver<(Radios, bool)>>,
     bright: Option<Brightness>,
     bright_rx: Option<mpsc::Receiver<Option<u8>>>,
+    volume_rx: Option<mpsc::Receiver<Option<f32>>>,
     /// Brilho e volume do painel, de 0 a 1.
     bars: [Option<Spring>; 2],
     /// Volume de antes do mudo.
@@ -336,6 +337,7 @@ impl PcScreen {
             radio_rx: None,
             bright: None,
             bright_rx: None,
+            volume_rx: None,
             bars: [None, None],
             loud: 0.5,
             drag: None,
@@ -409,13 +411,17 @@ impl PcScreen {
 
     fn turn(&mut self, dt: f32) -> bool {
         if self.want != self.shown {
-            self.veil = if fx::still() { 1.0 } else { (self.veil + dt / VEIL_IN).min(1.0) };
-            if self.veil >= 1.0 {
+            // A troca espera um quadro já todo preto: montar a tela nova custa mais que os outros, e assim o
+            // quadro que atrasa é igual ao anterior.
+            if self.veil >= 1.0 || fx::still() {
+                self.veil = 1.0;
                 self.shown = self.want;
                 self.settle_modes();
                 if !self.shown {
                     self.rest();
                 }
+            } else {
+                self.veil = (self.veil + dt / VEIL_IN).min(1.0);
             }
             return true;
         }
@@ -511,6 +517,11 @@ impl PcScreen {
             if !ok {
                 self.toast("O Windows não deixou mudar isso");
             }
+            any = true;
+        }
+        if let Some(v) = self.volume_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.volume_rx = None;
+            self.show_volume(v);
             any = true;
         }
         if let Some(b) = self.bright_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -1509,7 +1520,8 @@ impl PcScreen {
             return;
         }
         if at == VOLUME {
-            controls::set_volume(v);
+            controls::volume_to(v);
+            self.volume_rx = None;
             if let Some(l) = &mut self.live {
                 l.volume_is(v);
             }
@@ -1518,9 +1530,14 @@ impl PcScreen {
         }
     }
 
-    /// Lê o volume já, da saída que o Windows usa agora.
+    /// Mostra já o último volume e pede o de agora, que chega em `poll`.
     fn read_volume(&mut self) {
-        let v = controls::volume();
+        let (last, rx) = controls::volume_later();
+        self.volume_rx = Some(rx);
+        self.show_volume(last);
+    }
+
+    fn show_volume(&mut self, v: Option<f32>) {
         if let (Some(v), Some(l)) = (v, &mut self.live) {
             l.volume_is(v);
         }

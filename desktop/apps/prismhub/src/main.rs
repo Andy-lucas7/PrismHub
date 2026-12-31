@@ -34,6 +34,8 @@ mod system;
 #[cfg(windows)]
 mod overlay;
 #[cfg(windows)]
+mod saves;
+#[cfg(windows)]
 mod textwatch;
 #[cfg(windows)]
 mod tray;
@@ -76,7 +78,9 @@ fn main() {
         _ => {}
     }
     prism_stream::vdisplay::recover(&prism_library::Library::default_dir().join("tela-virtual.txt"));
-    if let Err(err) = window::run() {
+    let ran = window::run();
+    saves::flush();
+    if let Err(err) = ran {
         eprintln!("[prismhub] {err}");
         std::process::exit(1);
     }

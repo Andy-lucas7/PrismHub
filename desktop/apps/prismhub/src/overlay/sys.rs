@@ -127,6 +127,9 @@ pub fn window_shown(hwnd: isize) -> bool {
 
 /// Devolve o foco ao jogo ("Retomar").
 pub fn focus_window(hwnd: isize) {
+    if crate::system::test_offscreen() {
+        return;
+    }
     unsafe {
         // Jogo em tela cheia se minimiza ao perder o foco: restaura antes.
         if IsIconic(HWND(hwnd as _)).as_bool() {
@@ -139,6 +142,9 @@ pub fn focus_window(hwnd: isize) {
 /// Libera o primeiro plano para o que for aberto agora, sem mostrar janela. Um processo em segundo plano
 /// não tem esse direito; quem gerou a última entrada tem, e um movimento de zero pixel basta.
 pub fn allow_foreground() {
+    if crate::system::test_offscreen() {
+        return;
+    }
     let nudge = INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: MOUSEEVENTF_MOVE, ..Default::default() } },

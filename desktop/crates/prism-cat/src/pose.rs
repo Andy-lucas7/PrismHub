@@ -285,6 +285,11 @@ impl Cat {
         Xf::lerp(self.look_from, self.look_to, EASE_SPRING.y(p))
     }
 
+    /// O olhar ainda está a caminho.
+    pub fn looking(&self) -> bool {
+        self.look_t < LOOK_SECS
+    }
+
     /// Pose parada do gato de marca (corpo fixo, sem brilho): só o olhar atual e a piscada
     /// (`blink` 1 = olhos abertos, perto de 0 = fechados).
     pub fn mark_pose(&self, blink: f32) -> CatPose {

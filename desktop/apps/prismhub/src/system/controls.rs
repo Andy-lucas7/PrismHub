@@ -56,13 +56,92 @@ fn write_level(cell: &Endpoint, flow: EDataFlow, level: f32) -> bool {
     c.as_ref().is_some_and(write)
 }
 
-/// Volume da saída padrão.
+/// Volume da saída padrão. Espera o Windows: só fora da thread da janela.
 pub fn volume() -> Option<f32> {
     OUTPUT.with(|c| read_level(c, eRender))
 }
 
-pub fn set_volume(level: f32) -> bool {
+fn set_volume(level: f32) -> bool {
     OUTPUT.with(|c| write_level(c, eRender, level))
+}
+
+enum Ask {
+    Read(mpsc::Sender<Option<f32>>),
+    Output(f32),
+    Mic(f32),
+    Muted(mpsc::Sender<Option<bool>>),
+}
+
+/// O último volume lido ou posto pelo hub.
+static LAST: std::sync::Mutex<Option<f32>> = std::sync::Mutex::new(None);
+
+fn remember(v: Option<f32>) {
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = v;
+}
+
+/// Pedidos da thread da janela: achar o aparelho de som custa milissegundos de COM, que ela não pode
+/// gastar no meio de um quadro.
+fn ask(a: Ask) {
+    static TO: std::sync::OnceLock<mpsc::Sender<Ask>> = std::sync::OnceLock::new();
+    let tx = TO.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Ask>();
+        let _ = std::thread::Builder::new().name("prismhub-audio".into()).spawn(move || {
+            while let Ok(first) = rx.recv() {
+                // Arrastando a barra chegam muitos: só o último de cada um importa.
+                let (mut output, mut mic, mut reads) = (None, None, Vec::new());
+                for a in std::iter::once(first).chain(rx.try_iter()) {
+                    match a {
+                        Ask::Read(to) => reads.push(to),
+                        Ask::Output(v) => output = Some(v),
+                        Ask::Mic(v) => mic = Some(v),
+                        Ask::Muted(to) => {
+                            let _ = to.send(crate::overlay::sys::mic_muted());
+                        }
+                    }
+                }
+                if let Some(v) = output {
+                    set_volume(v);
+                }
+                if let Some(v) = mic {
+                    set_mic_level(v);
+                }
+                if !reads.is_empty() {
+                    let v = volume();
+                    remember(v);
+                    for to in reads {
+                        let _ = to.send(v);
+                    }
+                }
+            }
+        });
+        tx
+    });
+    let _ = tx.send(a);
+}
+
+/// Onde chega se os microfones estão mudos (`None` = não há microfone). Para a thread da janela.
+pub fn mic_muted_later() -> mpsc::Receiver<Option<bool>> {
+    let (tx, rx) = mpsc::channel();
+    ask(Ask::Muted(tx));
+    rx
+}
+
+/// O último volume conhecido, já, e onde chega o de agora. Para a thread da janela.
+pub fn volume_later() -> (Option<f32>, mpsc::Receiver<Option<f32>>) {
+    let (tx, rx) = mpsc::channel();
+    ask(Ask::Read(tx));
+    (*LAST.lock().unwrap_or_else(|e| e.into_inner()), rx)
+}
+
+/// Muda o volume sem esperar o Windows. Para a thread da janela.
+pub fn volume_to(level: f32) {
+    remember(Some(level));
+    ask(Ask::Output(level));
+}
+
+/// Como [`volume_to`], para o microfone.
+pub fn mic_to(level: f32) {
+    ask(Ask::Mic(level));
 }
 
 /// Volume do microfone padrão.
@@ -70,7 +149,7 @@ pub fn mic_level() -> Option<f32> {
     INPUT.with(|c| read_level(c, eCapture))
 }
 
-pub fn set_mic_level(level: f32) -> bool {
+fn set_mic_level(level: f32) -> bool {
     !super::test_copy() && INPUT.with(|c| write_level(c, eCapture, level))
 }
 

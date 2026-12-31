@@ -60,7 +60,7 @@ impl<'a> Painter<'a> {
 
     /// Mede um texto sem desenhar (mesmo slot do desenho: o layout fica em cache).
     pub fn measure(&mut self, slot: &str, text: &str, font: Font, max_w: f32) -> TextLayout {
-        self.pen.layout(slot, text, font, max_w, TextAlignment::Start)
+        crate::prof::span(format_args!("texto {text:?}"), || self.pen.layout(slot, text, font, max_w, TextAlignment::Start))
     }
 
     // Os textos passam pelo `ink`, que tira a folga da textura e centra pelo desenho.

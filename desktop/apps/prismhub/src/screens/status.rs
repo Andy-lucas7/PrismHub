@@ -93,17 +93,21 @@ pub fn icon_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
     path
 }
 
-/// Wi-Fi em três arcos de pontas redondas; `level` (1 a 3) é quantos acendem.
-fn wifi_fan(p: &mut nivra::Painter<'_>, z: u32, r: Rect, level: usize, color: [f32; 4]) {
+/// Os arcos do Wi-Fi no disco. A abertura do app chama fora da thread da janela.
+pub fn wifi_files() -> &'static [std::path::PathBuf; 3] {
     static FILES: std::sync::OnceLock<[std::path::PathBuf; 3]> = std::sync::OnceLock::new();
-    let files = FILES.get_or_init(|| {
+    FILES.get_or_init(|| {
         [
             icon_file("arc1.png", include_bytes!("../../assets/icons/arc1.png")),
             icon_file("arc2.png", include_bytes!("../../assets/icons/arc2.png")),
             icon_file("arc3.png", include_bytes!("../../assets/icons/arc3.png")),
         ]
-    });
-    p.image_contain(z, &files[level - 1], r, [0.5, 0.5], color);
+    })
+}
+
+/// Wi-Fi em três arcos de pontas redondas; `level` (1 a 3) é quantos acendem.
+fn wifi_fan(p: &mut nivra::Painter<'_>, z: u32, r: Rect, level: usize, color: [f32; 4]) {
+    p.image_contain(z, &wifi_files()[level - 1], r, [0.5, 0.5], color);
 }
 
 /// Marca do PrismHub: a cabeça do gato (corpo arredondado, orelha translúcida e dois olhos).

@@ -20,8 +20,8 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, LoadCursorW, PeekMessageW, PM_QS_INPUT, PM_QS_POSTMESSAGE, PM_QS_SENDMESSAGE, PM_REMOVE, WM_QUIT, WaitMessage,
     PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW,
-    CS_VREDRAW, CW_USEDEFAULT, HMENU, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW,
-    WINDOW_EX_STYLE, ChangeWindowMessageFilterEx, MSGFLT_ALLOW, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_PAINT, WM_SIZE, WM_TIMER, SetTimer,
+    CS_VREDRAW, CW_USEDEFAULT, HMENU, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    WINDOW_EX_STYLE, ChangeWindowMessageFilterEx, MSGFLT_ALLOW, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_PAINT, WM_SIZE, WM_WINDOWPOSCHANGING, WM_TIMER, SetTimer,
     WM_MOUSEWHEEL, WM_MOUSEHWHEEL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETFOCUS, DestroyWindow,
     WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WM_CHAR, WM_HOTKEY,
 };
@@ -163,6 +163,8 @@ pub fn restart_after_gpu_loss(hwnd: isize) {
     if hidden {
         again.arg(crate::system::controls::MINIMIZED_ARG);
     }
+    // A cópia nova lê as preferências ao abrir.
+    crate::saves::flush();
     if again.spawn().is_ok() {
         crate::tray::remove(HWND(hwnd as _));
         std::process::exit(0);
@@ -265,15 +267,21 @@ pub fn run() -> Result<(), WindowError> {
             return Err(WindowError::Os("RegisterClassExW falhou".into()));
         }
 
+        let away = crate::system::test_offscreen();
+        let (ex, style, x, y, w, h) = if away {
+            (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, WS_POPUP, -20_000, 0, 1920, 1080)
+        } else {
+            (WINDOW_EX_STYLE::default(), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, INITIAL_SIZE.0, INITIAL_SIZE.1)
+        };
         let hwnd = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
+            ex,
             CLASS_NAME,
             w!("PrismHub"),
-            WS_OVERLAPPEDWINDOW,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            INITIAL_SIZE.0,
-            INITIAL_SIZE.1,
+            style,
+            x,
+            y,
+            w,
+            h,
             HWND::default(),
             HMENU::default(),
             hinstance,
@@ -293,7 +301,7 @@ pub fn run() -> Result<(), WindowError> {
 
         // Ajusta ao DPI do monitor onde a janela nasceu.
         let scale = dpi_scale(hwnd);
-        if (scale - 1.0).abs() > f32::EPSILON {
+        if (scale - 1.0).abs() > f32::EPSILON && !away {
             let _ = SetWindowPos(
                 hwnd,
                 HWND::default(),
@@ -314,22 +322,26 @@ pub fn run() -> Result<(), WindowError> {
         let overlay = crate::overlay::win::create(hinstance)
             .and_then(|h| native_handles(h, hinstance).ok().map(|nh| (h.0 as isize, nh)));
         let app = App::new(handles, raw, overlay, width, height, scale, waker, minimized).map_err(WindowError::Gpu)?;
-        let _ = RegisterHotKey(hwnd, OVERLAY_HOTKEY, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 0x48);
+        if !away {
+            let _ = RegisterHotKey(hwnd, OVERLAY_HOTKEY, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 0x48);
+        }
         // Controles (SDL3) não acordam o laço Win32: consulta a cada ~16 ms, barato sem eventos.
         input_pace(hwnd.0 as isize, false);
         let full = app.wants_fullscreen();
         APP.with(|cell| *cell.borrow_mut() = Some(app));
         // Antes de mostrar: nem um quadro com borda. Escondida (minimizado), continua escondida.
-        if full {
+        if full && !away {
             toggle_fullscreen(hwnd);
         }
         // Elevado, o Windows barraria o pedido de "apareça" de uma segunda abertura comum.
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_SHOW_HUB, MSGFLT_ALLOW, None);
-        crate::tray::add(hwnd, hinstance);
+        if !away {
+            crate::tray::add(hwnd, hinstance);
+        }
 
         // Minimizado: a janela fica escondida, como ao fechar; o ícone da bandeja a abre.
         if !minimized {
-            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = ShowWindow(hwnd, if away { SW_SHOWNOACTIVATE } else { SW_SHOW });
         }
 
         let mut msg = MSG::default();
@@ -409,6 +421,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             with_app(|app| app.show_hub());
             LRESULT(0)
         }
+        WM_WINDOWPOSCHANGING => {
+            crate::system::keep_offscreen(lparam);
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_SIZE => {
             let width = (lparam.0 & 0xFFFF) as u32;
             let height = ((lparam.0 >> 16) & 0xFFFF) as u32;
@@ -468,6 +484,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 toggle_fullscreen(hwnd); // F11: tela cheia sem borda
                 let on = WINDOWED.get().is_some();
                 with_app(|app| app.set_fullscreen(on));
+                let _ = InvalidateRect(hwnd, None, false);
+                return LRESULT(0);
+            }
+            // Na medição sem aparecer não há controle para ir à Home PC e voltar: F8 faz isso.
+            if wparam.0 == 0x77 && !repeat && crate::system::test_offscreen() {
+                with_app(|app| app.switch_home());
                 let _ = InvalidateRect(hwnd, None, false);
                 return LRESULT(0);
             }
@@ -654,6 +676,9 @@ thread_local! {
 
 /// F11: alterna entre a janela e a tela cheia sem borda no monitor atual.
 fn toggle_fullscreen(hwnd: HWND) {
+    if crate::system::test_offscreen() {
+        return;
+    }
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, WS_VISIBLE};
     unsafe {
