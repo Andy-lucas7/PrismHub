@@ -147,6 +147,17 @@ unsafe fn pixels(bmp: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
     Some((w as u32, h as u32, buf))
 }
 
+/// Pixels RGBA do ícone de `item` (um nome do Shell) com até `side` px. Chame com o COM iniciado.
+pub fn icon_pixels(item: &str, side: i32) -> Option<(u32, u32, Vec<u8>)> {
+    unsafe {
+        let item: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(item), None).ok()?;
+        let bmp = item.GetImage(SIZE { cx: side, cy: side }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).ok()?;
+        let out = pixels(bmp);
+        let _ = DeleteObject(bmp);
+        out
+    }
+}
+
 fn suggestion_rank(a: &App) -> Option<usize> {
     let n = fold(&a.name);
     SUGGESTED.iter().position(|s| n.starts_with(&fold(s)))

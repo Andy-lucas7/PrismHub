@@ -401,6 +401,11 @@ impl Overlay {
         self.matcher = Matcher::new(games);
     }
 
+    /// O último jogo aberto pelo hub.
+    pub fn last_game(&self) -> Option<&Game> {
+        self.settings.recent.iter().find_map(|id| self.games.iter().find(|g| &g.id == id))
+    }
+
     /// O hub abriu um jogo: entra nos recentes (para reconhecer o jogo de um emulador).
     pub fn launched(&mut self, g: &Game) {
         self.settings.push_recent(&g.id);

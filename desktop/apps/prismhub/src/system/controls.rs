@@ -212,6 +212,21 @@ pub fn autostart_minimized() -> bool {
     rc.is_ok() && String::from_utf16_lossy(&buf).trim_end_matches('\0').ends_with(MINIMIZED_ARG)
 }
 
+/// A imagem que o Windows usa de papel de parede. `None` = cor lisa ou arquivo que já não existe.
+pub fn wallpaper() -> Option<std::path::PathBuf> {
+    use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+    let mut buf = [0u16; 1024];
+    unsafe { SystemParametersInfoW(SPI_GETDESKWALLPAPER, buf.len() as u32, Some(buf.as_mut_ptr().cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.ok()?;
+    let len = buf.iter().position(|c| *c == 0)?;
+    if len == 0 {
+        return None;
+    }
+    let shown = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len]));
+    // O Windows guarda uma cópia do que está na tela: vale se o original sumiu.
+    let copy = std::env::var_os("APPDATA").map(|d| std::path::Path::new(&d).join("Microsoft\\Windows\\Themes\\TranscodedWallpaper"));
+    [Some(shown), copy].into_iter().flatten().find(|p| p.is_file())
+}
+
 pub fn set_autostart(on: bool, minimized: bool) -> bool {
     if super::test_copy() {
         return false;

@@ -85,6 +85,8 @@ pub enum Command {
     Stream,
     /// Abre a busca (View no controle, como no modo Destaque).
     Search,
+    /// Vai para a Home PC.
+    Pc,
     /// Fecha o hub (o botão X do painel PrismHub).
     Quit,
     /// Abrir a lista de redes ou de aparelhos.
@@ -232,6 +234,8 @@ pub struct Handheld {
     shown: Option<prefs::LibraryStyle>,
     /// 0 a 1: véu escuro da troca de estilo.
     pub style_fade: f32,
+    /// A Home PC está no lugar da biblioteca.
+    pub away: bool,
     /// Começo da rede e da hora no cabeçalho (x, centro y, unidade), em px.
     pub status_at: (f32, f32, f32),
     /// As capas do estilo novo já estão na GPU (a troca espera, até 1 s, para não engasgar).
@@ -279,6 +283,8 @@ pub enum Hit {
     SetTrial(bool),
     /// Botão do topo que passa para o próximo estilo da biblioteca.
     StyleCycle,
+    /// Botão do topo que vai para a Home PC.
+    Pc,
     /// Gato do canto superior esquerdo: abre o painel rápido.
     Menu,
     /// Slider das configurações: linha, x e largura da trilha.
@@ -402,6 +408,7 @@ impl Handheld {
             drag_step: 230.0,
             shown: None,
             style_fade: 0.0,
+            away: false,
             status_at: (0.0, 0.0, 0.0),
             style_warm: false,
             style_wait: 0.0,
@@ -454,7 +461,7 @@ impl Handheld {
 
     /// O modo portátil é o que aparece agora? (Carrossel, Estante e Órbita; os outros são o modo tela.)
     pub fn is_active(&self) -> bool {
-        self.style().is_handheld()
+        !self.away && self.style().is_handheld()
     }
 
     /// Quem tem o foco agora (muda quando o foco anda, por qualquer entrada): base do som de mover.
@@ -783,13 +790,13 @@ impl Handheld {
 
     /// Foco no cabeçalho? O valor diz se está no último botão dele.
     pub fn header_end(&self) -> Option<bool> {
-        self.hf.map(|i| i == self.tabs.len() + 1)
+        self.hf.map(|i| i == self.tabs.len() + 2)
     }
 
-    /// Setas no topo: gato, abas e botão de estilo.
+    /// Setas no topo: gato, abas, botão de estilo e Home PC.
     fn header_action(&mut self, a: NavAction, games: &[Game]) -> Option<Command> {
         let i = self.hf?;
-        let last = self.tabs.len() + 1;
+        let last = self.tabs.len() + 2;
         match a {
             NavAction::Move(Direction::Left) => self.set_header_focus(Some(i.saturating_sub(1))),
             NavAction::Move(Direction::Right) => self.set_header_focus(Some((i + 1).min(last))),
@@ -800,6 +807,9 @@ impl Handheld {
                     self.set_header_focus(None);
                     self.set_quick(true);
                 } else if i == last {
+                    self.set_header_focus(None);
+                    return Some(Command::Pc);
+                } else if i == last - 1 {
                     self.cycle_style();
                 } else if i - 1 != self.tab && i - 1 < self.tabs.len() {
                     self.tab = i - 1;
@@ -1602,6 +1612,7 @@ impl Handheld {
                 self.cycle_style();
                 None
             }
+            Hit::Pc => Some(Command::Pc),
             Hit::Panel(k) => {
                 self.sheet_panel = Some(k);
                 self.open_panel(games, k);
@@ -1871,7 +1882,7 @@ impl Handheld {
         let mut target: Option<(u32, paint::Rect, Hit)> = None;
         if !(self.sheet || self.quick || self.settings_open()) {
             let want = if let Some(i) = self.hf {
-                if i == 0 { None } else if i == self.tabs.len() + 1 { Some(Hit::StyleCycle) } else { Some(Hit::Tab(i - 1)) }
+                if i == 0 { None } else if i == self.tabs.len() + 1 { Some(Hit::StyleCycle) } else if i > self.tabs.len() { Some(Hit::Pc) } else { Some(Hit::Tab(i - 1)) }
             } else {
                 self.bar.map(|i| [Hit::Fav, Hit::More][i.min(1)])
             };
@@ -1893,7 +1904,7 @@ impl Handheld {
                 if let Some((hz, r, h)) = best {
                     let button = matches!(
                         h,
-                        Hit::Tab(_) | Hit::Fav | Hit::More | Hit::Panel(_) | Hit::Edit | Hit::StyleCycle | Hit::Menu | Hit::SheetBack
+                        Hit::Tab(_) | Hit::Fav | Hit::More | Hit::Panel(_) | Hit::Edit | Hit::StyleCycle | Hit::Pc | Hit::Menu | Hit::SheetBack
                             | Hit::ConfirmYes | Hit::ConfirmNo | Hit::SetCat(_) | Hit::SetClose | Hit::SetRow(_) | Hit::SetOption(..)
                     );
                     // Fechar e desligar têm o próprio efeito (esticam, o X fica vermelho).
@@ -2073,7 +2084,7 @@ fn net_of(i: QuickItem) -> Option<RadioWhich> {
 
 fn push_button(h: Hit) -> bool {
     match h {
-        Hit::Menu | Hit::Fav | Hit::More | Hit::Panel(_) | Hit::Edit | Hit::StyleCycle | Hit::SheetBack | Hit::ConfirmYes | Hit::ConfirmNo | Hit::SetClose => true,
+        Hit::Menu | Hit::Fav | Hit::More | Hit::Panel(_) | Hit::Edit | Hit::StyleCycle | Hit::Pc | Hit::SheetBack | Hit::ConfirmYes | Hit::ConfirmNo | Hit::SetClose => true,
         Hit::Quick(i) => !matches!(i, QuickItem::Wifi | QuickItem::Bluetooth),
         _ => false,
     }
