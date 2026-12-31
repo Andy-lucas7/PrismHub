@@ -184,7 +184,26 @@ pub struct Settings {
     pub system: SystemPage,
     /// Rede e Bluetooth.
     net: NetPage,
+    /// Troca de página à direita (o `AnimatedContent` das seções do Android).
+    swap: fx::Swap,
+    /// A página desenhada no quadro anterior e a que está saindo.
+    shown: Option<Page>,
+    leaving: Option<Page>,
 }
+
+/// O lado direito como foi desenhado: quem sai continua na tela com o que mostrava.
+struct Page {
+    id: String,
+    cat: usize,
+    rows: Vec<Row>,
+    boxes: Vec<(usize, Rect)>,
+    sy: f32,
+    heading: &'static str,
+    sub: String,
+}
+
+/// Escala de quem entra ou sai numa troca (`PrismMotion.Scale.ENTER`).
+const PAGE_SCALE: f32 = 0.96;
 
 /// Remapeamento esperando a próxima tecla ou botão (volta sozinho depois de 5 s).
 struct Capture {
@@ -244,6 +263,9 @@ impl Settings {
             restore: None,
             system: SystemPage::default(),
             net: NetPage::default(),
+            swap: fx::Swap::default(),
+            shown: None,
+            leaving: None,
         }
     }
 
@@ -1082,14 +1104,60 @@ impl Settings {
             self.focus_y = 0.0;
         }
         self.scroll.set_target(self.free_y.map_or(self.focus_y, |y| y.min(self.max_scroll)));
-        let sy = self.scroll.value;
-        let a = t;
         let heading = if self.system.zones_open { "Fuso horário" } else { CATS[self.cat].0 };
-        p.text(zc, "set.h1", heading, Font::new(DISPLAY, s(48.0), 700), [main_x, top - sy], alpha(WHITE, a));
-        let sub = self.subtitle();
-        p.text_ellipsis(zc, "set.h2", &sub, Font::new(BODY, s(18.0), 500), main_w, [main_x, top + s(66.0) - sy], [0.9, 0.9, 0.93, a]);
-        // A página que esperou uma leitura entra de uma vez, em fade.
-        let a = a * fx::on(("set.body", self.cat), !rows.is_empty());
+        let id = format!("{}:{}", self.cat, self.system.zones_open);
+        if self.shown.as_ref().is_some_and(|old| old.id != id) {
+            // A nova nasce no lugar dela: a rolagem da anterior fica com quem sai.
+            self.scroll.snap(self.scroll.target);
+            self.leaving = self.shown.take();
+        }
+        let page = Page { sub: self.subtitle(), id, cat: self.cat, rows, boxes, sy: self.scroll.value, heading };
+        let mut swap = std::mem::take(&mut self.swap);
+        let parts: Vec<fx::Part> = swap.show(&page.id).collect();
+        self.swap = swap;
+        let leaving = self.leaving.take();
+        // Faixas de Z separadas: a escala de uma página não pega os desenhos da outra.
+        for part in &parts {
+            let k = lerp(PAGE_SCALE, 1.0, part.a);
+            if part.id == page.id {
+                // A página que esperou uma leitura entra de uma vez, em fade.
+                let a = t * part.a * fx::on(("set.body", page.cat), !page.rows.is_empty());
+                self.draw_page(p, &page, true, (zc, zc + 9), (main_x, main_w), part.side, k, a, u);
+            } else if let Some(old) = leaving.as_ref().filter(|o| o.id == part.id) {
+                let hits = p.hits.len();
+                self.draw_page(p, old, false, (zc, zc + 3), (main_x, main_w), part.side, k, t * part.a, u);
+                p.hits.truncate(hits);
+            }
+        }
+        if parts.len() > 1 {
+            self.leaving = leaving;
+        }
+        self.shown = Some(page);
+        if let Some(c) = &self.capture {
+            self.draw_capture(p, zc + 30, c.action, c.kind, c.left, prefs, u, t);
+        }
+        if let Some(pending) = &self.system.pending {
+            draw_trial(p, zc + 30, pending, u, t);
+        }
+        if self.dialog() {
+            draw_dialog(p, zc + 30, &self.net.net, u, t);
+        }
+    }
+
+    /// Título e linhas da página à direita, em `x` com largura `w`, na escala `k` em torno do meio
+    /// dela. O vidro dos grupos fica em `zg`, abaixo das duas páginas de uma troca, e o resto em
+    /// `z0 + 1..=z0 + 5`. `live` = é a página atual (tem foco); `side` separa os textos das duas.
+    fn draw_page(&mut self, p: &mut Painter<'_>, page: &Page, live: bool, (zg, z0): (u32, u32), (main_x, main_w): (f32, f32), side: usize, k: f32, a: f32, u: f32) {
+        let s = |v: f32| v * u;
+        let (_, h) = p.size();
+        let top = s(72.0);
+        let Page { rows, boxes, sy, .. } = page;
+        let sy = *sy;
+        // O vidro é desenhado à parte dos quads, então encolhe aqui; o resto, no fim.
+        let pivot = [main_x + main_w * 0.5, h * 0.5];
+        let plate = |r: Rect| Rect::new(pivot[0] + (r.x - pivot[0]) * k, pivot[1] + (r.y - pivot[1]) * k, r.w * k, r.h * k);
+        p.text(z0 + 1, &format!("set.h1.{side}"), page.heading, Font::new(DISPLAY, s(48.0), 700), [main_x, top - sy], alpha(WHITE, a));
+        p.text_ellipsis(z0 + 1, &format!("set.h2.{side}"), &page.sub, Font::new(BODY, s(18.0), 500), main_w, [main_x, top + s(66.0) - sy], [0.9, 0.9, 0.93, a]);
 
         // Grupos de linhas comuns dentro de um vidro só.
         let mut gi = 0;
@@ -1111,19 +1179,20 @@ impl Settings {
             let g0 = g0.max(-s(60.0));
             let group = Rect::new(first.x, g0, first.w, (g1.min(h + s(60.0)) - g0).max(0.0));
             if group.bottom() > 0.0 && group.y < h {
-                p.glass(zc, group, s(28.0), panel_look(u).with_opacity(a));
+                page_glass(p, zg, z0 + 1, group, plate(group), s(28.0), panel_look(u).with_opacity(a));
             }
         }
 
-        for (idx, (ri, r)) in boxes.iter().enumerate() {
+        for (i, (ri, r)) in boxes.iter().enumerate() {
+            let idx = side * 1000 + i;
             let r = Rect::new(r.x, r.y - sy, r.w, r.h);
             if r.bottom() < top || r.y > h {
                 continue;
             }
-            let focused = !self.in_nav && self.row == *ri;
-            let zr = zc + 4;
+            let focused = live && !self.in_nav && self.row == *ri;
+            let zr = z0 + 1;
             // As animações seguem a linha, e não o lugar dela: uma lista que cresce não pisca.
-            let key = fx::key((self.cat, rows[*ri].key()));
+            let key = fx::key((page.cat, rows[*ri].key()));
             // Anel de foco: apaga na linha atual e acende na próxima.
             let fk = fx::on(("set.focus", key), focused);
             if rows[*ri].focusable() {
@@ -1138,7 +1207,7 @@ impl Settings {
                         widths.push(p.measure(&format!("set.r{idx}.o{oi}"), o, of, 0.0).width + s(60.0));
                     }
                     let seg = Rect::new(r.x, r.y + s(29.0), widths.iter().sum::<f32>() + s(12.0) + s(4.0) * (options.len() as f32 - 1.0), s(68.0));
-                    p.glass(zr, seg, seg.h * 0.5, panel_look(u).with_opacity(a));
+                    page_glass(p, zr, zr + 1, seg, plate(seg), seg.h * 0.5, panel_look(u).with_opacity(a));
                     let mut x = seg.x + s(6.0);
                     for (oi, o) in options.iter().enumerate() {
                         let b = Rect::new(x, seg.y + s(6.0), widths[oi], s(56.0));
@@ -1156,7 +1225,7 @@ impl Settings {
                     }
                     p.text(zr, &format!("set.r{idx}.n"), note, Font::new(BODY, s(18.0), 600), [r.x, seg.bottom() + s(16.0)], [0.95, 0.95, 0.97, a]);
                 }
-                Row::Power { sel, note } => self.draw_power(p, zr, idx, r, *sel, note, focused, u, a, *ri),
+                Row::Power { sel, note } => self.draw_power(p, zr, idx, r, plate, *sel, note, focused, u, a, *ri),
                 Row::Toggle { title, desc, on, .. } => {
                     row_text(p, zr, idx, r, title, desc, 0.82, u, a);
                     let track = Rect::new(r.right() - s(28.0 + 72.0), r.center()[1] - s(20.0), s(72.0), s(40.0));
@@ -1334,21 +1403,18 @@ impl Settings {
             // Divisória entre linhas do mesmo grupo.
             let next_same = rows.get(ri + 1).is_some_and(|n| !n.is_block()) && !rows[*ri].is_block();
             if next_same {
-                p.rect(zc + 3, Rect::new(r.x + s(28.0), r.bottom() - s(1.0), r.w - s(56.0), s(1.0)), 0.0, [1.0, 1.0, 1.0, 0.1 * a]);
+                p.rect(zr, Rect::new(r.x + s(28.0), r.bottom() - s(1.0), r.w - s(56.0), s(1.0)), 0.0, [1.0, 1.0, 1.0, 0.1 * a]);
             }
         }
-        if let Some(c) = &self.capture {
-            self.draw_capture(p, zc + 30, c.action, c.kind, c.left, prefs, u, t);
-        }
-        if let Some(pending) = &self.system.pending {
-            draw_trial(p, zc + 30, pending, u, t);
-        }
-        if self.dialog() {
-            draw_dialog(p, zc + 30, &self.net.net, u, t);
+        // Como o `graphicsLayer` do Compose: texto e formas encolhem juntos, sem refazer layout.
+        if k < 1.0 {
+            let px = p.k;
+            let area = [(main_x - s(20.0)) * px, -h * px, (main_w + s(40.0)) * px, 3.0 * h * px];
+            p.canvas_at(z0).press(area, (z0 + 1, z0 + 6), h * px, k, 0.0);
         }
     }
 
-    fn draw_power(&mut self, p: &mut Painter<'_>, zr: u32, idx: usize, r: Rect, sel: usize, note: &str, focused: bool, u: f32, a: f32, ri: usize) {
+    fn draw_power(&mut self, p: &mut Painter<'_>, zr: u32, idx: usize, r: Rect, plate: impl Fn(Rect) -> Rect, sel: usize, note: &str, focused: bool, u: f32, a: f32, ri: usize) {
         let s = |v: f32| v * u;
         if !self.power_init {
             self.power_init = true;
@@ -1361,7 +1427,7 @@ impl Settings {
         let icon_w = s(30.0);
         let widths: Vec<f32> = names.iter().enumerate().map(|(i, n)| p.measure(&format!("set.r{idx}.o{i}"), n, of, 0.0).width + icon_w + s(10.0) + s(52.0)).collect();
         let seg = Rect::new(r.x, r.y + s(29.0), widths.iter().sum::<f32>() + s(12.0) + s(4.0) * 2.0, s(68.0));
-        p.glass(zr, seg, seg.h * 0.5, panel_look(u).with_opacity(a));
+        page_glass(p, zr, zr + 1, seg, plate(seg), seg.h * 0.5, panel_look(u).with_opacity(a));
         let mut cells = Vec::new();
         let mut x = seg.x + s(6.0);
         for w in &widths {
@@ -1445,6 +1511,13 @@ fn panel_look(u: f32) -> GlassLook {
     // Painéis um pouco mais escuros que o vidro padrão: o fundo aparece borrado por trás e o texto
     // branco continua legível sobre capas claras.
     GlassLook { blur: MAX_BLUR, veil: 0.6, tint: [0.03, 0.03, 0.04, 1.0], ..GlassLook::chrome(u) }
+}
+
+/// Vidro de uma página em troca: a placa vai já encolhida (`plate`), e a borda fica em `r`, para
+/// encolher junto com os outros quads.
+fn page_glass(p: &mut Painter<'_>, z: u32, edge_z: u32, r: Rect, plate: Rect, radius: f32, look: GlassLook) {
+    p.glass(z, plate, radius, GlassLook { edge: 0.0, ..look });
+    p.stroke(edge_z, r, radius, 1.0, [1.0, 1.0, 1.0, look.edge * look.opacity]);
 }
 
 // ───────────────────────── Ícones (desenhados com retângulos e anéis) ─────────────────────────
