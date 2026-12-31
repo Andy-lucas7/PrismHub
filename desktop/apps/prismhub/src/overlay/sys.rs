@@ -4,7 +4,7 @@
 //! gama) e números do sistema (CPU, RAM, GPU).
 
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use windows::core::{Interface, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, FILETIME, HWND, LPARAM, RECT, WPARAM};
@@ -27,7 +27,7 @@ use windows::Win32::System::Performance::{
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{
     GetProcessTimes, GetSystemTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
 };
 use windows::Win32::UI::ColorSystem::SetDeviceGammaRamp;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -35,7 +35,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEINPUT, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, ASFW_ANY, GetForegroundWindow, IsIconic, IsWindowVisible, ShowWindow, SW_RESTORE, GetWindowTextW, GetWindowThreadProcessId, IsWindow, PostMessageW, SetForegroundWindow, WM_CLOSE,
+    AllowSetForegroundWindow, ASFW_ANY, FindWindowExW, GetForegroundWindow, IsIconic, IsWindowVisible, ShowWindow, SW_RESTORE, GetWindowTextW, GetWindowThreadProcessId, IsWindow, PostMessageW, SetForegroundWindow, WM_CLOSE,
 };
 
 // ───────────────────────── Jogo em primeiro plano ─────────────────────────
@@ -147,6 +147,59 @@ pub fn allow_foreground() {
 pub fn close_window(hwnd: isize) {
     unsafe {
         let _ = PostMessageW(HWND(hwnd as _), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// Quanto o jogo tem para fechar sozinho (salvar) antes de o processo ser encerrado.
+const CLOSE_GRACE: Duration = Duration::from_secs(4);
+
+/// Fecha de verdade: pede como o X da janela e, se ela continuar lá depois de [`CLOSE_GRACE`]
+/// (ignorou o pedido, travou ou abriu um "tem certeza?"), encerra o processo. Espera fora do laço
+/// da interface; `done(false)` = o Windows não deixou (o jogo roda como administrador, por exemplo).
+pub fn end_window(hwnd: isize, done: impl FnOnce(bool) + Send + 'static) {
+    std::thread::spawn(move || {
+        let pid = app_pid(hwnd);
+        close_window(hwnd);
+        let asked = Instant::now();
+        // O mesmo `hwnd` com outro processo já é outra janela.
+        let open = || window_alive(hwnd) && app_pid(hwnd) == pid;
+        while open() && asked.elapsed() < CLOSE_GRACE {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        done(!open() || pid.is_some_and(terminate));
+    });
+}
+
+/// Processo dono do programa na janela. Em app da Loja a moldura é do `ApplicationFrameHost`,
+/// comum a todos: vale o da janela de dentro, e sem ela nenhum.
+fn app_pid(hwnd: isize) -> Option<u32> {
+    let pid_of = |w: HWND| {
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(w, Some(&mut pid)) };
+        (pid != 0).then_some(pid)
+    };
+    let pid = pid_of(HWND(hwnd as _))?;
+    let host = process_info(pid).0.and_then(|e| e.file_name().map(|n| n.eq_ignore_ascii_case("ApplicationFrameHost.exe")));
+    if host != Some(true) {
+        return Some(pid);
+    }
+    let inner = unsafe { FindWindowExW(HWND(hwnd as _), HWND::default(), windows::core::w!("Windows.UI.Core.CoreWindow"), PCWSTR::null()) };
+    pid_of(inner.ok()?).filter(|p| *p != pid)
+}
+
+/// Nunca o próprio PrismHub nem o shell do Windows.
+fn terminate(pid: u32) -> bool {
+    let shell = process_info(pid).0.and_then(|e| {
+        e.file_name().map(|n| ["explorer.exe", "dwm.exe"].iter().any(|s| n.eq_ignore_ascii_case(s)))
+    });
+    if pid == std::process::id() || shell == Some(true) {
+        return false;
+    }
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, pid) else { return false };
+        let ok = TerminateProcess(h, 1).is_ok();
+        let _ = CloseHandle(h);
+        ok
     }
 }
 

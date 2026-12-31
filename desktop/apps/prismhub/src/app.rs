@@ -2526,7 +2526,15 @@ impl App {
         if actions.contains(&NavAction::Confirm) && (self.overlay.open || !self.resume.focused()) {
             self.tap_focus();
         }
-        for a in actions.iter().copied() {
+        for mut a in actions.iter().copied() {
+            let pad = self.input.last_source() == prism_ui::input::InputSource::Gamepad;
+            // No controle, Guide e View/Create abrem a sobreposição de qualquer tela do hub. O
+            // tutorial e a abertura ficam com os botões deles; no teclado, H e F1 não mudam.
+            if pad && !self.overlay.open && matches!(a, NavAction::Home | NavAction::Help) && !self.cat.intro_active() && !self.cat.tutorial_active() {
+                self.net.close();
+                self.open_overlay();
+                break;
+            }
             if self.keys.open && a != NavAction::Home {
                 let k = self.keys.nav(a);
                 self.key_inside(k);
@@ -2571,6 +2579,10 @@ impl App {
             }
             if self.resume.nav(a) {
                 continue;
+            }
+            // A busca, no controle, é o L3 como no Android (com um jogo aberto, o L3 é do card).
+            if pad && a == NavAction::Dismiss {
+                a = NavAction::Help;
             }
             if self.handheld.is_active() || self.handheld.settings_open() || self.handheld.quick_open() {
                 if let Some(cmd) = self.handheld.action(a, &self.games) {

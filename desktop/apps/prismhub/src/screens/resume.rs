@@ -2,8 +2,10 @@
 //! sobreposição continua aberto: o player do app Android (mesmas medidas e mesma entrada em
 //! ilha), com play para retomar e X para fechar.
 //! Fica no cabeçalho, ao lado da rede e da hora. No controle, R3 volta e L3 fecha direto (R e
-//! Delete no teclado); o foco também chega pelas setas (acima do cabeçalho) ou por Guide/H.
+//! Delete no teclado), com um segundo aperto para confirmar; o foco também chega pelas setas
+//! (acima do cabeçalho) ou pela tecla H (o Guide do controle abre a sobreposição).
 
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use prism_library::Game;
@@ -34,6 +36,8 @@ pub struct ResumeCard {
     pressed: Option<usize>,
     /// O X pede um segundo aperto, como o "Sair do jogo".
     confirm: bool,
+    /// Fechamento pedido: vazio enquanto o jogo fecha, depois se deu certo.
+    closing: Option<Arc<OnceLock<bool>>>,
     /// Onde o card e os dois botões foram desenhados (vazio = fora da tela).
     card: Option<(Rect, [Rect; 2])>,
     since: Option<Instant>,
@@ -82,6 +86,7 @@ impl ResumeCard {
         self.running = Some(running);
         self.focus = focus.then_some(PLAY);
         self.confirm = false;
+        self.closing = None;
         // A entrada começa no primeiro quadro em que o card aparece.
         self.since = None;
     }
@@ -105,10 +110,17 @@ impl ResumeCard {
             self.confirm = false;
             self.focus = None;
             sys::focus_window(hwnd);
+        } else if self.closing.as_ref().is_some_and(|c| c.get().is_none()) {
+            // Já está fechando.
         } else if self.confirm {
             self.confirm = false;
-            sys::close_window(hwnd);
+            let closing = Arc::new(OnceLock::new());
+            self.closing = Some(Arc::clone(&closing));
+            sys::end_window(hwnd, move |ok| {
+                let _ = closing.set(ok);
+            });
         } else {
+            self.closing = None;
             self.confirm = true;
         }
     }
@@ -185,6 +197,7 @@ impl ResumeCard {
         if self.running.as_ref().is_some_and(|r| !sys::window_alive(r.hwnd)) {
             self.running = None;
             self.focus = None;
+            self.closing = None;
         }
         let (Some(run), true) = (&self.running, free) else { return };
         let (right, cy, u) = anchor;
@@ -257,8 +270,13 @@ impl ResumeCard {
         }
         let x = pic.right() + 8.0 * s;
         let e = fit(Rect::new(x, r.y, 120.0 * s, h));
-        p.text(z + 5, "resume.t", if self.confirm { "Fechar o jogo?" } else { "Voltar ao jogo" }, Txt::new(12.0 * s, 700, white(e)), x, r.y + 12.0 * s);
-        let sub = if self.confirm { format!("{} de novo", hint(NavAction::Dismiss)) } else { ellipsize(&run.title, 22) };
+        let (title, sub) = match self.closing.as_ref().map(|c| c.get()) {
+            _ if self.confirm => ("Fechar o jogo?", format!("{} de novo", hint(NavAction::Dismiss))),
+            Some(None) => ("Fechando o jogo…", ellipsize(&run.title, 22)),
+            Some(Some(false)) => ("Não deu para fechar", "O Windows não deixou".to_string()),
+            _ => ("Voltar ao jogo", ellipsize(&run.title, 22)),
+        };
+        p.text(z + 5, "resume.t", title, Txt::new(12.0 * s, 700, white(e)), x, r.y + 12.0 * s);
         p.text(z + 5, "resume.s", &sub, Txt::new(10.0 * s, 500, white(0.92 * e)), x, r.y + 28.0 * s);
 
         // Dois botões redondos no centro do card (alinhados à capa), a tecla num selo no canto.
