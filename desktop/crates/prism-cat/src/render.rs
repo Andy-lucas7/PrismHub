@@ -143,6 +143,11 @@ impl CatAssets {
 
     /// Desenha a pose em `z..=z+3` (halo, brilho, corpo, olhos).
     pub fn draw(&self, canvas: &mut Canvas, z: u32, place: CatPlacement, pose: &CatPose) {
+        self.draw_to(&mut |z, tex, q| canvas.push(z, BlendKind::Normal, tex, q), z, place, pose);
+    }
+
+    /// Como `draw`, entregando cada quad a `out`: quem chama pode pô-lo em outro plano.
+    pub fn draw_to(&self, out: &mut dyn FnMut(u32, TextureId, QuadInstance), z: u32, place: CatPlacement, pose: &CatPose) {
         let screen = place.affine();
         let body = screen.then_local(pose.body);
         let o = pose.opacity.clamp(0.0, 1.0);
@@ -155,7 +160,7 @@ impl CatAssets {
             let r = 95.0 * pose.body.mean_scale();
             let b = [c[0] - r, c[1] - r, c[0] + r, c[1] + r];
             self.tex(
-                canvas,
+                out,
                 z,
                 self.halo,
                 screen,
@@ -165,7 +170,7 @@ impl CatAssets {
         }
         if pose.glow_opacity > 0.0 {
             self.tex(
-                canvas,
+                out,
                 z + 1,
                 self.glow,
                 body,
@@ -174,7 +179,7 @@ impl CatAssets {
             );
         }
         self.tex(
-            canvas,
+            out,
             z + 2,
             self.body,
             body,
@@ -182,7 +187,7 @@ impl CatAssets {
             [1.0, 1.0, 1.0, o],
         );
         self.tex(
-            canvas,
+            out,
             z + 2,
             self.ear,
             body,
@@ -200,7 +205,7 @@ impl CatAssets {
         };
         let left = screen.then_local(pose.eye_left);
         self.tex(
-            canvas,
+            out,
             z + 3,
             self.ellipse,
             left,
@@ -215,7 +220,7 @@ impl CatAssets {
                 EYE_COLOR[2],
                 pose.eye_right_opacity * o,
             ];
-            self.tex(canvas, z + 3, self.ellipse, right, eye_box(EYE_R), c);
+            self.tex(out, z + 3, self.ellipse, right, eye_box(EYE_R), c);
         }
         if pose.wink_opacity > 0.0 {
             let eyes = screen.then_local(pose.eyes);
@@ -225,8 +230,8 @@ impl CatAssets {
                 EYE_COLOR[2],
                 pose.wink_opacity * o,
             ];
-            capsule(canvas, z + 3, eyes, WINK[0], WINK[1], WINK_WIDTH * 0.5, c);
-            capsule(canvas, z + 3, eyes, WINK[1], WINK[2], WINK_WIDTH * 0.5, c);
+            capsule(out, z + 3, eyes, WINK[0], WINK[1], WINK_WIDTH * 0.5, c);
+            capsule(out, z + 3, eyes, WINK[1], WINK[2], WINK_WIDTH * 0.5, c);
         }
     }
 
@@ -276,7 +281,7 @@ impl CatAssets {
     /// Textura pré-multiplicada cobrindo `box_units` (unidades do desenho) sob a afim `m`.
     fn tex(
         &self,
-        canvas: &mut Canvas,
+        out: &mut dyn FnMut(u32, TextureId, QuadInstance),
         z: u32,
         tex: TextureId,
         m: Affine,
@@ -294,7 +299,7 @@ impl CatAssets {
         let q = QuadInstance::new(m.apply(center), half, m.basis(), m.mean_scale())
             .kind(QuadKind::Texture)
             .color(color);
-        canvas.push(z, BlendKind::Normal, tex, q);
+        out(z, tex, q);
     }
 
     /// O ponto (px de tela) está sobre o gato? Para o toque que faz ele pular.
@@ -310,7 +315,7 @@ impl CatAssets {
 
 /// Traço com pontas redondas de `a` a `b` (unidades), meia espessura `r`.
 fn capsule(
-    canvas: &mut Canvas,
+    out: &mut dyn FnMut(u32, TextureId, QuadInstance),
     z: u32,
     m: Affine,
     a: [f32; 2],
@@ -338,7 +343,7 @@ fn capsule(
     )
     .radius(r)
     .color(color);
-    canvas.push(z, BlendKind::Normal, TextureId::WHITE, q);
+    out(z, TextureId::WHITE, q);
 }
 
 // ───────────────────────── Grade 3×3 de luzes (carregamento) ─────────────────────────

@@ -9,7 +9,7 @@ use prism_ui::motion::Ease;
 
 use super::paint::{basis, lerp, Font, GlassLook, Painter, Rect, DISPLAY};
 use crate::ui::shimmer;
-use super::{case, cover_art, wide_art, Handheld, Hit, LibraryStyle};
+use super::{case, cover_art, flip, wide_art, Handheld, Hit, LibraryStyle};
 
 /// Mapeamento do canvas (1280×800) para a janela: escala uniforme e centro.
 /// Escala escolhida nas configurações (bits de f32; 1,0 = normal).
@@ -257,22 +257,37 @@ fn spotlight(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         }
         let center = [f.x(cx), f.y(cy)];
         let half = [f.s(w * 0.5) * press, f.s(h * 0.5) * press];
-        let xf = [1.0, 0.0, 0.0, 1.0];
+        let flat = [1.0, 0.0, 0.0, 1.0];
         let z = z_for(a);
         let r = f.s(16.0);
         let dim = lerp(0.62, 1.0, focus) * op;
+        let lean = hh.card.tilt(focus);
+        let Some(plane) = turned(hh, k, center, 1.0, 0.0, lean, f) else {
+            p.hit(z, card_box(center, half, flat), Hit::Card(k));
+            continue;
+        };
+        let xf = plane.xf;
+        plane.begin(p);
         p.shadow_xf(z, [center[0], center[1] + f.s(lerp(10.0, 30.0, focus))], half, xf, r, f.s(lerp(14.0, 40.0, focus)), [0.0, 0.0, 0.0, 0.55 * dim]);
-        let drawn = cover_art(g).is_some_and(|path| card_art(p, z, &path, f, ROW_FOCUS, center, half, xf, r, [dim, dim, dim, op]));
-        if !drawn {
-            placeholder(p, z, &format!("hh.c.{k}"), g, center, half, xf, r, dim, f.u * 0.7);
+        if plane.back {
+            flip::back(p, z, g, ROW_FOCUS, center, half, xf, r, dim, lean, &hh.card);
         } else {
-            card_label(p, z, &format!("hh.l.{k}"), g, center, half, xf, r, dim, f.u * 0.7);
+            let drawn = cover_art(g).is_some_and(|path| card_art(p, z, &path, f, ROW_FOCUS, center, half, xf, r, [dim, dim, dim, op]));
+            if !drawn {
+                placeholder(p, z, &format!("hh.c.{k}"), g, center, half, xf, r, dim, f.u * 0.7);
+            } else {
+                card_label(p, z, &format!("hh.l.{k}"), g, center, half, xf, r, dim, f.u * 0.7);
+            }
+            fetching(p, z, k, g, center, half, xf, r, op, f.u, true);
+            if hh.card.wants_back(k) {
+                flip::prefetch(p, g, ROW_FOCUS, half);
+            }
         }
-        fetching(p, z, k, g, center, half, xf, r, op, f.u, true);
         if focus > 0.01 {
             p.stroke_xf(z, center, half, xf, r + f.s(6.0), f.s(3.0), f.s(6.0), [1.0, 1.0, 1.0, focus]);
         }
-        p.hit(z, card_box(center, half, xf), Hit::Card(k));
+        p.end_card();
+        p.hit(z, card_box(center, half, flat), Hit::Card(k));
     }
 }
 
@@ -337,25 +352,40 @@ fn grid(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         let sc = (1.0 + 0.06 * focus) * press * lerp(0.96, 1.0, enter);
         let center = [f.x(cx), f.y(cy)];
         let half = [f.s(cw * 0.5) * sc, f.s(ch * 0.5) * sc];
-        let xf = [1.0, 0.0, 0.0, 1.0];
+        let flat = [1.0, 0.0, 0.0, 1.0];
         let z = if focus > 0.0 { 150 } else { 120 };
         let rr = f.s(14.0);
         let dim = lerp(0.78, 1.0, focus) * edge;
+        let lean = hh.card.tilt(focus);
+        let Some(plane) = turned(hh, i, center, 1.0, 0.0, lean, f) else {
+            p.hit(z, card_box(center, half, flat), Hit::Card(i));
+            continue;
+        };
+        let xf = plane.xf;
+        plane.begin(p);
         p.shadow_xf(z, [center[0], center[1] + f.s(12.0)], half, xf, rr, f.s(20.0), [0.0, 0.0, 0.0, 0.45 * dim]);
-        let drawn = cover_art(g).is_some_and(|path| p.image_cover_xf(z, &path, center, half, xf, rr, [dim, dim, dim, edge]));
-        if !drawn {
-            placeholder(p, z, &format!("hh.c.{i}"), g, center, half, xf, rr, dim, f.u * 0.55);
+        if plane.back {
+            flip::back(p, z, g, GRID_CARD, center, half, xf, rr, dim, lean, &hh.card);
         } else {
-            card_label(p, z, &format!("hh.l.{i}"), g, center, half, xf, rr, dim, f.u * 0.55);
+            let drawn = cover_art(g).is_some_and(|path| p.image_cover_xf(z, &path, center, half, xf, rr, [dim, dim, dim, edge]));
+            if !drawn {
+                placeholder(p, z, &format!("hh.c.{i}"), g, center, half, xf, rr, dim, f.u * 0.55);
+            } else {
+                card_label(p, z, &format!("hh.l.{i}"), g, center, half, xf, rr, dim, f.u * 0.55);
+            }
+            fetching(p, z, i, g, center, half, xf, rr, edge, f.u, true);
+            if hh.card.wants_back(i) {
+                flip::prefetch(p, g, GRID_CARD, half);
+            }
         }
-        fetching(p, z, i, g, center, half, xf, rr, edge, f.u, true);
         if focus > 0.01 {
             p.stroke_xf(z, center, half, xf, rr + f.s(5.0), f.s(3.0), f.s(5.0), [1.0, 1.0, 1.0, focus * edge]);
         }
-        p.hit(z, card_box(center, half, xf), Hit::Card(i));
+        p.end_card();
+        p.hit(z, card_box(center, half, flat), Hit::Card(i));
         if hh.grid_rehover && edge > 0.5 {
             if let Some([mx, my]) = hh.hover {
-                let b = card_box(center, half, xf);
+                let b = card_box(center, half, flat);
                 if mx >= b.x && mx <= b.right() && my >= b.y && my <= b.bottom() && i != hh.index {
                     pick = Some(i);
                 }
@@ -392,25 +422,38 @@ fn carousel(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
         let press = if a < 0.5 { hh.press.value } else { 1.0 };
         let center = [f.x(640.0 + sg * step), f.y(84.0 + 30.0 + 270.0)];
         let half = [f.s(cw * 0.5), f.s(ch * 0.5)];
-        // rotateY de verdade: cosseno na base e perspectiva no shader (câmera a 1200 px do canvas).
-        let xf = basis(sc * rot.cos() * press, sc * press, 0.0);
-        p.begin_card(center, xf, sc * press, rot, f.s(1200.0));
         let z = z_for(a);
         let focus = (1.0 - a * 2.0).clamp(0.0, 1.0);
         let r = f.s(24.0);
+        // rotateY de verdade: cosseno na base e perspectiva no shader (câmera a 1200 px do canvas).
+        let flat = basis(sc * rot.cos() * press, sc * press, 0.0);
+        let lean = hh.card.tilt(focus);
+        let Some(plane) = turned(hh, k, center, sc * press, rot, lean, f) else {
+            p.hit(z, card_box(center, half, flat), Hit::Card(k));
+            continue;
+        };
+        let xf = plane.xf;
+        plane.begin(p);
         p.shadow_xf(z, [center[0], center[1] + f.s(lerp(20.0, 40.0, focus))], half, xf, r, f.s(lerp(20.0, 45.0, focus)), [0.0, 0.0, 0.0, lerp(0.5, 0.6, focus) * op]);
-        let drawn = cover_art(g).is_some_and(|path| card_art(p, z, &path, f, CAROUSEL_CARD, center, half, xf, r, solid(op)));
-        if !drawn {
-            placeholder(p, z, &format!("hh.c.{k}"), g, center, half, xf, r, op, f.u);
+        if plane.back {
+            flip::back(p, z, g, CAROUSEL_CARD, center, half, xf, r, op, lean, &hh.card);
         } else {
-            card_label(p, z, &format!("hh.l.{k}"), g, center, half, xf, r, op, f.u);
+            let drawn = cover_art(g).is_some_and(|path| card_art(p, z, &path, f, CAROUSEL_CARD, center, half, xf, r, solid(op)));
+            if !drawn {
+                placeholder(p, z, &format!("hh.c.{k}"), g, center, half, xf, r, op, f.u);
+            } else {
+                card_label(p, z, &format!("hh.l.{k}"), g, center, half, xf, r, op, f.u);
+            }
+            fetching(p, z, k, g, center, half, xf, r, op, f.u, false);
+            if hh.card.wants_back(k) {
+                flip::prefetch(p, g, CAROUSEL_CARD, half);
+            }
         }
-        fetching(p, z, k, g, center, half, xf, r, op, f.u, false);
         if focus > 0.01 {
             p.stroke_xf(z, center, half, xf, r * sc + f.s(6.5), f.s(3.0), f.s(5.0 + 1.5), [1.0, 1.0, 1.0, focus]);
         }
         p.end_card();
-        p.hit(z, card_box(center, half, xf), Hit::Card(k));
+        p.hit(z, card_box(center, half, flat), Hit::Card(k));
     }
 }
 
@@ -473,6 +516,7 @@ fn shelf(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             size,
             open: w,
             flip,
+            tilt: hh.card.tilt(w),
             vanish: [mid, f.y(floor - FOCUS_H * 0.5)],
             u: f.u,
         };
@@ -491,32 +535,45 @@ fn orbit(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
     // Halo de luz atrás do card em foco.
     p.radial(30, f.rect(290.0, 80.0 + 150.0, 700.0, 420.0), f.s(210.0), [1.0, 1.0, 1.0, 0.14], [1.0, 1.0, 1.0, 0.0]);
     let (cw, ch) = ORBIT_CARD;
-    // Espiral como no Android (OrbitViewport): o raio fecha e a fila sobe conforme as capas dão a
-    // volta; o lado direito vem de cima e o esquerdo desce, as de trás ficam menores e mais claras.
-    let rise = ch * 0.2;
-    for k in visible(hh, 5.0) {
+    // Um anel inclinado de verdade: a fileira dá a volta, a frente passa embaixo e o fundo por cima.
+    for (k, d, step, seen) in ring(hh.list.len(), hh.pos.value) {
         let g = &games[hh.list[k]];
-        let d = k as f32 - hh.pos.value;
         let a = d.abs();
-        let th = d * 0.62;
-        let depth = th.cos();
+        let (side, depth) = (d * step).sin_cos();
         let near = (depth + 1.0) * 0.5;
-        let radius = 430.0 * (1.0 - (a * 0.06).min(0.5));
-        let cx = 640.0 + radius * th.sin();
-        let cy = 80.0 + 180.0 + ch * 0.5 + rise * 0.6 - d * rise * 0.45 - (1.0 - depth) * rise * 0.9;
-        let rot = -th * 0.55;
-        let sc = (0.42 + 0.58 * near) * (1.0 - a * 0.025);
-        let op = (0.25 + 0.75 * near).clamp(0.0, 1.0);
+        let cx = 640.0 + 450.0 * side;
+        let cy = 345.0 + 115.0 * depth - 30.0 * side;
+        let rot = -side * 0.55;
+        let sc = 0.34 + 0.66 * near;
+        let op = (0.3 + 0.7 * near) * seen;
         let press = if a < 0.5 { hh.press.value } else { 1.0 };
         let center = [f.x(cx), f.y(cy)];
         let half = [f.s(cw * 0.5), f.s(ch * 0.5)];
-        let xf = basis(sc * rot.cos().abs() * press, sc * press, 0.0);
-        p.begin_card(center, xf, sc * press, rot, f.s(1400.0));
-        let z = z_for(a);
+        let z = 101 + (near * 49.0) as u32;
         let focus = (1.0 - a * 2.0).clamp(0.0, 1.0);
         let r = f.s(22.0);
+        let flat = basis(sc * rot.cos() * press, sc * press, 0.0);
+        let lean = hh.card.tilt(focus);
+        let Some(plane) = turned(hh, k, center, sc * press, rot, lean, f) else {
+            p.hit(z, card_box(center, half, flat), Hit::Card(k));
+            continue;
+        };
+        let xf = plane.xf;
+        plane.begin(p);
         if focus > 0.01 {
             p.shadow_xf(z, [center[0], center[1] + f.s(40.0)], half, xf, r, f.s(45.0), [0.0, 0.0, 0.0, 0.6 * focus]);
+        }
+        if plane.back {
+            flip::back(p, z, g, ORBIT_CARD, center, half, xf, r, op, lean, &hh.card);
+            if focus > 0.01 {
+                p.stroke_xf(z, center, half, xf, r * sc + f.s(6.5), f.s(3.0), f.s(6.5), [1.0, 1.0, 1.0, focus]);
+            }
+            p.end_card();
+            p.hit(z, card_box(center, half, flat), Hit::Card(k));
+            continue;
+        }
+        if hh.card.wants_back(k) {
+            flip::prefetch(p, g, ORBIT_CARD, half);
         }
         let drawn = wide_art(g).is_some_and(|path| card_art(p, z, &path, f, ORBIT_CARD, center, half, xf, r, solid(op)));
         if !drawn {
@@ -545,6 +602,48 @@ fn orbit(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             p.stroke_xf(z, center, half, xf, r * sc + f.s(6.5), f.s(3.0), f.s(6.5), [1.0, 1.0, 1.0, focus]);
         }
         p.end_card();
-        p.hit(z, card_box(center, half, xf), Hit::Card(k));
+        p.hit(z, card_box(center, half, flat), Hit::Card(k));
+    }
+}
+
+/// Cartas à vista no anel da Órbita quando há mais jogos do que lugares.
+const RING: usize = 11;
+
+/// Os jogos do anel: (posição na fileira, distância do foco com a volta, ângulo entre vizinhos,
+/// quanto aparece). Com mais jogos que lugares, a troca acontece no fundo, em fade.
+fn ring(n: usize, pos: f32) -> impl Iterator<Item = (usize, f32, f32, f32)> {
+    let seats = n.clamp(1, RING);
+    let step = std::f32::consts::TAU / seats as f32;
+    let edge = seats as f32 * 0.5;
+    (0..n).filter_map(move |k| {
+        let len = n as f32;
+        let d = (k as f32 - pos + len * 0.5).rem_euclid(len) - len * 0.5;
+        let seen = if n > RING { ((edge - d.abs()) * 2.0).clamp(0.0, 1.0) } else { 1.0 };
+        (seen > 0.01).then_some((k, d, step, seen))
+    })
+}
+
+/// O plano da carta `k` com o balanço `lean` e o giro dela.
+fn turned(hh: &Handheld, k: usize, center: [f32; 2], sc: f32, yaw: f32, lean: [f32; 2], f: &Frame) -> Option<flip::Plane> {
+    let angle = hh.card.angle(k);
+    // No meio do giro a carta se aproxima um pouco.
+    let lift = 1.0 + 0.07 * angle.sin().abs();
+    flip::Plane::new(center, sc * lift, yaw + lean[0], angle + lean[1], f.s(1200.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_orbita_da_a_volta() {
+        // Poucos jogos: todos no anel, o último logo à esquerda do primeiro.
+        let few: Vec<_> = ring(5, 0.0).collect();
+        assert_eq!(few.len(), 5);
+        assert!(few.iter().any(|&(k, d, ..)| k == 4 && (d + 1.0).abs() < 1e-4));
+        // Muitos: onze lugares parados, cinco de cada lado.
+        let many: Vec<_> = ring(40, 0.0).collect();
+        assert_eq!(many.len(), RING);
+        assert!(many.iter().any(|&(k, d, ..)| k == 35 && (d + 5.0).abs() < 1e-4));
     }
 }

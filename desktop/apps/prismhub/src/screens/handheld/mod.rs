@@ -6,6 +6,7 @@
 
 mod case;
 mod chrome;
+mod flip;
 mod library;
 pub mod paint;
 pub mod prefs;
@@ -124,6 +125,8 @@ pub struct Handheld {
     flip: Spring,
     flip_on: bool,
     flip_k: usize,
+    /// Cartas (Carrossel, Órbita, Fileira, Galeria): giro e balanço com o analógico.
+    card: flip::CardMotion,
 
     /// Nome do jogo em foco na barra de ações, com troca suave.
     title: fx::Swap,
@@ -336,6 +339,7 @@ impl Handheld {
             flip: Spring::expand(0.0),
             flip_on: false,
             flip_k: 0,
+            card: flip::CardMotion::default(),
             title: fx::Swap::default(),
             entered: (0, None),
             cascade: None,
@@ -551,6 +555,7 @@ impl Handheld {
         self.pos.snap(self.index as f32);
         self.flip_on = false;
         self.flip.snap(0.0);
+        self.card.reset();
     }
 
     pub fn focused<'g>(&self, games: &'g [Game]) -> Option<&'g Game> {
@@ -571,7 +576,7 @@ impl Handheld {
 
     /// Biblioteca portátil sem nada por cima: é onde o Esc abre o painel.
     pub fn at_root(&self) -> bool {
-        self.settings.is_none() && !self.quick && !self.sheet && self.launching.is_none() && self.hf.is_none() && self.bar.is_none() && !self.flip_on
+        self.settings.is_none() && !self.quick && !self.sheet && self.launching.is_none() && self.hf.is_none() && self.bar.is_none() && !self.flip_on && !self.card.turned()
     }
 
     /// Teclas cruas: H abre o painel PrismHub, C as configurações.
@@ -681,6 +686,11 @@ impl Handheld {
             self.set_flip(!self.flip_on);
             return None;
         }
+        // Carta virada: Voltar desvira, como na Estante.
+        if a == NavAction::Back && self.card.turned() {
+            self.card.unturn();
+            return None;
+        }
         if !self.list.is_empty() {
             match a {
                 NavAction::Move(Direction::Up) => {
@@ -720,6 +730,34 @@ impl Handheld {
             _ => {}
         }
         None
+    }
+
+    /// O analógico esquerdo é das capas em foco (e não da navegação para cima e para baixo)?
+    pub fn cards_live(&self) -> bool {
+        use prefs::LibraryStyle as S;
+        self.is_active()
+            && matches!(self.style(), S::Carousel | S::Orbit | S::Row | S::Gallery | S::Shelf)
+            && !self.list.is_empty()
+            && self.settings.is_none()
+            && !self.quick
+            && !self.sheet
+            && self.launching.is_none()
+            && self.hf.is_none()
+            && self.bar.is_none()
+    }
+
+    /// Analógico (-1..1): balança a carta ou a caixa em foco.
+    pub fn lean(&mut self, x: f32, y: f32) {
+        self.card.lean(x, y);
+    }
+
+    /// Toque seco no analógico: vira a carta em foco. Na Estante a caixa só balança (R a vira).
+    pub fn flick(&mut self, dir: f32) -> bool {
+        if !self.cards_live() || self.style() == prefs::LibraryStyle::Shelf {
+            return false;
+        }
+        self.card.flick(dir, self.index);
+        true
     }
 
     fn set_flip(&mut self, on: bool) {
@@ -798,11 +836,40 @@ impl Handheld {
         None
     }
 
+    /// A fileira dá a volta (Órbita)?
+    fn ring(&self) -> bool {
+        self.style() == prefs::LibraryStyle::Orbit && self.list.len() > 1
+    }
+
+    /// Foca o jogo mais perto de `at`, uma posição contínua da fileira.
+    fn land(&mut self, at: f32) {
+        let n = self.list.len();
+        if n == 0 {
+            return;
+        }
+        let raw = at.round();
+        let target = if self.ring() { (raw as i64).rem_euclid(n as i64) as f32 } else { raw.clamp(0.0, (n - 1) as f32) };
+        if self.ring() {
+            self.pos.value += target - raw;
+        }
+        self.index = target as usize;
+        self.pos.set_target(target);
+    }
+
     fn step_focus(&mut self, d: i32) {
         if self.list.is_empty() {
             return;
         }
         let n = self.list.len() as i32;
+        if self.ring() {
+            let raw = self.index as i32 + d;
+            let next = raw.rem_euclid(n);
+            // A posição pula junto a volta inteira, e a mola segue pelo caminho curto.
+            self.pos.value += (next - raw) as f32;
+            self.index = next as usize;
+            self.pos.set_target(next as f32);
+            return;
+        }
         let next = (self.index as i32 + d).clamp(0, n - 1) as usize;
         if next == self.index {
             // Fim da fileira: um empurrão elástico em vez de nada.
@@ -1229,10 +1296,7 @@ impl Handheld {
                 return;
             }
             if d.moved && !self.list.is_empty() {
-                let max = (self.list.len() - 1) as f32;
-                let target = self.pos.value.round().clamp(0.0, max);
-                self.index = target as usize;
-                self.pos.set_target(target);
+                self.land(self.pos.value);
             }
         }
     }
@@ -1273,6 +1337,7 @@ impl Handheld {
         let modal = self.settings.is_some() || self.quick || self.sheet;
         let step = self.drag_step.max(1.0);
         let shelf = self.style() == prefs::LibraryStyle::Shelf;
+        let ring = self.ring();
         let Some(d) = &mut self.drag else { return None };
         let now = Instant::now();
         let dt = now.duration_since(d.last_t).as_secs_f32().max(1e-3);
@@ -1318,7 +1383,8 @@ impl Handheld {
                 // A fileira segue o dedo (com resistência nas pontas).
                 let max = (self.list.len() - 1) as f32;
                 let raw = d.pos0 - dx / step;
-                let p = if raw < 0.0 { raw * 0.35 } else if raw > max { max + (raw - max) * 0.35 } else { raw };
+                // A órbita não tem pontas.
+                let p = if ring { raw } else if raw < 0.0 { raw * 0.35 } else if raw > max { max + (raw - max) * 0.35 } else { raw };
                 self.pos.snap(p);
                 None
             }
@@ -1337,11 +1403,8 @@ impl Handheld {
             let modal = self.settings.is_some() || self.quick || self.sheet;
             if matches!(d.hit, Some(Hit::Card(_)) | None) && !modal && !self.list.is_empty() {
                 // Swipe: a velocidade empurra alguns jogos além de onde o dedo soltou.
-                let max = (self.list.len() - 1) as f32;
                 let fling = (d.vel / self.drag_step.max(1.0) * 0.18).clamp(-6.0, 6.0);
-                let target = (self.pos.value - fling).round().clamp(0.0, max);
-                self.index = target as usize;
-                self.pos.set_target(target);
+                self.land(self.pos.value - fling);
             }
             return None;
         }
@@ -1502,9 +1565,10 @@ impl Handheld {
                 None
             }
             Hit::Card(k) => {
-                if k == self.index && self.flip_on {
-                    // Lendo a contracapa, o toque só desvira: não abre o jogo sem querer.
+                if k == self.index && (self.flip_on || self.card.turned()) {
+                    // Lendo o verso, o toque só desvira: não abre o jogo sem querer.
                     self.set_flip(false);
+                    self.card.unturn();
                 } else if k == self.index {
                     return Some(Command::Launch(usize::MAX));
                 } else {
@@ -1722,6 +1786,10 @@ impl Handheld {
         if self.flip_on && (self.index != self.flip_k || self.style() != prefs::LibraryStyle::Shelf) {
             self.set_flip(false);
         }
+        if !matches!(self.style(), prefs::LibraryStyle::Carousel | prefs::LibraryStyle::Orbit | prefs::LibraryStyle::Row | prefs::LibraryStyle::Gallery) {
+            self.card.unturn();
+        }
+        moving |= self.card.step(dt, rm, self.index);
         for s in [
             &mut self.pos,
             &mut self.tab_x.t,
