@@ -84,13 +84,23 @@ pub fn span<R>(what: impl std::fmt::Display, f: impl FnOnce() -> R) -> R {
     }
     let t = Instant::now();
     let r = f();
-    let ms = t.elapsed().as_secs_f32() * 1000.0;
+    note(what, t.elapsed().as_secs_f32() * 1000.0);
+    r
+}
+
+fn note(what: impl std::fmt::Display, ms: f32) {
     if ms > 1.0 {
         P.with(|p| {
             let _ = std::fmt::Write::write_fmt(&mut p.borrow_mut().notes, format_args!(" {what} {ms:.1};"));
         });
     }
-    r
+}
+
+/// Junta às notas as partes que a Nivra mede.
+pub fn listen() {
+    if P.with(|p| p.borrow().on) {
+        nivra::trace::listen(|what, ms| note(what, ms));
+    }
 }
 
 /// Repassa `on` e conta quem pediu o quadro: com a tela parada, a lista diz o que a mantém desenhando.
