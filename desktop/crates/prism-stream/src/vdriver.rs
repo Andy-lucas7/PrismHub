@@ -34,6 +34,11 @@ const SCREEN: Root =
     Root { hardware_id: r"Root\MttVDD", class: GUID::from_u128(0x4d36e968_e325_11ce_bfc1_08002be10318), class_name: w!("Display") };
 const DATA: &str = r"C:\VirtualDisplayDriver";
 
+/// Os erros de instalação de driver não têm texto no Windows: o código diz qual foi.
+fn why(e: &windows::core::Error) -> String {
+    format!("{} (0x{:08X})", e.message(), e.code().0).trim_start().to_owned()
+}
+
 pub fn verified(zip: &[u8]) -> bool {
     hash_is(zip, SHA256)
 }
@@ -45,7 +50,7 @@ pub(crate) fn hash_is(bytes: &[u8], sha256: &str) -> bool {
 /// Pasta só de administrador onde ficam os arquivos que o PrismHub instalou.
 pub(crate) fn home(what: &str) -> Result<PathBuf, String> {
     // Pela API, e não pela variável de ambiente, que a pessoa comum consegue trocar.
-    let p = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None) }.map_err(|e| e.message())?;
+    let p = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None) }.map_err(|e| why(&e))?;
     let dir = unsafe { p.to_string() }.map_err(|e| e.to_string());
     unsafe { CoTaskMemFree(Some(p.0.cast())) };
     Ok(Path::new(&dir?).join("PrismHub").join(what))
@@ -92,7 +97,7 @@ fn empty_device() -> SP_DEVINFO_DATA {
 
 /// Os dispositivos com o identificador do driver, presentes ou não.
 fn devices(root: &Root) -> Result<(Devices, Vec<SP_DEVINFO_DATA>), String> {
-    let fail = |e: windows::core::Error| e.message();
+    let fail = |e: windows::core::Error| why(&e);
     unsafe {
         let set = Devices(SetupDiGetClassDevsW(Some(&root.class), PCWSTR::null(), HWND::default(), SETUP_DI_GET_CLASS_DEVS_FLAGS(0)).map_err(fail)?);
         let mut found = Vec::new();
@@ -116,7 +121,7 @@ fn devices(root: &Root) -> Result<(Devices, Vec<SP_DEVINFO_DATA>), String> {
 
 /// Cria o dispositivo e instala o driver nele. `false`: ele já existia.
 pub(crate) fn add_device(root: &Root, inf: &Path) -> Result<bool, String> {
-    let fail = |e: windows::core::Error| e.message();
+    let fail = |e: windows::core::Error| why(&e);
     let id: Vec<u8> = root.hardware_id.encode_utf16().chain([0, 0]).flat_map(u16::to_le_bytes).collect();
     unsafe {
         let made = if devices(root)?.1.is_empty() {
@@ -136,7 +141,7 @@ pub(crate) fn add_device(root: &Root, inf: &Path) -> Result<bool, String> {
             if made {
                 let _ = remove_devices(root);
             }
-            return Err(format!("o Windows não instalou o driver: {}", e.message()));
+            return Err(format!("o Windows não instalou o driver: {}", why(&e)));
         }
         Ok(made)
     }
@@ -144,7 +149,7 @@ pub(crate) fn add_device(root: &Root, inf: &Path) -> Result<bool, String> {
 
 /// Reinicia o dispositivo: é quando o driver lê o arquivo de modos.
 fn restart_devices() -> Result<(), String> {
-    let fail = |e: windows::core::Error| format!("o monitor virtual não reiniciou: {}. Reinicie o PC.", e.message());
+    let fail = |e: windows::core::Error| format!("o monitor virtual não reiniciou: {}. Reinicie o PC.", why(&e));
     let (set, found) = devices(&SCREEN)?;
     for d in found {
         let change = SP_PROPCHANGE_PARAMS {
@@ -176,7 +181,7 @@ pub(crate) fn remove_devices(root: &Root) -> Result<(), String> {
     for mut d in found {
         unsafe {
             let inf = published(set.0, &d);
-            SetupDiCallClassInstaller(DIF_REMOVE, set.0, Some(&d)).map_err(|e| e.message())?;
+            SetupDiCallClassInstaller(DIF_REMOVE, set.0, Some(&d)).map_err(|e| why(&e))?;
             if let Some(inf) = inf {
                 let _ = SetupUninstallOEMInfW(PCWSTR(inf.as_ptr()), SUOI_FORCEDELETE, None);
             }
