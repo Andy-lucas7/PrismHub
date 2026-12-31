@@ -993,11 +993,7 @@ impl App {
             KeyPress::Type(c) => type_text(&c.to_string()),
             KeyPress::Del => type_text("\u{8}"),
             KeyPress::Swap(c) => type_text(&format!("\u{8}{c}")),
-            KeyPress::Chord { vk, ctrl, shift } => {
-                use overlay::sys::vk::{CTRL, SHIFT};
-                let keys: Vec<u16> = [ctrl.then_some(CTRL), shift.then_some(SHIFT), Some(vk)].into_iter().flatten().collect();
-                overlay::sys::send_keys(&keys);
-            }
+            KeyPress::Chord { vk, ctrl, alt, shift } => send_chord(vk, ctrl, alt, shift),
             KeyPress::Enter | KeyPress::Close => {
                 if k == KeyPress::Enter {
                     type_text("\n");
@@ -1039,8 +1035,12 @@ impl App {
                 }
             }
             KeyPress::Close => self.keys.hide(),
-            // Os campos do hub não têm atalhos de teclado.
-            KeyPress::Chord { .. } => {}
+            // Os campos do hub não têm atalhos; Win e Alt valem para o Windows, como num teclado.
+            KeyPress::Chord { vk, ctrl, alt, shift } => {
+                if alt || vk == overlay::sys::vk::WIN {
+                    send_chord(vk, ctrl, alt, shift);
+                }
+            }
         }
     }
 
@@ -1239,7 +1239,7 @@ impl App {
             self.pad_tick = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
         }
         let held = match &self.pads {
-            Some(p) => self.keys.open && self.keys.hold(p.is_held(PadButton::RightTrigger), p.is_held(PadButton::LeftTrigger)),
+            Some(p) => self.keys.open && self.keys.hold(p.is_held(PadButton::RightTrigger), p.is_held(PadButton::LeftTrigger), p.is_held(PadButton::LeftStick)),
             None => false,
         };
         if held {
@@ -2831,6 +2831,13 @@ impl App {
 }
 
 /// Ctrl apertado agora.
+/// Atalho do teclado de tela: modificadores ligados e a tecla.
+fn send_chord(vk: u16, ctrl: bool, alt: bool, shift: bool) {
+    use overlay::sys::vk::{ALT, CTRL, SHIFT};
+    let keys: Vec<u16> = [ctrl.then_some(CTRL), alt.then_some(ALT), shift.then_some(SHIFT), Some(vk)].into_iter().flatten().collect();
+    overlay::sys::send_keys(&keys);
+}
+
 fn ctrl_down() -> bool {
     unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) < 0 }
 }
