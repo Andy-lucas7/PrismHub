@@ -51,6 +51,12 @@ pub struct Foreground {
     pub started: Option<SystemTime>,
 }
 
+/// Janela em primeiro plano (0 = nenhuma).
+pub fn front_window() -> isize {
+    // SAFETY: só leitura.
+    unsafe { GetForegroundWindow() }.0 as isize
+}
+
 pub fn foreground() -> Option<Foreground> {
     unsafe {
         let hwnd = GetForegroundWindow();

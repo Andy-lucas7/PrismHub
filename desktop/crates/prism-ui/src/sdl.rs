@@ -94,6 +94,11 @@ impl SdlGamepads {
         self.held.iter().any(|h| h.0 == b)
     }
 
+    /// Algum botão ou gatilho apertado, em qualquer controle.
+    pub fn any_held(&self) -> bool {
+        !self.held.is_empty()
+    }
+
     pub fn connected(&self) -> usize {
         self.pads.len()
     }

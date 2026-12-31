@@ -76,6 +76,9 @@ pub const SHORTCUT_KEYS: [(u16, &str); 15] = [
 pub struct PerGame {
     pub hud: Option<Hud>,
     pub power: Option<Power>,
+    /// Pausar este jogo com a sobreposição aberta (`None` = o que valer para o tipo dele).
+    #[serde(default)]
+    pub pause: Option<bool>,
     #[serde(default)]
     pub notes: String,
 }
@@ -88,6 +91,9 @@ pub struct OverlaySettings {
     pub night_warmth: f32,
     pub vibration: bool,
     pub swap_ab: bool,
+    /// Pausar o jogo enquanto a sobreposição está aberta, para o controle mexer só nela.
+    #[serde(default = "on")]
+    pub pause: bool,
     /// Lembrete de pausa depois de N minutos de sessão (0 = desligado).
     pub break_minutes: u32,
     #[serde(default)]
@@ -106,6 +112,10 @@ pub struct OverlaySettings {
     pub shortcuts: Vec<Shortcut>,
 }
 
+fn on() -> bool {
+    true
+}
+
 impl Default for OverlaySettings {
     fn default() -> Self {
         Self {
@@ -115,6 +125,7 @@ impl Default for OverlaySettings {
             night_warmth: 0.6,
             vibration: true,
             swap_ab: false,
+            pause: true,
             break_minutes: 120,
             games: HashMap::new(),
             recent: Vec::new(),
@@ -152,6 +163,10 @@ impl OverlaySettings {
     }
     pub fn power_for(&self, id: Option<&str>) -> Power {
         id.and_then(|i| self.games.get(i)).and_then(|g| g.power).unwrap_or(self.power)
+    }
+    /// Pausar o jogo `id`? Jogo online só a pedido: parado por muito tempo, ele perde a conexão.
+    pub fn pause_for(&self, id: Option<&str>, online: bool) -> bool {
+        id.and_then(|i| self.games.get(i)).and_then(|g| g.pause).unwrap_or(self.pause && !online)
     }
     /// Anota o jogo aberto agora no topo dos recentes.
     pub fn push_recent(&mut self, id: &str) {
@@ -249,4 +264,23 @@ pub fn emu_keys(id: &str) -> Option<EmuKeys> {
         _ => return None,
     };
     Some(k)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pausa_por_jogo() {
+        // Arquivo de antes da opção: vale o padrão, ligada.
+        let mut old = serde_json::to_value(OverlaySettings::default()).unwrap();
+        old.as_object_mut().unwrap().remove("pause");
+        let mut s: OverlaySettings = serde_json::from_value(old).unwrap();
+        assert!(s.pause_for(None, false) && s.pause_for(Some("a"), false));
+        assert!(!s.pause_for(Some("a"), true));
+        s.game_mut("a").pause = Some(true);
+        s.game_mut("b").pause = Some(false);
+        assert!(s.pause_for(Some("a"), true));
+        assert!(!s.pause_for(Some("b"), false));
+    }
 }

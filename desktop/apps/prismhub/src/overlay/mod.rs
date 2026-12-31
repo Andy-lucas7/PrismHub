@@ -15,6 +15,7 @@ pub mod apps;
 pub mod monitors;
 pub mod fps;
 pub mod nav;
+mod pause;
 mod sensor;
 pub mod settings;
 pub mod sys;
@@ -50,6 +51,10 @@ const APP_ROWS: usize = 6;
 const HOT: usize = 100;
 /// Apps do "Abrir rápido" na aba Início.
 const QUICK_APPS: usize = 3;
+/// O jogo leva um instante (ms) para saber que perdeu o foco; só então pode parar.
+const PAUSE_AFTER: u64 = 150;
+/// Botão preso não segura o jogo parado além disto.
+const HELD_MAX: Duration = Duration::from_millis(1500);
 
 const TABS: [(&str, char); 5] = [("Início", ic::HOME), ("Apps", ic::APP), ("Jogo", ic::GAME), ("Desempenho", ic::SPEED), ("Ajustes", ic::SETTINGS)];
 const HOME: usize = 0;
@@ -106,6 +111,7 @@ enum Ctl {
     PerGame,
     // Ajustes
     SwapAb,
+    PauseGame,
     Vibration,
     ShortcutKey(usize),
     ShortcutDel(usize),
@@ -169,6 +175,20 @@ pub struct Overlay {
     emu: Option<EmuKeys>,
     shot: Option<Frame>,
     pub back: Backdrop,
+    /// O jogo parado enquanto a sobreposição está na frente.
+    paused: Option<pause::Paused>,
+    /// Quando tentar pausar (`None` = já tentou nesta abertura).
+    pause_at: Option<Instant>,
+    /// O jogo da frente é online com proteção.
+    online: bool,
+    /// Jogo que o Windows não deixou pausar: avisa uma vez.
+    unpausable: u32,
+    /// Algum botão do controle está apertado (o app avisa).
+    pub held: bool,
+    /// Ação que volta ao jogo, esperando o botão que a pediu ser solto.
+    pending: Option<Ctl>,
+    /// O painel já sumiu e só espera o botão ser solto.
+    gone: Option<Instant>,
     /// Janela que recebe o foco de volta quando o painel terminar de sumir.
     refocus: Option<isize>,
     /// Troca de página ao lado do painel (seção, pesquisa ou código), de 0 a 1.
@@ -284,6 +304,13 @@ impl Overlay {
             emu: None,
             shot: None,
             back: Backdrop::default(),
+            paused: None,
+            pause_at: None,
+            online: false,
+            unpausable: 0,
+            held: false,
+            pending: None,
+            gone: None,
             refocus: None,
             turn: Spring::expand(1.0),
             turn_key: (0, false),
@@ -375,6 +402,8 @@ impl Overlay {
 
     /// Devolve o foco ao programa de antes (uma vez).
     pub fn give_back(&mut self) {
+        // Antes do foco: uma janela parada prenderia quem fala com ela.
+        self.release_game();
         if let Some(h) = self.refocus.take() {
             sys::focus_window(h);
         }
@@ -382,7 +411,56 @@ impl Overlay {
 
     /// Quem assume a tela é outra janela: não devolve o foco.
     pub fn keep_focus(&mut self) {
+        self.release_game();
         self.refocus = None;
+    }
+
+    fn release_game(&mut self) {
+        self.pause_at = None;
+        self.paused = None;
+    }
+
+    /// Solta o jogo para algo que precisa dele andando e volta a pausar depois de `ms`.
+    fn let_run(&mut self, ms: u64) {
+        self.paused = None;
+        self.pause_at = Some(Instant::now() + Duration::from_millis(ms));
+    }
+
+    fn pause_on(&self) -> bool {
+        self.settings.pause_for(self.game.as_ref().map(|g| g.id.as_str()), self.online)
+    }
+
+    /// Para o jogo quando a sobreposição já está na frente dele. `launched` = processo do jogo que o
+    /// hub abriu, para o que a biblioteca não reconhece pelo exe.
+    pub fn hold_game(&mut self, launched: Option<u32>) {
+        if !self.open || self.pause_at.is_none_or(|t| Instant::now() < t) {
+            return;
+        }
+        // Só com o foco já nosso: o jogo ainda responde ao Windows enquanto o perde.
+        if sys::front_window() != win::HWND_OVERLAY.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        self.pause_at = None;
+        // Os apps da Store dividem o processo da janela.
+        let Some(f) = self.fg.as_ref().filter(|f| !tasks::Task::is_uwp(f.exe.as_deref())) else { return };
+        let pid = f.pid;
+        if !(self.playing() || launched == Some(pid)) || !self.pause_on() || !pause::available() {
+            return;
+        }
+        self.paused = pause::Paused::new(pid);
+        if self.paused.is_none() && self.unpausable != pid {
+            self.unpausable = pid;
+            self.say("O Windows não deixou pausar este jogo: o controle ainda chega nele");
+        }
+    }
+
+    /// A ação que esperava o botão ser solto, já feita.
+    pub fn run_pending(&mut self) -> Option<Out> {
+        if self.held {
+            return None;
+        }
+        let c = self.pending.take()?;
+        self.open.then(|| self.activate(c))
     }
 
     /// Encerra o sumiço na hora (a janela vai servir a outra coisa).
@@ -457,6 +535,10 @@ impl Overlay {
             self.notes.paste(&n);
         }
         self.fg = fg;
+        self.online = self.playing() && self.fg.as_ref().and_then(|f| f.exe.as_deref()).is_some_and(pause::online);
+        self.let_run(PAUSE_AFTER);
+        self.pending = None;
+        self.gone = None;
         self.game_vol = self.fg.as_ref().and_then(|f| sys::app_volume(f.pid));
         self.sys_vol = sys::system_volume().unwrap_or(0.5);
         // As da última vez já servem; a leitura nova chega nos primeiros quadros.
@@ -591,7 +673,10 @@ impl Overlay {
         if self.closing {
             again |= self.appear.step(dt);
             if self.appear.value < 0.02 {
-                self.closing = false;
+                // O jogo só volta com o botão que fechou já solto, ou ele o leria como um aperto.
+                let wait = self.paused.is_some() && self.held && self.gone.get_or_insert_with(Instant::now).elapsed() < HELD_MAX;
+                self.closing = wait;
+                again |= wait;
             }
         }
         if let Some(ok) = self.saving.as_ref().and_then(|c| c.try_recv().ok()) {
@@ -662,7 +747,7 @@ impl Overlay {
 
     /// Os apps abertos, sem o jogo quando ele está na frente.
     fn other_tasks(&self, mut all: Vec<tasks::Task>) -> Vec<tasks::Task> {
-        if let Some(f) = self.fg.as_ref().filter(|_| self.playing()) {
+        if let Some(f) = self.fg.as_ref().filter(|_| self.playing() || self.paused.is_some()) {
             // Apps da Store dividem um processo: aí só a janela do jogo sai.
             let shared = tasks::Task::is_uwp(f.exe.as_deref());
             all.retain(|t| t.hwnd != f.hwnd && (shared || t.pid != f.pid));
@@ -1257,6 +1342,12 @@ impl Overlay {
         if self.confirm != Some(c) {
             self.confirm = None;
         }
+        // Estas voltam ao jogo na hora: com o A ainda apertado, ele o leria.
+        let back = matches!(c, Ctl::Clip | Ctl::Record | Ctl::Mouse | Ctl::Keyboard | Ctl::OpenHub | Ctl::SaveState | Ctl::LoadState | Ctl::Fast | Ctl::Disc);
+        if back && self.held && self.paused.is_some() {
+            self.pending = Some(c);
+            return Out::None;
+        }
         let pid_hwnd = self.fg.as_ref().map(|f| (f.pid, f.hwnd));
         match c {
             Ctl::Resume => self.close(),
@@ -1302,11 +1393,13 @@ impl Overlay {
             }
             Ctl::Restart => {
                 if self.confirmed(c) {
+                    self.release_game();
                     crate::system::controls::restart();
                 }
             }
             Ctl::Shutdown => {
                 if self.confirmed(c) {
+                    self.release_game();
                     crate::system::controls::shutdown();
                 }
             }
@@ -1324,6 +1417,8 @@ impl Overlay {
                 None => self.say("Nenhum microfone para silenciar"),
             },
             Ctl::MoveTo(i) => {
+                // Mover a janela espera resposta dela.
+                self.let_run(600);
                 if let (Some(to), Some(f)) = (self.screens.get(i), self.fg.as_ref()) {
                     if !monitors::move_window(f.hwnd, to) {
                         self.say("O Windows não deixou mover esta janela");
@@ -1331,6 +1426,8 @@ impl Overlay {
                 }
             }
             Ctl::Project(i) => {
+                // O jogo se ajusta à tela nova antes de parar de novo.
+                self.let_run(2000);
                 if sys::project(PROJECTIONS[i].1) {
                     if i == 0 {
                         self.focus = Some(Ctl::Project(1));
@@ -1435,6 +1532,19 @@ impl Overlay {
             Ctl::SwapAb => {
                 self.settings.swap_ab = !self.settings.swap_ab;
                 self.settings.save();
+            }
+            Ctl::PauseGame => {
+                let on = !self.pause_on();
+                match self.game.as_ref().map(|g| g.id.clone()) {
+                    Some(id) => self.settings.game_mut(&id).pause = Some(on),
+                    None => self.settings.pause = on,
+                }
+                self.settings.save();
+                if on {
+                    self.let_run(0);
+                } else {
+                    self.release_game();
+                }
             }
             Ctl::Vibration => {
                 self.settings.vibration = !self.settings.vibration;
@@ -2321,10 +2431,16 @@ impl Overlay {
 
     fn draw_pad(&mut self, p: &mut Painter, s: f32, m: Rect, ctls: &mut Vec<Ctl>) {
         let mut y = Self::heading(p, s, "ov.h", "Controle", m);
-        for (c, t, d, on) in [
+        let about = match (&self.game, self.online) {
+            (Some(_), true) => "Só para este jogo · parado por muito tempo, um jogo online perde a conexão",
+            (Some(_), false) => "Só para este jogo · desligado, o controle mexe nele e na sobreposição",
+            (None, _) => "Para todos os jogos · desligado, o controle mexe no jogo e na sobreposição",
+        };
+        let pause = pause::available().then(|| (Ctl::PauseGame, "Pausar o jogo com a sobreposição aberta", about, self.pause_on()));
+        for (c, t, d, on) in pause.into_iter().chain([
             (Ctl::SwapAb, "Trocar A e B no PrismHub", "Para quem joga com o layout da Nintendo", self.settings.swap_ab),
             (Ctl::Vibration, "Vibração no PrismHub", "Toque leve ao mover o foco e abrir a sobreposição", self.settings.vibration),
-        ] {
+        ]) {
             let card = Rect::new(m.x, y, m.w, 88.0 * s);
             p.glass(20, card, 24.0 * s);
             p.text(21, &format!("ov.pad.{t}.t"), t, Txt::new(18.0 * s, 600, TEXT), card.x + 20.0 * s, card.y + 18.0 * s);
