@@ -1,0 +1,358 @@
+//! Fundo da Home PC na GPU: o nítido, a cópia desfocada que os widgets usam como vidro e as
+//! miniaturas da Aparência. Parado, desenha uma vez e pronto; animado, um quadro a cada ~30 ms.
+//! Fora da tela, as texturas são soltas.
+
+use std::sync::Mutex;
+
+use nivra::compositor::{Compositor2D, TextureId};
+use nivra::Need;
+
+pub const NAMES: [&str; 8] = ["Seda", "Duna", "Grafite", "Canelado", "Aurora", "Luzes", "Mar", "Relevo"];
+/// Uma imagem do usuário no lugar de um fundo gerado.
+pub const PHOTO: usize = 8;
+const SEA: usize = 6;
+
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// Um texel por célula de 15 px do Mar, com folga para telas 32:9.
+const SEA_SIZE: (u32, u32) = (272, 76);
+const LOW: (u32, u32) = (480, 270);
+const FROST: (u32, u32) = (960, 540);
+const THUMB: (u32, u32) = (264, 164);
+/// Bytes por bloco de uniforme (`U` do shader, arredondado ao alinhamento de deslocamento).
+const SLOT: u64 = 512;
+const SLOTS: u64 = 16;
+
+/// Um fundo a desenhar: qual, em que instante e com que opacidade.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layer {
+    pub wall: usize,
+    pub t: f32,
+    pub alpha: f32,
+    pub photo: Option<std::path::PathBuf>,
+}
+
+/// O que as texturas prontas mostram.
+#[derive(Clone, Copy)]
+pub struct Ready {
+    pub sharp: TextureId,
+    pub frost: TextureId,
+}
+
+struct Target {
+    view: wgpu::TextureView,
+    id: TextureId,
+    size: (u32, u32),
+}
+
+struct Gpu {
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    uniforms: wgpu::Buffer,
+    paint: wgpu::RenderPipeline,
+    plain: [wgpu::RenderPipeline; 2],
+    scenes: Option<Scenes>,
+}
+
+struct Scenes {
+    sharp: Target,
+    frost: Target,
+    sea: wgpu::TextureView,
+    low: wgpu::TextureView,
+    mid: wgpu::TextureView,
+    thumbs: Option<Target>,
+    wanted: Option<Vec<(Layer, Option<(wgpu::TextureView, [f32; 2])>)>>,
+    want_thumbs: bool,
+    /// Já desenhado nas texturas.
+    drawn: Vec<Layer>,
+}
+
+static GPU: Mutex<Option<Gpu>> = Mutex::new(None);
+
+fn gpu() -> std::sync::MutexGuard<'static, Option<Gpu>> {
+    GPU.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn texture(device: &wgpu::Device, (width, height): (u32, u32)) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("pc-wall"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
+fn target(device: &wgpu::Device, c: &mut Compositor2D, old: Option<TextureId>, size: (u32, u32)) -> Target {
+    let view = texture(device, size);
+    let id = c.bind_view(device, old, &view);
+    Target { view, id, size }
+}
+
+impl Gpu {
+    fn new(device: &wgpu::Device) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pc-wall"), source: wgpu::ShaderSource::Wgsl(include_str!("walls.wgsl").into()) });
+        let stage = wgpu::ShaderStages::FRAGMENT;
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("pc-wall"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: stage,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: None },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: stage,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry { binding: 2, visibility: stage, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+            ],
+        });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("pc-wall"), bind_group_layouts: &[&layout], push_constant_ranges: &[] });
+        let pipe = |entry: &str, blend: Option<wgpu::BlendState>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pl),
+                vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: FORMAT, blend, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
+        // A cor da foto e dos fundos sai opaca: só o segundo, na troca, entra por cima com alfa.
+        let over = wgpu::BlendState {
+            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
+            alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
+        };
+        Self {
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() }),
+            uniforms: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("pc-wall"),
+                size: SLOT * SLOTS,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            paint: pipe("fs_main", Some(over)),
+            plain: [pipe("fs_sea", None), pipe("fs_blur", None)],
+            layout,
+            scenes: None,
+        }
+    }
+
+    fn bind(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("pc-wall"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &self.uniforms, offset: 0, size: wgpu::BufferSize::new(SLOT) }),
+                },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        })
+    }
+}
+
+/// Resolução do fundo nítido: os lisos saem pela metade (a ampliação não se vê), os de traço fino
+/// na da tela, até 1440p.
+fn resolution(layers: &[Layer], (w, h): (u32, u32)) -> (u32, u32) {
+    let fine = layers.iter().any(|l| l.wall >= SEA);
+    let (cw, ch) = if fine { (3440.0, 1440.0) } else { (1720.0, 720.0) };
+    let k = (cw / w.max(1) as f32).min(ch / h.max(1) as f32).min(if fine { 1.0 } else { 0.5 });
+    (((w as f32 * k).round() as u32).max(1), ((h as f32 * k).round() as u32).max(1))
+}
+
+/// Pede os fundos deste quadro e devolve as texturas onde eles vão estar. `None` = ainda nada
+/// para mostrar (a foto está decodificando).
+pub fn frame(p: &mut nivra::Painter<'_>, layers: Vec<Layer>) -> Option<Ready> {
+    let screen = p.viewport;
+    let mut sized = Vec::with_capacity(layers.len());
+    let mut waiting = false;
+    for l in layers {
+        let photo = match (&l.photo, l.wall) {
+            (Some(path), PHOTO) => {
+                let Some(img) = p.image_for(path, Need::Cover(screen.0 as f32, screen.1 as f32)) else {
+                    waiting = true;
+                    continue;
+                };
+                let Some(view) = p.compositor.texture_view(img.id).cloned() else { continue };
+                let (iw, ih) = (img.w.max(1) as f32 / screen.0.max(1) as f32, img.h.max(1) as f32 / screen.1.max(1) as f32);
+                let k = iw.min(ih);
+                Some((view, [k / iw, k / ih]))
+            }
+            (None, PHOTO) => continue,
+            _ => None,
+        };
+        sized.push((l, photo));
+    }
+    let mut lock = gpu();
+    let g = lock.get_or_insert_with(|| Gpu::new(p.device));
+    let shown = |s: &Scenes| Ready { sharp: s.sharp.id, frost: s.frost.id };
+    if sized.is_empty() || waiting {
+        return g.scenes.as_ref().filter(|s| !s.drawn.is_empty()).map(shown);
+    }
+    // O primeiro cobre tudo, mesmo entrando sozinho no meio de uma troca.
+    sized[0].0.alpha = 1.0;
+    let list: Vec<Layer> = sized.iter().map(|(l, _)| l.clone()).collect();
+    let size = resolution(&list, screen);
+    let s = g.scenes.get_or_insert_with(|| Scenes {
+        sharp: target(p.device, p.compositor, None, size),
+        frost: target(p.device, p.compositor, None, FROST),
+        sea: texture(p.device, SEA_SIZE),
+        low: texture(p.device, LOW),
+        mid: texture(p.device, LOW),
+        thumbs: None,
+        wanted: None,
+        want_thumbs: false,
+        drawn: Vec::new(),
+    });
+    if s.sharp.size != size {
+        s.sharp = target(p.device, p.compositor, Some(s.sharp.id), size);
+        s.drawn.clear();
+    }
+    if s.drawn != list {
+        s.wanted = Some(sized);
+    }
+    Some(shown(s))
+}
+
+/// Folha com as miniaturas dos oito fundos: a textura e o recorte de cada uma.
+pub fn thumbs(p: &mut nivra::Painter<'_>) -> Option<(TextureId, [[f32; 4]; 8])> {
+    let mut lock = gpu();
+    let s = lock.as_mut()?.scenes.as_mut()?;
+    if s.thumbs.is_none() {
+        s.thumbs = Some(target(p.device, p.compositor, None, (THUMB.0 * 4, THUMB.1 * 2)));
+        s.want_thumbs = true;
+    }
+    let uv = std::array::from_fn(|i| {
+        let (c, r) = ((i % 4) as f32 / 4.0, (i / 4) as f32 / 2.0);
+        [c, r, c + 0.25, r + 0.5]
+    });
+    s.thumbs.as_ref().map(|t| (t.id, uv))
+}
+
+/// A página saiu da tela: devolve a memória de vídeo, guarda só os shaders prontos.
+pub fn close(c: &mut Compositor2D) {
+    if let Some(s) = gpu().as_mut().and_then(|g| g.scenes.take()) {
+        for id in [Some(s.sharp.id), Some(s.frost.id), s.thumbs.map(|t| t.id)].into_iter().flatten() {
+            c.release_texture(id);
+        }
+    }
+}
+
+/// Solta tudo junto com a GPU.
+pub fn release() {
+    *gpu() = None;
+}
+
+fn block(size: (u32, u32), l: &Layer, low: bool, alpha: f32, pair: [f32; 2]) -> [f32; 128] {
+    let mut u = [0.0f32; 128];
+    u[..8].copy_from_slice(&[size.0 as f32, size.1 as f32, l.t, l.wall as f32, f32::from(u8::from(low)), alpha, pair[0], pair[1]]);
+    if l.wall == 5 {
+        for (i, a) in prism_cat::ambient_lights(l.t % prism_cat::AMBIENT_SECS).iter().enumerate() {
+            u[8 + i * 4..12 + i * 4].copy_from_slice(&[a.pos[0], a.pos[1], a.sigma[0], a.sigma[1]]);
+            u[44 + i * 4..48 + i * 4].copy_from_slice(&[a.color[0], a.color[1], a.color[2], a.strength]);
+            u[80 + i * 4..84 + i * 4].copy_from_slice(&[a.angle.cos(), a.angle.sin(), 0.0, 0.0]);
+        }
+    }
+    u
+}
+
+/// Cada fundo começa num instante bonito dele.
+pub fn start(wall: usize) -> f32 {
+    wall as f32 * 9.0
+}
+
+/// Desenha o que o quadro pediu. Chamar antes de apresentar.
+pub fn flush(device: &wgpu::Device, queue: &wgpu::Queue) {
+    let mut lock = gpu();
+    let Some(g) = lock.as_mut() else { return };
+    let Some(s) = g.scenes.as_mut() else { return };
+    let (wanted, thumbs) = (s.wanted.take(), std::mem::take(&mut s.want_thumbs));
+    if wanted.is_none() && !thumbs {
+        return;
+    }
+    let mut blocks: Vec<f32> = Vec::with_capacity((SLOT * SLOTS / 4) as usize);
+    let mut slot = |b: [f32; 128]| {
+        blocks.extend_from_slice(&b);
+        (blocks.len() as u32 / 128 - 1) * SLOT as u32
+    };
+    let Some(g) = lock.as_ref() else { return };
+    let Some(s) = g.scenes.as_ref() else { return };
+    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pc-wall") });
+    let mut pass = |view: &wgpu::TextureView, pipe: &wgpu::RenderPipeline, bind: &wgpu::BindGroup, at: u32, first: bool, port: Option<[f32; 4]>| {
+        let load = if first { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load };
+        let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("pc-wall"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        rp.set_pipeline(pipe);
+        rp.set_bind_group(0, bind, &[at]);
+        if let Some([x, y, w, h]) = port {
+            rp.set_viewport(x, y, w, h, 0.0, 1.0);
+        }
+        rp.draw(0..3, 0..1);
+    };
+    let sea = g.bind(device, &s.sea);
+    if thumbs {
+        if let Some(t) = &s.thumbs {
+            for wall in 0..NAMES.len() {
+                let l = Layer { wall, t: start(wall), alpha: 1.0, photo: None };
+                if wall == SEA {
+                    let at = slot(block(THUMB, &l, false, 1.0, [0.0; 2]));
+                    pass(&s.sea, &g.plain[0], &g.bind(device, &s.low), at, true, None);
+                }
+                let (x, y) = (((wall % 4) as u32 * THUMB.0) as f32, ((wall / 4) as u32 * THUMB.1) as f32);
+                let at = slot(block(THUMB, &l, false, 1.0, [x, y]));
+                pass(&t.view, &g.paint, &sea, at, wall == 0, Some([x, y, THUMB.0 as f32, THUMB.1 as f32]));
+            }
+        }
+    }
+    if let Some(list) = &wanted {
+        for (i, (l, photo)) in list.iter().enumerate() {
+            if l.wall == SEA {
+                let at = slot(block(s.sharp.size, l, false, 1.0, [0.0; 2]));
+                pass(&s.sea, &g.plain[0], &g.bind(device, &s.low), at, true, None);
+            }
+            let own = photo.as_ref().map(|(view, _)| g.bind(device, view));
+            let (bind, pair) = (own.as_ref().unwrap_or(&sea), photo.as_ref().map_or([0.0; 2], |p| p.1));
+            let at = slot(block(s.sharp.size, l, false, l.alpha, pair));
+            pass(&s.sharp.view, &g.paint, bind, at, i == 0, None);
+            let at = slot(block(LOW, l, true, l.alpha, pair));
+            pass(&s.low, &g.paint, bind, at, i == 0, None);
+        }
+        let l = &list[0].0;
+        // ~23 px de desfoque a 1080p: o bastante para fosco, sem apagar o desenho do fundo.
+        let at = slot(block(LOW, l, false, 1.0, [0.8 / LOW.0 as f32, 0.0]));
+        pass(&s.mid, &g.plain[1], &g.bind(device, &s.low), at, true, None);
+        let at = slot(block(FROST, l, false, 1.0, [0.0, 0.8 / LOW.1 as f32]));
+        pass(&s.frost.view, &g.plain[1], &g.bind(device, &s.mid), at, true, None);
+    }
+    let bytes: Vec<u8> = blocks.iter().flat_map(|v| v.to_le_bytes()).collect();
+    debug_assert!(bytes.len() as u64 <= SLOT * SLOTS);
+    queue.write_buffer(&g.uniforms, 0, &bytes);
+    queue.submit([enc.finish()]);
+    if let (Some(list), Some(s)) = (wanted, lock.as_mut().and_then(|g| g.scenes.as_mut())) {
+        s.drawn = list.into_iter().map(|(l, _)| l).collect();
+    }
+}

@@ -108,6 +108,26 @@ pub fn focus_hash(parts: &[usize]) -> u64 {
 /// Quanto o aviso leva para sumir.
 const FADE_OUT: Duration = Duration::from_millis(350);
 
+/// Últimos avisos mostrados, do mais novo ao mais antigo, para o painel da Home PC.
+static NOTICES: std::sync::Mutex<std::collections::VecDeque<(String, Instant)>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+const MAX_NOTICES: usize = 12;
+
+pub fn notices() -> Vec<(String, Instant)> {
+    NOTICES.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect()
+}
+
+pub fn dismiss_notice(at: Instant) {
+    NOTICES.lock().unwrap_or_else(|e| e.into_inner()).retain(|n| n.1 != at);
+}
+
+fn keep_notice(text: &str) {
+    let mut n = NOTICES.lock().unwrap_or_else(|e| e.into_inner());
+    // O mesmo aviso repetido só muda de hora.
+    n.retain(|(t, _)| t != text);
+    n.push_front((text.to_string(), Instant::now()));
+    n.truncate(MAX_NOTICES);
+}
+
 /// Aviso curto no rodapé ("3 jogos adicionados"), some sozinho.
 #[derive(Debug, Default)]
 pub struct Toast {
@@ -119,6 +139,7 @@ pub struct Toast {
 impl Toast {
     pub fn show(&mut self, text: impl Into<String>) {
         self.text = text.into();
+        keep_notice(&self.text);
         // Trocar o texto de um aviso que já está à mostra não o apaga.
         if !self.active() {
             self.since = Some(Instant::now());

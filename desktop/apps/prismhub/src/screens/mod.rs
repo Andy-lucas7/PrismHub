@@ -2,6 +2,7 @@
 
 pub mod battery;
 pub mod cat;
+pub mod pc;
 pub mod resume;
 pub mod handheld;
 pub mod status;

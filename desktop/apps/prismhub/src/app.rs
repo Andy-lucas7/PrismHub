@@ -40,6 +40,7 @@ use crate::prof;
 use crate::screens::cat::{CatLayer, CatOut};
 use crate::screens::handheld::paint::{Painter as HhPainter, Rect as HitRect, FRONT_Z};
 use crate::screens::handheld::{Command, Handheld, Hit};
+use crate::screens::pc::{self, PcScreen};
 use crate::screens::tv::paint::{Painter as TvPainter, R as TvRect};
 use crate::screens::tv::{TvRequest, TvScreen};
 use crate::system::StatusMonitor;
@@ -190,6 +191,10 @@ pub struct App {
     hwnd: isize,
 
     tv: TvScreen,
+    /// Home PC: a página de apps e widgets, ao lado do Console.
+    pc: PcScreen,
+    /// O clique começou na Home PC.
+    pc_down: bool,
     handheld: Handheld,
     cat: CatLayer,
     add: AddMenuView,
@@ -343,6 +348,8 @@ impl App {
             scale,
             dpi_scale: scale,
             tv: TvScreen::new(games.clone(), true),
+            pc: PcScreen::new(),
+            pc_down: false,
             games,
             scanning: true,
             svc,
@@ -420,6 +427,9 @@ impl App {
         let mut gfx = Renderer::new(gpu, surface.format());
         crate::ui::baked::register(&mut gfx.images);
         for (_, _, data) in crate::ui::ink::FONTS {
+            gfx.text.register_font_static(data);
+        }
+        for data in pc::FONT_FILES {
             gfx.text.register_font_static(data);
         }
         self.ov = self.ov_handles.and_then(|(h, nh)| {
@@ -524,6 +534,7 @@ impl App {
         self.ov = None;
         self.surface = Awake(None);
         crate::ui::goo::release();
+        pc::walls::release();
         self.gfx = Awake(None);
     }
 
@@ -619,6 +630,9 @@ impl App {
         if self.net.is_open() {
             return self.net.net.wants_text();
         }
+        if self.pc_top() && self.pc.wants_text() {
+            return true;
+        }
         self.overlay.wants_text()
             || (!self.overlay.open && !self.any_view_open() && self.handheld.settings.as_ref().is_some_and(|s| s.wants_text()))
             || (!self.overlay.open
@@ -640,6 +654,16 @@ impl App {
 
     fn any_view_open(&self) -> bool {
         self.setup.is_open() || self.edit.is_open() || self.search.is_open() || self.add.is_open() || self.stream.is_open() || self.net.is_open()
+    }
+
+    /// A Home PC é a página à vista (um jogo abrindo passa na frente dela).
+    fn pc_on(&self) -> bool {
+        self.pc.shown && !self.tv.waiting_launch() && self.splash_alpha() <= 0.0
+    }
+
+    /// A Home PC está à vista e nada do hub a cobre.
+    fn pc_top(&self) -> bool {
+        self.pc_on() && !self.overlay.open && !self.covered()
     }
 
     /// Algo cobre o hub (a entrada, o tutorial, uma tela, as configurações)?
@@ -680,12 +704,20 @@ impl App {
         } else if !repeat && !self.overlay.open && !self.covered_by_views() {
             match vk {
                 0x2D => return self.add.open(&self.svc), // Insert
-                0x72 => return self.search.open(),       // F3
-                0x70 => return self.cat.open_tutorial(self.tour_have()), // F1
+                0x72 if self.pc_top() => return self.pc.open_search(true),
+                0x72 => return self.search.open(), // F3
+                0x70 => {
+                    // F1: o tutorial é o do Console.
+                    self.pc.go(false);
+                    return self.cat.open_tutorial(self.tour_have());
+                }
                 _ => {}
             }
+            if vk == 0x1B && self.pc_top() && self.pc.at_root() && !self.resume.focused() {
+                return self.pc.open_quick();
+            }
             // Esc abre o painel PrismHub quando não há nada por cima (em qualquer estilo).
-            if vk == 0x1B && !self.handheld.settings_open() && !self.handheld.quick_open() && !self.resume.focused() {
+            if vk == 0x1B && !self.pc_on() && !self.handheld.settings_open() && !self.handheld.quick_open() && !self.resume.focused() {
                 let root = if self.handheld.is_active() { self.handheld.at_root() } else { self.tv.at_root() };
                 if root {
                     self.handheld.open_quick();
@@ -729,6 +761,17 @@ impl App {
             }
             return;
         }
+        if self.pc_top() {
+            if c == '\u{06}' {
+                return self.pc.open_search(true);
+            }
+            if self.pc.wants_text() {
+                if !c.is_control() || c == '\u{16}' || c == '\u{01}' {
+                    self.pc.char_in(c, hwnd);
+                }
+                return;
+            }
+        }
         let svc = &self.svc;
         match c {
             '\u{0E}' if !self.any_view_open() => return self.add.open(svc),
@@ -759,6 +802,8 @@ impl App {
             self.overlay.backspace(word);
         } else if let Some(net) = self.settings_field() {
             net.backspace(word);
+        } else if self.pc_top() && self.pc.wants_text() {
+            self.pc.backspace(word);
         } else if self.setup.is_open() {
             self.setup.backspace(word);
         } else if self.edit.is_open() {
@@ -790,9 +835,11 @@ impl App {
         if pads {
             self.touch();
         }
+        let front = self.we_are_foreground();
+        let page = self.pc.poll(front);
         // O que anda devagar (a onda da bateria), no ritmo dele e só com o hub na frente.
         let slow = fx::take_due_frame() | (self.we_are_foreground() && fx::take_slow_frame());
-        cast | pads | keys | slow
+        cast | pads | keys | slow | page
     }
 
     /// Opacidade da abertura do modo tela. No portátil ela não é desenhada nem anda.
@@ -1055,6 +1102,9 @@ impl App {
         if !self.any_view_open() && self.handheld.settings.as_ref().is_some_and(|s| s.wants_text()) {
             return true;
         }
+        if self.pc_top() && self.pc.asks_keys() {
+            return true;
+        }
         !self.setup.is_open() && (self.edit.wants_text() || self.add.wants_text() || (!self.edit.is_open() && self.search.wants_text()))
     }
 
@@ -1079,6 +1129,9 @@ impl App {
         let auto = self.text_opens();
         if auto && !self.had_text && pad {
             self.keys.show();
+        } else if pad && !self.keys.open && self.pc.asks_keys() {
+            // Fechou o teclado: a busca ou o nome da pasta fica como está.
+            self.pc.typed();
         }
         self.had_text = auto;
         // A pesquisa da sobreposição abre o teclado pelo botão, com controle ou mouse.
@@ -1460,6 +1513,10 @@ impl App {
             }
             return true;
         }
+        if self.pc_on() {
+            self.pc_down = true;
+            return true;
+        }
         self.tv_fling = (0.0, 0.0);
         if !self.touch_down {
             self.pending = target;
@@ -1486,6 +1543,11 @@ impl App {
             return false;
         }
         self.tv_drag = None;
+        if self.pc_on() {
+            self.pc_down = false;
+            self.pc.secondary(x, y);
+            return true;
+        }
         if self.handheld_pointer() {
             // Portátil: editar o visual do jogo sob o ponteiro (ou do que está em foco).
             if self.handheld.settings_open() || self.handheld.quick_open() {
@@ -1545,6 +1607,10 @@ impl App {
             return true;
         }
         self.snd.hover_ui = None;
+        if !self.handheld_pointer() && self.pc_on() {
+            self.pc.pointer_move(x, y);
+            return true;
+        }
         if !self.handheld_pointer() {
             let k = self.tv_k();
             if !held {
@@ -1594,6 +1660,12 @@ impl App {
     pub fn pointer_up(&mut self, x: f32, y: f32) -> bool {
         fx::release(0);
         if self.resume.pointer_up(x, y) {
+            return true;
+        }
+        if std::mem::take(&mut self.pc_down) {
+            if self.pc_on() && (x - self.down_at.0).abs() + (y - self.down_at.1).abs() <= 14.0 {
+                self.pc.click(x, y);
+            }
             return true;
         }
         if let Some(k) = self.pending.take() {
@@ -1648,6 +1720,10 @@ impl App {
             for _ in 0..(notches.abs().ceil() as usize).clamp(1, 4) {
                 self.nav_views(a);
             }
+            return true;
+        }
+        if !self.handheld_pointer() && self.pc_top() {
+            self.pc.wheel(notches);
             return true;
         }
         if self.handheld_pointer() && !blocked {
@@ -1993,13 +2069,16 @@ impl App {
                 .filter(|(_, _, h)| {
                     matches!(
                         h,
-                        Hit::Tab(_) | Hit::Fav | Hit::More | Hit::Edit | Hit::StyleCycle | Hit::Menu | Hit::Panel(_) | Hit::SheetBack
+                        Hit::Tab(_) | Hit::Fav | Hit::More | Hit::Edit | Hit::StyleCycle | Hit::Pc | Hit::Menu | Hit::Panel(_) | Hit::SheetBack
                             | Hit::SetCat(_) | Hit::SetClose | Hit::SetOption(..) | Hit::SetBind(..) | Hit::SetDialog(_) | Hit::SetTrial(_) | Hit::ConfirmYes | Hit::ConfirmNo | Hit::PowerExpand
                             | Hit::Quick(Q::Close | Q::Shutdown | Q::Suspend | Q::Hibernate | Q::Lock | Q::Restart)
                     )
                 })
                 .map(|(z, r, h)| (h.key(), *z, *r))
                 .collect();
+        }
+        if self.pc_on() {
+            return Vec::new(); // a Home PC encolhe os próprios botões
         }
         let k = self.tv_k();
         self.tv.targets().map(|(key, z, r)| (key, z, Rect::new(r.x * k, r.y * k, r.w * k, r.h * k))).collect()
@@ -2240,6 +2319,13 @@ impl App {
                 self.toast.show(news);
             }
         }
+        if self.pc.shown {
+            self.pc.dev = self.handheld.dev.clone();
+        }
+        let front = self.we_are_foreground();
+        moving |= self.pc.step(dt, front, || self.pads.as_ref().and_then(|p| p.battery()), self.overlay.last_game());
+        self.handheld.away = self.pc.shown;
+        self.pc_requests();
         let views = self.add.step(dt) | self.search.animating(dt) | self.step_portal(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.stream.animating(dt) | (!keys_window && self.keys.step(dt)) | self.toast.moving();
         self.sync_settings();
         moving |= views | self.handheld.step(dt) | self.handheld.tick_style(dt);
@@ -2274,6 +2360,7 @@ impl App {
         moving |= self.resume.visible() && self.we_are_foreground();
         prof::mark_built();
         crate::ui::goo::flush(self.gfx.gpu.device(), self.gfx.gpu.queue());
+        pc::walls::flush(self.gfx.gpu.device(), self.gfx.gpu.queue());
         let status = self.gfx.present(&mut self.surface, CLEAR);
         prof::frame_end();
         let retry = match status {
@@ -2358,7 +2445,7 @@ impl App {
             | u32::from(self.cat.tutorial_active()) << 5
             | u32::from(self.stream.is_open()) << 6
             | u32::from(self.stream.popup_open()) << 7;
-        layers |= u32::from(self.handheld.layer_bits()) << 8 | u32::from(self.tv.layer_bits()) << 16;
+        layers |= u32::from(self.handheld.layer_bits()) << 8 | u32::from(self.tv.layer_bits()) << 16 | self.pc.layer_bits() << 24;
         if let Some(old) = self.snd.layers {
             let rose = layers & !old;
             let fell = old & !layers;
@@ -2389,6 +2476,9 @@ impl App {
         } else if self.handheld.is_active() || self.handheld.settings_open() || self.handheld.quick_open() {
             let (l, k) = self.handheld.focus_key();
             (6, l, k)
+        } else if self.pc_on() {
+            let (l, k) = self.pc.focus_key();
+            (11, l, k)
         } else {
             let (l, k) = self.tv.focus_key();
             (7, l, k)
@@ -2408,6 +2498,7 @@ impl App {
         if self.portal.is_some() {
             return;
         }
+        let from_pc = self.pc.focused_px().filter(|_| self.pc_on());
         // A abertura aparece venha o pedido de onde vier (Jogar, busca, celular).
         if self.handheld.is_active() {
             self.handheld.show_launch(&g.title);
@@ -2423,7 +2514,7 @@ impl App {
         self.launch_now(g);
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
         let k = self.tv_k();
-        let from = self.tv.focused_rect().map(|(x, y, rw, rh)| (x * k, y * k, rw * k, rh * k)).unwrap_or((w * 0.38, h * 0.3, w * 0.24, h * 0.4));
+        let from = from_pc.or_else(|| self.tv.focused_rect().map(|(x, y, rw, rh)| (x * k, y * k, rw * k, rh * k))).unwrap_or((w * 0.38, h * 0.3, w * 0.24, h * 0.4));
         let art = g.art.hero.clone().or_else(|| g.art.wide.clone()).or_else(|| g.art.cover.clone()).or_else(|| crate::ui::procedural::wide(g));
         sfx::intent(prism_cat::sound::Sfx::Enter);
         self.portal = Some(Portal { art, from, t: 0.0, fade: 0.0 });
@@ -2518,6 +2609,8 @@ impl App {
         if rows != 0 && !self.overlay.open && !self.cat.intro_active() && !self.any_view_open() {
             if self.handheld.is_active() {
                 self.handheld.scroll_rows(rows, true);
+            } else if self.pc_top() {
+                self.pc.wheel(-rows as f32);
             } else if !self.covered() {
                 self.tv.scroll_rows(rows, true);
             }
@@ -2549,6 +2642,16 @@ impl App {
                 self.handle_overlay_out(out);
                 continue;
             }
+            let pad = self.input.last_source() == prism_ui::input::InputSource::Gamepad;
+            if self.pc_top() && a == NavAction::Help {
+                self.pc.nav(a);
+                continue;
+            }
+            // RT no Console vai para a Home PC (e o LT de lá volta).
+            if pad && a == NavAction::PageNext && !self.pc.shown && !self.covered() && self.console_root() {
+                self.pc.go(true);
+                continue;
+            }
             if self.tour_action(a) || self.cat.action(a) {
                 continue;
             }
@@ -2558,7 +2661,7 @@ impl App {
             // Card "Voltar ao jogo": fica no cabeçalho, ao lado da hora. Para cima no cabeçalho (ou
             // direita depois do último botão dele) leva o foco até lá.
             if self.resume.visible() && !self.resume.focused() {
-                let header = if self.handheld.is_active() { self.handheld.header_end() } else { self.tv.header_end() };
+                let header = if self.pc_on() { self.pc.header_end() } else if self.handheld.is_active() { self.handheld.header_end() } else { self.tv.header_end() };
                 let enter = match (a, header) {
                     (NavAction::Move(Direction::Up), Some(_)) => true,
                     (NavAction::Move(Direction::Right), Some(end)) => end,
@@ -2578,13 +2681,18 @@ impl App {
                 }
                 continue;
             }
+            if self.pc_on() {
+                self.pc.nav(a);
+                continue;
+            }
             tv_actions.push(a);
         }
+        self.pc_requests();
         self.actions = actions;
         self.track_text();
 
         // Modo tela (Destaque): também anima sem ação.
-        if self.handheld.is_active() {
+        if self.handheld.is_active() || self.pc_on() {
             return false;
         }
         // Com o tutorial aberto só chega aqui o que o passo ensina.
@@ -2598,6 +2706,7 @@ impl App {
                     self.launch_game(&g);
                 }
                 TvRequest::Menu => self.handheld.open_quick(),
+                TvRequest::Pc => self.pc.go(true),
                 TvRequest::Settings => self.handheld.open_settings(),
                 TvRequest::Edit(g) => self.edit.open(g),
                 TvRequest::Search => self.search.open(),
@@ -2613,6 +2722,34 @@ impl App {
             }
         }
         moving
+    }
+
+    /// O Console sem nada aberto por cima dos jogos.
+    fn console_root(&self) -> bool {
+        if self.handheld.is_active() { self.handheld.at_root() } else { self.tv.at_root() }
+    }
+
+    /// O que a Home PC pediu ao hub.
+    fn pc_requests(&mut self) {
+        use pc::Request;
+        for r in self.pc.take_requests() {
+            match r {
+                Request::Game(id) => {
+                    if let Some(g) = self.games.iter().find(|g| g.id == id).cloned() {
+                        self.launch_game(&g);
+                    }
+                }
+                Request::Settings => self.handheld.open_settings(),
+                Request::Stream => self.run_command(Command::Stream),
+                Request::Net(w) => self.open_net(w),
+                Request::Toast(t) => self.toast.show(t),
+                Request::PickImage => {
+                    if let Some(p) = crate::ui::dialogs::pick(self.hwnd, crate::ui::dialogs::Pick::Image, "Escolher uma imagem") {
+                        self.pc.set_picture(p);
+                    }
+                }
+            }
+        }
     }
 
     /// Ação de navegação para a tela aberta de cima. `true` = alguma tela ficou com ela.
@@ -2698,6 +2835,7 @@ impl App {
                 Err(e) => self.toast.show(format!("Não deu para restaurar: {e}")),
             },
             Some(Command::Search) => self.search.open(),
+            Some(Command::Pc) => self.pc.go(true),
             Some(Command::Quit) => self.quit = true,
             Some(Command::Stream) if self.cast.streaming() => self.cast.stop(),
             Some(Command::Stream) => {
@@ -2724,7 +2862,15 @@ impl App {
         self.gfx.begin(size);
 
         // 1) Modo tela (Destaque) na cena, quando o portátil não está ativo.
-        if !self.handheld.is_active() {
+        if !self.pc.shown {
+            pc::walls::close(&mut self.gfx.compositor);
+        }
+        let pc_on = self.pc_on();
+        if pc_on {
+            let k = tv_scale(size) * self.handheld.prefs.ui_scale.clamp(0.5, 2.0);
+            self.pc.draw_back(TvPainter::new(self.gfx.back(k)));
+            self.pc.draw_front(TvPainter::new(self.gfx.front(k)));
+        } else if !self.handheld.is_active() {
             self.tv.grid = self.handheld.style() == crate::screens::handheld::prefs::LibraryStyle::Grid;
             self.tv.style = self.handheld.style();
             self.tv.dev = self.handheld.dev.clone();
@@ -2747,9 +2893,10 @@ impl App {
             let s = self.scale;
             crate::ui::paint::ring_begin(0);
             let mut p = UiPainter::new(self.gfx.front(1.0), s);
-            if self.handheld.style_fade > 0.01 {
+            let veil = self.handheld.style_fade.max(self.pc.veil);
+            if veil > 0.01 {
                 // Desfoque que sobe, troca o estilo no pico e desce, com curva suave.
-                let f = self.handheld.style_fade.clamp(0.0, 1.0);
+                let f = veil.clamp(0.0, 1.0);
                 let e = f * f * (3.0 - 2.0 * f);
                 p.blur_wash(VIEWS_Z + 50, e);
             }
@@ -2779,8 +2926,8 @@ impl App {
             self.setup.draw(&mut p, VIEWS_Z + 400);
             let free = !self.overlay.open && !self.cat.intro_active() && !self.cat.tutorial_active() && self.portal.is_none()
                 && !(self.setup.is_open() || self.edit.is_open() || self.search.is_open() || self.add.is_open() || self.stream.is_open() || self.net.is_open())
-                && !self.handheld.settings_open() && !self.handheld.quick_open();
-            let anchor = if self.handheld.is_active() { self.handheld.status_at } else { self.tv.status_at };
+                && !self.handheld.settings_open() && !self.handheld.quick_open() && (!pc_on || self.pc.at_root());
+            let anchor = if pc_on { self.pc.status_at } else if self.handheld.is_active() { self.handheld.status_at } else { self.tv.status_at };
             self.resume.draw(&mut p, VIEWS_Z + 450, anchor, free, self.handheld.prefs.reduced_motion);
             if !self.overlay.open {
                 self.keys.draw_docked(&mut p, VIEWS_Z + 470, s);
