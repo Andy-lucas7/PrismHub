@@ -574,9 +574,9 @@ impl Overlay {
                     self.fps.target(pid);
                 }
             }
+            // O desenho vem logo depois, neste mesmo quadro: leitura nova não pede outro.
             self.frames = self.fps.sample();
             self.sampled = Instant::now();
-            again = true;
         } else if !wanted && self.fps.running() {
             self.fps.stop();
             self.frames = None;
@@ -591,7 +591,6 @@ impl Overlay {
                 Reading::Screens { projecting, screens } => (self.projecting, self.screens) = (projecting, screens),
                 Reading::Tasks(all) => self.sync_tasks(all),
             }
-            again = true;
         }
         if self.closing {
             again |= self.appear.step(dt);

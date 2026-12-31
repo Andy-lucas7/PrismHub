@@ -152,7 +152,8 @@ impl<T> std::ops::DerefMut for Awake<T> {
 
 /// Fechado por este tempo, sem sobreposição nem teclado na tela, o PrismHub dorme.
 const SLEEP_AFTER: Duration = Duration::from_secs(10);
-/// Quanto tempo continuar a 60 fps depois do último comando. Custa bateria só nesse intervalo.
+/// Quanto tempo uma GPU integrada continua desenhando depois do último comando. Custa bateria só nesse
+/// intervalo.
 const HOT: Duration = Duration::from_secs(3);
 /// Espera antes de recriar a GPU perdida.
 const GPU_RETRY: Duration = Duration::from_secs(3);
@@ -681,9 +682,12 @@ impl App {
     }
 
     /// Tecla pressionada (código virtual do Windows); `repeat` = auto-repetição do SO.
-    /// Comando do usuário (tecla, mouse, toque ou controle): mantém os quadros saindo por `HOT`.
+    /// Comando do usuário (tecla, mouse, toque ou controle): numa GPU integrada, mantém os quadros
+    /// saindo por `HOT`.
     pub fn touch(&mut self) {
-        self.hot_until = Instant::now() + HOT;
+        if self.gfx.0.as_ref().is_some_and(|g| !g.gpu.is_discrete()) {
+            self.hot_until = Instant::now() + HOT;
+        }
     }
 
     pub fn key_down(&mut self, vk: u32, repeat: bool) {
@@ -849,7 +853,7 @@ impl App {
         let page = self.pc.poll(front) | mic;
         // O que anda devagar (a onda da bateria), no ritmo dele e só com o hub na frente.
         let slow = fx::take_due_frame() | (self.we_are_foreground() && fx::take_slow_frame());
-        cast | pads | keys | slow | page
+        prof::why("transmissão", cast) | prof::why("controle", pads) | prof::why("teclado", keys) | prof::why("animação lenta", slow) | prof::why("dados da Home PC", page)
     }
 
     /// Opacidade da abertura do modo tela. No portátil ela não é desenhada nem anda.
@@ -2152,7 +2156,7 @@ impl App {
             self.handle_input(dt);
             self.sound_tick();
         }
-        let mut moving = self.overlay.tick(dt) | (self.overlay.open && self.step_net(dt));
+        let mut moving = prof::why("sobreposição", self.overlay.tick(dt)) | (self.overlay.open && prof::why("menu de rede", self.step_net(dt)));
         if self.ov_closing && !self.overlay.fading() {
             self.after_overlay_closed();
             return false;
@@ -2177,7 +2181,7 @@ impl App {
             if full {
                 self.overlay.keys_open = self.keys.open;
                 self.overlay.draw(&mut p);
-                moving |= self.overlay.take_dirty() | self.keys.step(dt);
+                moving |= prof::why("desenho da sobreposição", self.overlay.take_dirty()) | prof::why("teclado de tela", self.keys.step(dt));
                 self.net.draw(&mut p, 60);
                 if self.overlay.searching() {
                     // Na pesquisa o teclado mora logo abaixo do cartão, não no pé da tela.
@@ -2192,7 +2196,7 @@ impl App {
                 } else {
                     self.keys.draw_docked(&mut p, 80, self.scale);
                 }
-                moving |= p.ring_end();
+                moving |= prof::why("foco da sobreposição", p.ring_end());
                 p.set_opacity(1.0);
                 self.ov_hot = std::mem::take(&mut p.hot);
             } else {
@@ -2217,7 +2221,7 @@ impl App {
             self.gpu_lost();
             return false;
         }
-        let again = (full && (moving || self.input.wants_tick() || self.gfx.images.take_completed())) || status == FrameStatus::Retry;
+        let again = (full && (moving | prof::why("direção segurada", self.input.wants_tick()) | prof::why("imagem chegou", self.gfx.images.take_completed()))) || status == FrameStatus::Retry;
         ovw.rested = !again;
         again
     }
@@ -2326,7 +2330,7 @@ impl App {
         // Com outro programa na frente, o controle é dele (ou do teclado de tela), mesmo com o hub à vista.
         let keys_window = self.ov.as_ref().is_some_and(|o| o.shown == Shown::Keys);
         if !self.overlay.open && !keys_window && (self.we_are_foreground() || !self.on_pad()) {
-            moving |= self.handle_input(dt);
+            moving |= prof::why("entrada e Destaque", self.handle_input(dt));
         }
         self.sound_tick();
         // Atrás da abertura o aviso passaria sem ser lido.
@@ -2339,17 +2343,17 @@ impl App {
             self.pc.dev = self.handheld.dev.clone();
         }
         let front = self.we_are_foreground();
-        moving |= self.pc.step(dt, front, || self.pads.as_ref().and_then(|p| p.battery()), self.overlay.last_game());
+        moving |= prof::why("Home PC", self.pc.step(dt, front, || self.pads.as_ref().and_then(|p| p.battery()), self.overlay.last_game()));
         self.handheld.away = self.pc.shown;
         self.pc_requests();
         let views = self.add.step(dt) | self.search.animating(dt) | self.step_portal(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.stream.animating(dt) | (!keys_window && self.keys.step(dt)) | self.toast.moving();
         self.sync_settings();
-        moving |= views | self.handheld.step(dt) | self.handheld.tick_style(dt);
+        moving |= prof::why("telas por cima", views) | prof::why("portátil", self.handheld.step(dt) | self.handheld.tick_style(dt));
         if !self.overlay.open {
-            moving |= self.step_net(dt);
+            moving |= prof::why("menu de rede", self.step_net(dt));
         }
         let (cat_moving, cat_out) = self.cat.update(dt, self.splash_alpha());
-        moving |= cat_moving | crate::ui::mark::animating() | crate::screens::style_icon::name_active();
+        moving |= prof::why("gato", cat_moving) | prof::why("gato do logo", crate::ui::mark::animating()) | prof::why("nome do estilo", crate::screens::style_icon::name_active());
         if cat_out == CatOut::Entered {
             self.input.reset();
         }
@@ -2371,9 +2375,8 @@ impl App {
         // mesmo parada.
         let hot = now < self.hot_until && self.we_are_foreground();
         self.gfx.keep_busy = hot && !moving;
-        moving |= self.build_frame();
-        // A borda pulsa só com o hub na frente: com o jogo na tela, nada é desenhado à toa.
-        moving |= self.resume.visible() && self.we_are_foreground();
+        moving |= prof::why("desenho", self.build_frame());
+        moving |= prof::why("voltar ao jogo", self.resume.moving());
         prof::mark_built();
         crate::ui::goo::flush(self.gfx.gpu.device(), self.gfx.gpu.queue());
         pc::walls::flush(self.gfx.gpu.device(), self.gfx.gpu.queue());
@@ -2391,7 +2394,11 @@ impl App {
                 false
             }
         };
-        let again = retry || moving || self.input.wants_tick() || self.gfx.images.take_completed() || hot;
+        let again = retry
+            | moving
+            | prof::why("direção segurada", self.input.wants_tick())
+            | prof::why("imagem chegou", self.gfx.images.take_completed())
+            | prof::why("GPU integrada acordada", hot);
         self.idle = !again;
         // Só depois de a primeira tela assentar, para a compilação não disputar com a abertura. Numa
         // tela que nunca para de se mexer, 5 s bastam.

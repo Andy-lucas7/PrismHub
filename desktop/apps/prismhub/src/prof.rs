@@ -26,13 +26,15 @@ struct P {
     notes: String,
     /// `montar` e `gpu+present` do quadro anterior.
     last_cost: (f32, f32),
+    /// Quem pediu quadro neste segundo, e quantas vezes.
+    asked: Vec<(&'static str, u32)>,
 }
 
 thread_local! {
     static P: RefCell<P> = RefCell::new(P {
         on: std::env::var_os("PRISM_PROF").is_some(),
         t0: Instant::now(), last: None, start: Instant::now(), built: Instant::now(),
-        frames: 0, gap_sum: 0.0, gap_max: 0.0, build_sum: 0.0, build_max: 0.0, gpu_sum: 0.0, gpu_max: 0.0, slow: 0, gaps: Vec::new(), wake: 0, wake_gaps: String::new(), notes: String::new(), last_cost: (0.0, 0.0),
+        frames: 0, gap_sum: 0.0, gap_max: 0.0, build_sum: 0.0, build_max: 0.0, gpu_sum: 0.0, gpu_max: 0.0, slow: 0, gaps: Vec::new(), wake: 0, wake_gaps: String::new(), notes: String::new(), last_cost: (0.0, 0.0), asked: Vec::new(),
     });
 }
 
@@ -90,6 +92,30 @@ pub fn span<R>(what: impl std::fmt::Display, f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// Repassa `on` e conta quem pediu o quadro: com a tela parada, a lista diz o que a mantém desenhando.
+pub fn why(who: &'static str, on: bool) -> bool {
+    if on {
+        P.with(|p| {
+            let mut p = p.borrow_mut();
+            if !p.on {
+                return;
+            }
+            match p.asked.iter_mut().find(|a| a.0 == who) {
+                Some(a) => a.1 += 1,
+                None => p.asked.push((who, 1)),
+            }
+        });
+    }
+    on
+}
+
+fn print_asked(p: &mut P) {
+    let mut asked = std::mem::take(&mut p.asked);
+    asked.sort_unstable_by_key(|a| std::cmp::Reverse(a.1));
+    let list: Vec<String> = asked.iter().map(|(who, n)| format!("{who} {n}")).collect();
+    eprintln!("[prof] quem pediu quadro: {}", list.join(", "));
+}
+
 pub fn mark_built() {
     P.with(|p| {
         let mut p = p.borrow_mut();
@@ -124,6 +150,7 @@ pub fn frame_end() {
                 "[prof] {} quadros/s | intervalo médio {:.1} ms máx {:.1} ms (>25ms: {}) | montar {:.1}/{:.1} ms | gpu+present {:.1}/{:.1} ms",
                 p.frames, p.gap_sum / n, p.gap_max, p.slow, p.build_sum / n, p.build_max, p.gpu_sum / n, p.gpu_max
             );
+            print_asked(&mut p);
             p.t0 = now;
             p.frames = 0;
             p.gap_sum = 0.0;
@@ -177,6 +204,7 @@ pub fn overlay_frame(cpu: std::time::Duration) {
             let secs = now.duration_since(t0).as_secs_f32();
             eprintln!("[prof] sobreposição {:.0} quadros/s | quadro {:.1}/{:.1} ms | maior intervalo {:.1} ms", n.0 as f32 / secs, n.1 / n.0 as f32, n.2, n.3);
             *n = (0, 0.0, 0.0, 0.0, None, n.5);
+            P.with(|p| print_asked(&mut p.borrow_mut()));
         }
     });
 }
