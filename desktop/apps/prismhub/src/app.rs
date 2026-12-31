@@ -419,6 +419,7 @@ impl App {
         self.handheld.gpu_name = gpu.adapter_name().to_string();
         let mut gfx = Renderer::new(gpu, surface.format());
         crate::ui::baked::register(&mut gfx.images);
+        gfx.warm();
         for (_, _, data) in crate::ui::ink::FONTS {
             gfx.text.register_font_static(data);
         }
