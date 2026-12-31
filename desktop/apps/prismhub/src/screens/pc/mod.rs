@@ -400,13 +400,17 @@ impl PcScreen {
 
     fn turn(&mut self, dt: f32) -> bool {
         if self.want != self.shown {
-            self.veil = if fx::still() { 1.0 } else { (self.veil + dt / VEIL_IN).min(1.0) };
-            if self.veil >= 1.0 {
+            // A troca espera um quadro já todo preto: montar a tela nova custa mais que os outros, e assim o
+            // quadro que atrasa é igual ao anterior.
+            if self.veil >= 1.0 || fx::still() {
+                self.veil = 1.0;
                 self.shown = self.want;
                 self.settle_modes();
                 if !self.shown {
                     self.rest();
                 }
+            } else {
+                self.veil = (self.veil + dt / VEIL_IN).min(1.0);
             }
             return true;
         }

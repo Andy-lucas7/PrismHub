@@ -69,6 +69,7 @@ enum Ask {
     Read(mpsc::Sender<Option<f32>>),
     Output(f32),
     Mic(f32),
+    Muted(mpsc::Sender<Option<bool>>),
 }
 
 /// O último volume lido ou posto pelo hub.
@@ -93,6 +94,9 @@ fn ask(a: Ask) {
                         Ask::Read(to) => reads.push(to),
                         Ask::Output(v) => output = Some(v),
                         Ask::Mic(v) => mic = Some(v),
+                        Ask::Muted(to) => {
+                            let _ = to.send(crate::overlay::sys::mic_muted());
+                        }
                     }
                 }
                 if let Some(v) = output {
@@ -113,6 +117,13 @@ fn ask(a: Ask) {
         tx
     });
     let _ = tx.send(a);
+}
+
+/// Onde chega se os microfones estão mudos (`None` = não há microfone). Para a thread da janela.
+pub fn mic_muted_later() -> mpsc::Receiver<Option<bool>> {
+    let (tx, rx) = mpsc::channel();
+    ask(Ask::Muted(tx));
+    rx
 }
 
 /// O último volume conhecido, já, e onde chega o de agora. Para a thread da janela.

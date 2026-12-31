@@ -2172,7 +2172,7 @@ impl App {
             return self.render_keys();
         }
         let dt = ovw.pace(&self.gfx);
-        prof::mark("");
+        prof::overlay_start();
         self.poll_library();
         if self.overlay.open {
             self.handle_input(dt);
@@ -2378,7 +2378,11 @@ impl App {
         }
         prof::mark("entrada");
         let front = self.we_are_foreground();
+        let was = self.pc.shown;
         moving |= prof::why("Home PC", self.pc.step(dt, front, || self.pads.as_ref().and_then(|p| p.battery()), self.overlay.last_game()));
+        if self.pc.shown != was {
+            self.first_frame = Held::Next;
+        }
         self.handheld.away = self.pc.shown;
         self.pc_requests();
         let views = self.add.step(dt) | self.search.animating(dt) | self.step_portal(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.stream.animating(dt) | (!keys_window && self.keys.step(dt)) | self.toast.moving();

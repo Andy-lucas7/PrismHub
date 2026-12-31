@@ -199,27 +199,37 @@ pub fn live_frame(upload: std::time::Duration) {
     });
 }
 
+thread_local!(static OV_START: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) });
+
+/// A tela liberou o quadro da sobreposição: é daqui que se conta o intervalo, como na janela principal.
+pub fn overlay_start() {
+    OV_START.set(Some(Instant::now()));
+    mark("");
+}
+
 /// Quadro da janela da sobreposição ou do teclado (`cpu` = montar e apresentar, com a espera
 /// pela tela; `again` = este pediu outro).
 pub fn overlay_frame(cpu: std::time::Duration, again: bool) {
     thread_local!(static ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
     let asked = ASKED.replace(again);
+    thread_local!(static BEFORE: RefCell<String> = const { RefCell::new(String::new()) });
     thread_local!(static N: RefCell<(u32, f32, f32, f32, Option<Instant>, Option<Instant>)> = const { RefCell::new((0, 0.0, 0.0, 0.0, None, None)) });
     if !P.with(|p| p.borrow().on) {
         return;
     }
     N.with(|n| {
         let mut n = n.borrow_mut();
-        let now = Instant::now();
+        let now = OV_START.take().unwrap_or_else(Instant::now);
         let t0 = *n.4.get_or_insert(now);
         if let Some(gap) = n.5.map(|l| now.duration_since(l).as_secs_f32() * 1000.0).filter(|g| *g < 250.0) {
             n.3 = n.3.max(gap);
             if gap > 8.5 && asked {
-                P.with(|p| eprintln!("[prof] engasgo na sobreposição {gap:.1} ms:{}", p.borrow().notes));
+                BEFORE.with(|b| eprintln!("[prof] engasgo na sobreposição {gap:.1} ms:{}", b.borrow()));
             }
         }
         n.5 = Some(now);
-        P.with(|p| p.borrow_mut().notes.clear());
+        // O intervalo até o próximo quadro é o custo deste.
+        BEFORE.set(P.with(|p| std::mem::take(&mut p.borrow_mut().notes)));
         let ms = cpu.as_secs_f32() * 1000.0;
         n.0 += 1;
         n.1 += ms;

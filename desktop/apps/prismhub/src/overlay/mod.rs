@@ -183,6 +183,7 @@ pub struct Overlay {
     mic: Option<bool>,
     /// Mudo em andamento: há microfone que leva 2 s para responder.
     mic_set: Option<std::sync::mpsc::Receiver<MicDone>>,
+    mic_read: Option<std::sync::mpsc::Receiver<Option<bool>>>,
     /// Captura de tela sendo gravada.
     saving: Option<std::sync::mpsc::Receiver<bool>>,
     /// Apps do "Abrir rápido" (índices em `apps`), do último desenho.
@@ -293,6 +294,7 @@ impl Overlay {
             confirm: None,
             mic: None,
             mic_set: None,
+            mic_read: None,
             saving: None,
             quick: Vec::new(),
             settings,
@@ -477,9 +479,7 @@ impl Overlay {
         self.capture = None;
         self.cast_open = false;
         self.query = TextField::new(60);
-        if self.mic_set.is_none() {
-            self.mic = sys::mic_muted();
-        }
+        self.read_mic();
         self.drop_thumbs();
         self.closing_tasks.clear();
         // Guarda o nome de cada programa antes de a aba Apps precisar deles.
@@ -1107,6 +1107,14 @@ impl Overlay {
 
     /// Termina o mudo em andamento. `true` = mudou.
     pub fn poll_mic(&mut self) -> bool {
+        if let Some(now) = self.mic_read.as_ref().and_then(|c| c.try_recv().ok()) {
+            self.mic_read = None;
+            // Um mudo pedido no meio da leitura vale mais que ela.
+            if self.mic_set.is_none() && self.mic != now {
+                self.mic = now;
+                return true;
+            }
+        }
         let Some(done) = self.mic_set.as_ref().and_then(|c| c.try_recv().ok()) else { return false };
         self.mic_set = None;
         self.mic = done.muted;
@@ -1118,10 +1126,10 @@ impl Overlay {
         true
     }
 
-    /// Lê o microfone agora (ao abrir as configurações).
+    /// Pede a leitura do microfone (ao abrir as configurações ou a sobreposição).
     pub fn read_mic(&mut self) {
         if self.mic_set.is_none() {
-            self.mic = sys::mic_muted();
+            self.mic_read = Some(controls::mic_muted_later());
         }
     }
 
