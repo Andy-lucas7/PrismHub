@@ -213,6 +213,8 @@ pub struct Overlay {
     query: TextField,
     hits: Vec<usize>,
     app_sel: usize,
+    /// Primeiro resultado à mostra.
+    app_top: usize,
     /// O teclado virtual está aberto (o app avisa): acende o botão dele.
     pub keys_open: bool,
     /// Ponteiro sobre a sobreposição (o app avisa).
@@ -239,7 +241,7 @@ pub struct Overlay {
     dead_thumbs: Vec<TextureId>,
     task_icons: HashMap<isize, PathBuf>,
     /// Pedidos de fechar ainda sem resposta.
-    closing_tasks: Vec<(isize, Instant)>,
+    closing_tasks: Vec<(isize, std::sync::mpsc::Receiver<Result<(), String>>)>,
     /// Algum ícone visível ainda está carregando (pede outro quadro).
     icons_pending: bool,
     /// Quando a aba à mostra mudou.
@@ -322,6 +324,7 @@ impl Overlay {
             query: TextField::new(60),
             hits: Vec::new(),
             app_sel: 0,
+            app_top: 0,
             keys_open: false,
             pointer: None,
             projecting: false,
@@ -481,7 +484,6 @@ impl Overlay {
             self.mic = sys::mic_muted();
         }
         self.drop_thumbs();
-        self.closing_tasks.clear();
         // Guarda o nome de cada programa antes de a aba Apps precisar deles.
         self.sensor.ask(Ask::Tasks);
         let out = crate::system::audio::outputs();
@@ -629,13 +631,12 @@ impl Overlay {
         while let Some(c) = &self.apps_read {
             match c.try_recv() {
                 Ok(a) => {
-                    let first = self.apps.is_empty();
+                    // Os índices valem só para a lista em que foram achados: refaz sem perder o lugar.
+                    let (sel, top) = (self.app_sel, self.app_top);
                     self.apps = a;
-                    if first || self.query.is_empty() {
-                        let sel = self.app_sel;
-                        self.filter_apps();
-                        self.app_sel = sel.min(self.hits.len().saturating_sub(1));
-                    }
+                    self.filter_apps();
+                    self.app_sel = sel.min(self.hits.len().saturating_sub(1));
+                    self.app_top = top.min(self.hits.len().saturating_sub(APP_ROWS));
                     again = true;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
@@ -686,15 +687,6 @@ impl Overlay {
             return;
         }
         let now = self.other_tasks(all);
-        let alive = |h: isize| now.iter().any(|t| t.hwnd == h);
-        self.closing_tasks.retain(|c| alive(c.0));
-        if let Some(i) = self.closing_tasks.iter().position(|c| c.1.elapsed() > Duration::from_secs(3)) {
-            let (h, _) = self.closing_tasks.remove(i);
-            if let Some(t) = now.iter().find(|t| t.hwnd == h) {
-                let name = t.name.clone();
-                self.say(format!("{name} não fechou. Abra para ver o que ele pede."));
-            }
-        }
         let mut next: Vec<tasks::Task> = self.tasks.iter().filter_map(|t| now.iter().find(|n| n.hwnd == t.hwnd).cloned()).collect();
         next.extend(now.iter().filter(|n| !self.tasks.iter().any(|t| t.hwnd == n.hwnd)).cloned());
         if next != self.tasks {
@@ -728,6 +720,19 @@ impl Overlay {
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => self.shots = None,
             }
+        }
+        let mut failed = Vec::new();
+        self.closing_tasks.retain(|c| match c.1.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Ok(Err(e)) => {
+                failed.push(e);
+                false
+            }
+            _ => false,
+        });
+        for e in failed {
+            self.say(e);
+            again = true;
         }
         if !self.open || self.tab != APPS {
             return again;
@@ -773,10 +778,9 @@ impl Overlay {
     }
 
     fn close_task(&mut self, i: usize) {
-        let Some(hwnd) = self.tasks.get(i).map(|t| t.hwnd) else { return };
-        if !self.closing_tasks.iter().any(|c| c.0 == hwnd) {
-            sys::close_window(hwnd);
-            self.closing_tasks.push((hwnd, Instant::now()));
+        let Some(t) = self.tasks.get(i) else { return };
+        if !self.closing_tasks.iter().any(|c| c.0 == t.hwnd) {
+            self.closing_tasks.push((t.hwnd, tasks::close(t)));
         }
     }
 
@@ -867,11 +871,9 @@ impl Overlay {
         self.hits = if self.query.is_empty() {
             apps::suggestions(&self.apps, &self.settings.recent_apps, APP_ROWS)
         } else {
-            let mut h = apps::search(&self.apps, &self.query.text);
-            h.truncate(APP_ROWS);
-            h
+            apps::search(&self.apps, &self.query.text)
         };
-        self.app_sel = 0;
+        (self.app_sel, self.app_top) = (0, 0);
     }
 
     /// O ponteiro está em cima de `r`?
@@ -963,6 +965,19 @@ impl Overlay {
             Ctl::NetList(RadioWhich::Bluetooth) => Ctl::Bluetooth,
             f => f,
         });
+        // Na ponta da lista de resultados, ela rola em vez de o foco sair.
+        if let Some(Ctl::App(i)) = from {
+            let next = match d {
+                Direction::Down if i + 1 == self.app_top + APP_ROWS && i + 1 < self.hits.len() => Some(i + 1),
+                Direction::Up if i == self.app_top && i > 0 => Some(i - 1),
+                _ => None,
+            };
+            if let Some(n) = next {
+                self.app_top = if n < self.app_top { n } else { n + 1 - APP_ROWS };
+                self.focus_on(Ctl::App(n));
+                return;
+            }
+        }
         let at = from.and_then(|f| self.ctls.iter().position(|c| *c == f));
         let next = match at {
             Some(i) => {
@@ -2059,7 +2074,7 @@ impl Overlay {
     fn draw_apps(&mut self, p: &mut Painter, s: f32, m: Rect, ctls: &mut Vec<Ctl>) {
         let rh = 54.0 * s;
         let w = m.w;
-        let results = self.hits.len().max(1) as f32 * rh;
+        let results = self.hits.len().clamp(1, APP_ROWS) as f32 * rh;
         let card = Rect::new(m.x, m.y, w, 118.0 * s + results);
         self.search_card = card;
         p.glass(20, card, 28.0 * s);
@@ -2080,8 +2095,12 @@ impl Overlay {
         p.pill(22, "ov.ap.kb", "", Some(ic::KEYBOARD), r, self.keys_open, self.on(Ctl::AppsKeyboard), 17.0 * s);
         self.reg(p, ctls, Ctl::AppsKeyboard);
 
-        let cap = if self.query.is_empty() { "Sugeridos" } else { "Resultados" };
-        p.cap(21, "ov.ap.cap", cap, card.x + 24.0 * s, f.bottom() + 14.0 * s);
+        let cap = match self.hits.len() {
+            _ if self.query.is_empty() => "Sugeridos".to_string(),
+            n if n > APP_ROWS => format!("Resultados ({n})"),
+            _ => "Resultados".to_string(),
+        };
+        p.cap(21, "ov.ap.cap", &cap, card.x + 24.0 * s, f.bottom() + 14.0 * s);
         let mut y = f.bottom() + 36.0 * s;
         if self.hits.is_empty() {
             let msg = if self.apps.is_empty() { "Procurando os apps…" } else { "Nenhum app com esse nome." };
@@ -2089,7 +2108,7 @@ impl Overlay {
             y += rh;
         }
         self.icons_pending = false;
-        for (i, &n) in self.hits.iter().enumerate() {
+        for (i, &n) in self.hits.iter().enumerate().skip(self.app_top).take(APP_ROWS) {
             let r = Rect::new(card.x + 12.0 * s, y, card.w - 24.0 * s, rh - 4.0 * s);
             let on = self.app_sel == i;
             let focus = self.on(Ctl::App(i));

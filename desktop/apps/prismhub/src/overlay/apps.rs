@@ -1,15 +1,18 @@
 //! Os apps que a busca do Windows reconhece (a pasta virtual `shell:AppsFolder`: programas do
 //! Menu Iniciar e pacotes da Store), para abrir um deles por cima do jogo.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
-use windows::core::HSTRING;
+use windows::core::{Interface, GUID, HSTRING};
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP};
+use windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath;
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::Shell::{
-    BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName,
+    BHID_EnumItems, FOLDERID_AppsFolder, FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_PublicDesktop,
+    IEnumShellItems, IShellItem, IShellItem2, IShellItemImageFactory, SHCreateItemFromParsingName, SHGetKnownFolderPath,
     SHGetKnownFolderItem, KF_FLAG_DEFAULT, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, SIIGBF_BIGGERSIZEOK,
     SIIGBF_ICONONLY,
 };
@@ -21,6 +24,10 @@ pub struct App {
     pub id: String,
     /// PNG do ícone no cache (`None` = ainda não extraído).
     pub icon: Option<PathBuf>,
+    /// Nome do programa de destino ("regedit", "cmd"): a busca do Windows também acha por ele.
+    pub alias: String,
+    /// Atalho que a pasta de apps não lista (Área de Trabalho, `.url` do Menu Iniciar).
+    pub path: Option<PathBuf>,
 }
 
 /// Apps sugeridos antes de digitar, quando ainda não há histórico.
@@ -31,7 +38,14 @@ const SUGGESTED: [&str; 11] = [
 
 impl App {
     pub fn launch(&self) -> Result<(), String> {
-        crate::launch::shell_open(&format!("shell:AppsFolder\\{}", self.id))
+        crate::launch::shell_open(&self.shell_name())
+    }
+
+    fn shell_name(&self) -> String {
+        match &self.path {
+            Some(p) => p.to_string_lossy().into_owned(),
+            None => format!("shell:AppsFolder\\{}", self.id),
+        }
     }
 }
 
@@ -44,6 +58,7 @@ pub fn read() -> mpsc::Receiver<Vec<App>> {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
         let mut apps = list().unwrap_or_default();
+        add_shortcuts(&mut apps);
         apps.sort_by_cached_key(|a| fold(&a.name));
         apps.dedup_by(|a, b| a.id == b.id);
         let dir = prism_library::Library::default_dir().join("appicons");
@@ -59,7 +74,7 @@ pub fn read() -> mpsc::Receiver<Vec<App>> {
         order.sort_by_key(|&i| suggestion_rank(&apps[i]).unwrap_or(SUGGESTED.len()));
         for (n, i) in order.iter().enumerate() {
             let path = icon_path(&dir, &apps[*i].id);
-            if save_icon(&format!("shell:AppsFolder\\{}", apps[*i].id), &path).is_some() {
+            if save_icon(&apps[*i].shell_name(), &path).is_some() {
                 apps[*i].icon = Some(path);
             }
             if (n % 16 == 15 || n + 1 == order.len()) && tx.send(apps.clone()).is_err() {
@@ -185,10 +200,79 @@ fn list() -> windows::core::Result<Vec<App>> {
                 s.filter(|s| !s.is_empty())
             };
             if let (Some(name), Some(id)) = (text(SIGDN_NORMALDISPLAY), text(SIGDN_PARENTRELATIVEPARSING)) {
-                out.push(App { name, id, icon: None });
+                let target = item.cast::<IShellItem2>().ok().and_then(|i| {
+                    let p = i.GetString(&PKEY_Link_TargetParsingPath).ok()?;
+                    let s = p.to_string().ok();
+                    CoTaskMemFree(Some(p.0 as *const _));
+                    s
+                });
+                // Programas clássicos trazem o caminho no próprio id quando não há atalho com destino.
+                let alias = alias_of(target.as_deref().unwrap_or(&id));
+                out.push(App { name, id, icon: None, alias, path: None });
             }
         }
         Ok(out)
+    }
+}
+
+/// "…\\regedit.exe" → "regedit"; ids de pacote (sem `.exe`) não viram apelido.
+fn alias_of(target: &str) -> String {
+    let file = target.rsplit('\\').next().unwrap_or_default();
+    match file.rsplit_once('.') {
+        Some((stem, ext)) if ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("msc") || ext.eq_ignore_ascii_case("cpl") => fold(stem),
+        _ => String::new(),
+    }
+}
+
+/// O que a busca do Windows mostra e a pasta de apps não: atalhos da Área de Trabalho e, no Menu
+/// Iniciar, os de internet (jogos da Steam) e os que não apontam para um programa.
+fn add_shortcuts(apps: &mut Vec<App>) {
+    let mut known: HashSet<String> = apps.iter().map(|a| fold(&a.name)).collect();
+    for root in [&FOLDERID_Programs, &FOLDERID_CommonPrograms, &FOLDERID_Desktop, &FOLDERID_PublicDesktop] {
+        let Some(dir) = known_folder(root) else { continue };
+        let mut files = Vec::new();
+        shortcuts_in(&dir, 4, &mut files);
+        for path in files {
+            let Some(name) = display_name(&path) else { continue };
+            if known.insert(fold(&name)) {
+                let id = path.to_string_lossy().into_owned();
+                apps.push(App { name, id, icon: None, alias: String::new(), path: Some(path) });
+            }
+        }
+    }
+}
+
+fn shortcuts_in(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let path = e.path();
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            if depth > 0 {
+                shortcuts_in(&path, depth - 1, out);
+            }
+        } else if path.extension().is_some_and(|x| ["lnk", "url", "appref-ms"].iter().any(|k| x.eq_ignore_ascii_case(k))) {
+            out.push(path);
+        }
+    }
+}
+
+fn known_folder(id: &GUID) -> Option<PathBuf> {
+    unsafe {
+        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.map(PathBuf::from)
+    }
+}
+
+/// O nome que o Explorer mostra (sem extensão e traduzido).
+fn display_name(path: &Path) -> Option<String> {
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None).ok()?;
+        let p = item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.filter(|s| !s.is_empty())
     }
 }
 
@@ -208,8 +292,8 @@ fn fold(s: &str) -> String {
         .collect()
 }
 
-/// Índices dos apps que casam com a busca: nome que começa com ela, depois palavra que começa,
-/// depois qualquer trecho (todas as palavras digitadas precisam aparecer).
+/// Índices dos apps que casam com a busca: nome que começa com ela (ou o programa exato), depois
+/// palavra que começa, programa que começa e qualquer trecho do nome.
 pub fn search(apps: &[App], query: &str) -> Vec<usize> {
     let q = fold(query.trim());
     let words: Vec<&str> = q.split_whitespace().collect();
@@ -218,15 +302,19 @@ pub fn search(apps: &[App], query: &str) -> Vec<usize> {
         .enumerate()
         .filter_map(|(i, a)| {
             let n = fold(&a.name);
-            if !words.iter().all(|w| n.contains(w)) {
+            let named = words.iter().all(|w| n.contains(w));
+            let aliased = !q.is_empty() && a.alias.starts_with(&q);
+            if !named && !aliased {
                 return None;
             }
-            let rank = if n.starts_with(&q) {
+            let rank = if n.starts_with(&q) || (aliased && a.alias == q) {
                 0
-            } else if words.iter().all(|w| n.split_whitespace().any(|p| p.starts_with(w))) {
+            } else if named && words.iter().all(|w| n.split_whitespace().any(|p| p.starts_with(w))) {
                 1
-            } else {
+            } else if aliased {
                 2
+            } else {
+                3
             };
             Some((rank, i))
         })
@@ -240,7 +328,7 @@ mod tests {
     use super::*;
 
     fn apps(names: &[&str]) -> Vec<App> {
-        names.iter().map(|n| App { name: (*n).into(), id: (*n).into(), icon: None }).collect()
+        names.iter().map(|n| App { name: (*n).into(), id: (*n).into(), icon: None, alias: String::new(), path: None }).collect()
     }
 
     #[test]
@@ -251,6 +339,16 @@ mod tests {
         assert_eq!(search(&a, "studio vis"), [3]);
         assert_eq!(search(&a, ""), [0, 1, 2, 3]);
         assert!(search(&a, "xyz").is_empty());
+    }
+
+    #[test]
+    fn finds_by_program_name() {
+        let mut a = apps(&["Editor do Registro", "Registro de Voz", "Prompt de Comando"]);
+        a[0].alias = alias_of("C:\\Windows\\regedit.exe");
+        a[2].alias = alias_of("{1AC14E77}\\cmd.exe");
+        assert_eq!(search(&a, "regedit"), [0]);
+        assert_eq!(search(&a, "cmd"), [2]);
+        assert_eq!(alias_of("Microsoft.WindowsCalculator_8wekyb!App"), "");
     }
 
     #[test]
