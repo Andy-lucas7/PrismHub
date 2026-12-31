@@ -2,12 +2,14 @@
 //! que mede apenas o que está à vista e dorme quando não há nada para medir.
 
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::overlay::sys::Probe;
 use crate::system::controls;
 
 const PERIOD: Duration = Duration::from_secs(2);
+/// Uma leitura feita antes de o volume mudar aqui ainda pode chegar por este tempo.
+const STALE: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Want {
@@ -29,6 +31,8 @@ pub struct Live {
     rx: mpsc::Receiver<Now>,
     want: Want,
     pub now: Now,
+    /// Quando o próprio hub mudou o volume.
+    set_at: Option<Instant>,
 }
 
 fn percent(v: f32) -> u8 {
@@ -74,7 +78,7 @@ impl Live {
                 }
             }
         });
-        Self { tx, rx, want: Want::default(), now: Now::default() }
+        Self { tx, rx, want: Want::default(), now: Now::default(), set_at: None }
     }
 
     pub fn want(&mut self, w: Want) {
@@ -84,9 +88,18 @@ impl Live {
         }
     }
 
+    /// O volume que o hub acabou de pôr (0 a 1).
+    pub fn volume_is(&mut self, v: f32) {
+        self.now.volume = Some(percent(v * 100.0));
+        self.set_at = Some(Instant::now());
+    }
+
     /// `true` = algum número mudou.
     pub fn poll(&mut self) -> bool {
-        let Some(n) = self.rx.try_iter().last() else { return false };
+        let Some(mut n) = self.rx.try_iter().last() else { return false };
+        if self.set_at.is_some_and(|t| t.elapsed() < STALE) {
+            n.volume = self.now.volume;
+        }
         let changed = n != self.now;
         self.now = n;
         changed

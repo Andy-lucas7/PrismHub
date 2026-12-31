@@ -7,10 +7,11 @@ use std::time::{Duration, Instant};
 
 use nivra::Font;
 use prism_ui::input::NavAction as N;
+use prism_ui::Direction;
 
-use super::layout::{self, AppRef, Item, Kind, Turn, Widget};
+use super::layout::{self, AppRef, Item, Kind, Plate, Turn, Widget};
 use super::pen::{grow, lerp, lerp_r, stagger, white, At, Pen, HEAD, R};
-use super::{folder_rect, rect_of, walls, Cell, Do, Mode, PcScreen, Q, TASKS};
+use super::{folder_rect, panel, rect_of, walls, Cell, Do, Mode, PcScreen, BRIGHT, Q, SLIDER, TASKS, VOLUME};
 use crate::screens::tv::paint::Painter;
 use crate::system::radios::RadioWhich;
 use crate::ui::fx;
@@ -42,9 +43,24 @@ fn cap(s: &str) -> String {
     c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
 }
 
-/// Gradiente do azulejo de um app: grafite com um toque da cor do ícone. Ícone escuro ganha um claro.
-fn tile_colors(c: [f32; 3]) -> ([f32; 4], [f32; 4]) {
-    let lum = c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11;
+fn luma(c: &[f32]) -> f32 {
+    c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11
+}
+
+/// Gradiente do azulejo de um app de cor `c`. O ícone nunca some nele: um claro não fica no branco,
+/// um escuro não fica no grafite, e a cor do app vem mais funda que a do desenho.
+fn tile_colors(plate: Plate, c: [f32; 3]) -> ([f32; 4], [f32; 4]) {
+    let lum = luma(&c);
+    let (hi, lo) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+    match plate {
+        Plate::White if lo < 0.8 => return ([1.0; 4], [0.9, 0.91, 0.94, 1.0]),
+        Plate::Tinted if lum >= 0.2 && hi - lo > 0.12 => {
+            let at = |k: f32| [c[0] / hi * k, c[1] / hi * k, c[2] / hi * k, 1.0];
+            return (at(0.66), at(0.4));
+        }
+        _ => {}
+    }
+    // Grafite com um toque da cor do ícone; um ícone escuro ganha um claro.
     let (a, b) = if lum < 0.2 { ([0.96, 0.96, 0.97], [0.8, 0.81, 0.85]) } else { ([0.25, 0.255, 0.29], [0.1, 0.105, 0.13]) };
     let t = if lum < 0.2 { 0.0 } else { 0.35 };
     let mix = |g: [f32; 3], k: f32| [lerp(g[0], c[0] * k, t), lerp(g[1], c[1] * k, t), lerp(g[2], c[2] * k, t), 1.0];
@@ -61,8 +77,12 @@ impl Pen<'_> {
             self.text(&first, head(r.w * 0.44, 600), r.x + r.w * 0.5, r.y + r.h * 0.5, At::Mid, white(0.9));
             return;
         };
+        if !full && self.plate_of == Plate::Bare {
+            self.cover(&path, r, 0.0, white(1.0));
+            return;
+        }
         if !full {
-            let (a, b) = tile_colors(color);
+            let (a, b) = tile_colors(self.plate_of, color);
             self.gradient(r, radius, a, b, [0.0, 1.0]);
         }
         let at = if full { r } else { grow(r, -r.w * 0.17) };
@@ -113,6 +133,7 @@ impl PcScreen {
         let mut c = Pen::new(p, BACK);
         c.icons = self.icons.take();
         c.milk = self.milk();
+        c.plate_of = self.lay.look.plate;
         let (deep, look, edit) = (self.deep(), self.level(Mode::Look), self.edit.value);
         let page = self.slide.value;
         c.wall = (1.09 + 0.05 * deep, [(page - 4.0) * 16.0 / 1920.0, 0.0]);
@@ -267,7 +288,10 @@ impl PcScreen {
 
     fn draw_app(&self, c: &mut Ctx, a: &AppRef, r: R, f: f32) {
         let t = R::new(r.x + r.w * 0.5 - 52.0, r.y + 6.0, 104.0, 104.0);
-        c.shadow(t, 30.0, 24.0 + 12.0 * f, 10.0 + 6.0 * f, 0.26 + 0.1 * f);
+        // Só o ícone: a sombra de um quadrado denunciaria um azulejo que não existe.
+        if c.plate_of != Plate::Bare || c.icons.as_mut().and_then(|i| i.get(&a.id)).is_none_or(|i| i.full) {
+            c.shadow(t, 30.0, 24.0 + 12.0 * f, 10.0 + 6.0 * f, 0.26 + 0.1 * f);
+        }
         c.app(a, t, 30.0);
         c.ring(grow(t, 7.0), 36.0, f);
         self.draw_label(c, &a.name, r, f);
@@ -296,13 +320,11 @@ impl PcScreen {
         let live = self.mode == Mode::Home && !self.editing;
         c.with([960.0, 70.0], 1.0, 0.0, [0.0, -24.0 * edit], a * (1.0 - edit), |c| {
             let cat = R::new(96.0, 38.0, 64.0, 64.0);
-            let tabs = R::new(800.0, 40.0, 320.0, 60.0);
+            let console = R::new(176.0, 38.0, 64.0, 64.0);
             if live {
                 c.hits.push((c.on_screen(cat), Cell::Cat));
+                c.hits.push((c.on_screen(console), Cell::Console));
                 c.hits.push((c.on_screen(TASKS), Cell::Tasks));
-                for (i, t) in [Cell::Console, Cell::Pc].into_iter().enumerate() {
-                    c.hits.push((c.on_screen(R::new(800.0 + i as f32 * 160.0, 40.0, 160.0, 60.0)), t));
-                }
             }
             let f = self.lit(Mode::Home, Cell::Cat);
             c.tile(cat, 32.0);
@@ -312,15 +334,12 @@ impl PcScreen {
             c.glyph('\u{E7C4}', 28.0, mid(TASKS), white(1.0));
             c.ring(grow(TASKS, 7.0), 39.0, self.lit(Mode::Home, Cell::Tasks));
 
+            // Console: o par do botão PC de lá, com o mesmo vidro e o mesmo foco.
             c.z = TOP;
-            c.tile(tabs, 30.0);
-            for (i, (cell, name)) in [(Cell::Console, "Console"), (Cell::Pc, "PC")].into_iter().enumerate() {
-                let r = R::new(804.0 + i as f32 * 156.0, 44.0, 156.0, 52.0);
-                let on = fx::on(("pc.tab", i), (i == 1) == self.want);
-                c.rect(r, 26.0, white(0.24 * on));
-                c.text(name, head(24.0, 600), r.x + r.w * 0.5, 70.0, At::Mid, white(0.72 + 0.28 * on));
-                c.ring(grow(r, 6.0), 32.0, self.lit(Mode::Home, cell));
-            }
+            let f = self.lit(Mode::Home, Cell::Console);
+            c.tile(console, 32.0);
+            c.rect(console, 32.0, white(f));
+            c.glyph('\u{E7FC}', 28.0, mid(console), on_color(f));
 
             // A hora só aparece aqui quando a página não tem um relógio.
             let has = self.lay.items.iter().any(|i| i.page == self.page && matches!(i.kind, Kind::Widget(Widget::Clock | Widget::Cat)));
@@ -375,7 +394,8 @@ impl PcScreen {
         let home = fx::on("pc.h.home", !self.editing && self.grab.is_none());
         let grab = fx::on("pc.h.grab", self.grab.is_some());
         if home > 0.01 {
-            c.hints(&[(&[N::Confirm], "Abrir"), (&[N::Options], "Todos os apps"), (&[N::Dismiss], "Buscar"), (&[N::Favorite], "Editar"), (&[N::TabPrev, N::TabNext], "Páginas"), (&[N::Start], "Aparência")], a * home);
+            let open = if self.bar_of(self.focus[0]).is_some() { "Ajustar" } else { "Abrir" };
+            c.hints(&[(&[N::Confirm], open), (&[N::Options], "Todos os apps"), (&[N::Dismiss], "Buscar"), (&[N::Favorite], "Editar"), (&[N::TabPrev, N::TabNext], "Páginas"), (&[N::Start], "Aparência")], a * home);
         }
         if edit > 0.01 {
             c.hints(&[(&[N::Confirm], "Pegar"), (&[N::TabPrev, N::TabNext], "Tamanho"), (&[N::Options], "Adicionar widget"), (&[N::Start], "Opções"), (&[N::Favorite], "Concluir")], a * edit);
@@ -389,7 +409,8 @@ impl PcScreen {
             }
         }
         if grab > 0.01 {
-            c.hints(&[(&[N::Back], "Pronto")], a * grab);
+            let volume = self.grab.is_some_and(|u| self.bar_of(Cell::Item(u)).is_some());
+            c.hints(&[(&[N::Move(Direction::Up)], if volume { "Volume" } else { "Música" }), (&[N::Back], "Pronto")], a * grab);
         }
     }
 
@@ -409,7 +430,7 @@ impl PcScreen {
             Widget::Cat => self.w_cat(p, q, cat),
             Widget::Music => self.w_music(p, q, grab),
             Widget::Calendar => self.w_calendar(p, q),
-            Widget::Volume => self.w_volume(p, q, grab),
+            Widget::Volume => self.w_volume(p, q),
             Widget::LastGame => self.w_game(p, q),
             Widget::Pad => self.w_pad(p, q),
             Widget::System => self.w_system(p, q),
@@ -552,15 +573,21 @@ impl PcScreen {
         p.text(&cap(MONTHS[usize::from(m.clamp(1, 12)) - 1]), head(28.0, 500), x, r.y + r.h * 0.84, At::Mid, white(0.86));
     }
 
-    fn w_volume(&self, p: &mut Pen, r: R, grab: bool) {
-        let v = self.live.as_ref().and_then(|l| l.now.volume).unwrap_or(0);
-        let h = r.h * fx_value("pc.vol", f32::from(v) / 100.0);
-        p.rect_in(R::new(r.x, r.y + r.h - h, r.w, h), r, 44.0, white(0.92));
-        let g = if v == 0 { '\u{E74F}' } else { '\u{E767}' };
-        p.glyph(g, 44.0, [r.x + r.w * 0.5, r.y + r.h - 56.0], if h > 60.0 { [0.0, 0.0, 0.0, 0.85] } else { white(1.0) });
-        let on = fx::on("pc.vol.n", grab);
-        let dark = h > r.h - 50.0;
-        p.text(&v.to_string(), head(34.0, 600), r.x + r.w * 0.5, r.y + 46.0, At::Mid, if dark { [0.0, 0.0, 0.0, on] } else { white(on) });
+    fn w_volume(&self, p: &mut Pen, r: R) {
+        let v = self.bars[VOLUME].as_ref().map_or(0.0, |b| b.value.clamp(0.0, 1.0));
+        let h = r.h * v;
+        let (above, fill) = (R::new(r.x, r.y, r.w, r.h - h), R::new(r.x, r.y + r.h - h, r.w, h));
+        p.rect_in(fill, r, 44.0, white(0.92));
+        // Branco fora do nível e preto dentro: na divisa, cada metade do desenho tem a sua cor.
+        let (g, n) = (if v <= 0.004 { '\u{E74F}' } else { '\u{E767}' }, format!("{:.0}", v * 100.0));
+        for (part, ink) in [(above, white(1.0)), (fill, on_color(1.0))] {
+            if part.h > 0.5 {
+                p.within = Some(part);
+                p.glyph(g, 44.0, [r.x + r.w * 0.5, r.y + r.h - 56.0], ink);
+                p.text(&n, head(36.0, 600), r.x + r.w * 0.5, r.y + 48.0, At::Mid, ink);
+            }
+        }
+        p.within = None;
     }
 
     fn w_game(&self, p: &mut Pen, r: R) {
@@ -625,6 +652,7 @@ impl PcScreen {
         c.icons = self.icons.take();
         c.hits = std::mem::take(&mut self.hits);
         c.milk = self.milk();
+        c.plate_of = self.lay.look.plate;
         if self.mode != Mode::Home {
             c.hits.clear();
         }
@@ -737,8 +765,8 @@ impl PcScreen {
                     self.draw_field(c, &self.query, "Buscar app", R::new(r.x + 76.0, r.y, r.w - 160.0, r.h), head(28.0, 500), At::Left, f);
                     if !hint.is_empty() && !self.typing {
                         let key = R::new(r.x + r.w - 56.0, r.y + 18.0, 36.0, 36.0);
-                        c.rect(key, 18.0, white(0.92));
-                        c.text(hint, head(20.0, 600), key.x + 18.0, key.y + 18.0, At::Mid, BLACK);
+                        c.key(key, 18.0);
+                        c.text(hint, head(20.0, 600), key.x + 18.0, key.y + 18.0, At::Mid, white(1.0));
                     }
                     c.ring(grow(r, 7.0), 43.0, f);
                 }),
@@ -780,10 +808,10 @@ impl PcScreen {
     }
 
     fn look_panel(&self, c: &mut Ctx, v: f32) {
-        let r = R::new(1216.0, 48.0, 656.0, 908.0);
+        let r = R::new(1216.0, 48.0, 656.0, 952.0);
         c.panel(r, 56.0, v.min(1.0));
         c.text("Aparência", head(44.0, 600), 1258.0, 104.0, At::Left, white(1.0));
-        for (s, y) in [("Fundo", 170.0), ("Fonte do relógio", 482.0), ("Troca de página", 664.0), ("Vidro", 846.0)] {
+        for (s, y) in [("Fundo", 170.0), ("Fonte do relógio", 482.0), ("Troca de página", 660.0), ("Ícones", 772.0), ("Vidro", 884.0)] {
             c.text(s, head(24.0, 600), 1258.0, y, At::Left, white(0.66));
         }
         let look = &self.lay.look;
@@ -811,6 +839,7 @@ impl PcScreen {
                         Cell::Font(i) => (look.font == i, layout::FONTS[i], layout::FONTS[i]),
                         Cell::Turn(i) => (look.turn == Turn::ALL[i].0, Turn::ALL[i].1, HEAD),
                         Cell::Glass(i) => (look.glass == i, layout::GLASS[i].0, HEAD),
+                        Cell::Plate(i) => (look.plate == Plate::ALL[i].0, Plate::ALL[i].1, HEAD),
                         _ => (false, "", HEAD),
                     };
                     let on = fx::on(("pc.set", cell), on);
@@ -876,7 +905,7 @@ impl PcScreen {
                     Widget::Cat => self.w_cat(c, r, 1.0),
                     Widget::Music => self.w_music(c, r, false),
                     Widget::Calendar => self.w_calendar(c, r),
-                    Widget::Volume => self.w_volume(c, r, false),
+                    Widget::Volume => self.w_volume(c, r),
                     Widget::LastGame => self.w_game(c, r),
                     Widget::Pad => self.w_pad(c, r),
                     Widget::System => self.w_system(c, r),
@@ -972,6 +1001,13 @@ impl PcScreen {
                 Q::Music => "Música",
                 Q::Game => "Último jogo",
                 Q::Pad => "Controle",
+                Q::Output => "Trocar a saída de som",
+                Q::Energy => "Trocar o modo de energia",
+                Q::Mic if self.muted == Some(true) => "Ligar o microfone",
+                Q::Mic => "Silenciar o microfone",
+                Q::Files => "Explorador de Arquivos",
+                Q::Tasks => "Gerenciador de Tarefas",
+                Q::Windows => "Configurações do Windows",
                 Q::Lock => "Bloquear",
                 Q::Sleep if armed => "Aperte de novo para suspender",
                 Q::Restart if armed => "Aperte de novo para reiniciar",
@@ -983,14 +1019,15 @@ impl PcScreen {
             c.text(s, head(30.0, 600), 96.0, 1028.0, At::Left, white(e));
         }
         let note = matches!(self.focus[Mode::Quick as usize], Cell::Note(_));
-        let bar = matches!(self.focus[Mode::Quick as usize], Cell::Quick(Q::Bright | Q::Volume));
+        let bar = self.bar_of(self.focus[Mode::Quick as usize]);
         let list = match self.focus[Mode::Quick as usize] {
             Cell::Quick(Q::Wifi) => Some("Redes"),
             Cell::Quick(Q::Bluetooth) => Some("Aparelhos"),
             _ => None,
         };
-        if bar {
-            c.hints(&[(&[N::Back], "Voltar")], e);
+        if let Some(at) = bar {
+            let mute: &[(&[N], &str)] = &[(&[N::Confirm], "Mudo"), (&[N::Move(Direction::Left)], "Ajustar"), (&[N::Back], "Voltar")];
+            c.hints(&mute[usize::from(at == BRIGHT)..], e);
         } else if let Some(list) = list {
             c.hints(&[(&[N::Confirm], "Usar"), (&[N::Options], list), (&[N::TabPrev, N::TabNext], "Faixa"), (&[N::Back], "Voltar")], e);
         } else {
@@ -1003,7 +1040,7 @@ impl PcScreen {
         let radius = match q {
             Q::Wifi | Q::Bluetooth => 64.0,
             Q::Bright | Q::Volume => 58.0,
-            Q::Music | Q::Game | Q::Pad => 44.0,
+            Q::Music | Q::Game => 44.0,
             _ => 64.0,
         };
         match q {
@@ -1014,17 +1051,12 @@ impl PcScreen {
                     (self.radios.bluetooth, "Bluetooth", '\u{E702}', RadioWhich::Bluetooth)
                 };
                 let t = fx::on(("pc.radio", which == RadioWhich::Wifi), on == Some(true));
-                c.chip(r, radius, t);
-                c.glyph(g, 36.0, [r.x + 58.0, m[1]], on_color(t));
-                c.text(name, head(26.0, 600), r.x + 98.0, m[1] - 16.0, At::Left, on_color(t));
-                let s = match on {
+                let state = match on {
                     Some(true) => "Ligado",
                     Some(false) => "Desligado",
                     None => "Ver opções",
                 };
-                let mut ink = on_color(t);
-                ink[3] = 0.66;
-                c.text(s, head(21.0, 400), r.x + 98.0, m[1] + 18.0, At::Left, ink);
+                pill(c, r, g, name, state, t);
             }
             Q::Music => {
                 c.chip(r, radius, 0.0);
@@ -1035,14 +1067,34 @@ impl PcScreen {
                 self.w_game(c, r);
             }
             Q::Pad => {
-                c.chip(r, radius, 0.0);
-                self.w_pad(c, r);
+                let text = match self.pad {
+                    Some((v, true)) => format!("{v}%, carregando"),
+                    Some((v, _)) => format!("{v}%"),
+                    None => "Sem bateria".into(),
+                };
+                pill(c, r, '\u{E7FC}', "Controle", &text, 0.0);
             }
+            Q::Output => {
+                let name = self.outputs.list.get(self.outputs.current).map_or("Nenhuma", |o| panel::short(&o.1));
+                pill(c, r, '\u{E7F5}', "Saída de som", name, 0.0);
+            }
+            Q::Energy => pill(c, r, '\u{E945}', "Energia", self.energy.as_ref().map_or("", |e| e.label()), 0.0),
+            Q::Mic => {
+                let on = self.muted == Some(false);
+                let t = fx::on("pc.mic", on);
+                pill(c, r, if on { '\u{E720}' } else { '\u{F781}' }, "Microfone", if on { "Ligado" } else { "Mudo" }, t);
+            }
+            Q::Files => pill(c, r, '\u{E8B7}', "Arquivos", "Explorador", 0.0),
+            Q::Tasks => {
+                let cpu = self.live.as_ref().map_or(0, |l| l.now.cpu);
+                pill(c, r, '\u{E9D9}', "Tarefas", &format!("CPU {cpu}%"), 0.0);
+            }
+            Q::Windows => pill(c, r, '\u{E770}', "Windows", "Ajustes", 0.0),
             Q::Bright | Q::Volume => {
                 c.chip(r, radius, 0.0);
-                let raw = self.bars[usize::from(q == Q::Volume)].as_ref().map_or(0.0, |b| b.value);
+                let raw = self.bars[if q == Q::Volume { VOLUME } else { BRIGHT }].as_ref().map_or(0.0, |b| b.value);
                 let v = raw.clamp(0.0, 1.0);
-                let bar = R::new(r.x + 47.0, m[1] - 17.0, 424.0, 34.0);
+                let bar = R::new(r.x + SLIDER.1, m[1] - 17.0, SLIDER.2, 34.0);
                 c.rect(bar, 17.0, white(0.16));
                 c.rect(R::new(bar.x, bar.y, (bar.w * v).max(34.0), 34.0), 17.0, white(0.96));
                 let g = match q {
@@ -1083,7 +1135,7 @@ impl PcScreen {
         c.z = LAUNCH;
         c.hits.clear();
         let color = c.icons.as_mut().and_then(|i| i.get(&l.app.id)).map_or([0.2, 0.21, 0.24], |i| i.color);
-        let (a, b) = tile_colors(color);
+        let (a, b) = tile_colors(self.lay.look.plate, color);
         let off = c.full();
         let from = R::new(l.from.x + off.x, l.from.y + off.y, l.from.w, l.from.h);
         let to = off;
@@ -1092,12 +1144,26 @@ impl PcScreen {
         let side = lerp(104.0, 190.0, t);
         let m = mid(r);
         c.fade((t * 5.0).min(1.0), |c| c.app(&l.app, R::new(m[0] - side * 0.5, m[1] - side * 0.5 - 30.0 * t, side, side), side * 0.29));
-        let dark = a[0] > 0.7;
-        let ink = if dark { [0.0, 0.0, 0.0, 1.0] } else { white(1.0) };
+        let ink = if luma(&a) > 0.6 { [0.0, 0.0, 0.0, 1.0] } else { white(1.0) };
         c.fade(t * 3.0 - 2.0, |p| {
             p.text(&l.app.name, head(40.0, 600), 960.0, 540.0 + 130.0, At::Mid, ink);
         });
     }
+}
+
+/// Botão largo do painel: símbolo, nome e estado. `on` = ligado, em branco.
+fn pill(c: &mut Pen, r: R, g: char, name: &str, state: &str, on: f32) {
+    let y = r.y + r.h * 0.5;
+    // Os estreitos levam o símbolo e as letras menores.
+    let (icon, text, sizes) = if r.w < 240.0 { (46.0, 78.0, [30.0, 23.0, 19.0]) } else { (58.0, 98.0, [36.0, 26.0, 21.0]) };
+    c.chip(r, 64.0, on);
+    c.glyph(g, sizes[0], [r.x + icon, y], on_color(on));
+    c.text(name, head(sizes[1], 600), r.x + text, y - 16.0, At::Left, on_color(on));
+    let mut ink = on_color(on);
+    ink[3] = 0.66;
+    let font = head(sizes[2], 400);
+    let state = c.fit(state, font, r.w - text - 22.0);
+    c.text(&state, font, r.x + text, y + 18.0, At::Left, ink);
 }
 
 /// Um valor de 0 a 1 que passa suave ao novo número, em passos de 1%.
@@ -1119,5 +1185,24 @@ fn controls(p: &mut Pen, x: f32, y: f32, gap: f32, playing: bool, grab: bool, si
     for (i, g) in ['\u{E892}', if playing { '\u{E769}' } else { '\u{E768}' }, '\u{E893}'].into_iter().enumerate() {
         let (s, a) = if i == 1 { (size * 1.3, 1.0) } else { (size, 0.7 + 0.3 * on) };
         p.glyph(g, s, [x + (i as f32 - 1.0) * gap, y], white(a));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn o_icone_nunca_some_no_fundo() {
+        let far = |plate, c: [f32; 3]| {
+            let (a, b) = tile_colors(plate, c);
+            (luma(&c) - (luma(&a) + luma(&b)) * 0.5).abs()
+        };
+        for plate in [Plate::Graphite, Plate::White, Plate::Tinted] {
+            // Branco, preto, verde e o azul do Discord.
+            for c in [[0.98, 0.98, 0.98], [0.05, 0.05, 0.05], [0.11, 0.84, 0.38], [0.35, 0.4, 0.95]] {
+                assert!(far(plate, c) > 0.12, "{plate:?} {c:?}");
+            }
+        }
     }
 }

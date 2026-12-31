@@ -441,8 +441,8 @@ fn fs_blur(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let y = dot(s, vec3<f32>(0.299, 0.587, 0.114));
         s = clamp(mix(vec3<f32>(y), s, 1.6), vec3<f32>(0.0), vec3<f32>(1.0));
         s = s * (0.96 - 0.3 * smoothstep(0.3, 0.8, y)) + 0.02;
-        // Grão fino do vidro fosco.
-        s += (h3(i32(pos.x), i32(pos.y), 3) - 0.5) * 0.026;
+        // Meio nível de pontilhado, só para o degradê não sair em faixas.
+        s += (fract(52.9829189 * fract(dot(pos.xy, vec2<f32>(0.06711056, 0.00583715)))) - 0.5) / 255.0;
     }
     return vec4<f32>(s, 1.0);
 }
