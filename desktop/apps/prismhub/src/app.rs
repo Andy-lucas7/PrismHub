@@ -2793,7 +2793,8 @@ impl App {
                 continue;
             }
             // A busca, no controle, é o L3 como no Android (com um jogo aberto, o L3 é do card).
-            if pad && a == NavAction::Dismiss {
+            // A Home PC já trata o L3 como busca; para ela, `Help` é o painel rápido.
+            if pad && a == NavAction::Dismiss && !self.pc_top() {
                 a = NavAction::Help;
             }
             if self.handheld.is_active() || self.handheld.settings_open() || self.handheld.quick_open() {
