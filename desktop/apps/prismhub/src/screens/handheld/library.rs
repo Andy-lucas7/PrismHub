@@ -110,7 +110,6 @@ pub(super) fn draw(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], scann
         LibraryStyle::Gallery => grid(hh, p, games, &f),
         _ => carousel(hh, p, games, &f),
     }
-    preload(hh, p, games, &f);
     if let Some(t) = hh.entered.1 {
         let x = t.elapsed().as_secs_f32() / 0.28;
         if x < 1.0 {
@@ -130,52 +129,6 @@ fn art_of(style: LibraryStyle, g: &Game) -> (Option<std::path::PathBuf>, (f32, f
         LibraryStyle::Row => (cover_art(g), ROW_FOCUS),
         LibraryStyle::Gallery => (cover_art(g), GRID_CARD),
         _ => (cover_art(g), CAROUSEL_CARD),
-    }
-}
-
-/// Quantas capas além das visíveis ficam carregadas, de cada lado.
-const AHEAD: usize = 4;
-
-/// Carrega antes o que a próxima seta mostra: as capas logo fora da tela, com as logos, e o fundo dos
-/// jogos vizinhos ao em foco.
-fn preload(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
-    let style = hh.style();
-    let n = hh.list.len();
-    let (seen, ahead) = match style {
-        LibraryStyle::Gallery => {
-            let row = hh.grid_row.max(0.0) as usize;
-            (row * GRID_COLS..((row + GRID_ROWS_VISIBLE + 2) * GRID_COLS).min(n), GRID_COLS)
-        }
-        LibraryStyle::Shelf => (visible(hh, (f.w / f.u * 0.5) / (SPINE_W + SPINE_GAP) + 3.0), AHEAD),
-        LibraryStyle::Orbit => (visible(hh, 5.0), AHEAD),
-        LibraryStyle::Row => (visible(hh, 6.5), AHEAD),
-        _ => (visible(hh, 4.5), AHEAD),
-    };
-    for k in (seen.end..(seen.end + ahead).min(n)).chain(seen.start.saturating_sub(ahead)..seen.start) {
-        let g = &games[hh.list[k]];
-        let (path, (w, h)) = art_of(style, g);
-        if let Some(path) = path {
-            p.prefetch(&path, Need::Cover(f.s(w), f.s(h)));
-        }
-        if let Some(l) = g.art.logo.as_deref().filter(|l| style != LibraryStyle::Shelf && super::is_image(l) && logo_overlay(g)) {
-            // A caixa da logo em `card_label`.
-            p.prefetch(l, Need::Contain(f.s(w * 0.78), f.s(h * 0.22)));
-        }
-    }
-    let (sw, sh) = p.size();
-    let near = [hh.index + 1, hh.index.wrapping_sub(1), hh.index + 2];
-    for k in near.into_iter().filter(|k| *k < n) {
-        let g = &games[hh.list[k]];
-        if let Some(art) = Handheld::background_art(g) {
-            // O tamanho que `image_backdrop` pede.
-            p.prefetch(&art, Need::Cover(sw * 0.24, sh * 0.24));
-        }
-        if style == LibraryStyle::Shelf {
-            // Na prateleira só aparece a lombada; a capa entra quando a caixa abre.
-            if let Some(cover) = cover_art(g) {
-                p.prefetch(&cover, Need::Cover(f.s(FOCUS_H * 2.0 / 3.0), f.s(FOCUS_H)));
-            }
-        }
     }
 }
 
