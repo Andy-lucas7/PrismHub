@@ -1,6 +1,7 @@
 //! As páginas Som, Tela, Energia e Sistema das configurações. As leituras e as mudanças rodam
 //! numa thread própria; a tela só mostra a última fotografia. Tudo se escolhe na própria página;
-//! só a lista de fusos, longa demais, abre como subpágina.
+//! resolução, taxa, escala, segunda tela e
+//! fuso abrem a lista de valores como subpágina, e escolher já aplica.
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -35,12 +36,36 @@ pub enum Field {
     ScreenOff,
     Sleep,
     Zone,
+    Projection,
 }
 
 impl Field {
-    /// Muda a tela: só vale depois de "Aplicar", e volta sozinho sem "Manter".
-    fn needs_apply(self) -> bool {
-        matches!(self, Field::Resolution | Field::Rate | Field::Scale)
+    /// Nome da linha que abre a lista e título dela.
+    pub fn title(self) -> &'static str {
+        match self {
+            Field::Resolution => "Resolução",
+            Field::Rate => "Taxa de atualização",
+            Field::Scale => "Escala do Windows",
+            Field::Output => "Saída de áudio",
+            Field::Input => "Microfone",
+            Field::Plan => "Plano de energia",
+            Field::ScreenOff => "Desligar a tela",
+            Field::Sleep => "Suspender o PC",
+            Field::Zone => "Fuso horário",
+            Field::Projection => "Segunda tela",
+        }
+    }
+
+    /// Id da linha que abre a lista deste ajuste.
+    pub fn row_id(self) -> &'static str {
+        match self {
+            Field::Resolution => "list_resolution",
+            Field::Rate => "list_rate",
+            Field::Scale => "list_scale",
+            Field::Zone => "list_zone",
+            Field::Projection => "list_projection",
+            Field::Output | Field::Input | Field::Plan | Field::ScreenOff | Field::Sleep => "",
+        }
     }
 }
 
@@ -134,8 +159,8 @@ pub struct SystemPage {
     /// Janela do hub: a tela ajustada é a dela.
     pub hwnd: isize,
     pub shared: Shared,
-    /// A lista de fusos está aberta.
-    pub zones_open: bool,
+    /// Ajuste com a lista de valores aberta.
+    pub list_open: Option<Field>,
     draft: Option<Draft>,
     pub pending: Option<Pending>,
     snap: Option<Snapshot>,
@@ -214,7 +239,7 @@ impl SystemPage {
         }
         if let Some(d) = &self.draft {
             moving = true;
-            if !d.field.needs_apply() && !d.sent && d.at.elapsed() > SETTLE {
+            if !d.sent && d.at.elapsed() > SETTLE {
                 self.apply();
             }
         }
@@ -279,6 +304,11 @@ impl SystemPage {
                 (IDLE_MINUTES.iter().map(|m| minutes_label(m * 60)).collect(), near.map(|n| n.0))
             }
             Field::Zone => (s.zones.list.iter().map(|z| z.1.clone()).collect(), s.zones.current),
+            // Com a tela virtual ligada, quem cuida da projeção é a transmissão.
+            Field::Projection => {
+                let at = s.projection.filter(|_| !s.virtual_screen)?;
+                (PROJECTIONS.iter().map(|p| p.0.to_string()).collect(), Some(at))
+            }
         };
         (!list.is_empty()).then(|| (list, at.unwrap_or(0)))
     }
@@ -294,8 +324,14 @@ impl SystemPage {
             value: list[at].clone(),
             prev: at > 0,
             next: at + 1 < list.len(),
-            apply: field.needs_apply() && at != now,
         })
+    }
+
+    /// Linha que abre a lista de valores, com o valor em uso na descrição.
+    fn opener(&self, field: Field, note: &str) -> Option<Row> {
+        let (list, now) = self.values(field)?;
+        let desc = if note.is_empty() { list[now].clone() } else { format!("{} · {note}", list[now]) };
+        Some(action(field.row_id(), field.title(), desc, "Escolher"))
     }
 
     /// Uma linha por valor, com o em uso marcado.
@@ -304,7 +340,7 @@ impl SystemPage {
         list.into_iter().enumerate().map(|(index, title)| Row::Pick { field, index, title, current: index == now }).collect()
     }
 
-    /// Anda um valor. Nada muda no PC ainda.
+    /// Anda um valor; ele se aplica quando a pessoa para de mexer.
     pub fn nudge(&mut self, field: Field, d: i32) {
         let Some((list, now)) = self.values(field) else { return };
         let at = self.draft.as_ref().filter(|x| x.field == field).map_or(now, |x| x.index);
@@ -333,13 +369,10 @@ impl SystemPage {
         }
     }
 
-    /// Saiu da linha: tempo pendente se aplica; modo de tela não confirmado é esquecido.
+    /// Saiu da linha: o tempo pendente se aplica.
     pub fn flush(&mut self) {
-        match &self.draft {
-            Some(d) if d.sent => {}
-            Some(d) if d.field.needs_apply() => self.draft = None,
-            Some(_) => self.apply(),
-            None => {}
+        if self.draft.as_ref().is_some_and(|d| !d.sent) {
+            self.apply();
         }
     }
 
@@ -384,11 +417,11 @@ impl SystemPage {
         if let Some(on) = snap.and_then(|s| s.screen.as_ref()).and_then(|s| s.hdr) {
             v.push(Row::Toggle { id: "hdr", title: "HDR", desc: "Mais brilho e cor em jogos e vídeos compatíveis".into(), on });
         }
-        let recommended = snap.and_then(|s| s.screen.as_ref()).and_then(|s| s.scale.as_ref()).map(|s| format!("Tamanho de textos e janelas · recomendada {}%", s.recommended));
+        let recommended = snap.and_then(|s| s.screen.as_ref()).and_then(|s| s.scale.as_ref()).map(|s| format!("recomendada {}%", s.recommended));
         let modes = [
-            self.stepper(Field::Resolution, "Resolução", "Quantidade de pontos da imagem"),
-            self.stepper(Field::Rate, "Taxa de atualização", "Imagens por segundo"),
-            self.stepper(Field::Scale, "Escala do Windows", recommended.as_deref().unwrap_or("")),
+            self.opener(Field::Resolution, ""),
+            self.opener(Field::Rate, ""),
+            self.opener(Field::Scale, recommended.as_deref().unwrap_or("")),
         ];
         v.push(Row::Header("Modo da tela"));
         let before = v.len();
@@ -396,15 +429,7 @@ impl SystemPage {
         if v.len() == before {
             v.push(self.empty("O Windows não informou os modos desta tela"));
         }
-        if let Some(sel) = snap.filter(|s| !s.virtual_screen).and_then(|s| s.projection) {
-            v.push(Row::Choice {
-                id: "projection",
-                title: "Segunda tela",
-                options: PROJECTIONS.iter().map(|p| p.0.to_string()).collect(),
-                sel,
-                note: "Como o PC usa a TV ou outro monitor ligado nele".into(),
-            });
-        }
+        v.extend(self.opener(Field::Projection, "como o PC usa a TV ou outro monitor"));
         v
     }
 
@@ -451,31 +476,31 @@ impl SystemPage {
     /// Data, hora e fuso (parte da página Sistema).
     pub(super) fn clock_rows(&self) -> Vec<Row> {
         let mut v = vec![Row::Header("Data e hora"), Row::Info { title: "Agora".into(), value: clock::now() }];
-        if let Some((list, now)) = self.values(Field::Zone) {
-            v.push(action("zones", "Fuso horário", list[now].clone(), "Escolher"));
-        }
+        v.extend(self.opener(Field::Zone, ""));
         v
     }
 
-    pub(super) fn zone_rows(&self) -> Vec<Row> {
+    /// A lista aberta; `page` é o nome da página de onde ela saiu.
+    pub(super) fn list_rows(&self, field: Field, page: &str) -> Vec<Row> {
         // Primeiro a volta, para o mouse e o toque.
-        let mut v = vec![action(BACK, "Voltar", "Sistema", "Voltar")];
-        v.extend(self.picks(Field::Zone));
+        let mut v = vec![action(BACK, "Voltar", page, "Voltar")];
+        v.extend(self.picks(field));
         v
     }
 
-    /// Aplica o valor `index` de um ajuste.
-    pub fn pick(&mut self, field: Field, index: usize) {
-        let (Some(s), None) = (&self.snap, &self.busy) else { return };
+    /// Aplica o valor `index` de um ajuste. `false` = ocupado com outra mudança, nada foi feito.
+    pub fn pick(&mut self, field: Field, index: usize) -> bool {
+        let (Some(s), None) = (&self.snap, &self.busy) else { return false };
         match field {
+            Field::Projection => self.project(index),
             Field::Resolution | Field::Rate => {
-                let Some(screen) = s.screen.clone() else { return };
+                let Some(screen) = s.screen.clone() else { return false };
                 let mode = if field == Field::Resolution {
                     screen.resolutions().get(index).and_then(|&(w, h)| screen.with_resolution(w, h))
                 } else {
                     screen.rates().get(index).map(|&hz| Mode { hz, ..screen.mode })
                 };
-                let Some(mode) = mode.filter(|m| *m != screen.mode) else { return };
+                let Some(mode) = mode.filter(|m| *m != screen.mode) else { return true };
                 let what = format!("{} × {} · {} Hz", mode.width, mode.height, mode.hz);
                 self.run(move || {
                     if !display::try_mode(&screen, mode) {
@@ -487,9 +512,9 @@ impl SystemPage {
                 });
             }
             Field::Scale => {
-                let Some(screen) = s.screen.clone() else { return };
-                let Some(sc) = screen.scale.clone() else { return };
-                let Some(&want) = sc.options.get(index).filter(|p| **p != sc.current) else { return };
+                let Some(screen) = s.screen.clone() else { return false };
+                let Some(sc) = screen.scale.clone() else { return false };
+                let Some(&want) = sc.options.get(index).filter(|p| **p != sc.current) else { return true };
                 let hwnd = self.hwnd;
                 self.run(move || {
                     if !display::set_scale(&screen, want) {
@@ -507,30 +532,34 @@ impl SystemPage {
             }
             Field::Output | Field::Input => {
                 let e = if field == Field::Output { &s.outputs } else { &s.inputs };
-                let Some(id) = e.list.get(index).map(|d| d.0.clone()) else { return };
+                let Some(id) = e.list.get(index).map(|d| d.0.clone()) else { return false };
                 self.write(move || audio::set_default(&id), "O Windows não deixou trocar o aparelho");
             }
             Field::Plan => {
-                let Some(id) = s.plans.get(index).map(|p| p.id) else { return };
+                let Some(id) = s.plans.get(index).map(|p| p.id) else { return false };
                 self.write(move || power::set_plan(&id), "O Windows não deixou trocar o plano");
             }
             Field::ScreenOff | Field::Sleep => {
-                let Some(&m) = IDLE_MINUTES.get(index) else { return };
+                let Some(&m) = IDLE_MINUTES.get(index) else { return false };
                 let what = if field == Field::ScreenOff { Idle::ScreenOff } else { Idle::Sleep };
                 self.write(move || power::set_idle_timeout(what, m * 60), "O Windows não deixou mudar o tempo");
             }
             Field::Zone => {
-                let Some(key) = s.zones.list.get(index).map(|z| z.0.clone()) else { return };
+                let Some(key) = s.zones.list.get(index).map(|z| z.0.clone()) else { return false };
                 self.write(move || clock::set_zone(&key), "O Windows não deixou trocar o fuso");
             }
         }
+        true
     }
 
     /// Botão de uma linha da aba. `None` = não é daqui.
     pub fn action(&mut self, id: &'static str) -> Option<Outcome> {
         let armed = self.armed.take();
+        if let Some(field) = [Field::Resolution, Field::Rate, Field::Scale, Field::Zone, Field::Projection].into_iter().find(|f| f.row_id() == id) {
+            self.list_open = Some(field);
+            return Some(Outcome::Stay);
+        }
         match id {
-            "zones" => self.zones_open = true,
             "suspend" => controls::suspend(),
             "hibernate" => controls::hibernate(),
             "lock" => controls::lock(),
@@ -572,7 +601,7 @@ impl SystemPage {
     }
 
     /// Projeção: pode apagar esta tela, então também fica em teste.
-    pub fn project(&mut self, sel: usize) {
+    fn project(&mut self, sel: usize) {
         let Some(old) = self.snap.as_ref().and_then(|s| s.projection) else { return };
         if sel == old || sel >= PROJECTIONS.len() {
             return;

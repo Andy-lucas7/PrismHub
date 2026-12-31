@@ -89,8 +89,8 @@ enum Row {
     Header(&'static str),
     /// Um valor de um ajuste, com o em uso marcado (saída de som, plano de energia...).
     Pick { field: Field, index: usize, title: String, current: bool },
-    /// ‹ valor ›, com "Aplicar" quando a mudança mexe na tela.
-    Step { field: Field, title: &'static str, desc: String, value: String, prev: bool, next: bool, apply: bool },
+    /// ‹ valor ›, aplicado quando a pessoa para de mexer.
+    Step { field: Field, title: &'static str, desc: String, value: String, prev: bool, next: bool },
     /// Uma rede ou um aparelho: o que fazer com ele e, se já é conhecido, esquecer.
     Item { index: usize, glyph: char, name: String, detail: String, action: String, forget: Option<&'static str>, on: bool },
     /// Detalhes da conexão, em duas colunas.
@@ -248,6 +248,9 @@ impl Settings {
     }
 
     fn rows(&self, prefs: &Prefs, dev: &DeviceStatus, games: &[Game]) -> Vec<Row> {
+        if let Some(field) = self.system.list_open {
+            return self.system.list_rows(field, CATS[self.cat].0);
+        }
         match self.cat {
             NETWORK if !self.net.ready(RadioWhich::Wifi) => Vec::new(),
             BLUETOOTH if !self.net.ready(RadioWhich::Bluetooth) => Vec::new(),
@@ -358,7 +361,6 @@ impl Settings {
                 info("Adicionar jogos", "Ctrl+N ou Insert"),
                 info("Ajuda", "F1"),
             ],
-            _ if self.system.zones_open => self.system.zone_rows(),
             _ => {
                 let i = &self.info;
                 let mut v = vec![Row::Header("PrismHub"), update_row()];
@@ -486,8 +488,8 @@ impl Settings {
         if self.net.net.nav_dialog(a) {
             return Outcome::Stay;
         }
-        if self.system.zones_open && !self.in_nav && matches!(a, NavAction::Back | NavAction::Move(Direction::Left)) {
-            self.leave_zones(prefs, dev, games);
+        if self.system.list_open.is_some() && !self.in_nav && matches!(a, NavAction::Back | NavAction::Move(Direction::Left)) {
+            self.leave_list(prefs, dev, games);
             return Outcome::Stay;
         }
         if a == NavAction::Favorite && matches!(self.cat, NETWORK | BLUETOOTH) {
@@ -619,14 +621,19 @@ impl Settings {
                     Row::Bind { action, .. } => self.begin_capture(action),
                     Row::Power { sel, .. } => return self.apply_choice("power", (sel + 1) % 3, prefs, status, dev),
                     Row::Device { id, .. } => self.forget = Some(id),
-                    Row::Pick { field, index, .. } => self.system.pick(field, index),
+                    Row::Pick { field, index, .. } => {
+                        // Escolheu na lista: volta para a linha que a abriu.
+                        if self.system.pick(field, index) && self.system.list_open.is_some() {
+                            self.leave_list(prefs, dev, games);
+                        }
+                    }
                     Row::Step { .. } => self.system.apply(),
                     Row::Item { index, .. } if self.bind_col == 1 => self.net.forget(index),
                     Row::Item { index, .. } => self.net.net.primary(index),
                     Row::Action { id, .. } => {
                         match id {
                             system_page::BACK => {
-                                self.leave_zones(prefs, dev, games);
+                                self.leave_list(prefs, dev, games);
                                 return Outcome::Stay;
                             }
                             "net_scan" => {
@@ -640,7 +647,7 @@ impl Settings {
                             _ => {}
                         }
                         if let Some(out) = self.system.action(id) {
-                            if self.system.zones_open {
+                            if self.system.list_open.is_some() {
                                 // O foco abre no que está em uso.
                                 let rows = self.rows(prefs, dev, games);
                                 self.go(rows.iter().position(|r| matches!(r, Row::Pick { current: true, .. })).unwrap_or(0), &rows);
@@ -716,11 +723,7 @@ impl Settings {
             (Hit::SetOption(_, i), Some(Row::Choice { id, .. })) => self.apply_choice(id, i, prefs, status, dev),
             (Hit::SetOption(_, i), Some(Row::Power { .. })) => self.apply_choice("power", i.min(2), prefs, status, dev),
             (Hit::SetOption(_, i), Some(Row::Step { field, .. })) => {
-                match i {
-                    0 => self.system.nudge(*field, -1),
-                    1 => self.system.nudge(*field, 1),
-                    _ => self.system.apply(),
-                }
+                self.system.nudge(*field, if i == 0 { -1 } else { 1 });
                 Outcome::Stay
             }
             (Hit::SetBind(_, col), Some(Row::Item { index, .. })) => {
@@ -785,11 +788,11 @@ impl Settings {
         self.restore = Some((path, games));
     }
 
-    /// Sai da lista de fusos com o foco na linha que a abriu.
-    fn leave_zones(&mut self, prefs: &Prefs, dev: &DeviceStatus, games: &[Game]) {
-        self.system.zones_open = false;
+    /// Sai da lista aberta com o foco na linha que a abriu.
+    fn leave_list(&mut self, prefs: &Prefs, dev: &DeviceStatus, games: &[Game]) {
+        let Some(field) = self.system.list_open.take() else { return };
         let rows = self.rows(prefs, dev, games);
-        self.go(rows.iter().position(|r| matches!(r, Row::Action { id: "zones", .. })).unwrap_or(0), &rows);
+        self.go(rows.iter().position(|r| matches!(r, Row::Action { id, .. } if *id == field.row_id())).unwrap_or(0), &rows);
     }
 
     /// Estado que o app mantém (microfone, luz noturna, controles) e a janela do hub.
@@ -800,7 +803,7 @@ impl Settings {
 
     fn set_cat(&mut self, cat: usize) {
         self.restore = None;
-        self.system.zones_open = false;
+        self.system.list_open = None;
         self.system.armed = None;
         self.system.flush();
         let page = |c: usize| matches!(c, SOUND | SCREEN | ENERGY | SYSTEM);
@@ -835,10 +838,6 @@ impl Settings {
                 crate::sfx::configure(prefs.sound, prefs.sound_volume);
                 crate::sfx::preview(prefs.sound);
                 Outcome::PrefsChanged
-            }
-            "projection" => {
-                self.system.project(sel);
-                Outcome::Stay
             }
             "kbd_combo" => {
                 prefs.kbd_combo = sel.min(crate::ui::keys::COMBOS.len() - 1);
@@ -1095,7 +1094,7 @@ impl Settings {
         self.scroll.set_target(self.free_y.map_or(self.focus_y, |y| y.min(self.max_scroll)));
         let sy = self.scroll.value;
         let a = t;
-        let heading = if self.system.zones_open { "Fuso horário" } else { CATS[self.cat].0 };
+        let heading = self.system.list_open.map_or(CATS[self.cat].0, Field::title);
         p.text(zc, "set.h1", heading, Font::new(DISPLAY, s(48.0), 700), [main_x, top - sy], alpha(WHITE, a));
         let sub = self.subtitle();
         p.text_ellipsis(zc, "set.h2", &sub, Font::new(BODY, s(18.0), 500), main_w, [main_x, top + s(66.0) - sy], [0.9, 0.9, 0.93, a]);
@@ -1263,19 +1262,9 @@ impl Settings {
                     }
                     focus_row(p, zr, r, fk, u, a);
                 }
-                Row::Step { title, desc, value, prev, next, apply, .. } => {
+                Row::Step { title, desc, value, prev, next, .. } => {
                     row_text(p, zr, idx, r, title, desc, 0.55, u, a);
-                    let mut right = r.right() - s(28.0);
-                    if *apply {
-                        let label = "Aplicar";
-                        let bf = Font::new(DISPLAY, s(18.0), 700);
-                        let wd = p.measure(&format!("set.r{idx}.b"), label, bf, 0.0).width + s(48.0);
-                        let b = Rect::new(right - wd, r.center()[1] - s(24.0), wd, s(48.0));
-                        right = b.x - s(14.0);
-                        p.rect(zr, b, s(24.0), alpha(WHITE, a));
-                        p.text_centered(zr + 1, &format!("set.r{idx}.b"), label, bf, b.center(), [0.0, 0.0, 0.0, a]);
-                        p.hit(zr + 3, b, Hit::SetOption(*ri, 2));
-                    }
+                    let right = r.right() - s(28.0);
                     let pill = Rect::new(right - s(300.0), r.center()[1] - s(26.0), s(300.0), s(52.0));
                     p.panel(zr, pill, s(26.0), [1.0, 1.0, 1.0, lerp(0.08, 0.2, fk) * a], s(1.0), [1.0, 1.0, 1.0, 0.22 * a]);
                     for (side, (glyph, open)) in [('\u{E76B}', *prev), ('\u{E76C}', *next)].into_iter().enumerate() {
