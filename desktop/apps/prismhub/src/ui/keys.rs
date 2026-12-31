@@ -120,6 +120,8 @@ impl Mod {
 }
 
 pub struct Keys {
+    /// LB/RB pertencem à tela de baixo (abas da sobreposição), não aos símbolos.
+    pub tabs_outside: bool,
     pub open: bool,
     row: usize,
     col: usize,
@@ -141,6 +143,7 @@ pub struct Keys {
 impl Default for Keys {
     fn default() -> Self {
         Self {
+            tabs_outside: false,
             open: false,
             row: 2,
             col: 0,
@@ -387,8 +390,9 @@ impl Keys {
             }
             y += kh + gap;
         }
+        let tabs = if self.tabs_outside { "abas" } else { "símbolos" };
         let legend = format!(
-            "{} digita   {} apaga   {} espaço   {} shift   {} ctrl   {} alt   {}/{} símbolos   {} confirma   {} fecha",
+            "{} digita   {} apaga   {} espaço   {} shift   {} ctrl   {} alt   {}/{} {tabs}   {} confirma   {} fecha",
             hint(NavAction::Confirm), hint(NavAction::Options), hint(NavAction::Favorite), hint(NavAction::PageNext), hint(NavAction::PagePrev), hint(NavAction::Dismiss), hint(NavAction::TabPrev), hint(NavAction::TabNext), hint(NavAction::Start), hint(NavAction::Back)
         );
         p.text(z + 1, "vk.l", &legend, Txt::new(12.5 * s, 600, TEXT3).align(Align::Center), r.x + r.w * 0.5, r.bottom() - 27.0 * s);

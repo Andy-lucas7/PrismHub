@@ -1101,6 +1101,7 @@ impl App {
     /// Abre e fecha o teclado conforme o campo em foco e o último comando.
     fn track_text(&mut self) {
         if self.ov.as_ref().is_some_and(|o| o.shown == Shown::Keys) {
+            self.keys.tabs_outside = false;
             return;
         }
         let pad = self.input.last_source() == prism_ui::input::InputSource::Gamepad && !self.cast.phone_types();
@@ -1111,6 +1112,7 @@ impl App {
         self.had_text = auto;
         // A pesquisa da sobreposição abre o teclado pelo botão, com controle ou mouse.
         let searching = self.overlay.searching();
+        self.keys.tabs_outside = searching && !self.net.is_open();
         if searching && !self.had_search && pad {
             self.keys.show();
         }
@@ -2585,7 +2587,9 @@ impl App {
                 self.open_overlay();
                 break;
             }
-            if self.keys.open && a != NavAction::Home {
+            // No teclado da busca de apps, LB/RB continuam trocando a aba da sobreposição.
+            let tab_passes = matches!(a, NavAction::TabPrev | NavAction::TabNext) && self.overlay.searching() && !self.net.is_open();
+            if self.keys.open && a != NavAction::Home && !tab_passes {
                 let k = self.keys.nav(a);
                 self.key_inside(k);
                 continue;

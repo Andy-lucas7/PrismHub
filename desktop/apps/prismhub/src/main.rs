@@ -65,6 +65,7 @@ fn main() {
         Some(a) if a == prism_stream::vdriver::INSTALL_ARG || a == prism_stream::vdriver::REMOVE_ARG => {
             std::process::exit(vdriver_job::elevated(a == prism_stream::vdriver::INSTALL_ARG, &args.collect::<Vec<_>>()));
         }
+        Some(a) if a == overlay::tasks::KILL_ARG => std::process::exit(overlay::tasks::kill_elevated(&args.collect::<Vec<_>>())),
         _ => {}
     }
     prism_stream::vdisplay::recover(&prism_library::Library::default_dir().join("tela-virtual.txt"));
