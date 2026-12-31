@@ -840,7 +840,12 @@ impl App {
             self.touch();
         }
         let front = self.we_are_foreground();
-        let page = self.pc.poll(front);
+        // Pedido na Home PC, o mudo termina numa thread da sobreposição.
+        let mic = self.overlay.poll_mic();
+        if mic {
+            self.pc.muted = self.overlay.mic_muted();
+        }
+        let page = self.pc.poll(front) | mic;
         // O que anda devagar (a onda da bateria), no ritmo dele e só com o hub na frente.
         let slow = fx::take_due_frame() | (self.we_are_foreground() && fx::take_slow_frame());
         cast | pads | keys | slow | page
@@ -1519,6 +1524,7 @@ impl App {
         }
         if self.pc_on() {
             self.pc_down = true;
+            self.pc.pointer_down(x, y, self.touch_down);
             return true;
         }
         self.tv_fling = (0.0, 0.0);
@@ -1612,7 +1618,7 @@ impl App {
         }
         self.snd.hover_ui = None;
         if !self.handheld_pointer() && self.pc_on() {
-            self.pc.pointer_move(x, y);
+            self.pc.pointer_move(x, y, held);
             return true;
         }
         if !self.handheld_pointer() {
@@ -1667,6 +1673,9 @@ impl App {
             return true;
         }
         if std::mem::take(&mut self.pc_down) {
+            if self.pc.pointer_up(x, y) {
+                return true;
+            }
             if self.pc_on() && (x - self.down_at.0).abs() + (y - self.down_at.1).abs() <= 14.0 {
                 self.pc.click(x, y);
             }
@@ -1727,7 +1736,7 @@ impl App {
             return true;
         }
         if !self.handheld_pointer() && self.pc_top() {
-            self.pc.wheel(notches);
+            self.pc.wheel(notches, false);
             return true;
         }
         if self.handheld_pointer() && !blocked {
@@ -2622,7 +2631,7 @@ impl App {
             if self.handheld.is_active() {
                 self.handheld.scroll_rows(rows, true);
             } else if self.pc_top() {
-                self.pc.wheel(-rows as f32);
+                self.pc.wheel(-rows as f32, true);
             } else if !self.covered() {
                 self.tv.scroll_rows(rows, true);
             }
@@ -2631,7 +2640,22 @@ impl App {
         if actions.contains(&NavAction::Confirm) && (self.overlay.open || !self.resume.focused()) {
             self.tap_focus();
         }
-        for a in actions.iter().copied() {
+        for mut a in actions.iter().copied() {
+            let pad = self.input.last_source() == prism_ui::input::InputSource::Gamepad;
+            // No controle, Guide (PS) abre a sobreposição de qualquer tela do hub e View (Create), o
+            // painel do app. O tutorial e a abertura ficam com os botões deles; no teclado, H e F1
+            // não mudam.
+            let mut create = false;
+            if pad && !self.overlay.open {
+                if a == NavAction::Home && !self.cat.intro_active() && !self.cat.tutorial_active() {
+                    self.net.close();
+                    self.open_overlay();
+                    break;
+                }
+                if a == NavAction::Help && !self.keys.open {
+                    (a, create) = (NavAction::Home, true);
+                }
+            }
             if self.keys.open && a != NavAction::Home {
                 let k = self.keys.nav(a);
                 self.key_inside(k);
@@ -2654,7 +2678,6 @@ impl App {
                 self.handle_overlay_out(out);
                 continue;
             }
-            let pad = self.input.last_source() == prism_ui::input::InputSource::Gamepad;
             if self.pc_top() && a == NavAction::Help {
                 self.pc.nav(a);
                 continue;
@@ -2684,8 +2707,14 @@ impl App {
                     continue;
                 }
             }
-            if self.resume.nav(a) {
+            // Com um jogo aberto, Create também abre o painel: o card fica para as setas.
+            if !(create && !self.resume.focused()) && self.resume.nav(a) {
                 continue;
+            }
+            // A busca do Console, no controle, é o L3 como no Android (com um jogo aberto, o L3 é do
+            // card). A Home PC tem a dela.
+            if pad && a == NavAction::Dismiss && !self.pc_on() {
+                a = NavAction::Help;
             }
             if self.handheld.is_active() || self.handheld.settings_open() || self.handheld.quick_open() {
                 if let Some(cmd) = self.handheld.action(a, &self.games) {
@@ -2754,6 +2783,7 @@ impl App {
                 Request::Settings => self.handheld.open_settings(),
                 Request::Stream => self.run_command(Command::Stream),
                 Request::Net(w) => self.open_net(w),
+                Request::Mute(on) => self.overlay.mute(on),
                 Request::Toast(t) => self.toast.show(t),
                 Request::PickImage => {
                     if let Some(p) = crate::ui::dialogs::pick(self.hwnd, crate::ui::dialogs::Pick::Image, "Escolher uma imagem") {

@@ -9,6 +9,7 @@ use nivra::text::TextAlignment;
 use nivra::{Font, GlassLook, Need};
 use prism_ui::input::NavAction;
 
+use super::layout::Plate;
 use super::walls;
 use crate::screens::tv::paint::{Painter, HEAD_FONT};
 pub use crate::screens::tv::paint::{white, R};
@@ -38,7 +39,11 @@ pub struct Pen<'a> {
     pub wall: (f32, [f32; 2]),
     /// Quanto de branco o vidro leva.
     pub milk: f32,
+    /// O que vai atrás dos ícones dos apps.
+    pub plate_of: Plate,
     pub icons: Option<super::icons::Icons>,
+    /// Textos e símbolos só aparecem dentro deste retângulo.
+    pub within: Option<R>,
     /// Onde cada item ficou na tela, para o ponteiro.
     pub hits: Vec<(R, super::Cell)>,
 }
@@ -64,7 +69,7 @@ pub fn stagger(level: f32, i: usize, step: f32) -> f32 {
 impl<'a> Pen<'a> {
     pub fn new(p: Painter<'a>, z: u32) -> Self {
         let t = [(p.w - 1920.0) * 0.5, (p.h - 1080.0) * 0.5];
-        Self { p, z, xf: Xf { m: [1.0, 0.0, 0.0, 1.0], t }, frost: None, wall: (1.0, [0.0; 2]), milk: 0.14, icons: None, hits: Vec::new() }
+        Self { p, z, xf: Xf { m: [1.0, 0.0, 0.0, 1.0], t }, frost: None, wall: (1.0, [0.0; 2]), milk: 0.14, plate_of: Plate::Bare, icons: None, within: None, hits: Vec::new() }
     }
 
     /// A tela inteira nas coordenadas de agora (sem escala): passa de 1920×1080 no ultrawide.
@@ -236,6 +241,18 @@ impl<'a> Pen<'a> {
         self.stroke(r, radius, 1.5, white(0.16));
     }
 
+    /// Vidro pequeno, sem sombra, para as teclas das dicas: o fundo desfocado com um pouco de branco.
+    /// Sobre uma folha aberta, que já é a página desfocada, basta o branco.
+    pub fn key(&mut self, r: R, radius: f32) {
+        if let Some(id) = self.frost {
+            let s = self.on_screen(r);
+            let (a, b) = (self.wall_uv(s.x, s.y), self.wall_uv(s.x + s.w, s.y + s.h));
+            self.texture(id, r, [a[0], a[1], b[0], b[1]], radius, white(1.0));
+        }
+        self.gradient(r, radius, white(0.3), white(0.2), [0.0, 1.0]);
+        self.stroke(r, radius, 1.5, white(0.2));
+    }
+
     /// Vidro de verdade sobre a cena deste quadro: o que está atrás (ícones, widgets, fundo) aparece
     /// desfocado através dele. Só na camada da frente.
     pub fn plate(&mut self, r: R, radius: f32, blur: f32, dark: f32, a: f32) {
@@ -292,7 +309,19 @@ impl<'a> Pen<'a> {
         let top = y - l.height / k * 0.5;
         let c = self.px(left + (dx + l.quad_width * 0.5) / k, top + (dy + l.quad_height * 0.5) / k);
         let (z, m) = (self.z, self.xf.m);
-        self.p.text_quad(z, &slot, &l, c, m, color);
+        let Some(clip) = self.within else {
+            self.p.text_quad(z, &slot, &l, c, m, color);
+            return w;
+        };
+        if let Some(id) = self.p.text_texture(&slot, &l) {
+            let r = self.on_screen(clip);
+            let q = QuadInstance::new(c, [l.quad_width * 0.5, l.quad_height * 0.5], m, 1.0)
+                .kind(QuadKind::Mask)
+                .color(color)
+                .uv([0.0, 0.0, l.uv_max[0], l.uv_max[1]])
+                .clip([(r.x + r.w * 0.5) * k, (r.y + r.h * 0.5) * k], [r.w * 0.5 * k, r.h * 0.5 * k], 0.0);
+            self.p.push(z, id, q);
+        }
         w
     }
 
@@ -342,8 +371,8 @@ impl<'a> Pen<'a> {
                 for g in caps.iter().rev() {
                     let w = (p.measure(g, cap)[0] + 20.0).max(32.0);
                     x -= w;
-                    p.rect(R::new(x, 1012.0, w, 32.0), 16.0, white(0.2));
-                    p.text(g, cap, x + w * 0.5, 1028.0, At::Mid, white(0.95));
+                    p.key(R::new(x, 1012.0, w, 32.0), 16.0);
+                    p.text(g, cap, x + w * 0.5, 1028.0, At::Mid, white(1.0));
                     x -= 6.0;
                 }
                 x -= 28.0;

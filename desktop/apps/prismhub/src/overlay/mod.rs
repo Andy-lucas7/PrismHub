@@ -1094,8 +1094,20 @@ impl Overlay {
         self.brightness_read = Some(rx);
     }
 
+    /// Silencia ou religa os microfones, pedido pela Home PC.
+    pub fn mute(&mut self, on: bool) {
+        if self.mic_set.is_none() {
+            self.mic = Some(on);
+            self.mic_set = Some(sys::mute_mics(on, self.settings.mic_levels.clone()));
+        }
+    }
+
+    pub fn mic_muted(&self) -> Option<bool> {
+        self.mic
+    }
+
     /// Termina o mudo em andamento. `true` = mudou.
-    fn poll_mic(&mut self) -> bool {
+    pub fn poll_mic(&mut self) -> bool {
         let Some(done) = self.mic_set.as_ref().and_then(|c| c.try_recv().ok()) else { return false };
         self.mic_set = None;
         self.mic = done.muted;
