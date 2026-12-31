@@ -224,6 +224,8 @@ pub struct App {
     cover: Option<crate::cover::Cover>,
     /// O Windows recusou a cobertura: avisar uma vez.
     cover_failed: Arc<std::sync::atomic::AtomicBool>,
+    /// Protetor de tela por inatividade.
+    saver: crate::saver::Saver,
     /// A onda de quando um celular entra.
     wave: Option<crate::wave::Wave>,
     waker: Waker,
@@ -370,6 +372,7 @@ impl App {
             cast,
             cover: None,
             cover_failed: Arc::default(),
+            saver: Default::default(),
             wave: None,
             waker: Arc::clone(&waker),
             keys: Keys::default(),
@@ -547,14 +550,14 @@ impl App {
         self.game_pid.is_some_and(|pid| crate::launch_wait::covers(pid, self.hwnd))
     }
 
-    /// A janela do hub está à vista: nem escondida, nem minimizada, nem, durante uma transmissão, atrás de
-    /// um jogo em tela cheia. A VRAM que ela seguraria faz falta ao jogo.
+    /// A janela do hub está à vista: nem escondida, nem minimizada, nem sob o protetor de tela (aí o
+    /// hub dorme), nem, durante uma transmissão, atrás de um jogo em tela cheia. A VRAM que ela seguraria faz falta ao jogo.
     fn on_screen(&self) -> bool {
         use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
         use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, IsIconic, IsWindowVisible};
         let hwnd = HWND(self.hwnd as _);
         unsafe {
-            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() || self.behind_game() {
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() || self.behind_game() || self.saver.active() {
                 return false;
             }
             if !self.cast.streaming() || self.we_are_foreground() {
@@ -658,6 +661,10 @@ impl App {
     }
 
     pub fn key_down(&mut self, vk: u32, repeat: bool) {
+        // A tecla que acorda do protetor não faz mais nada.
+        if self.saver.used() {
+            return;
+        }
         if prism_ui::input::capturing() {
             // Remapeando: a próxima tecla vira o atalho, nada mais reage.
             self.input.key_down_vk(vk, repeat);
@@ -786,13 +793,34 @@ impl App {
         let cast = prof::span("transmissao", || self.sync_cast());
         let pads = prof::span("controles", || self.poll_pads()) | self.watch_launch();
         let keys = prof::span("teclado", || self.sync_text());
+        let saver = self.sync_saver();
         prof::span("dormir", || self.sleep_when_idle());
         if pads {
             self.touch();
         }
         // O que anda devagar (a onda da bateria), no ritmo dele e só com o hub na frente.
         let slow = fx::take_due_frame() | (self.we_are_foreground() && fx::take_slow_frame());
-        cast | pads | keys | slow
+        cast | pads | keys | slow | saver
+    }
+
+    /// Põe ou tira o protetor de tela. `true` = redesenhar.
+    fn sync_saver(&mut self) -> bool {
+        let home = !self.overlay.open
+            && !self.ov_closing
+            && !self.keys.open
+            && !self.covered()
+            && self.waiting.is_none()
+            && self.mouse.is_none()
+            && !self.cast.streaming()
+            && self.we_are_foreground();
+        let changed = self.saver.tick(home, self.handheld.prefs.saver, self.handheld.prefs.cover);
+        if changed && self.saver.active() {
+            // O hub não desenha por baixo: o zumbido do sabre não pode ficar no último quadro.
+            if let Some(s) = &self.saber {
+                s.update(0.0, 0.0, 0.0);
+            }
+        }
+        changed
     }
 
     /// Opacidade da abertura do modo tela. No portátil ela não é desenhada nem anda.
@@ -1206,7 +1234,7 @@ impl App {
 
     /// Cobre ou descobre a tela conforme a transmissão e a preferência. `true` = redesenhar.
     fn sync_cover(&mut self) -> bool {
-        use crate::cover::{Cover, Style};
+        use crate::cover::{Cover, Style, Use};
         use std::sync::atomic::Ordering::Relaxed;
         // A cobertura espera a onda acabar: por baixo dela a onda ficaria escondida.
         let waving = self.wave.as_ref().is_some_and(|w| w.playing());
@@ -1220,7 +1248,7 @@ impl App {
             self.cover = None;
             if want != Style::Off {
                 let failed = Arc::clone(&self.cover_failed);
-                self.cover = Cover::start(want, move || failed.store(true, Relaxed));
+                self.cover = Cover::start(want, Use::Privacy, move || failed.store(true, Relaxed));
             }
         }
         let failed = self.cover_failed.swap(false, Relaxed);
@@ -1234,9 +1262,19 @@ impl App {
         if let Some(p) = &mut self.pads {
             p.pump(&mut self.input);
         }
+        let pressed = self.pads.as_mut().is_some_and(|p| p.take_activity());
         let (sx, sy) = self.input.stick_raw();
-        if self.input.wants_tick() || sx.abs().max(sy.abs()) > 0.3 {
+        let moved = self.input.wants_tick() || sx.abs().max(sy.abs()) > 0.3;
+        if moved {
             self.pad_tick = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
+        }
+        if (pressed || moved) && self.saver.used() {
+            // O comando só tira o protetor: não abre o que está em foco.
+            self.input.reset();
+            if let Some(p) = &mut self.pads {
+                p.take_presses();
+            }
+            return true;
         }
         let held = match &self.pads {
             Some(p) => self.keys.open && self.keys.hold(p.is_held(PadButton::RightTrigger), p.is_held(PadButton::LeftTrigger)),
@@ -2196,7 +2234,7 @@ impl App {
             }
         // Coberto pela sobreposição (mesma tela): o Windows segura o `present` de janela encoberta
         // e, na mesma thread, isso engasga a sobreposição.
-        if self.hidden_by_overlay() || self.behind_game() {
+        if self.hidden_by_overlay() || self.behind_game() || self.saver.active() {
             self.idle = true;
             return false;
         }

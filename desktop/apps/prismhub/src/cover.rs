@@ -6,6 +6,9 @@
 //! (`cover.hlsl`) que desenha 24 quadros por segundo, pequenos nas luzes; o compositor do Windows amplia. O mar
 //! de pontos calcula espuma e luz uma vez por célula numa textura minúscula e desenha um disco por
 //! célula no tamanho real.
+//!
+//! A mesma janela serve de protetor de tela ([`Use::Saver`]): aí ela segura o mouse (um clique para
+//! acordar não aperta nada embaixo), esconde o cursor e não precisa sair da captura.
 
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -59,6 +62,13 @@ impl Style {
     }
 }
 
+/// Para que a janela cobre a tela.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Use {
+    Privacy,
+    Saver,
+}
+
 /// A cobertura no ar: uma thread dona da janela. Largar o valor a tira da tela.
 pub struct Cover {
     pub style: Style,
@@ -68,7 +78,7 @@ pub struct Cover {
 
 impl Cover {
     /// `failed` é chamado se o Windows não deixar tirar a janela da captura (nada é coberto).
-    pub fn start(style: Style, failed: impl FnOnce() + Send + 'static) -> Option<Self> {
+    pub fn start(style: Style, what: Use, failed: impl FnOnce() + Send + 'static) -> Option<Self> {
         let (tx, rx) = std::sync::mpsc::channel();
         let join = std::thread::Builder::new()
             .name("cobertura".into())
@@ -77,8 +87,8 @@ impl Cover {
                 let mut msg = MSG::default();
                 let _ = PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_NOREMOVE);
                 let _ = tx.send(GetCurrentThreadId());
-                if let Err(e) = run(style) {
-                    eprintln!("[prismhub] cobertura de privacidade: {e}");
+                if let Err(e) = run(style, what) {
+                    eprintln!("[prismhub] cobertura da tela: {e}");
                     failed();
                 }
             })
@@ -126,7 +136,7 @@ impl Drop for Window {
     }
 }
 
-unsafe fn run(style: Style) -> windows::core::Result<()> {
+unsafe fn run(style: Style, what: Use) -> windows::core::Result<()> {
     let instance = HINSTANCE(GetModuleHandleW(None)?.0);
     let class = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -137,8 +147,11 @@ unsafe fn run(style: Style) -> windows::core::Result<()> {
         ..Default::default()
     };
     RegisterClassExW(&class);
-    // Em camadas + transparente: o mouse (o do celular também) atravessa a janela.
-    let mut ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;
+    let mut ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED;
+    // Na privacidade, transparente: o mouse (o do celular também) atravessa a janela.
+    if what == Use::Privacy {
+        ex |= WS_EX_TRANSPARENT;
+    }
     if style != Style::Black {
         ex |= WS_EX_NOREDIRECTIONBITMAP;
     }
@@ -146,7 +159,10 @@ unsafe fn run(style: Style) -> windows::core::Result<()> {
     let win = Window(CreateWindowExW(
         ex,
         CLASS,
-        w!("PrismHub (privacidade)"),
+        match what {
+            Use::Privacy => w!("PrismHub (privacidade)"),
+            Use::Saver => w!("PrismHub (protetor de tela)"),
+        },
         WS_POPUP,
         r.left,
         r.top,
@@ -161,7 +177,7 @@ unsafe fn run(style: Style) -> windows::core::Result<()> {
     SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
     // Antes de mostrar: sem isto o celular veria a cobertura no lugar do jogo.
     // No teste ela fica capturável, para conferir o desenho por fora.
-    if !cfg!(test) {
+    if what == Use::Privacy && !cfg!(test) {
         SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)?;
     }
     // Falhando o efeito, fica o preto: a privacidade não depende da GPU.
@@ -226,6 +242,11 @@ unsafe fn run(style: Style) -> windows::core::Result<()> {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // Só chega no protetor (a privacidade é transparente ao mouse): sem cursor parado por cima.
+    if msg == WM_SETCURSOR {
+        SetCursor(None);
+        return LRESULT(1);
+    }
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
@@ -531,7 +552,7 @@ mod tests {
     #[ignore = "cobre a tela por quarenta segundos"]
     fn covers_the_screen() {
         for style in [Style::Sea, Style::Glow] {
-            let cover = Cover::start(style, || panic!("o Windows recusou a cobertura")).expect("thread da cobertura");
+            let cover = Cover::start(style, Use::Privacy, || panic!("o Windows recusou a cobertura")).expect("thread da cobertura");
             let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
             eprintln!("cobertura {}: no ar em {since}", style.key());
             std::thread::sleep(std::time::Duration::from_secs(20));

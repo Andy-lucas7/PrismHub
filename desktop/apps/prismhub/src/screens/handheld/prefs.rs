@@ -104,6 +104,8 @@ pub struct Prefs {
     pub share_playing: bool,
     /// O que cobre a tela do PC enquanto transmite.
     pub cover: crate::cover::Style,
+    /// Segundos parado na tela inicial até o protetor de tela (0 = nunca).
+    pub saver: u32,
     /// Atalho do controle que abre o teclado virtual (índice em `ui::keys::COMBOS`).
     pub kbd_combo: usize,
     pub favorites: BTreeSet<String>,
@@ -127,6 +129,7 @@ impl Default for Prefs {
             fullscreen: true,
             share_playing: true,
             cover: crate::cover::Style::Off,
+            saver: 300,
             kbd_combo: 0,
             favorites: BTreeSet::new(),
             binds: prism_ui::input::Bindings::default(),
@@ -192,6 +195,7 @@ impl Prefs {
                         p.cover = c;
                     }
                 }
+                "protetor_tela" => p.saver = v.parse().unwrap_or(p.saver),
                 "atalho_teclado" => p.kbd_combo = v.parse::<usize>().unwrap_or(0).min(crate::ui::keys::COMBOS.len() - 1),
                 "tecla" => {
                     if let Some((a, vk)) = v.split_once(':') {
@@ -251,6 +255,7 @@ impl Prefs {
         );
         out.push_str(&format!("atalho_teclado={}\n", self.kbd_combo));
         out.push_str(&format!("cobrir_tela={}\n", self.cover.key()));
+        out.push_str(&format!("protetor_tela={}\n", self.saver));
         for (a, vk) in &self.binds.keys {
             out.push_str(&format!("tecla={}:{vk}\n", bind_key(*a)));
         }

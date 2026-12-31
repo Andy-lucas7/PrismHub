@@ -27,6 +27,8 @@ pub struct SdlGamepads {
     held: Vec<(PadButton, u32)>,
     /// Botões apertados desde o último [`SdlGamepads::take_presses`] (atalhos durante o jogo).
     presses: Vec<PadButton>,
+    /// Ver [`SdlGamepads::take_activity`].
+    activity: bool,
 }
 
 impl SdlGamepads {
@@ -39,7 +41,7 @@ impl SdlGamepads {
         let sdl = sdl3::init().map_err(|e| e.to_string())?;
         let subsystem = sdl.gamepad().map_err(|e| e.to_string())?;
         let pump = sdl.event_pump().map_err(|e| e.to_string())?;
-        let mut s = Self { _sdl: sdl, subsystem, pump, pads: Vec::new(), left: StickMux::default(), right: StickMux::default(), held: Vec::new(), presses: Vec::new() };
+        let mut s = Self { _sdl: sdl, subsystem, pump, pads: Vec::new(), left: StickMux::default(), right: StickMux::default(), held: Vec::new(), presses: Vec::new(), activity: false };
         // SDL3 already ships the community mapping database; an extra `gamecontrollerdb.txt`
         // next to the exe or in %LOCALAPPDATA%\PrismHub adds controllers it does not know.
         let mut dirs: Vec<std::path::PathBuf> = Vec::new();
@@ -83,6 +85,11 @@ impl SdlGamepads {
     /// Família do controle ligado por último, para os símbolos dos botões.
     pub fn kind(&self) -> PadKind {
         self.pads.last().map_or(PadKind::Xbox, |p| kind_of(p.r#type()))
+    }
+
+    /// Algum botão foi apertado desde a última chamada (não consome `take_presses`).
+    pub fn take_activity(&mut self) -> bool {
+        std::mem::take(&mut self.activity)
     }
 
     /// Botões apertados desde a última chamada, na ordem.
@@ -213,6 +220,7 @@ impl SdlGamepads {
         let (x, y) = self.left.value();
         router.stick(norm(x), norm(y));
         self.held.push((b, id));
+        self.activity = true;
         if self.presses.len() < 16 {
             self.presses.push(b);
         }

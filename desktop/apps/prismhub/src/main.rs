@@ -18,6 +18,7 @@ mod launch_wait;
 mod prof;
 #[cfg(windows)]
 mod saber;
+mod saver;
 #[cfg(windows)]
 mod sfx;
 #[cfg(windows)]

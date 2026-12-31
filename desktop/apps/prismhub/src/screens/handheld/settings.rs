@@ -277,6 +277,13 @@ impl Settings {
                 },
                 Row::Toggle { id: "fullscreen", title: "Tela cheia", desc: "F11 alterna com a janela redimensionável · ao abrir, volta à tela cheia".into(), on: prefs.fullscreen },
                 Row::Toggle { id: "reduced", title: "Movimento reduzido", desc: "Troca molas e 3D por cortes curtos".into(), on: prefs.reduced_motion },
+                Row::Choice {
+                    id: "saver",
+                    title: "Protetor de tela",
+                    options: crate::saver::DELAYS.iter().map(|d| d.0.to_string()).collect(),
+                    sel: crate::saver::DELAYS.iter().position(|d| d.1 == prefs.saver).unwrap_or(0),
+                    note: "Parado na tela inicial. Usa o visual de Privacidade ao transmitir (Luzes, se desligada)".into(),
+                },
             ],
             LIBRARY => {
                 let mut counts: Vec<(String, usize)> = Vec::new();
@@ -813,6 +820,10 @@ impl Settings {
         match id {
             "cover" => {
                 prefs.cover = crate::cover::Style::ALL[sel.min(crate::cover::Style::ALL.len() - 1)];
+                Outcome::PrefsChanged
+            }
+            "saver" => {
+                prefs.saver = crate::saver::DELAYS[sel.min(crate::saver::DELAYS.len() - 1)].1;
                 Outcome::PrefsChanged
             }
             "scale" => {
