@@ -4,11 +4,15 @@
 
 use prism_cat::{Cat, CatMode, CatPose};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const IDLE_SECS: f32 = 20.0;
 const BLINK_GAP: f32 = 5.0;
 const BLINK_SECS: f32 = 0.2;
+/// A olhada, em segundos desde o começo: para o lado, para baixo, pisca e volta.
+const LOOK_DOWN: f32 = 1.2;
+const LOOK_BLINK: f32 = 2.2;
+const LOOK_END: f32 = 2.6;
 
 struct Anim {
     cat: Cat,
@@ -63,15 +67,15 @@ fn advance(a: &mut Anim) {
     }
     if let Some(t) = a.seq {
         let t = t + real;
-        if t > 2.6 {
+        if t > LOOK_END {
             a.cat.look_forward();
             a.seq = None;
             a.idle = 0.0;
         } else {
-            if t > 1.2 {
+            if t > LOOK_DOWN {
                 a.cat.look_toward(0.0, 40.0);
             }
-            if t > 2.2 && a.blink.is_none() && a.since_blink >= 1.0 {
+            if t > LOOK_BLINK && a.blink.is_none() && a.since_blink >= 1.0 {
                 a.blink = Some(0.0);
                 a.since_blink = 0.0;
             }
@@ -140,9 +144,17 @@ pub fn home(on: bool) {
     });
 }
 
-/// Há movimento em curso (pede quadros).
+/// Há movimento em curso (pede quadros). Entre um gesto e outro o gato está parado: aí só fica marcada
+/// a hora do próximo.
 pub fn animating() -> bool {
-    with(|a| a.blink.is_some() || a.seq.is_some() || a.wink_in.is_some()).unwrap_or(false)
+    with(|a| {
+        let step = a.seq.and_then(|t| [LOOK_DOWN, LOOK_BLINK, LOOK_END].into_iter().find(|s| *s >= t).map(|s| s - t));
+        for wait in step.into_iter().chain(a.wink_in) {
+            super::fx::frame_at(a.last + Duration::from_secs_f32(wait.max(0.0) + 0.002));
+        }
+        a.blink.is_some() || a.cat.looking()
+    })
+    .unwrap_or(false)
 }
 
 /// Pose atual (avança o relógio).

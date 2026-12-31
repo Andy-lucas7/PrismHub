@@ -166,6 +166,7 @@ pub struct Handheld {
     quick_t: Spring,
     quick_focus: usize,
     volume: Option<f32>,
+    volume_rx: Option<std::sync::mpsc::Receiver<Option<f32>>>,
     brightness: Option<u8>,
     brightness_ctl: Option<controls::Brightness>,
     pending_brightness: Option<std::sync::mpsc::Receiver<Option<u8>>>,
@@ -365,6 +366,7 @@ impl Handheld {
             quick_t: Spring::expand(0.0),
             quick_focus: 0,
             volume: None,
+            volume_rx: None,
             brightness: None,
             brightness_ctl: None,
             pending_brightness: None,
@@ -607,8 +609,9 @@ impl Handheld {
             self.slider_fill = [None, None];
             crate::ui::mark::wink();
             self.quick_focus = 0;
-            // Volume e brilho são lidos ao abrir (o brilho custa ~0,5 s: numa thread).
-            self.volume = controls::volume();
+            // Volume e brilho são lidos ao abrir, fora daqui: aparece o último volume, e o de agora logo chega.
+            let (last, rx) = controls::volume_later();
+            (self.volume, self.volume_rx) = (last, Some(rx));
             if self.radio_set_rx.is_none() {
                 self.radios_rx = Some(radios::read());
             }
@@ -1164,9 +1167,9 @@ impl Handheld {
         match item {
             QuickItem::Volume => {
                 let v = (self.volume.unwrap_or(0.5) + step).clamp(0.0, 1.0);
-                if controls::set_volume(v) {
-                    self.volume = Some(v);
-                }
+                controls::volume_to(v);
+                self.volume = Some(v);
+                self.volume_rx = None;
             }
             QuickItem::Brightness => {
                 let b = (self.brightness.unwrap_or(50) as f32 + step * 100.0).clamp(0.0, 100.0).round() as u8;
@@ -1702,6 +1705,14 @@ impl Handheld {
                 if !ok {
                     self.toast("O Windows não deixou mudar esse rádio");
                 }
+            }
+        }
+        if let Some(rx) = &self.volume_rx {
+            fx::slow_frame();
+            if let Ok(v) = rx.try_recv() {
+                self.volume = v;
+                self.volume_rx = None;
+                moving = true;
             }
         }
         if let Some(rx) = &self.pending_brightness {

@@ -124,7 +124,8 @@ impl NetPage {
         let mut moving = false;
         if !self.net.is_open() {
             if self.since.is_some_and(|(_, t)| t.elapsed() < LINGER) {
-                return true;
+                crate::ui::fx::slow_frame();
+                return false;
             }
             self.net.resume();
             self.seen = self.net.changes;
@@ -133,10 +134,7 @@ impl NetPage {
             }
             moving = true;
         }
-        if self.net.tick() {
-            crate::ui::fx::slow_frame();
-            moving = true;
-        }
+        moving |= self.net.tick();
         if which == RadioWhich::Wifi {
             if self.net.changes != self.seen {
                 self.seen = self.net.changes;
@@ -153,9 +151,9 @@ impl NetPage {
         }
         if let Some(rx) = &self.rx {
             crate::ui::fx::slow_frame();
-            moving = true;
             match rx.try_recv() {
                 Ok(i) => {
+                    moving = true;
                     self.rx = None;
                     self.detailed = true;
                     self.adapters = i.adapters;
@@ -164,6 +162,7 @@ impl NetPage {
                     }
                 }
                 Err(TryRecvError::Disconnected) => {
+                    moving = true;
                     self.rx = None;
                     self.detailed = true;
                 }

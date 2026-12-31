@@ -16,7 +16,7 @@ raw-window-handle = "0.6"
 pollster = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 windows = "0.58"
-nivra = { git = "https://github.com/Andy-lucas7/nivra", rev = "c3bd6f21a3e101f024e73b569a08e1b127274e51" }
+nivra = { git = "https://github.com/Andy-lucas7/nivra", rev = "37efb91d00122cb40f92f020be48f9b38f7bba7e" }
 
 # Desenho recebe posição, tamanho, base, cor… e canais carregam tuplas: agrupar só para o lint
 # esconderia o que cada chamada faz.

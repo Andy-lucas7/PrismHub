@@ -425,18 +425,18 @@ impl App {
         }
         let t = Instant::now();
         let (width, height) = self.size;
+        // A GPU leva quase um segundo para ligar; as fontes ficam prontas ao lado, e não no primeiro quadro.
+        let fonts = std::thread::Builder::new().name("prismhub-fonts".into()).spawn(|| {
+            crate::screens::status::wifi_files();
+            crate::ui::ink::font_book()
+        });
         let (gpu, surface) = GpuContext::new(self.handles, width.max(1), height.max(1)).map_err(|e| e.to_string())?;
         eprintln!("[prismhub] adapter: {}", gpu.adapter_name());
         self.handheld.gpu_name = gpu.adapter_name().to_string();
         let mut gfx = Renderer::new(gpu, surface.format());
         crate::ui::baked::register(&mut gfx.images);
         gfx.warm();
-        for (_, _, data) in crate::ui::ink::FONTS {
-            gfx.text.register_font_static(data);
-        }
-        for data in pc::FONT_FILES {
-            gfx.text.register_font_static(data);
-        }
+        gfx.text.set_fonts(fonts.ok().and_then(|t| t.join().ok()).unwrap_or_else(crate::ui::ink::font_book));
         self.ov = self.ov_handles.and_then(|(h, nh)| {
             let (w, hgt) = (640, 360);
             match gfx.gpu.create_surface(nh, w, hgt) {
@@ -984,6 +984,10 @@ impl App {
         let parts = [(&mut back.weak, Some(f.weak)), (&mut back.strong, Some(f.strong)), (&mut back.sharp, f.sharp)];
         for (slot, image) in parts {
             let Some(i) = image else { continue };
+            // Até 60 por segundo, e a nítida tem o tamanho da tela: criar outra textura a cada um travava.
+            if slot.is_some_and(|id| g.compositor.update_texture_rgba(g.gpu.queue(), id, i.w, i.h, &i.rgba)) {
+                continue;
+            }
             if let Some(old) = slot.take() {
                 g.compositor.release_texture(old);
             }

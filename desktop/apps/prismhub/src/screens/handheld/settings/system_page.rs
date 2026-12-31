@@ -565,7 +565,8 @@ impl SystemPage {
 
     pub fn set_mic_level(&mut self, v: f32) {
         if let Some(s) = &mut self.snap {
-            if s.mic_level.is_some() && controls::set_mic_level(v) {
+            if s.mic_level.is_some() {
+                controls::mic_to(v);
                 s.mic_level = Some(v);
             }
         }
