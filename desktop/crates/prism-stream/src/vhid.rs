@@ -552,6 +552,11 @@ mod tests {
         assert!(button(1, false) && !button(1, false));
         until("soltar", &|| !held(VK_RBUTTON));
 
+        assert!(key(0x10, true));
+        until("Shift", &|| held(VK_SHIFT));
+        assert!(key(0x10, false));
+        until("soltar o Shift", &|| !held(VK_SHIFT));
+
         // Texto pelas teclas do layout ABNT2, sem o caminho Unicode.
         unsafe {
             let hkl = LoadKeyboardLayoutW(w!("00010416"), KLF_ACTIVATE).unwrap();
@@ -575,6 +580,7 @@ mod tests {
             let _ = SetForegroundWindow(edit);
             let _ = SetFocus(edit);
             pump(300);
+            println!("editor {edit:?}, na frente {:?}, foco {:?}, sob o cursor {:?} {:?}", GetForegroundWindow(), GetFocus(), WindowFromPoint(POINT { x: 300, y: 30 }), at());
             let text = "Olá, AÇÃO ç/ü ~1@#";
             for c in text.chars() {
                 assert!(type_char(c), "{c}");
@@ -583,6 +589,7 @@ mod tests {
             pump(300);
             let mut buf = [0u16; 64];
             let n = GetWindowTextW(edit, &mut buf) as usize;
+            println!("digitado: {:?}", String::from_utf16_lossy(&buf[..n]));
             assert_eq!(String::from_utf16_lossy(&buf[..n]), text);
             assert!(chord(&[0x11, 0x41]) && key(0x2E, true) && key(0x2E, false));
             pump(300);
