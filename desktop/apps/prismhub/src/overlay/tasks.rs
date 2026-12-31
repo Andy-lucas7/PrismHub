@@ -2,18 +2,22 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use windows::core::PWSTR;
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, RECT, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS};
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+};
 use windows::Win32::UI::HiDpi::{GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext};
 use windows::Win32::System::ProcessStatus::EnumProcesses;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    EnumChildWindows, EnumWindows, IsWindow, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 use super::sys::Frame;
@@ -109,7 +113,7 @@ unsafe fn exe_of(pid: u32) -> Option<PathBuf> {
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
-    let _ = windows::Win32::Foundation::CloseHandle(h);
+    let _ = CloseHandle(h);
     ok.then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
 }
 
@@ -135,6 +139,97 @@ fn app_name(exe: Option<&Path>, title: &str) -> String {
     name
 }
 
+/// Argumento da cópia elevada que encerra um app de administrador: `<pid> <exe>`.
+pub const KILL_ARG: &str = "--encerrar-app";
+/// Quanto o app tem para sair sozinho (salvar o que precisa) antes de ser encerrado.
+const GRACE: Duration = Duration::from_secs(4);
+/// Processos do próprio Windows que hospedam várias janelas: encerrá-los derruba a área de trabalho.
+const SHELL: [&str; 2] = ["explorer.exe", UWP_HOST];
+
+fn is_shell(exe: Option<&Path>) -> bool {
+    exe.and_then(|e| e.file_name()).is_some_and(|n| SHELL.iter().any(|s| n.eq_ignore_ascii_case(s)))
+}
+
+/// Fecha o app, peça ele o que pedir: primeiro como o X da janela; se não sair, encerra o processo.
+/// Um app de administrador ignora o pedido de um programa comum, então o Windows pergunta antes.
+/// O canal recebe o resultado.
+pub fn close(t: &Task) -> mpsc::Receiver<Result<(), String>> {
+    let (tx, rx) = mpsc::channel();
+    let t = t.clone();
+    let _ = std::thread::Builder::new().name("prismhub-fechar".into()).spawn(move || {
+        let _ = tx.send(close_now(&t));
+    });
+    rx
+}
+
+fn close_now(t: &Task) -> Result<(), String> {
+    // App da Store: a janela é do hospedeiro, o processo é o de dentro dela.
+    let pid = if Task::is_uwp(t.exe.as_deref()) { uwp_child(t.hwnd, t.pid) } else { (!is_shell(t.exe.as_deref())).then_some(t.pid) };
+    let failed = || format!("{} não fechou.", t.name);
+    if let Some(pid) = pid.filter(|&p| crate::elevation::above_us(p)) {
+        let exe = unsafe { exe_of(pid) }.ok_or_else(failed)?;
+        let args = [KILL_ARG.into(), pid.to_string().into(), exe.into_os_string()];
+        return match crate::elevation::run_as_admin(&args) {
+            Some(0) => Ok(()),
+            Some(_) => Err(failed()),
+            None => Err(format!("{} é de administrador e a permissão do Windows não foi dada.", t.name)),
+        };
+    }
+    // Aberto antes do pedido: o handle continua sendo deste processo mesmo se o número for reusado.
+    let process = pid.and_then(|p| unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, p) }.ok());
+    super::sys::close_window(t.hwnd);
+    let gone = |wait: u32| process.is_some_and(|h| unsafe { WaitForSingleObject(h, wait) } == WAIT_OBJECT_0);
+    let shown = || unsafe { IsWindow(HWND(t.hwnd as _)).as_bool() && IsWindowVisible(HWND(t.hwnd as _)).as_bool() };
+    let start = Instant::now();
+    let mut done = false;
+    while !done && start.elapsed() < GRACE {
+        // Com outras janelas abertas (navegador), sumir esta já basta.
+        done = gone(100) || (!shown() && (process.is_none() || list().iter().any(|w| w.pid == t.pid)));
+        if process.is_none() && !done {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let ok = done
+        || process.is_some_and(|h| unsafe { TerminateProcess(h, 1) }.is_ok() && gone(3000));
+    if let Some(h) = process {
+        unsafe {
+            let _ = CloseHandle(h);
+        }
+    }
+    ok.then_some(()).ok_or_else(failed)
+}
+
+/// O processo do app dentro da moldura da Store.
+fn uwp_child(hwnd: isize, host: u32) -> Option<u32> {
+    unsafe extern "system" fn each(child: HWND, out: LPARAM) -> BOOL {
+        let out = &mut *(out.0 as *mut (u32, Option<u32>));
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(child, Some(&mut pid));
+        if pid != out.0 {
+            out.1 = Some(pid);
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+    let mut found = (host, None);
+    unsafe {
+        let _ = EnumChildWindows(HWND(hwnd as _), Some(each), LPARAM(std::ptr::from_mut(&mut found) as isize));
+    }
+    found.1
+}
+
+/// Roda na cópia elevada: encerra o processo, se ainda for o mesmo programa. Devolve o código de saída.
+pub fn kill_elevated(args: &[std::ffi::OsString]) -> i32 {
+    let (Some(pid), Some(exe)) = (args.first().and_then(|a| a.to_str()?.parse::<u32>().ok()), args.get(1)) else { return 2 };
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return 1 };
+        let same = exe_of(pid).is_some_and(|e| e.as_os_str() == exe && !is_shell(Some(&e)));
+        let ok = same && TerminateProcess(h, 1).is_ok() && WaitForSingleObject(h, 3000) == WAIT_OBJECT_0;
+        let _ = CloseHandle(h);
+        i32::from(!ok)
+    }
+}
+
 pub struct Shot {
     pub hwnd: isize,
     /// `None` = minimizada ou o Windows não entregou a imagem: vale o ícone.
@@ -144,6 +239,11 @@ pub struct Shot {
 
 /// Miniaturas e ícones numa thread (uma janela lenta não trava a sobreposição).
 pub fn shots(tasks: &[Task]) -> mpsc::Receiver<Shot> {
+    shots_sized(tasks, THUMB)
+}
+
+/// Como [`shots`], com a miniatura cabendo em `max`.
+pub fn shots_sized(tasks: &[Task], max: (u32, u32)) -> mpsc::Receiver<Shot> {
     let (tx, rx) = mpsc::channel();
     let tasks: Vec<(isize, Option<PathBuf>)> = tasks.iter().map(|t| (t.hwnd, t.exe.clone())).collect();
     let _ = std::thread::Builder::new().name("prismhub-tasks".into()).spawn(move || {
@@ -151,7 +251,7 @@ pub fn shots(tasks: &[Task]) -> mpsc::Receiver<Shot> {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
         for (hwnd, exe) in tasks {
-            let shot = Shot { hwnd, thumb: capture(hwnd), icon: exe.as_deref().and_then(super::apps::exe_icon) };
+            let shot = Shot { hwnd, thumb: capture(hwnd, max), icon: exe.as_deref().and_then(super::apps::exe_icon) };
             if tx.send(shot).is_err() {
                 return;
             }
@@ -161,7 +261,7 @@ pub fn shots(tasks: &[Task]) -> mpsc::Receiver<Shot> {
 }
 
 /// Imagem de uma janela, mesmo coberta, já reduzida.
-fn capture(hwnd: isize) -> Option<Frame> {
+fn capture(hwnd: isize, max: (u32, u32)) -> Option<Frame> {
     let hwnd = HWND(hwnd as _);
     unsafe {
         if IsIconic(hwnd).as_bool() || IsHungAppWindow(hwnd).as_bool() {
@@ -189,7 +289,7 @@ fn capture(hwnd: isize) -> Option<Frame> {
         } else {
             img
         };
-        let k = (THUMB.0 as f32 / img.width() as f32).min(THUMB.1 as f32 / img.height() as f32).min(1.0);
+        let k = (max.0 as f32 / img.width() as f32).min(max.1 as f32 / img.height() as f32).min(1.0);
         let (tw, th) = (((img.width() as f32 * k) as u32).max(1), ((img.height() as f32 * k) as u32).max(1));
         let small = image::imageops::thumbnail(&img, tw, th);
         Some(Frame { w: tw, h: th, rgba: small.into_raw() })

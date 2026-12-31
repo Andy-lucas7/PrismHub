@@ -11,7 +11,7 @@ use prism_ui::Direction;
 
 use super::layout::{self, AppRef, Item, Kind, Plate, Turn, Widget};
 use super::pen::{grow, lerp, lerp_r, stagger, white, At, Pen, HEAD, R};
-use super::{folder_rect, panel, rect_of, walls, Cell, Do, Mode, PcScreen, BRIGHT, Q, SLIDER, VOLUME};
+use super::{folder_rect, panel, rect_of, walls, Cell, Do, Mode, PcScreen, BRIGHT, Q, SLIDER, TASKS, VOLUME};
 use crate::screens::tv::paint::Painter;
 use crate::system::radios::RadioWhich;
 use crate::ui::fx;
@@ -124,7 +124,7 @@ impl PcScreen {
     /// O que cobre a página inteira, de 0 a 1.
     fn deep(&self) -> f32 {
         let l = self.launch.as_ref().map_or(0.0, |l| l.grow.value);
-        [Mode::Folder, Mode::Apps, Mode::Add, Mode::Pics, Mode::Quick].into_iter().map(|m| self.level(m)).fold(l, f32::max).clamp(0.0, 1.0)
+        [Mode::Folder, Mode::Apps, Mode::Add, Mode::Pics, Mode::Quick, Mode::Deck].into_iter().map(|m| self.level(m)).fold(l, f32::max).clamp(0.0, 1.0)
     }
 
     /// A página e tudo o que fica nela.
@@ -166,7 +166,7 @@ impl PcScreen {
 
     fn draw_wall(&mut self, c: &mut Ctx) {
         let look = &self.lay.look;
-        let covered = self.launch.as_ref().is_some_and(|l| l.grow.value > 0.98) || [Mode::Apps, Mode::Add, Mode::Pics, Mode::Quick].iter().any(|m| self.level(*m) > 0.6);
+        let covered = self.launch.as_ref().is_some_and(|l| l.grow.value > 0.98) || [Mode::Apps, Mode::Add, Mode::Pics, Mode::Quick, Mode::Deck].iter().any(|m| self.level(*m) > 0.6);
         let alive = walls::moves(look.wall) && look.animated && !fx::still() && !covered;
         let gone = self.wall_at.elapsed();
         if alive && gone >= WALL_EVERY {
@@ -324,11 +324,15 @@ impl PcScreen {
             if live {
                 c.hits.push((c.on_screen(cat), Cell::Cat));
                 c.hits.push((c.on_screen(console), Cell::Console));
+                c.hits.push((c.on_screen(TASKS), Cell::Tasks));
             }
             let f = self.lit(Mode::Home, Cell::Cat);
             c.tile(cat, 32.0);
             c.ring(grow(cat, 7.0), 39.0, f);
             self.draw_mark(c, cat);
+            c.tile(TASKS, 32.0);
+            c.glyph('\u{E7C4}', 28.0, mid(TASKS), white(1.0));
+            c.ring(grow(TASKS, 7.0), 39.0, self.lit(Mode::Home, Cell::Tasks));
 
             // Console: o par do botão PC de lá, com o mesmo vidro e o mesmo foco.
             c.z = TOP;
@@ -652,7 +656,7 @@ impl PcScreen {
         if self.mode != Mode::Home {
             c.hits.clear();
         }
-        for (i, m) in [Mode::Look, Mode::Folder, Mode::Apps, Mode::Add, Mode::Menu, Mode::Pics, Mode::Quick].into_iter().enumerate() {
+        for (i, m) in [Mode::Look, Mode::Folder, Mode::Apps, Mode::Add, Mode::Menu, Mode::Pics, Mode::Quick, Mode::Deck].into_iter().enumerate() {
             let v = self.level(m).clamp(0.0, 1.2);
             if v < 0.004 {
                 continue;
@@ -665,6 +669,7 @@ impl PcScreen {
                 Mode::Add => self.draw_add(&mut c, v),
                 Mode::Menu => self.draw_menu(&mut c, v),
                 Mode::Pics => self.draw_pics(&mut c, v),
+                Mode::Deck => self.draw_deck(&mut c, v),
                 _ => self.draw_quick(&mut c, v),
             }
         }
@@ -784,6 +789,16 @@ impl PcScreen {
             c.text(s, head(34.0, 500), 960.0, 560.0, At::Mid, white(0.8 * e));
         }
         c.hints(&[(&[N::Confirm], "Abrir"), (&[N::Options], "Pôr na home"), (&[N::Favorite], "Buscar"), (&[N::TabPrev, N::TabNext], "Pular linhas"), (&[N::Back], "Voltar")], e);
+    }
+
+    fn draw_deck(&self, c: &mut Ctx, v: f32) {
+        self.sheet(c, v, 0.34);
+        let e = v.min(1.0);
+        c.with([960.0, 150.0], 1.0, 0.0, [0.0, (1.0 - e) * 40.0], e, |p| {
+            p.text("Apps abertos", head(60.0, 600), 98.0, 150.0, At::Left, white(1.0));
+        });
+        self.deck.draw(c, e, self.mode == Mode::Deck);
+        c.hints(&[(&[N::Confirm], "Abrir"), (&[N::Options], "Fechar app"), (&[N::TabPrev, N::TabNext], "Passar"), (&[N::Back], "Voltar")], e);
     }
 
     fn draw_look(&self, c: &mut Ctx, v: f32) {

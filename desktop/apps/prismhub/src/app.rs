@@ -1008,6 +1008,19 @@ impl App {
         self.sync_thumbs();
     }
 
+    /// Miniaturas das cartas da Home PC.
+    fn sync_deck(&mut self) {
+        let g: &mut Renderer = &mut self.gfx;
+        if let Some((hwnd, f)) = self.pc.take_thumb() {
+            if let Some(id) = g.compositor.create_texture_rgba(g.gpu.device(), g.gpu.queue(), f.w, f.h, &f.rgba) {
+                self.pc.put_thumb(hwnd, id, f.w, f.h);
+            }
+        }
+        for id in self.pc.take_dead_thumbs() {
+            g.compositor.release_texture(id);
+        }
+    }
+
     /// Sobe as miniaturas dos apps abertos e solta as que saíram.
     fn sync_thumbs(&mut self) {
         let g: &mut Renderer = &mut self.gfx;
@@ -1132,6 +1145,7 @@ impl App {
     /// Abre e fecha o teclado conforme o campo em foco e o último comando.
     fn track_text(&mut self) {
         if self.ov.as_ref().is_some_and(|o| o.shown == Shown::Keys) {
+            self.keys.tabs_outside = false;
             return;
         }
         let pad = self.input.last_source() == prism_ui::input::InputSource::Gamepad && !self.cast.phone_types();
@@ -1145,6 +1159,7 @@ impl App {
         self.had_text = auto;
         // A pesquisa da sobreposição abre o teclado pelo botão, com controle ou mouse.
         let searching = self.overlay.searching();
+        self.keys.tabs_outside = searching && !self.net.is_open();
         if searching && !self.had_search && pad {
             self.keys.show();
         }
@@ -2341,6 +2356,7 @@ impl App {
         moving |= self.pc.step(dt, front, || self.pads.as_ref().and_then(|p| p.battery()), self.overlay.last_game());
         self.handheld.away = self.pc.shown;
         self.pc_requests();
+        self.sync_deck();
         let views = self.add.step(dt) | self.search.animating(dt) | self.step_portal(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.stream.animating(dt) | (!keys_window && self.keys.step(dt)) | self.toast.moving();
         self.sync_settings();
         moving |= views | self.handheld.step(dt) | self.handheld.tick_style(dt);
@@ -2656,7 +2672,9 @@ impl App {
                     (a, create) = (NavAction::Home, true);
                 }
             }
-            if self.keys.open && a != NavAction::Home {
+            // No teclado da busca de apps, LB/RB continuam trocando a aba da sobreposição.
+            let tab_passes = matches!(a, NavAction::TabPrev | NavAction::TabNext) && self.overlay.searching() && !self.net.is_open();
+            if self.keys.open && a != NavAction::Home && !tab_passes {
                 let k = self.keys.nav(a);
                 self.key_inside(k);
                 continue;
