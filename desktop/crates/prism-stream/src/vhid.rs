@@ -580,10 +580,13 @@ mod tests {
             let _ = SetForegroundWindow(edit);
             let _ = SetFocus(edit);
             pump(300);
+            ActivateKeyboardLayout(hkl, KLF_SETFORPROCESS).unwrap();
+            pump(100);
+            println!("layout pedido {hkl:?}, em uso {:?}", layout());
             println!("editor {edit:?}, na frente {:?}, foco {:?}, sob o cursor {:?} {:?}", GetForegroundWindow(), GetFocus(), WindowFromPoint(POINT { x: 300, y: 30 }), at());
             let text = "Olá, AÇÃO ç/ü ~1@#";
             for c in text.chars() {
-                assert!(type_char(c), "{c}");
+                assert!(type_char(c), "{c} {:?}", strokes(c, layout()));
                 pump(15);
             }
             pump(300);
