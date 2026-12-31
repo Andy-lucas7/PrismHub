@@ -1342,7 +1342,7 @@ impl App {
     }
 
     fn poll_pads(&mut self) -> bool {
-        // Com cartas em foco, o eixo vertical do analógico é delas.
+        // Com cartas em foco, o analógico direito é delas.
         let cards = self.cards_live() && self.we_are_foreground();
         self.input.set_card_mode(cards);
         if let Some(p) = &mut self.pads {
@@ -2729,8 +2729,8 @@ impl App {
                 None => self.cat.pull(sx, sy),
             }
         }
-        // Analógico esquerdo nas cartas: inclina, e um toque seco para cima ou para baixo vira.
-        let (sx, sy) = if self.cards_live() { self.input.stick_raw() } else { (0.0, 0.0) };
+        // Analógico direito nas cartas: inclina, e um toque seco para cima ou para baixo vira.
+        let (sx, sy) = if self.cards_live() { self.input.right_raw() } else { (0.0, 0.0) };
         self.handheld.lean(sx, sy);
         if let Some(dir) = self.input.take_flick() {
             if self.cards_live() && self.handheld.flick(dir) {

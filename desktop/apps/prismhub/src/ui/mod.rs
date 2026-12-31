@@ -6,6 +6,7 @@ pub mod add_menu;
 pub mod star;
 pub mod mark;
 pub mod baked;
+pub mod card_color;
 pub mod code;
 pub mod consoles;
 pub mod dialogs;

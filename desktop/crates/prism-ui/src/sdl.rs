@@ -180,7 +180,7 @@ impl SdlGamepads {
                 Event::GamepadAxisMotion { which, axis, value, .. } => {
                     let id: u32 = which.into();
                     let Some(p) = self.pads.iter().find(|p| p.id().ok().map(u32::from) == Some(id)) else { continue };
-                    let (lx, ly, ry, kind) = (p.axis(Axis::LeftX), p.axis(Axis::LeftY), p.axis(Axis::RightY), kind_of(p.r#type()));
+                    let (lx, ly, rx, ry, kind) = (p.axis(Axis::LeftX), p.axis(Axis::LeftY), p.axis(Axis::RightX), p.axis(Axis::RightY), kind_of(p.r#type()));
                     match axis {
                         Axis::LeftX | Axis::LeftY => {
                             self.left.set(id, lx, ly);
@@ -190,9 +190,10 @@ impl SdlGamepads {
                             let (x, y) = self.left.value();
                             router.stick(norm(x), norm(y));
                         }
-                        Axis::RightY => {
-                            self.right.set(id, 0, ry);
-                            router.right_stick(norm(self.right.value().1));
+                        Axis::RightX | Axis::RightY => {
+                            self.right.set(id, rx, ry);
+                            let (x, y) = self.right.value();
+                            router.right_stick(norm(x), norm(y));
                         }
                         Axis::TriggerLeft | Axis::TriggerRight => {
                             let b = if axis == Axis::TriggerRight { PadButton::RightTrigger } else { PadButton::LeftTrigger };
@@ -202,7 +203,6 @@ impl SdlGamepads {
                                 self.button_up(router, id, b);
                             }
                         }
-                        _ => {}
                     }
                 }
                 _ => {}

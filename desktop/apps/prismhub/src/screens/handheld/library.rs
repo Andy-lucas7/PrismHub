@@ -285,7 +285,7 @@ fn spotlight(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             }
             fetching(p, z, k, g, center, half, xf, r, op, f.u, true);
             if hh.card.wants_back(k) {
-                flip::prefetch(p, g, ROW_FOCUS, half);
+                flip::prefetch(p, g, ROW_FOCUS, half, r);
             }
         }
         if focus > 0.01 {
@@ -380,7 +380,7 @@ fn grid(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             }
             fetching(p, z, i, g, center, half, xf, rr, edge, f.u, true);
             if hh.card.wants_back(i) {
-                flip::prefetch(p, g, GRID_CARD, half);
+                flip::prefetch(p, g, GRID_CARD, half, rr);
             }
         }
         if focus > 0.01 {
@@ -451,7 +451,7 @@ fn carousel(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             }
             fetching(p, z, k, g, center, half, xf, r, op, f.u, false);
             if hh.card.wants_back(k) {
-                flip::prefetch(p, g, CAROUSEL_CARD, half);
+                flip::prefetch(p, g, CAROUSEL_CARD, half, r);
             }
         }
         if focus > 0.01 {
@@ -578,7 +578,7 @@ fn orbit(hh: &Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame) {
             continue;
         }
         if hh.card.wants_back(k) {
-            flip::prefetch(p, g, ORBIT_CARD, half);
+            flip::prefetch(p, g, ORBIT_CARD, half, r);
         }
         let drawn = wide_art(g).is_some_and(|path| card_art(p, z, &path, f, ORBIT_CARD, center, half, xf, r, solid(op)));
         if !drawn {

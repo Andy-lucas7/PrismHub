@@ -13,23 +13,25 @@ pub fn register(images: &mut ImageCache) {
     images.register_recipe("fade", Box::new(Fade(None)));
     images.register_recipe("blur", Box::new(Blur));
     images.register_recipe("console", Box::new(Console(None)));
-    images.register_recipe("back", Box::new(Card(None, "fs_back")));
-    images.register_recipe("foil", Box::new(Card(None, "fs_foil")));
+    images.register_recipe("back", Box::new(Card(None)));
+    images.register_recipe("ring", Box::new(Ring(None)));
+    images.register_recipe("gloss", Box::new(Gloss(None)));
 }
 
-/// Verso de carta: fundo escuro com os tons da capa `art` (sem ela, os do PrismHub).
-pub fn card_back_path(art: Option<&Path>, size: (u32, u32)) -> PathBuf {
-    baked_path("back", &card_args(art, size))
+/// Fundo do verso de uma carta: o tom escuro da cor `main`.
+pub fn card_back_path(main: [f32; 3], size: (u32, u32)) -> PathBuf {
+    let hex = main.iter().fold(0u32, |v, &x| (v << 8) | (x.clamp(0.0, 1.0) * 255.0).round() as u32);
+    baked_path("back", &format!("{}|{}|{hex}", size.0, size.1))
 }
 
-/// Folha holográfica do verso, desenhada por cima e deslizada com a inclinação.
-pub fn foil_path(art: Option<&Path>, size: (u32, u32)) -> PathBuf {
-    baked_path("foil", &card_args(art, size))
+/// Máscara da borda do verso, com o raio dos cantos em px da saída.
+pub fn card_ring_path(size: (u32, u32), radius: u32) -> PathBuf {
+    baked_path("ring", &format!("{}|{}|{radius}", size.0, size.1))
 }
 
-fn card_args(art: Option<&Path>, size: (u32, u32)) -> String {
-    let art = art.map(|p| p.display().to_string()).unwrap_or_default();
-    format!("{}|{}|{art}", size.0, size.1)
+/// A silhueta de uma logo inclinada, para o reflexo passar em diagonal por cima dela.
+pub fn gloss_path(logo: &Path) -> PathBuf {
+    baked_path("gloss", &logo.display().to_string())
 }
 
 /// Sombra borrada de uma capa da Espiral.
@@ -48,28 +50,60 @@ pub fn console_path(colors: (u32, u32), size: (u32, u32), logo: Option<&Path>) -
     baked_path("console", &format!("{}|{}|{}|{}|{logo}", colors.0, colors.1, size.0, size.1))
 }
 
-struct Card(Option<Effect>, &'static str);
+struct Card(Option<Effect>);
 
 impl Recipe for Card {
-    fn source(&self, args: &str) -> Option<RecipeSource> {
-        // Só as cores interessam: a capa entra bem pequena.
-        let art = args.splitn(3, '|').nth(2).filter(|p| !p.is_empty())?;
-        Some(RecipeSource { path: PathBuf::from(art), need: Need::Cover(48.0, 64.0), required: false })
+    fn source(&self, _args: &str) -> Option<RecipeSource> {
+        None
     }
 
-    fn draw(&mut self, run: &mut BakeRun<'_>, args: &str, source: Option<&SourceImage>) -> Option<(wgpu::TextureView, (u32, u32))> {
+    fn draw(&mut self, run: &mut BakeRun<'_>, args: &str, _source: Option<&SourceImage>) -> Option<(wgpu::TextureView, (u32, u32))> {
         let mut n = args.split('|').map(|v| v.parse::<u32>().unwrap_or(0));
         let size = (n.next()?.clamp(1, 1024), n.next()?.clamp(1, 1024));
-        let tones = match source {
-            Some(src) => {
-                let small = run.copy(&src.view, [0.0, 0.0, 1.0, 1.0], 1.0, (12, 16));
-                run.blur(&small, 1.6, (12, 16))
-            }
-            None => run.blank(),
-        };
-        let p = Params { c: [size.0 as f32, size.1 as f32, if source.is_some() { 1.0 } else { 0.0 }, 0.0], ..Params::default() };
-        let fx = self.0.get_or_insert_with(|| run.effect(SHADERS, self.1));
-        Some((run.apply(fx, &tones, &tones, p, size), size))
+        let h = n.next()?;
+        let main = [((h >> 16) & 0xff) as f32 / 255.0, ((h >> 8) & 0xff) as f32 / 255.0, (h & 0xff) as f32 / 255.0, 1.0];
+        let p = Params { a: main, c: [size.0 as f32, size.1 as f32, 0.0, 0.0], ..Params::default() };
+        let blank = run.blank();
+        let fx = self.0.get_or_insert_with(|| run.effect(SHADERS, "fs_back"));
+        Some((run.apply(fx, &blank, &blank, p, size), size))
+    }
+}
+
+struct Ring(Option<Effect>);
+
+impl Recipe for Ring {
+    fn source(&self, _args: &str) -> Option<RecipeSource> {
+        None
+    }
+
+    fn draw(&mut self, run: &mut BakeRun<'_>, args: &str, _source: Option<&SourceImage>) -> Option<(wgpu::TextureView, (u32, u32))> {
+        let mut n = args.split('|').map(|v| v.parse::<u32>().unwrap_or(0));
+        let size = (n.next()?.clamp(1, 1024), n.next()?.clamp(1, 1024));
+        let radius = n.next()? as f32;
+        let p = Params { c: [size.0 as f32, size.1 as f32, radius, 0.0], ..Params::default() };
+        let blank = run.blank();
+        let fx = self.0.get_or_insert_with(|| run.effect(SHADERS, "fs_ring"));
+        Some((run.apply(fx, &blank, &blank, p, size), size))
+    }
+}
+
+struct Gloss(Option<Effect>);
+
+impl Recipe for Gloss {
+    fn source(&self, args: &str) -> Option<RecipeSource> {
+        Some(RecipeSource { path: PathBuf::from(args), need: Need::Contain(512.0, 256.0), required: true })
+    }
+
+    fn draw(&mut self, run: &mut BakeRun<'_>, _args: &str, source: Option<&SourceImage>) -> Option<(wgpu::TextureView, (u32, u32))> {
+        let src = source?;
+        let (w, h) = (src.width.max(1) as f32, src.height.max(1) as f32);
+        let fit = (512.0 / w).min(256.0 / h).min(1.0);
+        let figure = [(w * fit).round().max(1.0), (h * fit).round().max(1.0)];
+        // Folga transparente em volta: fora da figura o amostrador repete a beirada, também nos mips.
+        let size = ((figure[0] + prism_cat::GLOSS_SLANT * figure[1]).ceil() as u32 + 16, figure[1] as u32 + 16);
+        let p = Params { c: [size.0 as f32, size.1 as f32, figure[0], figure[1]], d: [prism_cat::GLOSS_SLANT, 0.0, 0.0, 0.0], ..Params::default() };
+        let fx = self.0.get_or_insert_with(|| run.effect(SHADERS, "fs_shear"));
+        Some((run.apply(fx, &src.view, &src.view, p, size), size))
     }
 }
 
