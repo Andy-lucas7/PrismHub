@@ -1,6 +1,6 @@
 //! Teclado virtual para quem está no controle: direcional escolhe, A digita, X apaga, Y dá espaço,
-//! RT é o Shift e LT o Ctrl (segurando ou com um toque), LB/RB trocam para os símbolos, Menu confirma
-//! e B fecha. O mesmo desenho serve aos campos do hub, às notas da sobreposição e, numa janela
+//! RT é o Shift, LT o Ctrl e L3 o Alt (segurando ou com um toque), a tecla Win abre o Iniciar, LB/RB
+//! trocam para os símbolos, Menu confirma e B fecha. O mesmo desenho serve aos campos do hub, às notas da sobreposição e, numa janela
 //! própria, aos outros programas.
 
 use prism_ui::input::{hint, NavAction, PadButton};
@@ -24,10 +24,20 @@ pub const COMBOS: [(&str, &[PadButton]); 4] = [
 const LETTERS: [&str; 4] = ["1234567890", "qwertyuiop", "asdfghjklç", "zxcvbnm,.?"];
 const SYMBOLS: [&str; 4] = ["1234567890", "@#$%&*-+=/", "()[]{}<>|\\", "!:;'\"_~^,."];
 /// Última fileira: (tecla, largura em colunas).
-const BOTTOM: [(Key, f32); 7] =
-    [(Key::Shift, 1.5), (Key::Ctrl, 1.25), (Key::Symbols, 1.25), (Key::Accent, 1.0), (Key::Space, 2.5), (Key::Del, 1.0), (Key::Enter, 1.5)];
+const BOTTOM: [(Key, f32); 9] = [
+    (Key::Shift, 1.25),
+    (Key::Ctrl, 1.0),
+    (Key::Win, 1.0),
+    (Key::Alt, 1.0),
+    (Key::Symbols, 1.0),
+    (Key::Accent, 1.0),
+    (Key::Space, 1.5),
+    (Key::Del, 1.0),
+    (Key::Enter, 1.25),
+];
 /// Fileiras: F1 a F12, quatro de caracteres e a de baixo.
 const ROWS: usize = 6;
+const VK_LWIN: u16 = 0x5B;
 /// Voltas de acento: a tecla troca a última letra pela seguinte da lista.
 const ACCENTS: [&str; 7] = ["aáàâã", "eéê", "ií", "oóôõ", "uúü", "cç", "nñ"];
 
@@ -37,6 +47,8 @@ enum Key {
     Char(char),
     Shift,
     Ctrl,
+    Win,
+    Alt,
     Symbols,
     Accent,
     Space,
@@ -54,8 +66,8 @@ pub enum Press {
     Swap(char),
     Enter,
     Close,
-    /// Tecla de verdade do Windows (F1 a F12, ou algo com Ctrl).
-    Chord { vk: u16, ctrl: bool, shift: bool },
+    /// Tecla de verdade do Windows (F1 a F12, a tecla Win, ou algo com Ctrl ou Alt).
+    Chord { vk: u16, ctrl: bool, alt: bool, shift: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -66,7 +78,7 @@ enum Latch {
     Lock,
 }
 
-/// Shift ou Ctrl: um toque vale para a próxima tecla, dois travam; segurado no controle, vale
+/// Shift, Ctrl ou Alt: um toque vale para a próxima tecla, dois travam; segurado no controle, vale
 /// enquanto estiver apertado.
 #[derive(Clone, Copy, Default)]
 struct Mod {
@@ -113,6 +125,7 @@ pub struct Keys {
     col: usize,
     shift: Mod,
     ctrl: Mod,
+    alt: Mod,
     symbols: bool,
     last: Option<char>,
     appear: Spring,
@@ -133,6 +146,7 @@ impl Default for Keys {
             col: 0,
             shift: Mod::default(),
             ctrl: Mod::default(),
+            alt: Mod::default(),
             symbols: false,
             last: None,
             appear: Spring::expand(0.0),
@@ -170,9 +184,9 @@ impl Keys {
         self.open || self.appear.value > 0.01
     }
 
-    /// Gatilhos segurados agora. `true` = mudou.
-    pub fn hold(&mut self, shift: bool, ctrl: bool) -> bool {
-        self.shift.hold(shift) | self.ctrl.hold(ctrl)
+    /// Gatilhos e L3 segurados agora. `true` = mudou.
+    pub fn hold(&mut self, shift: bool, ctrl: bool, alt: bool) -> bool {
+        self.shift.hold(shift) | self.ctrl.hold(ctrl) | self.alt.hold(alt)
     }
 
     fn chars(symbols: bool) -> [&'static str; 4] {
@@ -224,6 +238,7 @@ impl Keys {
             NavAction::Start => return Press::Enter,
             NavAction::PageNext => return self.press(Key::Shift),
             NavAction::PagePrev => return self.press(Key::Ctrl),
+            NavAction::Dismiss => return self.press(Key::Alt),
             NavAction::TabPrev | NavAction::TabNext => return self.press(Key::Symbols),
             NavAction::Move(d) => {
                 let n = self.row_keys(self.row).len();
@@ -249,10 +264,11 @@ impl Keys {
     fn spend(&mut self) {
         self.shift.spend();
         self.ctrl.spend();
+        self.alt.spend();
     }
 
     fn chord(&mut self, vk: u16) -> Press {
-        let p = Press::Chord { vk, ctrl: self.ctrl.on(), shift: self.shift.on() };
+        let p = Press::Chord { vk, ctrl: self.ctrl.on(), alt: self.alt.on(), shift: self.shift.on() };
         self.spend();
         self.last = None;
         p
@@ -262,7 +278,7 @@ impl Keys {
         match k {
             Key::Fun(n) => self.chord(0x6F + n as u16),
             Key::Char(c) => {
-                if self.ctrl.on() && c.is_ascii_alphanumeric() {
+                if (self.ctrl.on() || self.alt.on()) && c.is_ascii_alphanumeric() {
                     return self.chord(c.to_ascii_uppercase() as u16);
                 }
                 let c = if self.shift.on() { c.to_uppercase().next().unwrap_or(c) } else { c };
@@ -270,9 +286,14 @@ impl Keys {
                 self.last = Some(c);
                 Press::Type(c)
             }
-            Key::Space if self.ctrl.on() => self.chord(0x20),
-            Key::Del if self.ctrl.on() => self.chord(0x08),
-            Key::Enter if self.ctrl.on() => self.chord(0x0D),
+            Key::Space if self.ctrl.on() || self.alt.on() => self.chord(0x20),
+            Key::Del if self.ctrl.on() || self.alt.on() => self.chord(0x08),
+            Key::Enter if self.ctrl.on() || self.alt.on() => self.chord(0x0D),
+            Key::Win => self.chord(VK_LWIN),
+            Key::Alt => {
+                self.alt.tap();
+                Press::None
+            }
             Key::Space => {
                 self.last = None;
                 Press::Type(' ')
@@ -367,8 +388,8 @@ impl Keys {
             y += kh + gap;
         }
         let legend = format!(
-            "{} digita   {} apaga   {} espaço   {} shift   {} ctrl   {}/{} símbolos   {} confirma   {} fecha",
-            hint(NavAction::Confirm), hint(NavAction::Options), hint(NavAction::Favorite), hint(NavAction::PageNext), hint(NavAction::PagePrev), hint(NavAction::TabPrev), hint(NavAction::TabNext), hint(NavAction::Start), hint(NavAction::Back)
+            "{} digita   {} apaga   {} espaço   {} shift   {} ctrl   {} alt   {}/{} símbolos   {} confirma   {} fecha",
+            hint(NavAction::Confirm), hint(NavAction::Options), hint(NavAction::Favorite), hint(NavAction::PageNext), hint(NavAction::PagePrev), hint(NavAction::Dismiss), hint(NavAction::TabPrev), hint(NavAction::TabNext), hint(NavAction::Start), hint(NavAction::Back)
         );
         p.text(z + 1, "vk.l", &legend, Txt::new(12.5 * s, 600, TEXT3).align(Align::Center), r.x + r.w * 0.5, r.bottom() - 27.0 * s);
     }
@@ -380,6 +401,7 @@ impl Keys {
         let (on, locked) = match k {
             Key::Shift => (self.shift.on(), self.shift.latch == Latch::Lock),
             Key::Ctrl => (self.ctrl.on(), self.ctrl.latch == Latch::Lock),
+            Key::Alt => (self.alt.on(), self.alt.latch == Latch::Lock),
             Key::Symbols => (self.symbols, false),
             _ => (false, false),
         };
@@ -417,6 +439,8 @@ impl Keys {
                     }
                     Key::Shift => if locked { "SHIFT" } else { "Shift" },
                     Key::Ctrl => if locked { "CTRL" } else { "Ctrl" },
+                    Key::Win => "Win",
+                    Key::Alt => if locked { "ALT" } else { "Alt" },
                     Key::Symbols => if self.symbols { "abc" } else { "#+=" },
                     Key::Accent => "á ã",
                     Key::Space => "espaço",
@@ -493,7 +517,7 @@ mod tests {
         k.nav(NavAction::PageNext);
         assert_eq!(k.nav(NavAction::Confirm), Press::Type('Q'));
         assert_eq!(k.nav(NavAction::Confirm), Press::Type('q'));
-        for _ in 0..5 {
+        for _ in 0..6 {
             k.nav(NavAction::Move(Direction::Right));
         }
         for _ in 0..4 {
@@ -504,7 +528,7 @@ mod tests {
             k.nav(NavAction::Move(Direction::Up));
         }
         assert!(matches!(k.at(), Key::Fun(_)));
-        assert!(matches!(k.nav(NavAction::Confirm), Press::Chord { vk: 0x70..=0x7B, ctrl: false, shift: false }));
+        assert!(matches!(k.nav(NavAction::Confirm), Press::Chord { vk: 0x70..=0x7B, ctrl: false, alt: false, shift: false }));
     }
 
     #[test]
@@ -513,15 +537,32 @@ mod tests {
         k.show();
         // Um toque no Ctrl vale para uma tecla.
         k.nav(NavAction::PagePrev);
-        assert_eq!(k.nav(NavAction::Confirm), Press::Chord { vk: b'Q' as u16, ctrl: true, shift: false });
+        assert_eq!(k.nav(NavAction::Confirm), Press::Chord { vk: b'Q' as u16, ctrl: true, alt: false, shift: false });
         assert_eq!(k.nav(NavAction::Confirm), Press::Type('q'));
         // Segurado, vale para todas e desliga ao soltar.
-        k.hold(true, false);
+        k.hold(true, false, false);
         k.nav(NavAction::PageNext);
         assert_eq!(k.nav(NavAction::Confirm), Press::Type('Q'));
         assert_eq!(k.nav(NavAction::Confirm), Press::Type('Q'));
-        k.hold(false, false);
+        k.hold(false, false, false);
         assert_eq!(k.nav(NavAction::Confirm), Press::Type('q'));
+    }
+
+    #[test]
+    fn alt_and_win() {
+        let mut k = Keys::default();
+        k.show();
+        // Um toque no L3 vale para a próxima tecla: Alt+F4.
+        k.nav(NavAction::Dismiss);
+        assert_eq!(k.press(Key::Fun(4)), Press::Chord { vk: 0x73, ctrl: false, alt: true, shift: false });
+        assert_eq!(k.press(Key::Char('q')), Press::Type('q'));
+        // Segurado, vale até soltar.
+        k.hold(false, false, true);
+        assert_eq!(k.press(Key::Char('d')), Press::Chord { vk: b'D' as u16, ctrl: false, alt: true, shift: false });
+        k.hold(false, false, false);
+        assert_eq!(k.press(Key::Char('d')), Press::Type('d'));
+        // Win sozinha abre o Iniciar.
+        assert_eq!(k.press(Key::Win), Press::Chord { vk: VK_LWIN, ctrl: false, alt: false, shift: false });
     }
 
     #[test]
