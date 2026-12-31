@@ -3,6 +3,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use prism_library::art::http;
@@ -27,7 +28,30 @@ pub enum State {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 pub fn state() -> State {
-    STATE.lock().unwrap().get_or_insert_with(read).clone()
+    let known = STATE.lock().unwrap().clone();
+    known.unwrap_or_else(|| {
+        ask();
+        State::None
+    })
+}
+
+/// Lê o Windows numa thread própria: a primeira procura pelos aparelhos HID é lenta.
+fn ask() {
+    static ASKING: AtomicBool = AtomicBool::new(false);
+    if ASKING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let now = read();
+        {
+            let mut s = STATE.lock().unwrap();
+            if matches!(*s, None | Some(State::None | State::Ours | State::Other)) {
+                *s = Some(now);
+            }
+        }
+        ASKING.store(false, Ordering::Release);
+        nivra::images::wake();
+    });
 }
 
 /// Um pedido está andando.
@@ -41,16 +65,9 @@ pub fn installed() -> bool {
 
 /// Procura de novo, sem segurar quem chamou: outro programa pode ter instalado ou removido o driver.
 pub fn refresh() {
-    if busy() {
-        return;
+    if !busy() {
+        ask();
     }
-    std::thread::spawn(|| {
-        let now = read();
-        let mut s = STATE.lock().unwrap();
-        if matches!(*s, Some(State::None | State::Ours | State::Other)) {
-            *s = Some(now);
-        }
-    });
 }
 
 fn read() -> State {
@@ -67,6 +84,11 @@ fn set(s: State) {
 
 /// O botão da linha: instala, ou remove o que foi instalado por aqui.
 pub fn press() {
+    // Sem a primeira leitura não se sabe se já há driver: não oferece instalar por cima.
+    if STATE.lock().unwrap().is_none() {
+        ask();
+        return;
+    }
     let remove = match state() {
         State::Downloading | State::Asking | State::Other => return,
         State::Ours => true,
