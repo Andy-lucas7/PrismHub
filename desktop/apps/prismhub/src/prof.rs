@@ -199,8 +199,11 @@ pub fn live_frame(upload: std::time::Duration) {
     });
 }
 
-/// Quadro da janela da sobreposição ou do teclado (`cpu` = montar e apresentar).
-pub fn overlay_frame(cpu: std::time::Duration) {
+/// Quadro da janela da sobreposição ou do teclado (`cpu` = montar e apresentar, com a espera
+/// pela tela; `again` = este pediu outro).
+pub fn overlay_frame(cpu: std::time::Duration, again: bool) {
+    thread_local!(static ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    let asked = ASKED.replace(again);
     thread_local!(static N: RefCell<(u32, f32, f32, f32, Option<Instant>, Option<Instant>)> = const { RefCell::new((0, 0.0, 0.0, 0.0, None, None)) });
     if !P.with(|p| p.borrow().on) {
         return;
@@ -211,8 +214,12 @@ pub fn overlay_frame(cpu: std::time::Duration) {
         let t0 = *n.4.get_or_insert(now);
         if let Some(gap) = n.5.map(|l| now.duration_since(l).as_secs_f32() * 1000.0).filter(|g| *g < 250.0) {
             n.3 = n.3.max(gap);
+            if gap > 8.5 && asked {
+                P.with(|p| eprintln!("[prof] engasgo na sobreposição {gap:.1} ms:{}", p.borrow().notes));
+            }
         }
         n.5 = Some(now);
+        P.with(|p| p.borrow_mut().notes.clear());
         let ms = cpu.as_secs_f32() * 1000.0;
         n.0 += 1;
         n.1 += ms;

@@ -133,6 +133,16 @@ struct Portal {
     fade: f32,
 }
 
+/// O fundo da sobreposição (fraco, forte e nítido) já na memória que a GPU lê. A nítida tem o tamanho da
+/// tela e chega até 60 vezes por segundo: a cópia é feita na thread da captura.
+struct FrostPixels([Option<nivra::compositor::Pixels>; 3]);
+
+impl FrostPixels {
+    fn new(up: &nivra::compositor::Uploader, f: &Frost) -> Self {
+        Self([Some(&f.weak), Some(&f.strong), f.sharp.as_ref()].map(|i| i.and_then(|i| up.pixels(i.w, i.h, &i.rgba))))
+    }
+}
+
 /// O relógio das animações logo depois de acordar: parado no primeiro quadro e um passo só no seguinte.
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Held {
@@ -259,7 +269,7 @@ pub struct App {
     /// Relógio do Windows no último uso do controle (0 = nunca).
     pad_tick: u32,
     /// Captura contínua atrás da sobreposição ou do teclado.
-    ov_live: Option<prism_stream::live::Live>,
+    ov_live: Option<prism_stream::live::Live<FrostPixels>>,
     /// Onde está a janela do teclado sobre outro programa.
     keys_rect: windows::Win32::Foundation::RECT,
     /// Teclado aberto a pedido (atalho ou botão): não depende de um campo de texto.
@@ -449,7 +459,7 @@ impl App {
         gfx.warm();
         gfx.text.set_fonts(fonts.ok().and_then(|t| t.join().ok()).unwrap_or_else(crate::ui::ink::font_book));
         // O quadro tem prioridade: numa tela nova, as letras que não couberem nele entram no seguinte.
-        gfx.text.set_budget(Some(Duration::from_millis(2)));
+        gfx.text.set_budget(Some(Duration::from_micros(1500)));
         self.ov = self.ov_handles.and_then(|(h, nh)| {
             let (w, hgt) = (640, 360);
             match gfx.gpu.create_surface(nh, w, hgt) {
@@ -976,8 +986,9 @@ impl App {
     /// Fundo da janela da sobreposição em `r`: a foto de agora e, quando dá, a captura contínua.
     fn begin_frost(&mut self, r: windows::Win32::Foundation::RECT, still: Option<Frost>) {
         self.end_frost();
+        let up = self.gfx.compositor.uploader(self.gfx.gpu.device());
         if let Some(f) = still {
-            self.set_frost(f);
+            self.set_frost(FrostPixels::new(&up, &f));
         }
         let Some(ov) = &self.ov else { return };
         let hwnd = ov.hwnd;
@@ -987,25 +998,18 @@ impl App {
             return;
         }
         let monitor = unsafe { MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST) };
-        self.ov_live = Some(prism_stream::live::Live::start(monitor, r, move || unsafe {
+        self.ov_live = Some(prism_stream::live::Live::start(monitor, r, move |f| FrostPixels::new(&up, &f), move || unsafe {
             let _ = InvalidateRect(HWND(hwnd as _), None, false);
         }));
     }
 
-    fn set_frost(&mut self, f: Frost) {
+    fn set_frost(&mut self, f: FrostPixels) {
         let g: &mut Renderer = &mut self.gfx;
         let back = &mut self.overlay.back;
-        let parts = [(&mut back.weak, Some(f.weak)), (&mut back.strong, Some(f.strong)), (&mut back.sharp, f.sharp)];
-        for (slot, image) in parts {
-            let Some(i) = image else { continue };
-            // Até 60 por segundo, e a nítida tem o tamanho da tela: criar outra textura a cada um travava.
-            if slot.is_some_and(|id| g.compositor.update_texture_rgba(g.gpu.queue(), id, i.w, i.h, &i.rgba)) {
-                continue;
+        for (slot, pixels) in [&mut back.weak, &mut back.strong, &mut back.sharp].into_iter().zip(&f.0) {
+            if let Some(p) = pixels {
+                g.compositor.put_pixels(g.gpu.device(), g.gpu.queue(), slot, p);
             }
-            if let Some(old) = slot.take() {
-                g.compositor.release_texture(old);
-            }
-            *slot = g.compositor.create_texture_rgba(g.gpu.device(), g.gpu.queue(), i.w, i.h, &i.rgba);
         }
     }
 
@@ -2168,6 +2172,7 @@ impl App {
             return self.render_keys();
         }
         let dt = ovw.pace(&self.gfx);
+        prof::mark("");
         self.poll_library();
         if self.overlay.open {
             self.handle_input(dt);
@@ -2178,8 +2183,10 @@ impl App {
             self.after_overlay_closed();
             return false;
         }
+        prof::mark("passos");
         self.pull_frost(!self.overlay.open || self.overlay.alpha() < 0.99);
         self.sync_thumbs();
+        prof::mark("fundo ao vivo");
         let Some(ovw) = &mut self.ov else { return false };
         if ovw.shown == Shown::Hidden {
             return false;
@@ -2233,7 +2240,9 @@ impl App {
                 None => fx::drop_press(1),
             }
         }
+        prof::mark("montar");
         let status = self.gfx.present_canvas(&mut ovw.canvas, &mut ovw.surface, [0.0, 0.0, 0.0, 1.0]);
+        prof::mark("enviar");
         if status == FrameStatus::DeviceLost {
             self.gpu_lost();
             return false;

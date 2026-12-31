@@ -106,15 +106,16 @@ fn box_blur(img: &mut Image, r: usize) {
 }
 
 /// Captura contínua de uma região da tela numa thread. Largar o valor para a captura.
-pub struct Live {
+pub struct Live<T> {
     stop: Arc<AtomicBool>,
     sharp: Arc<AtomicBool>,
-    out: Arc<Mutex<Option<Frost>>>,
+    out: Arc<Mutex<Option<T>>>,
 }
 
-impl Live {
-    /// `region` em coordenadas da área de trabalho, dentro do monitor. `wake` avisa de quadro novo.
-    pub fn start(monitor: HMONITOR, region: RECT, wake: impl Fn() + Send + 'static) -> Self {
+impl<T: Send + 'static> Live<T> {
+    /// `region` em coordenadas da área de trabalho, dentro do monitor. `ready` roda na thread da
+    /// captura e devolve o que [`Live::take`] entrega; `wake` avisa de quadro novo.
+    pub fn start(monitor: HMONITOR, region: RECT, ready: impl Fn(Frost) -> T + Send + 'static, wake: impl Fn() + Send + 'static) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let sharp = Arc::new(AtomicBool::new(false));
         let out = Arc::new(Mutex::new(None));
@@ -124,7 +125,7 @@ impl Live {
             // Uma captura anterior pode ainda estar saindo: o Windows só deixa uma por vez.
             let mut tries = 0;
             while !s.load(Relaxed) && tries < 20 {
-                if let Err(e) = run(HMONITOR(mon as *mut _), region, &s, &sh, &o, &wake) {
+                if let Err(e) = run(HMONITOR(mon as *mut _), region, &s, &sh, &|f| *o.lock().unwrap_or_else(|e| e.into_inner()) = Some(ready(f)), &wake) {
                     eprintln!("[prismhub] fundo ao vivo: {e}");
                 }
                 tries += 1;
@@ -134,7 +135,7 @@ impl Live {
         Self { stop, sharp, out }
     }
 
-    pub fn take(&self) -> Option<Frost> {
+    pub fn take(&self) -> Option<T> {
         self.out.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
@@ -144,13 +145,13 @@ impl Live {
     }
 }
 
-impl Drop for Live {
+impl<T> Drop for Live<T> {
     fn drop(&mut self) {
         self.stop.store(true, Relaxed);
     }
 }
 
-fn run(mon: HMONITOR, region: RECT, stop: &AtomicBool, sharp: &AtomicBool, out: &Mutex<Option<Frost>>, wake: &impl Fn()) -> Result<(), String> {
+fn run(mon: HMONITOR, region: RECT, stop: &AtomicBool, sharp: &AtomicBool, put: &impl Fn(Frost), wake: &impl Fn()) -> Result<(), String> {
     let fail = |e: windows::core::Error| e.message();
     unsafe {
         let (adapter, output, desc) = find_output(mon).map_err(|e| format!("{e:?}"))?;
@@ -246,7 +247,7 @@ fn run(mon: HMONITOR, region: RECT, stop: &AtomicBool, sharp: &AtomicBool, out: 
                     None
                 };
                 sent_sharp = want;
-                *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(Frost::new(quarter, sharp));
+                put(Frost::new(quarter, sharp));
                 wake();
                 // Teto de 60 quadros por segundo.
                 std::thread::sleep(Duration::from_millis(16).saturating_sub(began.elapsed()));

@@ -171,7 +171,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let _ = ValidateRect(hwnd, None);
             let t = std::time::Instant::now();
             with_app(|a| again = a.render_overlay());
-            crate::prof::overlay_frame(t.elapsed());
+            crate::prof::overlay_frame(t.elapsed(), again);
             if again {
                 let _ = InvalidateRect(hwnd, None, false);
             }
