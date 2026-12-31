@@ -1055,6 +1055,19 @@ impl App {
         self.sync_thumbs();
     }
 
+    /// Miniaturas das cartas da Home PC.
+    fn sync_deck(&mut self) {
+        let g: &mut Renderer = &mut self.gfx;
+        if let Some((hwnd, f)) = self.pc.take_thumb() {
+            if let Some(id) = g.compositor.create_texture_rgba(g.gpu.device(), g.gpu.queue(), f.w, f.h, &f.rgba) {
+                self.pc.put_thumb(hwnd, id, f.w, f.h);
+            }
+        }
+        for id in self.pc.take_dead_thumbs() {
+            g.compositor.release_texture(id);
+        }
+    }
+
     /// Sobe as miniaturas dos apps abertos e solta as que saíram.
     fn sync_thumbs(&mut self) {
         let g: &mut Renderer = &mut self.gfx;
@@ -2442,6 +2455,7 @@ impl App {
         moving |= prof::why("Home PC", self.pc.step(dt, front, || self.pads.as_ref().and_then(|p| p.battery()), self.overlay.last_game()));
         self.handheld.away = self.pc.shown;
         self.pc_requests();
+        self.sync_deck();
         let views = self.add.step(dt) | self.search.animating(dt) | self.step_portal(dt) | self.edit.animating(dt) | self.setup.animating(dt) | self.stream.animating(dt) | (!keys_window && self.keys.step(dt)) | self.toast.moving();
         self.sync_settings();
         moving |= prof::why("telas por cima", views) | prof::why("portátil", self.handheld.step(dt) | self.handheld.tick_style(dt));
