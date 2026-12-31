@@ -564,7 +564,6 @@ mod tests {
             let edit = CreateWindowExW(WS_EX_TOPMOST, w!("EDIT"), w!(""), WS_POPUP | WS_VISIBLE, 0, 0, 600, 60, HWND::default(), HMENU::default(), None, None).unwrap();
             let fg = GetForegroundWindow();
             println!("na frente: {fg:?}, thread {}", GetCurrentThreadId());
-            assert!(move_to(300, 30) && button(0, true) && button(0, false));
             let pump = |ms: u64| {
                 let end = Instant::now() + Duration::from_millis(ms);
                 let mut m = MSG::default();
@@ -576,10 +575,17 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             };
-            pump(300);
-            let _ = SetForegroundWindow(edit);
-            let _ = SetFocus(edit);
-            pump(300);
+            // Um clique do mouse USB traz a janela para a frente, como o de um mouse comum.
+            for _ in 0..10 {
+                assert!(move_to(300, 30) && button(0, true));
+                pump(50);
+                assert!(button(0, false));
+                pump(200);
+                if GetForegroundWindow() == edit {
+                    break;
+                }
+            }
+            assert_eq!(GetForegroundWindow(), edit);
             ActivateKeyboardLayout(hkl, KLF_SETFORPROCESS).unwrap();
             pump(100);
             println!("layout pedido {hkl:?}, em uso {:?}", layout());
