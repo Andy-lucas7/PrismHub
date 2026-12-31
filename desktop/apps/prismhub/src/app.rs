@@ -821,7 +821,7 @@ impl App {
     /// O hub ou a sobreposição estão na frente.
     fn we_are_foreground(&self) -> bool {
         let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize;
-        fg == self.hwnd || self.ov.as_ref().is_some_and(|o| o.hwnd == fg)
+        crate::system::test_offscreen() || fg == self.hwnd || self.ov.as_ref().is_some_and(|o| o.hwnd == fg)
     }
 
     /// Lê os controles (SDL3). `true` = algo chegou e a tela deve redesenhar.
@@ -2310,6 +2310,7 @@ impl App {
         // Depois de uma pausa o tempo parado não é tempo de animação: o primeiro quadro anda um só.
         let dt = self.clock.tick(now, self.idle);
         prof::frame_start(now, self.idle);
+        prof::mark("");
 
         self.poll_library();
         let mut moving = false;
@@ -2338,6 +2339,7 @@ impl App {
         if self.pc.shown {
             self.pc.dev = self.handheld.dev.clone();
         }
+        prof::mark("entrada");
         let front = self.we_are_foreground();
         moving |= prof::why("Home PC", self.pc.step(dt, front, || self.pads.as_ref().and_then(|p| p.battery()), self.overlay.last_game()));
         self.handheld.away = self.pc.shown;
@@ -2370,6 +2372,7 @@ impl App {
         // assim que o hub para, e o toque seguinte pagava a subida. Por isso a cena é redesenhada
         // mesmo parada.
         let hot = now < self.hot_until && self.we_are_foreground();
+        prof::mark("passos");
         self.gfx.keep_busy = hot && !moving;
         moving |= prof::why("desenho", self.build_frame());
         moving |= prof::why("voltar ao jogo", self.resume.moving());
@@ -2926,6 +2929,7 @@ impl App {
             rings_busy |= self.tv.scroll_pending();
         }
 
+        prof::mark("fundo");
         // 2) Modo portátil (ou só as configurações por cima do modo tela).
         {
             let mut pen = self.gfx.both(1.0, FRONT_Z);
@@ -2934,6 +2938,7 @@ impl App {
             rings_busy |= self.handheld.draw(&mut p, &self.games, self.scanning, self.scale);
         }
 
+        prof::mark("portátil");
         // 3) Telas por cima (adicionar, busca, edição, primeira abertura) com vidro sobre a cena.
         {
             let s = self.scale;
@@ -3018,7 +3023,9 @@ impl App {
             }
         }
 
+        prof::mark("telas por cima");
         self.gfx.finish();
+        prof::mark("textos e vidro");
         rings_busy
     }
 }

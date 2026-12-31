@@ -31,6 +31,13 @@ pub fn test_copy() -> bool {
     *ON.get_or_init(|| std::env::var_os("PRISM_TESTE").is_some())
 }
 
+/// Cópia de teste que mede sem aparecer (`PRISM_TESTE=fora`): a janela fica fora dos monitores, não toma a
+/// frente e desenha como se estivesse nela. As teclas chegam por mensagem.
+pub fn test_offscreen() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PRISM_TESTE").is_some_and(|v| v == "fora"))
+}
+
 /// Fotografia do estado do aparelho.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeviceStatus {

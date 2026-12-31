@@ -9,6 +9,7 @@ struct P {
     last: Option<Instant>,
     start: Instant,
     built: Instant,
+    marked: Instant,
     frames: u32,
     gap_sum: f32,
     gap_max: f32,
@@ -33,7 +34,7 @@ struct P {
 thread_local! {
     static P: RefCell<P> = RefCell::new(P {
         on: std::env::var_os("PRISM_PROF").is_some(),
-        t0: Instant::now(), last: None, start: Instant::now(), built: Instant::now(),
+        t0: Instant::now(), last: None, start: Instant::now(), built: Instant::now(), marked: Instant::now(),
         frames: 0, gap_sum: 0.0, gap_max: 0.0, build_sum: 0.0, build_max: 0.0, gpu_sum: 0.0, gpu_max: 0.0, slow: 0, gaps: Vec::new(), wake: 0, wake_gaps: String::new(), notes: String::new(), last_cost: (0.0, 0.0), asked: Vec::new(),
     });
 }
@@ -114,6 +115,22 @@ fn print_asked(p: &mut P) {
     asked.sort_unstable_by_key(|a| std::cmp::Reverse(a.1));
     let list: Vec<String> = asked.iter().map(|(who, n)| format!("{who} {n}")).collect();
     eprintln!("[prof] quem pediu quadro: {}", list.join(", "));
+}
+
+/// Fecha o trecho do quadro que veio desde a marca anterior e o anota se passou de 1 ms.
+pub fn mark(what: &str) {
+    P.with(|p| {
+        let mut p = p.borrow_mut();
+        if !p.on {
+            return;
+        }
+        let now = Instant::now();
+        let ms = now.duration_since(p.marked).as_secs_f32() * 1000.0;
+        p.marked = now;
+        if ms > 1.0 && !what.is_empty() {
+            let _ = std::fmt::Write::write_fmt(&mut p.notes, format_args!(" {what} {ms:.1};"));
+        }
+    });
 }
 
 pub fn mark_built() {

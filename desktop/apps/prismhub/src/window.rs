@@ -20,7 +20,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, LoadCursorW, PeekMessageW, PM_QS_INPUT, PM_QS_POSTMESSAGE, PM_QS_SENDMESSAGE, PM_REMOVE, WM_QUIT, WaitMessage,
     PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW,
-    CS_VREDRAW, CW_USEDEFAULT, HMENU, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW,
+    CS_VREDRAW, CW_USEDEFAULT, HMENU, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
     WINDOW_EX_STYLE, ChangeWindowMessageFilterEx, MSGFLT_ALLOW, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_PAINT, WM_SIZE, WM_TIMER, SetTimer,
     WM_MOUSEWHEEL, WM_MOUSEHWHEEL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETFOCUS, DestroyWindow,
     WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WM_CHAR, WM_HOTKEY,
@@ -265,15 +265,21 @@ pub fn run() -> Result<(), WindowError> {
             return Err(WindowError::Os("RegisterClassExW falhou".into()));
         }
 
+        let away = crate::system::test_offscreen();
+        let (ex, style, x, y, w, h) = if away {
+            (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, WS_POPUP, -20_000, 0, 1920, 1080)
+        } else {
+            (WINDOW_EX_STYLE::default(), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, INITIAL_SIZE.0, INITIAL_SIZE.1)
+        };
         let hwnd = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
+            ex,
             CLASS_NAME,
             w!("PrismHub"),
-            WS_OVERLAPPEDWINDOW,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            INITIAL_SIZE.0,
-            INITIAL_SIZE.1,
+            style,
+            x,
+            y,
+            w,
+            h,
             HWND::default(),
             HMENU::default(),
             hinstance,
@@ -293,7 +299,7 @@ pub fn run() -> Result<(), WindowError> {
 
         // Ajusta ao DPI do monitor onde a janela nasceu.
         let scale = dpi_scale(hwnd);
-        if (scale - 1.0).abs() > f32::EPSILON {
+        if (scale - 1.0).abs() > f32::EPSILON && !away {
             let _ = SetWindowPos(
                 hwnd,
                 HWND::default(),
@@ -320,16 +326,18 @@ pub fn run() -> Result<(), WindowError> {
         let full = app.wants_fullscreen();
         APP.with(|cell| *cell.borrow_mut() = Some(app));
         // Antes de mostrar: nem um quadro com borda. Escondida (minimizado), continua escondida.
-        if full {
+        if full && !away {
             toggle_fullscreen(hwnd);
         }
         // Elevado, o Windows barraria o pedido de "apareça" de uma segunda abertura comum.
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_SHOW_HUB, MSGFLT_ALLOW, None);
-        crate::tray::add(hwnd, hinstance);
+        if !away {
+            crate::tray::add(hwnd, hinstance);
+        }
 
         // Minimizado: a janela fica escondida, como ao fechar; o ícone da bandeja a abre.
         if !minimized {
-            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = ShowWindow(hwnd, if away { SW_SHOWNOACTIVATE } else { SW_SHOW });
         }
 
         let mut msg = MSG::default();

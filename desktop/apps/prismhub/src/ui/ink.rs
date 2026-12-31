@@ -42,6 +42,9 @@ pub fn font_book() -> nivra::text::FontBook {
     let icons = super::paint::icon_font();
     book.warm(&[(icons, 400)], "\u{E713}");
     book.warm(&[(SYMBOL_FONT, 400), (SYMBOL_FONT, 600)], "★");
+    // Um caractere que nenhuma delas tem (o ○ e o □ das Configurações, um nome de jogo em japonês) faz
+    // procurar em todas, uma por uma. Este não existe em nenhuma: depois dele todas já foram lidas.
+    book.warm(&[("Outfit", 600), ("Inter", 600)], "○□\u{F8FF}");
     for family in [icons, SYMBOL_FONT] {
         file(family);
     }
@@ -267,6 +270,8 @@ mod tests {
                 ("ícone", icon_font(), 400, "\u{E713}"),
                 ("corpo", "Inter", 500, "Ligado"),
                 ("setas", "Inter", 600, "←"),
+                ("aba Controles", "Inter", 500, "B no Xbox, ○ no PlayStation, X é □"),
+                ("japonês", "Outfit", 600, "ゼルダの伝説"),
                 ("relógio da Home PC", "Space Grotesk", 600, "16:41"),
             ] {
                 let spec = nivra::text::TextSpec {
