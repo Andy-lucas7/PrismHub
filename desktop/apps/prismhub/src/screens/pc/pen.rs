@@ -306,6 +306,21 @@ impl<'a> Pen<'a> {
 
     /// Texto numa linha com o meio da altura em `y`. Devolve a largura.
     pub fn text(&mut self, s: &str, f: Font, x: f32, y: f32, at: At, color: [f32; 4]) -> f32 {
+        if color[3] * self.p.opacity <= 0.002 {
+            return self.put(s, f, x, y, at, color);
+        }
+        // O lugar é o ponto nas coordenadas de antes da transformação: a página pode girar e
+        // deslizar sem o texto parecer outro. Sem entrada em fade: o que é arrastado muda de lugar.
+        let place = ("pc", f.family, f.weight, f.size.to_bits(), at as u8, x.round() as i32, y.round() as i32, self.z);
+        let m = crate::ui::fx::morph(crate::ui::fx::key(place), s, false);
+        let faded = |a: f32| [color[0], color[1], color[2], color[3] * a];
+        if let Some((old, a)) = m.old {
+            self.put(&old, f, x, y, at, faded(a));
+        }
+        self.put(s, f, x, y, at, faded(m.a))
+    }
+
+    fn put(&mut self, s: &str, f: Font, x: f32, y: f32, at: At, color: [f32; 4]) -> f32 {
         let slot = Self::slot(s, f);
         let k = self.p.k;
         let l = self.p.layout(&slot, s, f, 0.0, TextAlignment::Start);

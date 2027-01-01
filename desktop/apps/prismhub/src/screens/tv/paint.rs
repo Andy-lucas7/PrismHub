@@ -142,6 +142,16 @@ impl<'a> Painter<'a> {
         if color[3] <= 0.001 {
             return (0.0, 0.0);
         }
+        let m = crate::ui::fx::morph(crate::ui::fx::key(("tv", slot)), s, true);
+        let faded = |a: f32| [color[0], color[1], color[2], color[3] * a];
+        if let Some((old, a)) = m.old {
+            self.put(z, &format!("{slot}~"), &old, font, size, weight, x, y, anchor, faded(a), max_w);
+        }
+        self.put(z, slot, s, font, size, weight, x, y, anchor, faded(m.a), max_w)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn put(&mut self, z: u32, slot: &str, s: &str, font: &'static str, size: f32, weight: u16, x: f32, y: f32, anchor: Anchor, color: [f32; 4], max_w: f32) -> (f32, f32) {
         let font = Font::new(font, size, weight).caps(self.letter_em);
         let l = crate::prof::span(format_args!("texto {s:?}"), || self.pen.layout(slot, s, font, max_w, anchor.align()));
         let k = self.k;

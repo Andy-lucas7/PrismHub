@@ -2331,6 +2331,7 @@ impl App {
                 } else {
                     self.keys.draw_docked(&mut p, 80, self.scale);
                 }
+                crate::ui::tip::draw(&mut p, 1, 100, self.keys.open || self.net.is_open());
                 moving |= prof::why("foco da sobreposição", p.ring_end());
                 p.set_opacity(1.0);
                 self.ov_hot = std::mem::take(&mut p.hot);
@@ -3152,6 +3153,8 @@ impl App {
             }
             let badge = self.setup.badge();
             self.toast.draw(&mut p, VIEWS_Z + 500, w * 0.5, h - 96.0 * s);
+            let covered = self.overlay.open || self.portal.is_some() || self.cat.intro_active() || self.setup.is_open() || self.edit.is_open() || self.search.is_open() || self.add.is_open() || self.stream.is_open() || self.net.is_open() || self.handheld.settings_open();
+            crate::ui::tip::draw(&mut p, 0, VIEWS_Z + 550, covered);
             rings_busy |= p.ring_end();
             self.ui_hot = std::mem::take(&mut p.hot);
             drop(p);

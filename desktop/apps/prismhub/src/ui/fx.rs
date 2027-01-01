@@ -40,6 +40,7 @@ struct Channel {
     press: Option<Press>,
     focus: Option<Rect>,
     busy: bool,
+    texts: HashMap<u64, Line>,
 }
 
 thread_local! {
@@ -109,6 +110,7 @@ pub fn frame(ch: usize) {
         c.frame += 1;
         let prev = c.frame - 1;
         c.values.retain(|_, v| v.seen >= prev);
+        c.texts.retain(|_, v| v.seen >= prev);
         c.focus = None;
         c.busy = false;
     });
@@ -116,7 +118,10 @@ pub fn frame(ch: usize) {
 
 /// Página nova: as chaves e seleções dela nascem no lugar, sem animar da página anterior.
 pub fn reset() {
-    with(CUR.with(|c| c.get()), |c| c.values.clear());
+    with(CUR.with(|c| c.get()), |c| {
+        c.values.clear();
+        c.texts.clear();
+    });
 }
 
 /// Valor que persegue `target` (0 ou 1) em 180 ms. Novo = já nasce no alvo.
@@ -214,6 +219,68 @@ impl Swap {
     }
 }
 
+/// O texto que um lugar da tela mostrou no último quadro.
+struct Line {
+    cur: String,
+    old: Option<String>,
+    /// Começo da troca (ou da entrada) em curso.
+    t0: Option<Instant>,
+    changed: Option<Instant>,
+    seen: u64,
+}
+
+/// Como desenhar um texto neste quadro: o anterior que ainda sai (com a opacidade) e a opacidade
+/// do atual.
+pub struct Morph {
+    pub old: Option<(String, f32)>,
+    pub a: f32,
+}
+
+/// Digitar e apagar não anima, nem contadores que correm (CPU, porcentagem arrastada).
+fn instant(old: &str, new: &str, since: Option<f32>) -> bool {
+    let typing = old.starts_with(new.trim_end_matches('…')) || new.starts_with(old.trim_end_matches('…'));
+    let words = |s: &str| s.chars().filter(|c| !c.is_ascii_digit()).collect::<String>();
+    typing || since.is_some_and(|t| t < 0.25 || (t < 2.0 && words(old) == words(new)))
+}
+
+/// Troca animada de qualquer texto (o mesmo tempo da `Swap`): `key` é o lugar dele na tela. Com
+/// `appear`, um lugar que não existia no quadro anterior entra em fade; só para chaves que não
+/// mudam quando o texto se move.
+pub fn morph(key: u64, text: &str, appear: bool) -> Morph {
+    let still = still();
+    with(CUR.with(|c| c.get()), |c| {
+        let (now, frame) = (Instant::now(), c.frame);
+        let mut key = key;
+        // Dois textos diferentes no mesmo lugar e no mesmo quadro: cada um tem o seu.
+        while c.texts.get(&key).is_some_and(|l| l.seen == frame && l.cur != text) {
+            key = key.wrapping_mul(0x100_0000_01b3).wrapping_add(1);
+        }
+        let l = c.texts.entry(key).or_insert_with(|| Line { cur: text.to_string(), old: None, t0: (appear && !still).then_some(now), changed: None, seen: frame });
+        if l.cur != text {
+            let quiet = still || instant(&l.cur, text, l.changed.map(|t| now.duration_since(t).as_secs_f32()));
+            let old = std::mem::replace(&mut l.cur, text.to_string());
+            if !quiet {
+                l.old = Some(old);
+                l.t0 = Some(now);
+            } else {
+                l.old = None;
+            }
+            l.changed = Some(now);
+        }
+        l.seen = frame;
+        let Some(spent) = l.t0.map(|t| now.duration_since(t).as_secs_f32()) else { return Morph { old: None, a: 1.0 } };
+        let ease = |secs: f32| Ease::Emphasized.curve().ease((spent / secs).min(1.0));
+        let out = Morph { old: l.old.as_ref().filter(|_| spent < Swap::OUT).map(|o| (o.clone(), 1.0 - ease(Swap::OUT))), a: ease(Swap::IN) };
+        if spent >= Swap::IN {
+            l.t0 = None;
+            l.old = None;
+        } else {
+            c.busy = true;
+        }
+        out
+    })
+}
+
 /// Há uma animação própria andando neste quadro (pede o próximo).
 pub fn mark_busy() {
     with(CUR.with(|c| c.get()), |c| c.busy = true);
@@ -283,4 +350,41 @@ pub fn press_step(ch: usize) -> Option<(f32, f32, bool)> {
 /// O alvo sumiu da tela (o clique trocou de tela).
 pub fn drop_press(ch: usize) {
     with(ch, |c| c.press = None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn texto_que_muda_troca_em_fade_e_digitar_nao() {
+        frame(0);
+        assert!(morph(1, "Ligado", false).old.is_none());
+        frame(0);
+        let m = morph(1, "Desligado", false);
+        assert_eq!(m.old.map(|o| o.0).as_deref(), Some("Ligado"));
+        assert!(m.a < 1.0);
+        frame(0);
+        morph(2, "zel", false);
+        frame(0);
+        let m = morph(2, "zeld", false);
+        assert!(m.old.is_none() && m.a == 1.0);
+        // Contador: a primeira mudança anima, as seguidas não.
+        frame(0);
+        morph(3, "CPU 10%", false);
+        frame(0);
+        morph(3, "CPU 11%", false);
+        std::thread::sleep(Duration::from_millis(300));
+        frame(0);
+        assert!(morph(3, "CPU 12%", false).old.is_none());
+    }
+
+    #[test]
+    fn dois_textos_no_mesmo_lugar_nao_brigam() {
+        for _ in 0..2 {
+            frame(0);
+            assert!(morph(7, "a", false).old.is_none());
+            assert!(morph(7, "b", false).old.is_none());
+        }
+    }
 }

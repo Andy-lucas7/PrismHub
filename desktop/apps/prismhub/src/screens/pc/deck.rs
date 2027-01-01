@@ -561,6 +561,9 @@ impl Deck {
                 if front && live && !closing {
                     let x = close_button(r);
                     c.hits.push((c.on_screen(x), Cell::CardClose(h)));
+                    let (s, k, [px, py]) = (c.on_screen(x), c.p.k, self.pointer);
+                    let over = self.over && px >= s.x && px <= s.x + s.w && py >= s.y && py <= s.y + s.h;
+                    crate::ui::tip::offer(("pc.card.x", h), over, [s.x * k, s.y * k, s.w * k, s.h * k], "Fechar app");
                 }
             });
         }

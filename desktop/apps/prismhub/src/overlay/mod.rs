@@ -1875,6 +1875,15 @@ impl Overlay {
             let b = Rect::new(r.x + i as f32 * (bw + gap), r.y, bw, r.h);
             p.pill(22, &format!("{slot}.{i}"), label, *glyph, b, selected == Some(*c), self.on(*c), 14.0 * s);
             self.reg(p, ctls, *c);
+            // Os de mídia são só o ícone.
+            if let Ctl::Media(dir) = *c {
+                let name = match dir {
+                    -1 => "Faixa anterior",
+                    0 => "Tocar ou pausar",
+                    _ => "Próxima faixa",
+                };
+                crate::ui::tip::offer(("ov", name), self.on(*c), [b.x, b.y, b.w, b.h], name);
+            }
         }
     }
 
@@ -2235,6 +2244,7 @@ impl Overlay {
         let r = Rect::new(f.right() + 12.0 * s, f.y, kb, 56.0 * s);
         p.pill(22, "ov.ap.kb", "", Some(ic::KEYBOARD), r, self.keys_open, self.on(Ctl::AppsKeyboard), 17.0 * s);
         self.reg(p, ctls, Ctl::AppsKeyboard);
+        crate::ui::tip::offer("ov.ap.kb", self.on(Ctl::AppsKeyboard), [r.x, r.y, r.w, r.h], "Teclado de tela");
 
         let cap = match self.hits.len() {
             _ if self.query.is_empty() => "Sugeridos".to_string(),
@@ -2354,6 +2364,7 @@ impl Overlay {
                 crate::ui::fx::mark_focus(x);
             }
             p.icon(25, &format!("ov.tk.{i}.x"), ic::CLOSE, 13.0 * s, if cf { BLACK } else { fg }, x.x + x.w * 0.5, x.y + x.h * 0.5);
+            crate::ui::tip::offer(("ov.tk.x", i), cf, [x.x, x.y, x.w, x.h], "Fechar app");
             if fade > 0.9 {
                 self.reg_at(p, ctls, Ctl::TaskClose(i), x, true);
             }

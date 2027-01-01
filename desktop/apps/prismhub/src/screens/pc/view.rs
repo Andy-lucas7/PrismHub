@@ -109,6 +109,14 @@ impl PcScreen {
         fx::on(("pc", m, c), on)
     }
 
+    /// Botão só com ícone: com o foco nele, o nome aparece depois de um tempo.
+    fn name_tip(&self, c: &Pen, m: Mode, cell: Cell, r: R, label: &'static str) {
+        let s = c.on_screen(r);
+        let k = c.p.k;
+        let hot = self.mode == m && self.focus[m as usize] == cell && self.launch.is_none();
+        crate::ui::tip::offer(("pc", m, cell), hot, [s.x * k, s.y * k, s.w * k, s.h * k], label);
+    }
+
     fn push(&self, c: Cell) -> f32 {
         1.0 - 0.06 * fx::on(("pc.tap", c), self.pressed.is_some_and(|p| p.0 == c && p.1.elapsed().as_secs_f32() < 0.12))
     }
@@ -340,6 +348,10 @@ impl PcScreen {
             c.tile(console, 32.0);
             c.rect(console, 32.0, white(f));
             c.glyph('\u{E7FC}', 28.0, mid(console), on_color(f));
+
+            for (cell, r, label) in [(Cell::Cat, cat, "Painel rápido"), (Cell::Console, console, "Modo console"), (Cell::Tasks, TASKS, "Apps abertos")] {
+                self.name_tip(c, Mode::Home, cell, r, label);
+            }
 
             // A hora só aparece aqui quando a página não tem um relógio.
             let has = self.lay.items.iter().any(|i| i.page == self.page && matches!(i.kind, Kind::Widget(Widget::Clock | Widget::Cat)));
@@ -1119,6 +1131,17 @@ impl PcScreen {
                     _ => '\u{E7E8}',
                 };
                 c.glyph(g, 42.0, m, white(1.0));
+                let label = match q {
+                    Q::Cast => "Transmitir para o celular",
+                    Q::Search => "Buscar",
+                    Q::Look => "Aparência",
+                    Q::Settings => "Configurações",
+                    Q::Lock => "Bloquear",
+                    Q::Sleep => "Suspender",
+                    Q::Restart => "Reiniciar",
+                    _ => "Desligar",
+                };
+                self.name_tip(c, Mode::Quick, Cell::Quick(q), r, label);
             }
         }
         c.z += 2;

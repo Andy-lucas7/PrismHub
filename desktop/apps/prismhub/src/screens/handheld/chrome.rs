@@ -46,6 +46,7 @@ fn header(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     let menu = Rect::new(left - f.s(4.0), top, f.s(56.0), f.s(56.0));
     p.glass(z - 10, menu, menu.h * 0.5, GlassLook::chrome(f.u).with_opacity(0.0));
     p.hit(z + 1, menu, Hit::Menu);
+    name_tip("menu", hh.cat_focus || hh.lit(Hit::Menu) > 0.5, menu, "Painel rápido");
 
     // Abas de plataforma num trilho de vidro; a pílula branca desliza com mola.
     let font = Font::new(DISPLAY, f.s(17.0), 600);
@@ -92,6 +93,9 @@ fn header(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     }
     crate::screens::style_icon::draw(p, z + 1, ib, hh.style(), ink(lit, 1.0));
     p.hit(z + 1, sb, Hit::StyleCycle);
+    // Enquanto o nome do estilo recém-escolhido está à vista, o do botão espera.
+    let naming = crate::screens::style_icon::name_phase(hh.style()).is_some();
+    name_tip("style", hh.lit(Hit::StyleCycle) > 0.5 && !naming, sb, "Trocar estilo");
     // Home PC, ao lado dele.
     let pb = Rect::new(sb.right() + f.s(12.0), sb.y, sb.w, sb.h);
     p.glass(z - 10, pb, pb.h * 0.5, GlassLook::chrome(f.u));
@@ -101,6 +105,7 @@ fn header(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
     }
     p.text_centered(z + 1, "hh.pc", "\u{E7F4}", Font::new(crate::ui::paint::icon_font(), 21.0 * f.u, 400), pb.center(), ink(lit, 1.0));
     p.hit(z + 1, pb, Hit::Pc);
+    name_tip("pc", hh.lit(Hit::Pc) > 0.5, pb, "Home PC");
     // Nome do estilo ao lado do botão por 1,5 s, com fade e borrão ao entrar e sair.
     if let Some((a, b)) = crate::screens::style_icon::name_phase(hh.style()) {
         let font = Font::new(DISPLAY, 17.0 * f.u, 400).caps(0.09);
@@ -142,11 +147,13 @@ fn action_bar(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], f: &Frame)
         p.rect(z + 1, Rect::new(c[0] + i as f32 * f.s(7.0) - f.s(2.2), c[1] - f.s(2.2), f.s(4.4), f.s(4.4)), f.s(2.2), ink(lm, 1.0));
     }
     p.hit(z + 1, more, Hit::More);
+    name_tip("more", lm > 0.5, more, "Detalhes do jogo");
     let fav_on = hh.prefs.favorites.contains(&g.id);
     let fav = Rect::new(more.x - f.s(10.0 + 52.0), cy - f.s(26.0), f.s(52.0), f.s(52.0));
     let lf = hh.lit(Hit::Fav);
     p.panel(z, fav, fav.h * 0.5, [1.0, 1.0, 1.0, lerp(0.08, 1.0, lf)], 0.0, [0.0; 4]);
     p.hit(z + 1, fav, Hit::Fav);
+    name_tip("fav", lf > 0.5, fav, if fav_on { "Tirar dos favoritos" } else { "Favoritar" });
     let star = if fav_on { lerp4([1.0, 0.843, 0.416, 1.0], ink(1.0, 1.0), lf) } else { ink(lf, 1.0) };
     if let Some(&(full, line)) = crate::ui::star::STARS.get() {
         let h = f.s(11.0) * hh.fav_pop.value;
@@ -548,6 +555,11 @@ fn power_button(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame, r: Rect, mode
         PowerMode::Performance => ICON_SPEED_HIGH,
     };
     icon(p, z + 1, "hh.q.ic.mode", glyph, f.s(19.0), r.center(), ink(lit, op));
+    name_tip("power-mode", lit > 0.5, r, "Modo de energia");
+}
+
+fn name_tip(id: &str, hot: bool, r: Rect, label: &'static str) {
+    crate::ui::tip::offer(("hh", id), hot, [r.x, r.y, r.w, r.h], label);
 }
 
 /// Anel de foco que nunca pula: apaga no item atual e acende no próximo.
