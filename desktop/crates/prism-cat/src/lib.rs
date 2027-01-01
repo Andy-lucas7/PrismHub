@@ -8,7 +8,7 @@
 //!
 //! ```ignore
 //! // Uma vez, depois de criar o compositor:
-//! let assets = CatAssets::new(&mut compositor, device, queue)?;
+//! let assets = CatAssets::new(&mut compositor, device, queue, 1080)?;
 //! std::thread::spawn(|| { prism_cat::sound::intro_wav(); }); // prepara o som
 //!
 //! // Entrada (igual à do Android, mais fluida):

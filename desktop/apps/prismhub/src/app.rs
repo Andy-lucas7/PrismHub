@@ -131,6 +131,11 @@ enum Shown {
 pub const PORTAL_GROW: f32 = 0.42;
 pub const PORTAL_FADE: f32 = 0.35;
 
+/// Tempo sem uso até uma imagem poder sair, e quanto delas fica mesmo sem uso.
+const IMAGE_IDLE: Duration = Duration::from_secs(15);
+const IMAGES_KEPT: u64 = 24 << 20;
+const SWEEP_EVERY: Duration = Duration::from_millis(200);
+
 /// Portal de lançamento (como no Android): a capa do jogo cresce do cartão até a tela inteira,
 /// o jogo abre por baixo e o preto some.
 struct Portal {
@@ -314,6 +319,10 @@ pub struct App {
     hot_until: Instant,
     /// Quando a GPU foi perdida pela última vez neste processo.
     gpu_lost: Option<Instant>,
+    /// Começo do último quadro do hub e do da sobreposição.
+    drew: [Instant; 2],
+    /// Próxima vez de soltar imagens de telas que já saíram.
+    sweep: Instant,
 }
 
 impl App {
@@ -446,6 +455,8 @@ impl App {
             idle: true,
             hot_until: Instant::now(),
             gpu_lost: None,
+            drew: [Instant::now(); 2],
+            sweep: Instant::now(),
         };
         if !asleep {
             app.wake()?;
@@ -485,10 +496,6 @@ impl App {
                 self.start_gpu(width, height)?
             }
         };
-        if resumed {
-            let g: &mut Renderer = &mut self.gfx;
-            crate::ui::goo::resize(&mut g.compositor, g.gpu.device(), true);
-        }
         let gfx = &self.gfx;
         self.ov = self.ov_handles.and_then(|(h, nh)| {
             let (w, hgt) = (640, 360);
@@ -537,6 +544,7 @@ impl App {
         let mut gfx = Renderer::new(gpu, surface.format());
         crate::ui::baked::register(&mut gfx.images);
         crate::prof::listen();
+        gfx.set_blur_mode(nivra::glass::BlurMode::Lean);
         gfx.warm();
         gfx.text.set_fonts(fonts.ok().and_then(|t| t.join().ok()).unwrap_or_else(crate::ui::ink::font_book));
         // O quadro tem prioridade: numa tela nova, as letras que não couberem nele entram no seguinte.
@@ -547,7 +555,7 @@ impl App {
         crate::ui::star::init_sparkles(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
         crate::ui::goo::init(&mut gfx.compositor, gfx.gpu.device());
         crate::screens::style_icon::init(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
-        let assets = prism_cat::CatAssets::new(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
+        let assets = prism_cat::CatAssets::new(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue(), crate::system::desktop_height());
         if assets.is_none() {
             eprintln!("[prismhub] texturas do gato recusadas pela GPU");
         }
@@ -610,9 +618,27 @@ impl App {
         self.sync_deck();
         if let Some(g) = &mut self.gfx.0 {
             pc::walls::close(&mut g.compositor);
-            crate::ui::goo::resize(&mut g.compositor, g.gpu.device(), false);
+            crate::ui::goo::rest(&mut g.compositor, g.gpu.device());
             g.release_memory();
+            // O que já saiu só volta ao Windows quando a wgpu olha, e dormindo ninguém mais olha.
+            g.gpu.queue().submit([]);
+            g.gpu.device().poll(wgpu::Maintain::Wait);
         }
+        crate::system::trim_heaps();
+    }
+
+    /// As artes de uma tela fechada ficam um pouco, para a volta ser na hora, e depois saem aos poucos.
+    fn sweep_images(&mut self) {
+        let now = Instant::now();
+        if now < self.sweep || self.surface.0.is_none() {
+            return;
+        }
+        self.sweep = now + SWEEP_EVERY;
+        let overlay = self.ov.as_ref().is_some_and(|o| o.shown != Shown::Hidden);
+        let shown = if overlay { self.drew[0].min(self.drew[1]) } else { self.drew[0] };
+        let Some(old) = now.checked_sub(IMAGE_IDLE) else { return };
+        let g: &mut Renderer = &mut self.gfx;
+        g.images.release_unused(old.min(shown), IMAGES_KEPT, &mut g.compositor);
     }
 
     /// Superfícies antes do device.
@@ -932,6 +958,9 @@ impl App {
         let keys = prof::span("teclado", || self.sync_text());
         let saver = self.sync_saver();
         prof::span("dormir", || self.sleep_when_idle());
+        self.sweep_images();
+        #[cfg(feature = "medir-memoria")]
+        crate::mem::tick(self.gfx.0.as_ref().map(|g| (g.gpu.device(), g.images.bytes())), if self.surface.0.is_some() { "acordado" } else { "dormindo" });
         if pads {
             self.touch();
         }
@@ -2372,6 +2401,7 @@ impl App {
         }
         let full = self.overlay.open || self.ov_closing;
         let (w, h) = ovw.size;
+        self.drew[1] = Instant::now();
         ovw.canvas.begin(w, h);
         // O orçamento de envios de imagem zera no quadro da janela principal, que não roda agora:
         // sem isto os ícones param no terceiro e a janela redesenha sem parar.
@@ -2444,6 +2474,7 @@ impl App {
             return false;
         }
         let (w, h) = ovw.size;
+        self.drew[1] = Instant::now();
         ovw.canvas.begin(w, h);
         fx::frame(1);
         crate::ui::paint::ring_begin(1);
@@ -2517,6 +2548,7 @@ impl App {
         }
         prof::span("esperar a tela", || self.gfx.wait_frame(&mut self.surface));
         let now = Instant::now();
+        self.drew[0] = now;
         // Depois de uma pausa o tempo parado não é tempo de animação: o primeiro quadro anda um só.
         // O primeiro quadro depois de acordar faz tudo pela primeira vez (textos, blur, texturas): sai com
         // o relógio parado, e a abertura só começa a andar com ele pronto.
@@ -2599,7 +2631,8 @@ impl App {
         moving |= prof::why("desenho", self.build_frame());
         moving |= prof::why("voltar ao jogo", self.resume.moving());
         prof::mark_built();
-        crate::ui::goo::flush(self.gfx.gpu.device(), self.gfx.gpu.queue());
+        let g: &mut Renderer = &mut self.gfx;
+        crate::ui::goo::flush(&mut g.compositor, g.gpu.device(), g.gpu.queue());
         pc::walls::flush(self.gfx.gpu.device(), self.gfx.gpu.queue());
         let status = self.gfx.present(&mut self.surface, CLEAR);
         prof::frame_end();

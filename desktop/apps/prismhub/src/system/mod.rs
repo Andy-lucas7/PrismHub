@@ -53,6 +53,27 @@ pub unsafe fn keep_offscreen(lparam: windows::Win32::Foundation::LPARAM) {
     }
 }
 
+/// Devolve ao Windows as páginas que os heaps do processo guardam vazias (o compilador de shaders deixa
+/// muitas). Percorre todos eles, então roda numa thread.
+pub fn trim_heaps() {
+    use windows::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
+    use windows::Win32::System::SystemServices::{HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION};
+    let _ = std::thread::Builder::new().name("prismhub-heaps".into()).spawn(|| {
+        let what = HEAP_OPTIMIZE_RESOURCES_INFORMATION { Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, Flags: 0 };
+        let size = std::mem::size_of_val(&what);
+        // SAFETY: sem heap indicado, vale para todos do processo; a estrutura é a que a classe pede.
+        if let Err(e) = unsafe { HeapSetInformation(None, HeapOptimizeResources, Some((&raw const what).cast()), size) } {
+            eprintln!("[prismhub] heaps: {e}");
+        }
+    });
+}
+
+/// Altura da área de trabalho, com todos os monitores.
+pub fn desktop_height() -> u32 {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CYVIRTUALSCREEN};
+    u32::try_from(unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) }).unwrap_or(0)
+}
+
 /// Fotografia do estado do aparelho.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeviceStatus {
