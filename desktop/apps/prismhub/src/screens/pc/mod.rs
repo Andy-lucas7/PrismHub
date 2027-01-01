@@ -136,6 +136,8 @@ pub(crate) enum Cell {
     File,
     Pic(usize),
     Quick(Q),
+    /// A seta dentro do bloco Wi-Fi/Bluetooth: abre a lista.
+    More(Q),
     Note(usize),
     /// O botão dos apps abertos, a carta de um deles e o X dela (pela janela).
     Tasks,
@@ -1179,7 +1181,18 @@ impl PcScreen {
     /// Leva o foco para o vizinho daquele lado.
     fn walk(&mut self, d: Direction) {
         let cells = self.cells(self.mode);
-        let cur = self.foc();
+        let mut cur = self.foc();
+        if self.mode == Mode::Quick {
+            // Nos blocos Wi-Fi e Bluetooth o bloco e a seta são duas paradas, lado a lado.
+            match (cur, d) {
+                (Cell::Quick(q @ (Q::Wifi | Q::Bluetooth)), Direction::Right) => return self.set_focus(Cell::More(q)),
+                (Cell::Quick(Q::Bluetooth), Direction::Left) => return self.set_focus(Cell::More(Q::Wifi)),
+                (Cell::More(q), Direction::Left) => return self.set_focus(Cell::Quick(q)),
+                // Para os outros lados, a seta anda como o bloco dela.
+                (Cell::More(q), _) => cur = Cell::Quick(q),
+                _ => {}
+            }
+        }
         let side = matches!(d, Direction::Left | Direction::Right);
         let top = |c: Cell| matches!(c, Cell::Cat | Cell::Console);
         let Some(&(_, from)) = cells.iter().find(|c| c.0 == cur) else {
@@ -1406,7 +1419,7 @@ impl PcScreen {
             NavAction::Options => match (self.mode, self.foc()) {
                 (Mode::Apps, Cell::App(i)) => self.put_on_home(i),
                 (Mode::Folder, Cell::Inside(i)) => self.take_out(i),
-                (Mode::Quick, Cell::Quick(q)) => self.open_radio(q),
+                (Mode::Quick, Cell::Quick(q) | Cell::More(q)) => self.open_radio(q),
                 _ => {}
             },
             NavAction::Favorite | NavAction::Dismiss if matches!(self.mode, Mode::Apps | Mode::Folder) => self.type_here(),
@@ -1636,6 +1649,7 @@ impl PcScreen {
                 }
             }
             Cell::Quick(q) => self.quick(q),
+            Cell::More(q) => self.open_radio(q),
             Cell::Note(i) => {
                 if let Some((_, at)) = crate::ui::notices().get(i) {
                     crate::ui::dismiss_notice(*at);
@@ -1968,7 +1982,7 @@ impl PcScreen {
         self.drag = None;
         self.deck.cancel_drag();
         if self.mode == Mode::Quick {
-            if let Some(c @ Cell::Quick(q)) = self.at(x, y) {
+            if let Some(c @ (Cell::Quick(q) | Cell::More(q))) = self.at(x, y) {
                 self.set_focus(c);
                 self.open_radio(q);
             }
@@ -2065,6 +2079,32 @@ mod tests {
         s.hits.push((R::new(1000.0, 400.0, 160.0, 300.0), Cell::Item(7)));
         assert!((s.value_at(Cell::Item(7), 2100.0, (400.0 + 75.0) * s.k).unwrap() - 0.75).abs() < 0.001);
         assert!(s.value_at(Cell::Item(8), 0.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn bloco_e_seta_dos_radios_sao_duas_paradas() {
+        use Direction::{Down, Left, Right, Up};
+        let mut s = PcScreen::new();
+        s.mode = Mode::Quick;
+        s.set_focus(Cell::Quick(Q::Wifi));
+        let path = [
+            (Right, Cell::More(Q::Wifi)),
+            (Right, Cell::Quick(Q::Bluetooth)),
+            (Right, Cell::More(Q::Bluetooth)),
+            (Left, Cell::Quick(Q::Bluetooth)),
+            (Left, Cell::More(Q::Wifi)),
+            (Left, Cell::Quick(Q::Wifi)),
+        ];
+        for (d, want) in path {
+            s.walk(d);
+            assert_eq!(s.foc(), want, "{d:?}");
+        }
+        // Para baixo, a seta anda como o bloco dela, e a volta cai no bloco.
+        s.set_focus(Cell::More(Q::Wifi));
+        s.walk(Down);
+        assert_eq!(s.foc(), Cell::Quick(Q::Music));
+        s.walk(Up);
+        assert_eq!(s.foc(), Cell::Quick(Q::Wifi));
     }
 
     #[test]

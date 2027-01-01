@@ -317,7 +317,11 @@ impl NetMenu {
             p.hot(z + 3, sw.outset(8.0 * s), HOT_SWITCH);
         }
         let status = self.net.status();
-        p.text_ellipsis(z + 2, "nm.status", &status, nivra::Font::new(FONT, 14.0 * s, 500), iw, [x, r.y + 76.0 * s], TEXT2);
+        for part in super::fx::text("nm.status", &status) {
+            let side = format!("nm.status{}", part.side);
+            let c = if self.net.failed.is_some() { WARN } else { TEXT2 };
+            p.text_ellipsis(z + 2, &side, &part.id, nivra::Font::new(FONT, 14.0 * s, 500), iw, [x, r.y + 76.0 * s], [c[0], c[1], c[2], c[3] * part.a]);
+        }
 
         let top = r.y + 108.0 * s;
         let ask = self.net.needs_location;
@@ -343,15 +347,26 @@ impl NetMenu {
             let fg = super::fx::mix(TEXT, BLACK, lit);
             let fg2 = super::fx::mix(TEXT2, gray(0.0, 0.65), lit);
             let item = &self.net.items[i];
-            let (glyph, name, sub, action) = (item.glyph(), item.name(), item.detail(), item.action());
+            let (glyph, name, action) = (item.glyph(), item.name(), item.action());
+            let (sub, failed) = self.net.line(item);
+            // Sobre a linha acesa (branca) o âmbar precisa ser escuro.
+            let warn = super::fx::mix(WARN, WARN_ON_WHITE, lit);
             p.icon(z + 3, &format!("nm.{slot}.g"), glyph, 24.0 * s, fg, row.x + 34.0 * s, row.y + rh * 0.5);
             let tw = row.w - 280.0 * s;
             p.text_ellipsis(z + 3, &format!("nm.{slot}.n"), name, nivra::Font::new(FONT, 17.0 * s, 600), tw, [row.x + 64.0 * s, row.y + 13.0 * s], fg);
-            p.text_ellipsis(z + 3, &format!("nm.{slot}.s"), &sub, nivra::Font::new(FONT, 13.0 * s, 500), tw, [row.x + 64.0 * s, row.y + 39.0 * s], fg2);
+            let full = row.w - 88.0 * s;
+            for part in super::fx::text(("nm.sub", name), &sub) {
+                let c = if failed { warn } else { fg2 };
+                let side = format!("nm.{slot}.s{}", part.side);
+                // O motivo da falha ocupa a linha inteira, por baixo da ação.
+                let w = if failed { full } else { tw };
+                p.text_ellipsis(z + 3, &side, &part.id, nivra::Font::new(FONT, 13.0 * s, 500), w, [row.x + 64.0 * s, row.y + 39.0 * s], [c[0], c[1], c[2], c[3] * part.a]);
+            }
             p.hot(z + 3, row, HOT_ROW + i as u32);
             let forget = item.known();
             let right = row.right() - if forget { 58.0 * s } else { 16.0 * s };
-            p.mid(z + 3, &format!("nm.{slot}.a"), action, Txt::new(14.0 * s, 700, fg).align(Align::End), right, row.y + rh * 0.5);
+            let action_y = if failed { row.y + 24.0 * s } else { row.y + rh * 0.5 };
+            p.mid(z + 3, &format!("nm.{slot}.a"), action, Txt::new(14.0 * s, 700, fg).align(Align::End), right, action_y);
             if forget {
                 let b = Rect::new(row.right() - 48.0 * s, row.y + rh * 0.5 - 18.0 * s, 36.0 * s, 36.0 * s);
                 // Só o ícone; vira botão branco, sem borda, sob o mouse.

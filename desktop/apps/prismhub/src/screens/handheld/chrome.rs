@@ -433,21 +433,20 @@ fn quick(hh: &mut Handheld, p: &mut Painter<'_>, f: &Frame) {
         if let QuickItem::Wifi | QuickItem::Bluetooth = item {
             let which = if *item == QuickItem::Wifi { RadioWhich::Wifi } else { RadioWhich::Bluetooth };
             let hit = Hit::QuickNet(which);
-            // Só o ">" no meio da altura do bloco; a área de toque é a faixa direita inteira.
+            // A seta é um botão dentro do botão: a faixa direita inteira, na altura do bloco.
             let b = Rect::new(r.right() - f.s(44.0), r.y, f.s(44.0), r.h);
             p.hit(zi + 3, b, hit);
             let over = hh.hover.is_some_and(|[x, y]| x >= b.x && x <= b.right() && y >= b.y && y <= b.bottom());
-            let h = crate::ui::fx::on(("hh.net", i), over);
-            let mid = [b.x + b.w * 0.5, b.y + b.h * 0.5];
-            // Sob o mouse vira botão, sem borda: branco, ou preto no bloco que já é branco.
-            let (chip, ink_on) = if on { ([0.0, 0.0, 0.0, 1.0], WHITE) } else { (WHITE, ink(1.0, 1.0)) };
-            if h > 0.0 {
-                let d = f.s(32.0);
-                p.rect(zi + 1, Rect::new(mid[0] - d * 0.5, mid[1] - d * 0.5, d, d), d * 0.5, alpha(chip, h * op));
-            }
-            icon(p, zi + 2, &format!("hh.q.n{i}"), "\u{E76C}", f.s(14.0), mid, alpha(lerp4(fg, ink_on, h), op));
+            let arrow = focus == Some(*item) && hh.quick_more;
+            let h = crate::ui::fx::on(("hh.net", i), over || arrow);
+            crate::ui::paint::arrow_shade(p, zi, r, f.s(20.0), b, h * op);
+            icon(p, zi + 2, &format!("hh.q.n{i}"), "\u{E76C}", f.s(14.0), [b.x + b.w * 0.5, b.y + b.h * 0.5], alpha(fg, op));
         }
-        p.text_ellipsis(zi + 1, &format!("hh.q.s{i}"), &state, Font::new(BODY, f.s(13.0), 400), r.w - side, [r.x + f.s(16.0), r.y + f.s(40.0)], alpha(fg, 0.75 * op));
+        // O estado troca com o antigo saindo e o novo entrando.
+        for part in crate::ui::fx::text(("hh.q.state", i), &state) {
+            let slot = format!("hh.q.s{i}.{}", part.side);
+            p.text_ellipsis(zi + 1, &slot, &part.id, Font::new(BODY, f.s(13.0), 400), r.w - side, [r.x + f.s(16.0), r.y + f.s(40.0)], alpha(fg, 0.75 * op * part.a));
+        }
         if toggle {
             fade_focus(p, ("hh.q", i), zi + 2, r, f.s(20.0), f.u, op, focus == Some(*item));
         } else if focus == Some(*item) {

@@ -92,7 +92,8 @@ enum Row {
     /// ‹ valor ›, aplicado quando a pessoa para de mexer.
     Step { field: Field, title: &'static str, desc: String, value: String, prev: bool, next: bool },
     /// Uma rede ou um aparelho: o que fazer com ele e, se já é conhecido, esquecer.
-    Item { index: usize, glyph: char, name: String, detail: String, action: String, forget: Option<&'static str>, on: bool },
+    /// `failed`: a segunda linha é o motivo de a última tentativa não ter dado certo.
+    Item { index: usize, glyph: char, name: String, detail: String, failed: bool, action: String, forget: Option<&'static str>, on: bool },
     /// Detalhes da conexão, em duas colunas.
     Details(Vec<(String, String)>),
 }
@@ -1402,7 +1403,7 @@ impl Settings {
                         p.stroke(zr + 2, pill.outset(s(5.0)), s(31.0), s(3.0), alpha(WHITE, a * fk));
                     }
                 }
-                Row::Item { glyph, name, detail, action, forget, on, .. } => {
+                Row::Item { glyph, name, detail, failed, action, forget, on, .. } => {
                     let c = [r.x + s(28.0 + 26.0), r.center()[1]];
                     let disc = Rect::new(c[0] - s(26.0), c[1] - s(26.0), s(52.0), s(52.0));
                     let k = fx::on(("set.item", key), *on);
@@ -1431,7 +1432,12 @@ impl Settings {
                     let dl = p.measure(&format!("set.r{idx}.d"), detail, df, 0.0);
                     let y = r.center()[1] - (tl.height + s(4.0) + dl.height) * 0.5;
                     p.text_ellipsis(zr, &format!("set.r{idx}.t"), name, tf, room, [tx, y], alpha(WHITE, a));
-                    p.text_ellipsis(zr, &format!("set.r{idx}.d"), detail, df, room, [tx, y + tl.height + s(4.0)], alpha(SUB, a));
+                    // Conectando, conectado, o motivo da falha: a linha troca animada.
+                    for part in fx::text(("set.item.d", key), detail) {
+                        let slot = format!("set.r{idx}.d{}", part.side);
+                        let color = if *failed { crate::ui::paint::WARN } else { SUB };
+                        p.text_ellipsis(zr, &slot, &part.id, df, room, [tx, y + tl.height + s(4.0)], alpha(color, a * part.a));
+                    }
                 }
                 Row::Details(list) => {
                     let cw = (r.w - s(56.0 + 24.0)) * 0.5;
@@ -1863,7 +1869,7 @@ mod tests {
     /// A lista muda sozinha: o foco continua na mesma rede, não na mesma posição.
     #[test]
     fn focus_follows_the_same_item() {
-        let item = |name: &str| Row::Item { index: 0, glyph: ' ', name: name.into(), detail: String::new(), action: "Conectar".into(), forget: None, on: false };
+        let item = |name: &str| Row::Item { index: 0, glyph: ' ', name: name.into(), detail: String::new(), failed: false, action: "Conectar".into(), forget: None, on: false };
         let mut s = Settings::new("teste");
         s.in_nav = false;
         let rows = [Row::Header("Redes"), item("Casa"), item("Loja")];

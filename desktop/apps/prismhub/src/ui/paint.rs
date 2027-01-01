@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use nivra::text::{TextAlignment, TextLayout};
+use nivra::compositor::{GradientKind, TextureId};
 use nivra::{Font, GlassLook};
 pub use nivra::Rect;
 
@@ -28,6 +29,9 @@ pub const TEXT: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 pub const TEXT2: [f32; 4] = [0.706, 0.706, 0.737, 1.0];
 pub const TEXT3: [f32; 4] = [0.557, 0.557, 0.588, 1.0];
 pub const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+/// Aviso de que algo não deu certo, no escuro e sobre o branco.
+pub const WARN: [f32; 4] = [1.0, 0.72, 0.30, 1.0];
+pub const WARN_ON_WHITE: [f32; 4] = [0.55, 0.30, 0.0, 1.0];
 
 /// Fonte de ícones do Windows 11 (cai para a do Windows 10).
 pub fn icon_font() -> &'static str {
@@ -112,6 +116,23 @@ impl Txt {
         self
     }
 }
+
+/// O `arrow_shade` para quem desenha direto com o pincel da Nivra.
+pub fn arrow_shade(p: &mut nivra::Painter<'_>, z: u32, button: Rect, radius: f32, zone: Rect, k: f32) {
+    if k <= 0.0 {
+        return;
+    }
+    let s = p.k;
+    let q = p
+        .shape(zone)
+        .color([0.0; 4])
+        .gradient(GradientKind::Linear, [0.0, 0.0, 0.0, ARROW_SHADE * k], [1.0, 0.0])
+        .clip([(button.x + button.w * 0.5) * s, (button.y + button.h * 0.5) * s], [button.w * 0.5 * s, button.h * 0.5 * s], radius * s);
+    p.push(z, TextureId::WHITE, q);
+}
+
+/// Opacidade do escurecido na borda.
+pub const ARROW_SHADE: f32 = 0.5;
 
 pub struct Painter<'a> {
     pen: nivra::Painter<'a>,
@@ -454,25 +475,45 @@ impl Painter<'_> {
     /// Botão de apertar: fica branco (texto preto) com o foco. Um que já é branco (`on`)
     /// cresce um pouco, como o `pressAndFocusScale` do Android.
     pub fn pill(&mut self, z: u32, slot: &str, label: &str, glyph: Option<char>, r: Rect, on: bool, focus: bool, size: f32) {
+        self.pill_focus(z, slot, label, glyph, r, on, focus, size, false);
+    }
+
+    /// `pill` cujo rótulo muda (o estado de um rádio): o texto novo entra e o antigo sai. Devolve o
+    /// retângulo desenhado, já crescido pelo foco.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pill_live(&mut self, z: u32, slot: &str, label: &str, glyph: Option<char>, r: Rect, on: bool, focus: bool, size: f32) -> Rect {
+        self.pill_focus(z, slot, label, glyph, r, on, focus, size, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pill_focus(&mut self, z: u32, slot: &str, label: &str, glyph: Option<char>, r: Rect, on: bool, focus: bool, size: f32, live: bool) -> Rect {
         self.last = Some(r);
         if focus {
             super::fx::mark_focus(r);
         }
         let g = super::fx::on(("pill.g", slot), on && focus);
         let grown = Rect::new(r.x - r.w * 0.025 * g, r.y - r.h * 0.025 * g, r.w * (1.0 + 0.05 * g), r.h * (1.0 + 0.05 * g));
-        self.pill_body(z, slot, label, glyph, grown, on || focus, size);
+        self.pill_body(z, slot, label, glyph, grown, on || focus, size, live);
+        grown
+    }
+
+    /// Escurecido da seta de um botão dividido: forte na borda direita de `button`, sumindo até o
+    /// começo de `zone`, recortado nos cantos do botão. `k` = quanto a seta está acesa.
+    pub fn arrow_shade(&mut self, z: u32, button: Rect, radius: f32, zone: Rect, k: f32) {
+        arrow_shade(self, z, button, radius, zone, k);
     }
 
     /// Opção de um grupo (seletor): branca quando escolhida, anel no foco.
     pub fn choice(&mut self, z: u32, slot: &str, label: &str, glyph: Option<char>, r: Rect, on: bool, focus: bool, size: f32) {
         self.last = Some(r);
-        self.pill_body(z, slot, label, glyph, r, on, size);
+        self.pill_body(z, slot, label, glyph, r, on, size, false);
         if focus {
             self.focus_ring(z + 1, r, r.h.min(56.0 * self.s) * 0.5);
         }
     }
 
-    fn pill_body(&mut self, z: u32, slot: &str, label: &str, glyph: Option<char>, r: Rect, on: bool, size: f32) {
+    #[allow(clippy::too_many_arguments)]
+    fn pill_body(&mut self, z: u32, slot: &str, label: &str, glyph: Option<char>, r: Rect, on: bool, size: f32, live: bool) {
         let s = self.s;
         let radius = r.h.min(56.0 * s) * 0.5;
         let t = super::fx::on(("pill", slot), on);
@@ -488,6 +529,7 @@ impl Painter<'_> {
         // Só o ícone: sem o respiro do texto, para ficar no centro.
         let pad = if label.is_empty() { 0.0 } else { 8.0 * s };
         let icon_w = if glyph.is_some() { size * 1.1 + pad } else { 0.0 };
+        let parts = if live { super::fx::text(("pill.t", slot), label) } else { Vec::new() };
         let (tw, th) = self.measure(slot, label, st);
         let x0 = r.x + (r.w - tw - icon_w) * 0.5;
         let ty = r.y + (r.h - th) * 0.5;
@@ -495,7 +537,16 @@ impl Painter<'_> {
             let islot = format!("{slot}.i");
             self.icon(z + 2, &islot, g, size * 1.1, fg, x0 + size * 0.55, r.y + r.h * 0.5);
         }
-        self.text(z + 2, slot, label, st, x0 + icon_w, ty);
+        if !live {
+            self.text(z + 2, slot, label, st, x0 + icon_w, ty);
+            return;
+        }
+        for part in parts {
+            let side = format!("{slot}.{}", part.side);
+            let st = Txt::new(size, 600, [fg[0], fg[1], fg[2], fg[3] * part.a]);
+            let w = self.measure(&side, &part.id, st).0;
+            self.text(z + 2, &side, &part.id, st, r.x + (r.w - w - icon_w) * 0.5 + icon_w, ty);
+        }
     }
 
     /// Anel de foco branco (3px) em volta de `r`, com fade ao trocar de botão.

@@ -690,7 +690,11 @@ impl PcScreen {
         if enter <= 0.004 {
             return;
         }
-        let lit = self.lit(m, cell);
+        let mut lit = self.lit(m, cell);
+        // O bloco continua aceso com o foco na seta dele.
+        if let Cell::Quick(q) = cell {
+            lit = lit.max(self.lit(m, Cell::More(q)));
+        }
         let sc = (0.94 + 0.06 * enter) * (1.0 + big * lit) * self.push(cell);
         let live = self.mode == m && self.launch.is_none();
         c.with(mid(r), sc, 0.0, [0.0, (1.0 - enter) * rise], enter, |c| {
@@ -987,9 +991,12 @@ impl PcScreen {
                 _ => {}
             });
         }
-        if let Cell::Quick(q) = self.focus[Mode::Quick as usize] {
+        if let Cell::Quick(q) | Cell::More(q) = self.focus[Mode::Quick as usize] {
+            let more = matches!(self.focus[Mode::Quick as usize], Cell::More(_));
             let armed = self.armed.is_some_and(|a| a.0 == q);
             let s = match q {
+                Q::Wifi if more => "Ver as redes",
+                Q::Bluetooth if more => "Ver os aparelhos",
                 Q::Wifi => "Wi-Fi",
                 Q::Bluetooth => "Bluetooth",
                 Q::Cast => "Transmitir",
@@ -1025,13 +1032,39 @@ impl PcScreen {
             Cell::Quick(Q::Bluetooth) => Some("Aparelhos"),
             _ => None,
         };
-        if let Some(at) = bar {
+        if matches!(self.focus[Mode::Quick as usize], Cell::More(_)) {
+            c.hints(&[(&[N::Confirm], "Abrir"), (&[N::Back], "Voltar")], e);
+        } else if let Some(at) = bar {
             let mute: &[(&[N], &str)] = &[(&[N::Confirm], "Mudo"), (&[N::Move(Direction::Left)], "Ajustar"), (&[N::Back], "Voltar")];
             c.hints(&mute[usize::from(at == BRIGHT)..], e);
         } else if let Some(list) = list {
             c.hints(&[(&[N::Confirm], "Usar"), (&[N::Options], list), (&[N::TabPrev, N::TabNext], "Faixa"), (&[N::Back], "Voltar")], e);
         } else {
             c.hints(&[(&[N::Confirm], if note { "Dispensar" } else { "Usar" }), (&[N::TabPrev, N::TabNext], "Faixa"), (&[N::Back], "Voltar")], e);
+        }
+    }
+
+    /// Bloco Wi-Fi/Bluetooth: o botão liga e desliga; a seta é um botão dentro dele, que abre a lista.
+    #[allow(clippy::too_many_arguments)]
+    fn radio_pill(&self, c: &mut Ctx, q: Q, r: R, g: char, name: &str, state: &str, on: f32) {
+        const ARROW: f32 = 68.0;
+        let y = r.y + r.h * 0.5;
+        c.chip(r, 64.0, on);
+        let zone = R::new(r.right() - ARROW, r.y, ARROW, r.h);
+        let lit = self.lit(Mode::Quick, Cell::More(q));
+        c.arrow_shade(r, 64.0, zone, lit);
+        c.glyph('\u{E76C}', 22.0, [zone.x + zone.w * 0.5, y], on_color(on));
+        c.glyph(g, 30.0, [r.x + 38.0, y], on_color(on));
+        c.text(name, head(23.0, 600), r.x + 66.0, y - 16.0, At::Left, on_color(on));
+        let font = head(19.0, 400);
+        for part in fx::text(("pc.radio.state", q), state) {
+            let mut ink = on_color(on);
+            ink[3] = 0.66 * part.a;
+            let s = c.fit(&part.id, font, zone.x - r.x - 66.0);
+            c.text(&s, font, r.x + 66.0, y + 18.0, At::Left, ink);
+        }
+        if self.mode == Mode::Quick && self.launch.is_none() {
+            c.hits.push((c.on_screen(zone), Cell::More(q)));
         }
     }
 
@@ -1056,7 +1089,7 @@ impl PcScreen {
                     Some(false) => "Desligado",
                     None => "Ver opções",
                 };
-                pill(c, r, g, name, state, t);
+                self.radio_pill(c, q, r, g, name, state, t);
             }
             Q::Music => {
                 c.chip(r, radius, 0.0);

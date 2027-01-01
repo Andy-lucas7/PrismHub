@@ -214,6 +214,16 @@ impl Swap {
     }
 }
 
+thread_local! {
+    static TEXTS: std::cell::RefCell<std::collections::HashMap<u64, Swap>> = Default::default();
+}
+
+/// `Swap` para um texto solto, guardado por `id`: o novo entra e o antigo sai, sem que a tela
+/// precise carregar o estado.
+pub fn text(id: impl Hash, now: &str) -> Vec<Part> {
+    TEXTS.with(|t| t.borrow_mut().entry(key(id)).or_default().show(now).collect())
+}
+
 /// Há uma animação própria andando neste quadro (pede o próximo).
 pub fn mark_busy() {
     with(CUR.with(|c| c.get()), |c| c.busy = true);
