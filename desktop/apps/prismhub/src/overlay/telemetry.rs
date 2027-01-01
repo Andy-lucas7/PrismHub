@@ -33,7 +33,7 @@ const GB: f32 = 1024.0 * 1024.0 * 1024.0;
 /// Sem o teto de 100: com turbo o desempenho passa da frequência base.
 const NOCAP: PDH_FMT = PDH_FMT(PDH_FMT_DOUBLE.0 | 0x8000);
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Stats {
     /// Uso total da CPU, %.
     pub cpu: f32,
@@ -447,6 +447,30 @@ mod tests {
 
     fn items(v: &[(&str, f64)]) -> Vec<(String, f64)> {
         v.iter().map(|(n, v)| (n.to_string(), *v)).collect()
+    }
+
+    /// `cargo test -- --ignored --nocapture reads_this_pc`: mostra o que este PC informa.
+    #[test]
+    #[ignore]
+    fn reads_this_pc() {
+        use super::super::fps;
+        fps::start();
+        let mut p = Probe::new();
+        for a in &p.adapters {
+            println!("placa {:04X} dedicada {} MB kmt {} barramento {:?}", a.vendor, a.dedicated >> 20, a.kmt != 0, a.bus);
+        }
+        p.sample();
+        for _ in 0..3 {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            println!("{:#?}", p.sample());
+        }
+        println!("fps: negado={} falhou={}", fps::denied(), fps::failed());
+        let front = super::super::sys::foreground();
+        if let Some(f) = front {
+            println!("na frente: {:?} {:?}", f.exe, fps::sample(f.pid, fps::now()).map(|s| (s.fps, s.low)));
+        }
+        println!("apresentando: {:?}", fps::active(fps::now()));
+        fps::stop();
     }
 
     #[test]

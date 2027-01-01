@@ -148,6 +148,13 @@ pub fn sample(pid: u32, at: i64) -> Option<FrameStats> {
     stats(&p.dxgi, at, freq).or_else(|| stats(&p.kernel, at, freq))
 }
 
+/// Processos apresentando em `at`, com o FPS de cada (diagnóstico do teste `reads_this_pc`).
+#[cfg(test)]
+pub fn active(at: i64) -> Vec<(u32, f32)> {
+    let pids: Vec<u32> = FRAMES.lock().ok().and_then(|f| f.as_ref().map(|m| m.keys().copied().collect())).unwrap_or_default();
+    pids.into_iter().filter_map(|p| Some((p, sample(p, at)?.fps))).collect()
+}
+
 /// O Windows recusou a sessão por falta de permissão.
 pub fn denied() -> bool {
     STATE.load(Ordering::Relaxed) == DENIED
