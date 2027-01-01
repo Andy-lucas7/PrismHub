@@ -1998,6 +1998,10 @@ impl App {
         self.overlay_resize(w, h);
         self.begin_frost(r, still);
         self.render_overlay();
+        // A GPU caiu neste quadro: mostrar a janela poria por cima do jogo uma tela que ninguém pinta.
+        if self.ov.is_none() {
+            return;
+        }
         overlay::win::show_full(hwnd, r);
         if self.overlay.vibration() {
             if let Some(p) = &mut self.pads {
@@ -2509,7 +2513,7 @@ impl App {
         if self.idle {
             self.clock.set_refresh(refresh_hz(self.hwnd));
         }
-        self.gfx.wait_frame(&mut self.surface);
+        prof::span("esperar a tela", || self.gfx.wait_frame(&mut self.surface));
         let now = Instant::now();
         // Depois de uma pausa o tempo parado não é tempo de animação: o primeiro quadro anda um só.
         // O primeiro quadro depois de acordar faz tudo pela primeira vez (textos, blur, texturas): sai com
