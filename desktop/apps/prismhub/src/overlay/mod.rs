@@ -14,9 +14,13 @@
 pub mod apps;
 pub mod monitors;
 pub mod fps;
+pub mod perflog;
+mod perfview;
 pub mod nav;
 mod pause;
 mod sensor;
+pub mod telemetry;
+mod vendor;
 pub mod settings;
 pub mod sys;
 pub mod tasks;
@@ -43,7 +47,8 @@ use crate::ui::knob;
 use crate::ui::{TextField, Toast};
 use sensor::{Ask, Reading, Sensor};
 use settings::{emu_keys, is_emulator, EmuKeys, Hud, OverlaySettings, Power, Shortcut, MAX_SHORTCUTS, SHORTCUT_KEYS};
-use sys::{Foreground, Frame, Stats};
+use sys::{Foreground, Frame};
+use telemetry::Stats;
 
 /// Linhas de resultado na pesquisa de apps.
 const APP_ROWS: usize = 6;
@@ -109,6 +114,7 @@ enum Ctl {
     HudMode(Hud),
     PowerMode(Power),
     PerGame,
+    GrantFps,
     // Ajustes
     SwapAb,
     PauseGame,
@@ -237,8 +243,12 @@ pub struct Overlay {
     settings: OverlaySettings,
     sensor: Sensor,
     stats: Stats,
-    fps: fps::Fps,
     frames: Option<fps::FrameStats>,
+    /// Até quando contar quadros: parado o jogo, vale o último instante em que ele andava.
+    fps_at: i64,
+    /// Pedido de permissão do contador de FPS em andamento.
+    grant: Option<std::sync::mpsc::Receiver<bool>>,
+    granted: bool,
     sampled: Instant,
     game_vol: Option<f32>,
     sys_vol: f32,
@@ -325,6 +335,7 @@ impl Default for Overlay {
 
 impl Overlay {
     pub fn new() -> Self {
+        fps::start();
         let settings = OverlaySettings::load();
         Self {
             open: false,
@@ -362,8 +373,10 @@ impl Overlay {
                 s
             },
             stats: Stats::default(),
-            fps: fps::Fps::default(),
             frames: None,
+            fps_at: 0,
+            grant: None,
+            granted: false,
             sampled: Instant::now() - Duration::from_secs(5),
             game_vol: None,
             sys_vol: 0.5,
@@ -562,6 +575,10 @@ impl Overlay {
             self.break_warned = false;
             self.game_vol = None;
         }
+        // De novo para o caso de a permissão ter chegado depois.
+        fps::start();
+        self.fps_at = fps::now();
+        self.frames = fg.as_ref().and_then(|f| fps::sample(f.pid, self.fps_at));
         self.game = fg.as_ref().and_then(|f| self.match_game(f));
         self.emu = self.game.as_ref().and_then(|g| match &g.launch {
             Launch::Emulator { emulator, .. } => emu_keys(emulator),
@@ -689,18 +706,12 @@ impl Overlay {
         let wanted = self.open || self.hud() != Hud::Off;
         if self.sampled.elapsed() >= Duration::from_millis(500) && wanted {
             self.sensor.ask(Ask::Stats);
-            // FPS por ETW só enquanto alguém mostra (sessão parada não custa nada).
-            if let Some(pid) = self.fg.as_ref().map(|f| f.pid) {
-                if self.fps.error.is_none() && self.fps.start().is_ok() {
-                    self.fps.target(pid);
-                }
+            if self.paused.is_none() {
+                self.fps_at = fps::now();
             }
             // O desenho vem logo depois, neste mesmo quadro: leitura nova não pede outro.
-            self.frames = self.fps.sample();
+            self.frames = self.fg.as_ref().and_then(|f| fps::sample(f.pid, self.fps_at));
             self.sampled = Instant::now();
-        } else if !wanted && self.fps.running() {
-            self.fps.stop();
-            self.frames = None;
         }
         if self.open && self.projecting_read.elapsed() >= Duration::from_secs(1) {
             self.projecting_read = Instant::now();
@@ -735,6 +746,12 @@ impl Overlay {
             again = true;
         }
         again |= self.poll_mic();
+        if let Some(ok) = self.grant.as_ref().and_then(|c| c.try_recv().ok()) {
+            self.grant = None;
+            self.granted = ok;
+            self.say(if ok { "Pronto. Saia da conta do Windows e entre de novo para o FPS aparecer" } else { "O Windows não liberou o contador de FPS" });
+            again = true;
+        }
         if let Some(b) = self.brightness_read.as_ref().and_then(|c| c.try_recv().ok()) {
             self.brightness = b.map(|b| b as f32 / 100.0);
             self.brightness_read = None;
@@ -1600,6 +1617,15 @@ impl Overlay {
                 }
                 self.settings.save();
             }
+            Ctl::GrantFps => {
+                if self.grant.is_none() && !self.granted {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let _ = std::thread::Builder::new().name("prismhub-perflog".into()).spawn(move || {
+                        let _ = tx.send(perflog::grant());
+                    });
+                    self.grant = Some(rx);
+                }
+            }
             Ctl::PowerMode(p) => {
                 let g = match p {
                     Power::Quiet => sys::POWER_SAVER,
@@ -2198,21 +2224,8 @@ impl Overlay {
 
         let card = Rect::new(x, top, w, 100.0 * s);
         p.glass(20, card, 24.0 * s);
-        let st = self.stats;
-        let cells = [
-            ("FPS", self.frames.map_or("—".into(), |f| format!("{:.0}", f.fps))),
-            ("CPU", format!("{:.0}%", st.cpu)),
-            ("GPU", st.gpu.map_or("—".into(), |g| format!("{g:.0}%"))),
-            ("RAM", format!("{:.1} GB", st.ram_used)),
-        ];
-        let cw = (card.w - 40.0 * s) / 4.0;
-        for (i, (l, v)) in cells.iter().enumerate() {
-            let x = card.x + 20.0 * s + i as f32 * cw;
-            p.text(21, &format!("ov.st.{i}.l"), l, Txt::new(13.0 * s, 600, TEXT2), x, card.y + 22.0 * s);
-            p.text(21, &format!("ov.st.{i}.v"), v, Txt::new(22.0 * s, 700, TEXT), x, card.y + 44.0 * s);
-        }
+        self.draw_home_stats(p, s, card);
     }
-
 
     /// O controle sob este id é um slider (age no toque e no arrasto, sem esperar soltar).
     pub fn is_slider(&self, id: u32) -> bool {
@@ -2502,60 +2515,6 @@ impl Overlay {
         }
     }
 
-    fn draw_perf(&mut self, p: &mut Painter, s: f32, m: Rect, ctls: &mut Vec<Ctl>) {
-        let mut y = Self::heading(p, s, "ov.h", "Desempenho", m);
-        let id = self.game.as_ref().map(|g| g.id.clone());
-        let row = |p: &mut Painter, this: &Self, ctls: &mut Vec<Ctl>, cap: &str, slot: &str, y: f32, items: &[(Ctl, &str)], cur: Ctl, note: &str| -> f32 {
-            let card = Rect::new(m.x, y, m.w, if note.is_empty() { 132.0 } else { 160.0 } * s);
-            let iy = Self::card(p, s, &format!("{slot}.cap"), cap, card);
-            let bw = (card.w - 40.0 * s - 10.0 * s * (items.len() as f32 - 1.0)) / items.len() as f32;
-            for (i, (c, l)) in items.iter().enumerate() {
-                let r = Rect::new(card.x + 20.0 * s + i as f32 * (bw + 10.0 * s), iy, bw, 52.0 * s);
-                p.choice(22, &format!("{slot}.{i}"), l, None, r, *c == cur, this.on(*c), 16.0 * s);
-                this.reg(p, ctls, *c);
-            }
-            if let Some((t, a)) = crate::ui::fx::linger(("ov.note", slot), (!note.is_empty()).then_some(note)) {
-                p.text(21, &format!("{slot}.n"), &t, Txt::new(13.0 * s, 500, crate::ui::fx::fade(TEXT3, a)), card.x + 20.0 * s, iy + 66.0 * s);
-            }
-            card.bottom() + 16.0 * s
-        };
-        let hud = self.settings.hud_for(id.as_deref());
-        y = row(p, self, ctls, "HUD durante o jogo", "ov.hud", y, &[(Ctl::HudMode(Hud::Off), "Desligado"), (Ctl::HudMode(Hud::Fps), "FPS"), (Ctl::HudMode(Hud::Basic), "Básico"), (Ctl::HudMode(Hud::Full), "Completo")], Ctl::HudMode(hud), "Básico: FPS, frametime, CPU e GPU. Completo: com o pior quadro, RAM e relógio.");
-        let pw = self.settings.power_for(id.as_deref());
-        y = row(p, self, ctls, "Energia", "ov.pw", y, &[(Ctl::PowerMode(Power::Quiet), "Silencioso"), (Ctl::PowerMode(Power::Balanced), "Equilibrado"), (Ctl::PowerMode(Power::Turbo), "Turbo")], Ctl::PowerMode(pw), "No PC de mesa o perfil troca o plano de energia do Windows.");
-        if self.game.is_some() {
-            let card = Rect::new(m.x, y, m.w, 88.0 * s);
-            p.glass(20, card, 24.0 * s);
-            p.text(21, "ov.pg.t", "Salvar só para este jogo", Txt::new(18.0 * s, 600, TEXT), card.x + 20.0 * s, card.y + 18.0 * s);
-            p.text(21, "ov.pg.d", "HUD e energia voltam a estes valores quando ele abrir", Txt::new(13.0 * s, 500, TEXT2), card.x + 20.0 * s, card.y + 48.0 * s);
-            p.switch(21, card.right() - 84.0 * s, card.y + 28.0 * s, self.per_game_on(), self.on(Ctl::PerGame));
-            self.reg(p, ctls, Ctl::PerGame);
-            y = card.bottom() + 16.0 * s;
-        }
-        // Números ao vivo.
-        let card = Rect::new(m.x, y, m.w, 120.0 * s);
-        let iy = Self::card(p, s, "ov.live.cap", "Agora", card);
-        let st = self.stats;
-        let fr = self.frames;
-        let fps_txt = match (fr, &self.fps.error) {
-            (Some(f), _) => format!("{:.0} · {:.1} ms", f.fps, f.frame_ms),
-            (None, Some(_)) => "precisa de admin".into(),
-            (None, None) => "—".into(),
-        };
-        let cells = [
-            ("FPS", fps_txt),
-            ("CPU", format!("{:.0}%", st.cpu)),
-            ("GPU", st.gpu.map_or("—".into(), |g| format!("{g:.0}%"))),
-            ("RAM", format!("{:.1}/{:.0} GB", st.ram_used, st.ram_total)),
-        ];
-        let cw = (card.w - 40.0 * s) / 4.0;
-        for (i, (l, v)) in cells.iter().enumerate() {
-            let x = card.x + 20.0 * s + i as f32 * cw;
-            p.text(21, &format!("ov.live.{i}.l"), l, Txt::new(13.0 * s, 600, TEXT2), x, iy);
-            p.text(21, &format!("ov.live.{i}.v"), v, Txt::new(24.0 * s, 700, TEXT), x, iy + 20.0 * s);
-        }
-    }
-
     fn draw_pad(&mut self, p: &mut Painter, s: f32, m: Rect, ctls: &mut Vec<Ctl>) {
         let mut y = Self::heading(p, s, "ov.h", "Controle", m);
         let about = match (&self.game, self.online) {
@@ -2644,52 +2603,6 @@ impl Overlay {
         }
     }
 
-    /// Caixa do HUD (canto superior direito). `right`/`top` = canto da caixa.
-    pub fn draw_hud_box(&mut self, p: &mut Painter, s: f32, right: f32, top: f32, in_overlay: bool) {
-        let id = self.game.as_ref().map(|g| g.id.as_str());
-        let mode = if in_overlay { Hud::Full } else { self.settings.hud_for(id) };
-        if mode == Hud::Off {
-            return;
-        }
-        let st = self.stats;
-        let mut parts = Vec::new();
-        if mode == Hud::Fps {
-            parts.push(self.frames.map_or("— FPS".into(), |f| format!("{:.0} FPS", f.fps)));
-        } else if let Some(f) = self.frames {
-            parts.push(format!("{:.0} FPS", f.fps));
-            parts.push(format!("{:.1} ms", f.frame_ms));
-            if mode == Hud::Full {
-                parts.push(format!("pior {:.1} ms", f.worst_ms));
-            }
-        }
-        if mode != Hud::Fps {
-            parts.push(format!("CPU {:.0}%", st.cpu));
-            if let Some(g) = st.gpu {
-                parts.push(format!("GPU {g:.0}%"));
-            }
-        }
-        if mode == Hud::Full {
-            parts.push(format!("RAM {:.1} GB", st.ram_used));
-            parts.push(clock());
-        }
-        let t = parts.join("   ");
-        let st = Txt::new(15.0 * s, 600, TEXT);
-        let (tw, th) = p.measure("ov.hud", &t, st);
-        let r = Rect::new(right - tw - 32.0 * s, top, tw + 32.0 * s, th + 18.0 * s);
-        p.rect(80, r, 12.0 * s, gray(0.0, 0.55));
-        p.text(81, "ov.hud", &t, st, r.x + 16.0 * s, r.y + 9.0 * s);
-    }
-
-    /// Tamanho da janelinha do HUD (sobreposição fechada).
-    pub fn hud_size(&self, s: f32) -> (i32, i32) {
-        let w = match self.hud() {
-            Hud::Full => 440.0,
-            Hud::Fps => 110.0,
-            _ => 220.0,
-        };
-        ((w * s) as i32, (40.0 * s) as i32)
-    }
-
     pub fn monitor_of_game(&self) -> Option<windows::Win32::Foundation::RECT> {
         self.fg.as_ref().filter(|f| sys::window_alive(f.hwnd)).map(|f| sys::monitor_rect(f.hwnd))
     }
@@ -2706,6 +2619,7 @@ fn fmt_dur(d: Duration) -> String {
 
 fn clock() -> String {
     use windows::Win32::System::SystemInformation::GetLocalTime;
+    // SAFETY: só leitura.
     let t = unsafe { GetLocalTime() };
     format!("{:02}:{:02}", t.wHour, t.wMinute)
 }

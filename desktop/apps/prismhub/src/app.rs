@@ -2375,7 +2375,7 @@ impl App {
             } else {
                 let s = self.scale;
                 crate::ui::paint::ring_clear(1);
-                self.overlay.draw_hud_box(&mut p, s, w as f32, 0.0, false);
+                self.overlay.draw_hud_box(&mut p, s, w as f32, 0.0);
             }
         }
         if let Some(key) = fx::pressed_key(1) {
