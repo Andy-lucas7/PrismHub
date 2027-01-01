@@ -231,10 +231,10 @@ fn ext_of(target: &str) -> String {
 /// O que o Menu Iniciar guarda junto dos programas e não é um app: desinstaladores, manuais,
 /// leia-me e links de site.
 fn is_junk(name: &str, target: &str) -> bool {
-    const DOCS: [&str; 10] = ["chm", "htm", "html", "pdf", "txt", "rtf", "md", "url", "doc", "docx"];
+    const DOCS: [&str; 11] = ["chm", "htm", "html", "pdf", "txt", "rtf", "md", "url", "doc", "docx", "ini"];
     let n = fold(name);
     let t = target.to_ascii_lowercase();
-    ["uninstall", "desinstalar", "readme", "read me", "leia-me"].iter().any(|k| n.starts_with(k))
+    ["uninstall", "desinstala", "readme", "read me", "leia-me"].iter().any(|k| n.starts_with(k))
         || t.starts_with("http://")
         || t.starts_with("https://")
         // Só em caminho: o id de um pacote também tem pontos.
@@ -262,10 +262,17 @@ fn add_shortcuts(apps: &mut Vec<App>, targets: &mut HashSet<String>) {
         let mut files = Vec::new();
         shortcuts_in(&dir, depth, &mut files);
         for path in files {
-            let Some(target) = app_target(&path, desktop) else { continue };
+            let Some((target, args)) = app_target(&path, desktop) else { continue };
             let Some(name) = display_name(&path) else { continue };
-            if !is_junk(&name, &target) && !targets.contains(&fold(&target)) && known.insert(fold(&name)) {
-                targets.insert(fold(&target));
+            let (n, dest) = (fold(&name), fold(&target));
+            // O mesmo programa já listado: sem argumentos, ou com o nome dele e um enfeite
+            // ("Discord - atalho"). Com outro nome e argumentos é outro app (PWA, perfil, jogo).
+            let repeated = targets.contains(&dest) && (args.is_empty() || is_copy(&n, &known));
+            if !is_junk(&name, &target) && !repeated && known.insert(n) {
+                // Vazio = atalho que não deu para ler; não serve para comparar.
+                if !dest.is_empty() && args.is_empty() {
+                    targets.insert(dest);
+                }
                 let id = path.to_string_lossy().into_owned();
                 apps.push(App { name, id, icon: None, alias: alias_of(&target), path: Some(path) });
             }
@@ -273,25 +280,33 @@ fn add_shortcuts(apps: &mut Vec<App>, targets: &mut HashSet<String>) {
     }
 }
 
-/// Para onde o atalho leva, se ele é de um app; `None` para pasta, documento e site.
-fn app_target(path: &Path, desktop: bool) -> Option<String> {
+/// Para onde o atalho leva e com que argumentos, se ele é de um app; `None` para pasta,
+/// documento e site.
+fn app_target(path: &Path, desktop: bool) -> Option<(String, String)> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     if ext == "appref-ms" {
-        return Some(path.to_string_lossy().into_owned());
+        return Some((path.to_string_lossy().into_owned(), String::new()));
     }
     if ext == "lnk" && !desktop {
         return None;
     }
-    let sc = lnk::read(path)?;
+    let Some(sc) = lnk::read(path) else {
+        // `.url` na nuvem com o OneDrive parado não abre para leitura, mas na Área de Trabalho
+        // é o atalho de um jogo: fica na lista.
+        return (ext == "url" && desktop && std::fs::read(path).is_err()).then(Default::default);
+    };
     match sc.url {
-        Some(url) => (is_store_link(&url)).then_some(url),
+        Some(url) => is_store_link(&url).then_some((url, String::new())),
         None => {
             let t = sc.target?.to_string_lossy().into_owned();
-            // Dois atalhos do mesmo programa com argumentos diferentes (PWA, jogo de launcher)
-            // são dois apps.
-            (ext_of(&t) == "exe").then(|| if sc.args.is_empty() { t } else { format!("{t} {}", sc.args) })
+            (ext_of(&t) == "exe").then_some((t, sc.args))
         }
     }
+}
+
+/// "discord - atalho" e "google chrome - copia" são cópias de um nome já listado.
+fn is_copy(name: &str, known: &HashSet<String>) -> bool {
+    known.iter().any(|k| name.strip_prefix(k.as_str()).is_some_and(|rest| rest.starts_with([' ', '-'])))
 }
 
 /// `steam://…`, `com.epicgames.launcher://…`: abre um programa, não uma página.
@@ -411,7 +426,11 @@ mod tests {
     #[test]
     fn manuals_and_uninstallers_are_not_apps() {
         assert!(is_junk("Uninstall Foo", "C:\\Foo\\unins000.exe"));
+        assert!(is_junk("Desinstalação HoYoPlay", "C:\\Foo\\uninstall.exe"));
+        assert!(is_junk("Edit CPU-Z Config File", "C:\\Foo\\cpuz.ini"));
         assert!(is_junk("Foo Help", "C:\\Foo\\help.chm"));
+        let known = HashSet::from(["discord".to_string()]);
+        assert!(is_copy("discord - atalho", &known) && !is_copy("discordia", &known));
         assert!(is_junk("Foo no site", "https://foo.com"));
         assert!(!is_junk("Foo", "C:\\Foo\\foo.exe"));
         // Id de pacote: os pontos não são extensão.

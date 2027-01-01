@@ -124,7 +124,8 @@ fn bounds_in(img: &RgbaImage, (l, t, r, b): (u32, u32, u32, u32)) -> Option<(u32
 /// Devolve o retângulo do ícone de dentro quando é esse o caso.
 fn inside_frame(img: &RgbaImage, (x0, y0, x1, y1): (u32, u32, u32, u32)) -> Option<(u32, u32, u32, u32)> {
     /// Espessura máxima do fio e vão vazio mínimo entre ele e o ícone.
-    const LINE: u32 = 4;
+    // O fio do Windows tem 5 px num quadro de 256, com os cantos arredondados.
+    const LINE: u32 = 6;
     const GAP: u32 = 8;
     let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
     if w < img.width() / 2 || w.abs_diff(h) > LINE || w <= 2 * (LINE + GAP) || h <= 2 * (LINE + GAP) {
@@ -143,7 +144,7 @@ fn inside_frame(img: &RgbaImage, (x0, y0, x1, y1): (u32, u32, u32, u32)) -> Opti
         return None;
     }
     // Para dentro do fio e dos cantos dele.
-    let k = thick + GAP;
+    let k = (thick + GAP).max(w / 8);
     bounds_in(img, (x0 + k, y0 + k, x1 - k, y1 - k))
 }
 
@@ -220,10 +221,14 @@ mod tests {
     #[test]
     fn tira_o_fio_em_volta_do_icone_pequeno() {
         let mut i = RgbaImage::new(256, 256);
-        let grey = image::Rgba([128, 128, 128, 90]);
-        for k in 0..256 {
-            for (x, y) in [(k, 0), (k, 255), (0, k), (255, k)] {
-                i.put_pixel(x, y, grey);
+        // O fio medido num Windows real: 5 px, de fora para dentro, com os cantos transparentes.
+        let ring = [(0, 38), (0, 38), (255, 77), (255, 51), (255, 26)];
+        for (d, (v, a)) in ring.into_iter().enumerate() {
+            let (lo, hi) = (d as u32, 255 - d as u32);
+            for k in 12..244 {
+                for (x, y) in [(k, lo), (k, hi), (lo, k), (hi, k)] {
+                    i.put_pixel(x, y, image::Rgba([v, v, v, a]));
+                }
             }
         }
         for y in 104..152 {
