@@ -48,7 +48,7 @@ use crate::ui::{TextField, Toast};
 use sensor::{Ask, Reading, Sensor};
 use settings::{emu_keys, is_emulator, EmuKeys, Hud, OverlaySettings, Power, Shortcut, MAX_SHORTCUTS, SHORTCUT_KEYS};
 use sys::{Foreground, Frame};
-use telemetry::Stats;
+use telemetry::{Depth, Stats};
 
 /// Linhas de resultado na pesquisa de apps.
 const APP_ROWS: usize = 6;
@@ -64,6 +64,7 @@ const HELD_MAX: Duration = Duration::from_millis(1500);
 const TABS: [(&str, char); 5] = [("Início", ic::HOME), ("Apps", ic::APP), ("Jogo", ic::GAME), ("Desempenho", ic::SPEED), ("Ajustes", ic::SETTINGS)];
 const HOME: usize = 0;
 const APPS: usize = 1;
+const PERF: usize = 3;
 
 /// Modos do Win+P: rótulo e argumento do DisplaySwitch.
 const PROJECTIONS: [(&str, &str); 4] = [("Só PC", "/internal"), ("Duplicar", "/clone"), ("Estender", "/extend"), ("Só TV", "/external")];
@@ -250,6 +251,9 @@ pub struct Overlay {
     grant: Option<std::sync::mpsc::Receiver<bool>>,
     granted: bool,
     sampled: Instant,
+    sampled_depth: Option<Depth>,
+    /// Ao abrir, a primeira leitura é completa: a aba Desempenho já aparece com os números.
+    first_read: bool,
     game_vol: Option<f32>,
     sys_vol: f32,
     sound_read: Option<std::sync::mpsc::Receiver<Sound>>,
@@ -378,6 +382,8 @@ impl Overlay {
             grant: None,
             granted: false,
             sampled: Instant::now() - Duration::from_secs(5),
+            sampled_depth: None,
+            first_read: false,
             game_vol: None,
             sys_vol: 0.5,
             sound_read: None,
@@ -625,6 +631,7 @@ impl Overlay {
         self.opened_at = Instant::now();
         self.turned = Instant::now();
         self.sampled = Instant::now() - Duration::from_secs(5);
+        self.first_read = true;
         self.fg.clone()
     }
 
@@ -693,12 +700,29 @@ impl Overlay {
         self.fg.as_ref().and_then(|f| f.started).and_then(|s| SystemTime::now().duration_since(s).ok())
     }
 
+    /// Quanto das leituras do PC está à mostra.
+    fn shown_stats(&self) -> Option<Depth> {
+        match (self.open, self.tab, self.hud()) {
+            (true, HOME, _) => Some(Depth::Summary),
+            (true, PERF, _) | (false, _, Hud::Full) => Some(Depth::Full),
+            (false, _, Hud::Basic) => Some(Depth::Basic),
+            _ => None,
+        }
+    }
+
     /// Atualiza números e o lembrete de pausa. `true` = redesenhar.
     pub fn tick(&mut self, dt: f32) -> bool {
         let mut again = false;
         let wanted = self.open || self.hud() != Hud::Off;
-        if self.sampled.elapsed() >= Duration::from_millis(500) && wanted {
-            self.sensor.ask(Ask::Stats);
+        let depth = self.shown_stats();
+        // Uma tela que mostra mais do que a última leitura trouxe não espera a próxima hora.
+        if (self.sampled.elapsed() >= Duration::from_millis(500) || depth > self.sampled_depth) && wanted {
+            let depth = if std::mem::take(&mut self.first_read) { Some(Depth::Full) } else { depth };
+            self.sampled_depth = depth;
+            // Leitura que ninguém mostra só gastava: as outras abas e o HUD de FPS não pedem nenhuma.
+            if let Some(d) = depth {
+                self.sensor.ask(Ask::Stats(d));
+            }
             if self.paused.is_none() {
                 self.fps_at = fps::now();
             }
@@ -712,7 +736,7 @@ impl Overlay {
         }
         while let Some(r) = self.sensor.take() {
             match r {
-                Reading::Stats(s) => self.stats = s,
+                Reading::Stats(d, s) => self.stats = s.over(&self.stats, d),
                 Reading::Screens { projecting, screens } => (self.projecting, self.screens) = (projecting, screens),
                 Reading::Tasks(all) => self.sync_tasks(all),
             }
@@ -1812,7 +1836,7 @@ impl Overlay {
                 self.draw_apps(p, s, Rect::new(m.right() - side, m.y, side, m.h), &mut ctls);
             }
             2 => self.draw_game(p, s, centered(920.0), &mut ctls),
-            3 => self.draw_perf(p, s, centered(920.0), &mut ctls),
+            PERF => self.draw_perf(p, s, centered(920.0), &mut ctls),
             _ => {
                 let pair = centered(1500.0);
                 let cw = (pair.w - 24.0 * s) * 0.5;
