@@ -47,7 +47,10 @@ fn name(k: u64, color: [u8; 3], full: bool) -> String {
 
 impl Icons {
     pub fn start() -> Self {
-        let dir = prism_library::Library::default_dir().join("pcicons");
+        // A pasta muda quando o recorte muda: o que já estava no disco saiu com o fio em volta.
+        let base = prism_library::Library::default_dir();
+        let _ = std::fs::remove_dir_all(base.join("pcicons"));
+        let dir = base.join("pcicons2");
         let ready = std::fs::read_dir(&dir)
             .map(|d| d.flatten().filter_map(|e| parse(&e.path())).map(|(k, i)| (k, Some(i))).collect())
             .unwrap_or_default();
@@ -100,16 +103,56 @@ fn make(dir: &Path, k: u64, id: &str) -> Option<Icon> {
     parse(&path).map(|p| p.1)
 }
 
-/// Corta a folga, reduz, e diz a cor e se o desenho é um quadrado cheio.
-fn polish(img: RgbaImage) -> Option<(RgbaImage, [u8; 3], bool)> {
+/// Retângulo do que aparece, ignorando `skip` pixels em volta da imagem.
+fn bounds(img: &RgbaImage, skip: u32) -> Option<(u32, u32, u32, u32)> {
+    bounds_in(img, (skip, skip, img.width().checked_sub(skip + 1)?, img.height().checked_sub(skip + 1)?))
+}
+
+fn bounds_in(img: &RgbaImage, (l, t, r, b): (u32, u32, u32, u32)) -> Option<(u32, u32, u32, u32)> {
     let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
-    for (x, y, p) in img.enumerate_pixels() {
-        if p[3] > 12 {
-            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+    for y in t..=b {
+        for x in l..=r {
+            if img.get_pixel(x, y)[3] > 12 {
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            }
         }
     }
-    if x0 > x1 {
+    (x0 <= x1).then_some((x0, y0, x1, y1))
+}
+
+/// Programa sem ícone grande: o Windows entrega o pequeno no meio, cercado por um fio quadrado.
+/// Devolve o retângulo do ícone de dentro quando é esse o caso.
+fn inside_frame(img: &RgbaImage, (x0, y0, x1, y1): (u32, u32, u32, u32)) -> Option<(u32, u32, u32, u32)> {
+    /// Espessura máxima do fio e vão vazio mínimo entre ele e o ícone.
+    // O fio do Windows tem 5 px num quadro de 256, com os cantos arredondados.
+    const LINE: u32 = 6;
+    const GAP: u32 = 8;
+    let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
+    if w < img.width() / 2 || w.abs_diff(h) > LINE || w <= 2 * (LINE + GAP) || h <= 2 * (LINE + GAP) {
         return None;
+    }
+    // Os quatro lados precisam ser um traço contínuo; os cantos podem ser arredondados.
+    let seen = |x: u32, y: u32| img.get_pixel(x, y)[3] > 12;
+    let (cx, cy) = (x0 + w / 8..=x1 - w / 8, y0 + h / 8..=y1 - h / 8);
+    let sides = cx.clone().all(|x| seen(x, y0) && seen(x, y1)) && cy.clone().all(|y| seen(x0, y) && seen(x1, y));
+    if !sides {
+        return None;
+    }
+    let empty = |k: u32| cx.clone().all(|x| !seen(x, y0 + k) && !seen(x, y1 - k)) && cy.clone().all(|y| !seen(x0 + k, y) && !seen(x1 - k, y));
+    let thick = (1..=LINE).find(|&k| empty(k))?;
+    if !(thick..thick + GAP).all(empty) {
+        return None;
+    }
+    // Para dentro do fio e dos cantos dele.
+    let k = (thick + GAP).max(w / 8);
+    bounds_in(img, (x0 + k, y0 + k, x1 - k, y1 - k))
+}
+
+/// Corta a folga, reduz, e diz a cor e se o desenho é um quadrado cheio.
+fn polish(img: RgbaImage) -> Option<(RgbaImage, [u8; 3], bool)> {
+    let (mut x0, mut y0, mut x1, mut y1) = bounds(&img, 0)?;
+    if let Some(inner) = inside_frame(&img, (x0, y0, x1, y1)) {
+        (x0, y0, x1, y1) = inner;
     }
     // Quadrado em volta do desenho, para não esticar os que são largos ou altos.
     let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
@@ -173,6 +216,30 @@ mod tests {
         assert!(!full);
         // O desenho, que era 60×40 no meio, agora vai de ponta a ponta na largura.
         assert!(out.get_pixel(2, SIDE / 2)[3] > 200 && out.get_pixel(SIDE / 2, 4)[3] == 0);
+    }
+
+    #[test]
+    fn tira_o_fio_em_volta_do_icone_pequeno() {
+        let mut i = RgbaImage::new(256, 256);
+        // O fio medido num Windows real: 5 px, de fora para dentro, com os cantos transparentes.
+        let ring = [(0, 38), (0, 38), (255, 77), (255, 51), (255, 26)];
+        for (d, (v, a)) in ring.into_iter().enumerate() {
+            let (lo, hi) = (d as u32, 255 - d as u32);
+            for k in 12..244 {
+                for (x, y) in [(k, lo), (k, hi), (lo, k), (hi, k)] {
+                    i.put_pixel(x, y, image::Rgba([v, v, v, a]));
+                }
+            }
+        }
+        for y in 104..152 {
+            for x in 104..152 {
+                i.put_pixel(x, y, image::Rgba([220, 30, 40, 255]));
+            }
+        }
+        let (out, c, full) = polish(i).unwrap();
+        assert!(full);
+        assert_eq!(c, [220, 30, 40]);
+        assert!(out.get_pixel(3, 3)[0] > 200);
     }
 
     #[test]
