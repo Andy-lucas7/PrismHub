@@ -140,7 +140,15 @@ impl SdlGamepads {
 
     /// Drains SDL events into the router. Non-blocking.
     pub fn pump(&mut self, router: &mut InputRouter) {
-        while let Some(ev) = self.pump.poll_event() {
+        let prof = std::env::var_os("PRISM_PROF").is_some();
+        loop {
+            let t = std::time::Instant::now();
+            let ev = self.pump.poll_event();
+            if prof && t.elapsed().as_millis() > 8 {
+                eprintln!("[prof] SDL poll_event {} ms, antes de {ev:?}", t.elapsed().as_millis());
+            }
+            let Some(ev) = ev else { break };
+            let (t, name) = (std::time::Instant::now(), prof.then(|| format!("{ev:?}")));
             match ev {
                 Event::GamepadAdded { which, .. } => {
                     if !self.pads.iter().any(|p| p.id().ok() == Some(which)) {
@@ -206,6 +214,9 @@ impl SdlGamepads {
                     }
                 }
                 _ => {}
+            }
+            if let Some(name) = name.filter(|_| t.elapsed().as_millis() > 8) {
+                eprintln!("[prof] controle: {} ms em {name}", t.elapsed().as_millis());
             }
         }
         // Botão ou eixo solto sem evento (troca de foco, driver): se o controle em uso não segura
