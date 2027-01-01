@@ -96,6 +96,16 @@ fn note(what: impl std::fmt::Display, ms: f32) {
     }
 }
 
+/// Diagnóstico: um instante nomeado no registro (só com `PRISM_PROF`).
+pub fn event(what: &str) {
+    P.with(|p| {
+        let p = p.borrow();
+        if p.on {
+            eprintln!("[prof] {what} em {:.3} s", p.t0.elapsed().as_secs_f32());
+        }
+    });
+}
+
 /// Junta às notas as partes que a Nivra mede.
 pub fn listen() {
     if P.with(|p| p.borrow().on) {

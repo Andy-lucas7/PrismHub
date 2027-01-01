@@ -1375,12 +1375,12 @@ impl App {
         let cards = self.cards_live() && self.we_are_foreground();
         self.input.set_card_mode(cards);
         if let Some(p) = &mut self.pads {
-            p.pump(&mut self.input);
+            prof::span("pads.pump", || p.pump(&mut self.input));
         }
         let pressed = self.pads.as_mut().is_some_and(|p| p.take_activity());
         self.overlay.held = self.pads.as_ref().is_some_and(|p| p.any_held());
-        self.overlay.hold_game(self.game_pid);
-        if let Some(out) = self.overlay.run_pending() {
+        prof::span("overlay.hold_game", || self.overlay.hold_game(self.game_pid));
+        if let Some(out) = prof::span("overlay.run_pending", || self.overlay.run_pending()) {
             self.handle_overlay_out(out);
             if let Some(ov) = &self.ov {
                 overlay::win::invalidate(HWND(ov.hwnd as _));
@@ -1408,7 +1408,7 @@ impl App {
                 overlay::win::invalidate(HWND(ov.hwnd as _));
             }
         }
-        let prompt = self.follow_prompt();
+        let prompt = prof::span("follow_prompt", || self.follow_prompt());
         let keys_window = self.ov.as_ref().is_some_and(|o| o.shown == Shown::Keys);
         if self.mouse.is_some() && (prompt || (!self.overlay.open && !keys_window)) {
             return self.drive_mouse(prompt);
@@ -2791,6 +2791,7 @@ impl App {
         self.handheld.lean(sx, sy);
         if let Some(dir) = self.input.take_flick() {
             if self.cards_live() && self.handheld.flick(dir) {
+                prof::event("virada");
                 sfx::intent(prism_cat::sound::Sfx::Open);
             }
         }

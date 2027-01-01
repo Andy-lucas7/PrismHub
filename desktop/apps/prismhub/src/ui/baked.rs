@@ -54,7 +54,11 @@ struct Card(Option<Effect>);
 
 impl Recipe for Card {
     fn warm(&mut self, run: &BakeRun<'_>) {
+        let t = std::time::Instant::now();
         self.0.get_or_insert_with(|| run.effect(SHADERS, "fs_back"));
+        if std::env::var_os("PRISM_PROF").is_some() {
+            eprintln!("[prof] shader fs_back: {:.1} ms", t.elapsed().as_secs_f32() * 1000.0);
+        }
     }
 
     fn source(&self, _args: &str) -> Option<RecipeSource> {
@@ -77,7 +81,11 @@ struct Ring(Option<Effect>);
 
 impl Recipe for Ring {
     fn warm(&mut self, run: &BakeRun<'_>) {
+        let t = std::time::Instant::now();
         self.0.get_or_insert_with(|| run.effect(SHADERS, "fs_ring"));
+        if std::env::var_os("PRISM_PROF").is_some() {
+            eprintln!("[prof] shader fs_ring: {:.1} ms", t.elapsed().as_secs_f32() * 1000.0);
+        }
     }
 
     fn source(&self, _args: &str) -> Option<RecipeSource> {
@@ -99,7 +107,11 @@ struct Gloss(Option<Effect>);
 
 impl Recipe for Gloss {
     fn warm(&mut self, run: &BakeRun<'_>) {
+        let t = std::time::Instant::now();
         self.0.get_or_insert_with(|| run.effect(SHADERS, "fs_shear"));
+        if std::env::var_os("PRISM_PROF").is_some() {
+            eprintln!("[prof] shader fs_shear: {:.1} ms", t.elapsed().as_secs_f32() * 1000.0);
+        }
     }
 
     fn source(&self, args: &str) -> Option<RecipeSource> {
