@@ -9,6 +9,11 @@ license.workspace = true
 name = "PrismHub"
 path = "src/main.rs"
 
+[features]
+# Diagnóstico de memória no registro (`PRISM_MEM=1`): nossas alocações, as da GPU por nome e o que o
+# Windows vê. Fora do pacote: troca o alocador.
+medir-memoria = []
+
 [lints]
 workspace = true
 

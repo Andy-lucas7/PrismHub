@@ -15,6 +15,8 @@ mod wave;
 #[cfg(windows)]
 mod launch;
 mod launch_wait;
+#[cfg(all(windows, feature = "medir-memoria"))]
+mod mem;
 #[cfg(windows)]
 mod mouse;
 #[cfg(windows)]

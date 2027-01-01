@@ -485,10 +485,6 @@ impl App {
                 self.start_gpu(width, height)?
             }
         };
-        if resumed {
-            let g: &mut Renderer = &mut self.gfx;
-            crate::ui::goo::resize(&mut g.compositor, g.gpu.device(), true);
-        }
         let gfx = &self.gfx;
         self.ov = self.ov_handles.and_then(|(h, nh)| {
             let (w, hgt) = (640, 360);
@@ -547,7 +543,7 @@ impl App {
         crate::ui::star::init_sparkles(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
         crate::ui::goo::init(&mut gfx.compositor, gfx.gpu.device());
         crate::screens::style_icon::init(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
-        let assets = prism_cat::CatAssets::new(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
+        let assets = prism_cat::CatAssets::new(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue(), crate::system::desktop_height());
         if assets.is_none() {
             eprintln!("[prismhub] texturas do gato recusadas pela GPU");
         }
@@ -610,7 +606,7 @@ impl App {
         self.sync_deck();
         if let Some(g) = &mut self.gfx.0 {
             pc::walls::close(&mut g.compositor);
-            crate::ui::goo::resize(&mut g.compositor, g.gpu.device(), false);
+            crate::ui::goo::rest(&mut g.compositor, g.gpu.device());
             g.release_memory();
         }
     }
@@ -932,6 +928,8 @@ impl App {
         let keys = prof::span("teclado", || self.sync_text());
         let saver = self.sync_saver();
         prof::span("dormir", || self.sleep_when_idle());
+        #[cfg(feature = "medir-memoria")]
+        crate::mem::tick(self.gfx.0.as_ref().map(|g| (g.gpu.device(), g.images.bytes())), if self.surface.0.is_some() { "acordado" } else { "dormindo" });
         if pads {
             self.touch();
         }
@@ -2595,7 +2593,8 @@ impl App {
         moving |= prof::why("desenho", self.build_frame());
         moving |= prof::why("voltar ao jogo", self.resume.moving());
         prof::mark_built();
-        crate::ui::goo::flush(self.gfx.gpu.device(), self.gfx.gpu.queue());
+        let g: &mut Renderer = &mut self.gfx;
+        crate::ui::goo::flush(&mut g.compositor, g.gpu.device(), g.gpu.queue());
         pc::walls::flush(self.gfx.gpu.device(), self.gfx.gpu.queue());
         let status = self.gfx.present(&mut self.surface, CLEAR);
         prof::frame_end();

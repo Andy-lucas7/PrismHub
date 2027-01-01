@@ -53,6 +53,12 @@ pub unsafe fn keep_offscreen(lparam: windows::Win32::Foundation::LPARAM) {
     }
 }
 
+/// Altura da área de trabalho, com todos os monitores.
+pub fn desktop_height() -> u32 {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CYVIRTUALSCREEN};
+    u32::try_from(unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) }).unwrap_or(0)
+}
+
 /// Fotografia do estado do aparelho.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeviceStatus {
