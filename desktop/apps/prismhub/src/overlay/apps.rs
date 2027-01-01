@@ -266,6 +266,8 @@ fn add_shortcuts(apps: &mut Vec<App>, targets: &mut HashSet<String>) {
         let Some(dir) = known_folder(root) else { continue };
         let mut files = Vec::new();
         shortcuts_in(&dir, depth, &mut files);
+        // Nomes mais curtos primeiro: o original entra antes de "… - Copia".
+        files.sort_by_key(|p| p.file_stem().map_or(0, |s| s.len()));
         for path in files {
             let Some((target, args)) = app_target(&path, desktop) else { continue };
             let Some(name) = display_name(&path) else { continue };
@@ -312,7 +314,13 @@ fn app_target(path: &Path, desktop: bool) -> Option<(String, String)> {
                 Some(t) => t.to_string_lossy().into_owned(),
                 None => {
                     let item: IShellItem = unsafe { SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None) }.ok()?;
-                    link_target(&item)?
+                    let t = link_target(&item)?;
+                    // Jogo apagado deixa o atalho para trás; com a unidade fora, fica.
+                    let p = Path::new(&t);
+                    if !p.exists() && p.ancestors().last().is_some_and(Path::exists) {
+                        return None;
+                    }
+                    t
                 }
             };
             (ext_of(&t) == "exe").then_some((t, sc.args))
