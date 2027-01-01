@@ -423,8 +423,8 @@ impl NetMenu {
         let eye = Rect::new(field.right() - 52.0 * s, field.y + 10.0 * s, 40.0 * s, 40.0 * s);
         self.round(p, z + 1, "nm.pw.eye", if pw.show { '\u{ED1A}' } else { '\u{E7B3}' }, eye, false, s);
         p.hot(z + 3, eye, HOT_EYE);
-        if !self.net.message.is_empty() {
-            p.text(z, "nm.pw.m", &self.net.message, Txt::new(14.0 * s, 500, TEXT2), x, field.bottom() + 10.0 * s);
+        if let Some((t, a)) = super::fx::linger("nm.pw.m", (!self.net.message.is_empty()).then_some(self.net.message.as_str())) {
+            p.text(z, "nm.pw.m", &t, Txt::new(14.0 * s, 500, super::fx::fade(TEXT2, a)), x, field.bottom() + 10.0 * s);
         }
         let bw = (iw - 12.0 * s) / 2.0;
         let join = Rect::new(x, field.bottom() + 40.0 * s, bw, 56.0 * s);
@@ -433,10 +433,12 @@ impl NetMenu {
         let cancel = Rect::new(join.right() + 12.0 * s, join.y, bw, 56.0 * s);
         p.pill(z, "nm.pw.cancel", "Cancelar", None, cancel, false, pw.focus == 2, 17.0 * s);
         p.hot(z + 3, cancel, HOT_CANCEL);
-        if self.pad {
+        let keys = {
             use prism_ui::input::hint;
-            let t = format!("{} mostrar a senha    {} voltar", hint(NavAction::Favorite), hint(NavAction::Back));
-            p.text(z, "nm.pw.hint", &t, Txt::new(12.0 * s, 600, TEXT3), x, join.bottom() + 14.0 * s);
+            format!("{} mostrar a senha    {} voltar", hint(NavAction::Favorite), hint(NavAction::Back))
+        };
+        if let Some((t, a)) = super::fx::linger("nm.pw.hint", self.pad.then_some(keys.as_str())) {
+            p.text(z, "nm.pw.hint", &t, Txt::new(12.0 * s, 600, super::fx::fade(TEXT3, a)), x, join.bottom() + 14.0 * s);
         }
     }
 }

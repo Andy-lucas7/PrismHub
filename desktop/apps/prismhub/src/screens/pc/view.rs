@@ -113,6 +113,14 @@ impl PcScreen {
         fx::on(("pc", m, c), on)
     }
 
+    /// Botão só com ícone: com o foco nele, o nome aparece depois de um tempo.
+    fn name_tip(&self, c: &Pen, m: Mode, cell: Cell, r: R, label: &'static str) {
+        let s = c.on_screen(r);
+        let k = c.p.k;
+        let hot = self.mode == m && self.focus[m as usize] == cell && self.launch.is_none();
+        crate::ui::tip::offer(("pc", m, cell), hot, [s.x * k, s.y * k, s.w * k, s.h * k], label);
+    }
+
     fn push(&self, c: Cell) -> f32 {
         1.0 - 0.06 * fx::on(("pc.tap", c), self.pressed.is_some_and(|p| p.0 == c && p.1.elapsed().as_secs_f32() < 0.12))
     }
@@ -352,6 +360,10 @@ impl PcScreen {
             c.tile(console, 32.0);
             c.rect(console, 32.0, white(f));
             c.glyph('\u{E7FC}', 28.0, mid(console), on_color(f));
+
+            for (cell, r, label) in [(Cell::Cat, cat, "Painel rápido"), (Cell::Console, console, "Modo console"), (Cell::Tasks, TASKS, "Apps abertos")] {
+                self.name_tip(c, Mode::Home, cell, r, label);
+            }
 
             // A hora só aparece aqui quando a página não tem um relógio.
             let has = self.lay.items.iter().any(|i| i.page == self.page && matches!(i.kind, Kind::Widget(Widget::Clock | Widget::Cat)));
@@ -991,10 +1003,12 @@ impl PcScreen {
                     c.glyph('\u{E721}', 28.0, [r.x + 42.0, r.y + 36.0], white(0.9));
                     let hint = prism_ui::input::hint(N::Favorite);
                     self.draw_field(c, &self.query, "Buscar app", R::new(r.x + 76.0, r.y, r.w - 160.0, r.h), head(28.0, 500), At::Left, f);
-                    if !hint.is_empty() && !self.typing {
+                    if let Some((t, a)) = fx::linger("pc.apps.key", (!hint.is_empty() && !self.typing).then_some(hint)) {
                         let key = R::new(r.x + r.w - 56.0, r.y + 18.0, 36.0, 36.0);
-                        c.key(key, 18.0);
-                        c.text(hint, head(20.0, 600), key.x + 18.0, key.y + 18.0, At::Mid, white(1.0));
+                        c.fade(a, |c| {
+                            c.key(key, 18.0);
+                            c.text(&t, head(20.0, 600), key.x + 18.0, key.y + 18.0, At::Mid, white(1.0));
+                        });
                     }
                     c.ring(grow(r, 7.0), 43.0, f);
                 }),
@@ -1012,9 +1026,9 @@ impl PcScreen {
                 _ => {}
             }
         }
-        if self.found.is_empty() {
-            let s = if self.apps.is_empty() { "Lendo os apps do PC…" } else { "Nenhum app com esse nome" };
-            c.text(s, head(34.0, 500), 960.0, 560.0, At::Mid, white(0.8 * e));
+        let none = if self.apps.is_empty() { "Lendo os apps do PC…" } else { "Nenhum app com esse nome" };
+        if let Some((t, a)) = fx::linger("pc.apps.none", self.found.is_empty().then_some(none)) {
+            c.text(&t, head(34.0, 500), 960.0, 560.0, At::Mid, white(0.8 * e * a));
         }
         c.hints(&[(&[N::Confirm], "Abrir"), (&[N::Options], "Pôr na home"), (&[N::Favorite], "Buscar"), (&[N::TabPrev, N::TabNext], "Pular linhas"), (&[N::Back], "Voltar")], e);
     }
@@ -1177,9 +1191,9 @@ impl PcScreen {
                 _ => {}
             }
         }
-        if self.pics.is_empty() {
-            let s = if self.pics_rx.is_some() { "Procurando imagens…" } else { "Nenhuma imagem em Imagens" };
-            c.text(s, head(34.0, 500), 960.0, 560.0, At::Mid, white(0.8 * e));
+        let none = if self.pics_rx.is_some() { "Procurando imagens…" } else { "Nenhuma imagem em Imagens" };
+        if let Some((t, a)) = fx::linger("pc.pics.none", self.pics.is_empty().then_some(none)) {
+            c.text(&t, head(34.0, 500), 960.0, 560.0, At::Mid, white(0.8 * e * a));
         }
         c.hints(&[(&[N::Confirm], "Usar"), (&[N::TabPrev, N::TabNext], "Pular linhas"), (&[N::Back], "Voltar")], e);
     }
@@ -1193,8 +1207,8 @@ impl PcScreen {
         c.fade((e * 2.0 - 1.0).max(0.0), |p| {
             self.time(p, Font::new(self.clock_font(), 150.0, 600), 756.0, 200.0, At::Left);
             p.text(&self.date(), head(32.0, 500), 764.0, 312.0, At::Left, white(0.82));
-            if notes.is_empty() {
-                p.text("Nenhuma notificação", head(28.0, 500), 764.0, 400.0, At::Left, white(0.6));
+            if let Some((t, a)) = fx::linger("pc.notes.none", notes.is_empty().then_some("Nenhuma notificação")) {
+                p.text(&t, head(28.0, 500), 764.0, 400.0, At::Left, white(0.6 * a));
             }
         });
         for (i, (cell, r)) in self.cells(Mode::Quick).into_iter().enumerate() {
@@ -1215,7 +1229,7 @@ impl PcScreen {
                 _ => {}
             });
         }
-        if let Cell::Quick(q) = self.focus[Mode::Quick as usize] {
+        let caption = if let Cell::Quick(q) = self.focus[Mode::Quick as usize] {
             let armed = self.armed.is_some_and(|a| a.0 == q);
             let s = match q {
                 Q::Wifi => "Wi-Fi",
@@ -1244,7 +1258,12 @@ impl PcScreen {
                 Q::Restart => "Reiniciar",
                 Q::Off => "Desligar",
             };
-            c.text(s, head(30.0, 600), 96.0, 1028.0, At::Left, white(e));
+            Some(s)
+        } else {
+            None
+        };
+        if let Some((t, a)) = fx::linger("pc.quick.name", caption) {
+            c.text(&t, head(30.0, 600), 96.0, 1028.0, At::Left, white(e * a));
         }
         let note = matches!(self.focus[Mode::Quick as usize], Cell::Note(_));
         let bar = self.bar_of(self.focus[Mode::Quick as usize]);
@@ -1347,6 +1366,17 @@ impl PcScreen {
                     _ => '\u{E7E8}',
                 };
                 c.glyph(g, 42.0, m, white(1.0));
+                let label = match q {
+                    Q::Cast => "Transmitir para o celular",
+                    Q::Search => "Buscar",
+                    Q::Look => "Aparência",
+                    Q::Settings => "Configurações",
+                    Q::Lock => "Bloquear",
+                    Q::Sleep => "Suspender",
+                    Q::Restart => "Reiniciar",
+                    _ => "Desligar",
+                };
+                self.name_tip(c, Mode::Quick, Cell::Quick(q), r, label);
             }
         }
         c.z += 2;

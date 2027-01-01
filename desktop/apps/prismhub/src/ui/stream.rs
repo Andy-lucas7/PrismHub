@@ -307,9 +307,11 @@ impl StreamView {
 
     fn draw_grid(&mut self, p: &mut Painter, z: u32, a: Rect, k: f32, covered: bool) {
         let s = p.s;
+        let none = if self.query.is_empty() { "Nenhum jogo na biblioteca ainda." } else { "Nenhum jogo com esse nome." };
+        if let Some((t, fade)) = super::fx::linger("st.none", self.list.is_empty().then_some(none)) {
+            p.text(z, "st.none", &t, Txt::new(17.0 * s, 500, super::fx::fade(TEXT2, fade)), a.x, a.y + 8.0 * s);
+        }
         if self.list.is_empty() {
-            let t = if self.query.is_empty() { "Nenhum jogo na biblioteca ainda." } else { "Nenhum jogo com esse nome." };
-            p.text(z, "st.none", t, Txt::new(17.0 * s, 500, TEXT2), a.x, a.y + 8.0 * s);
             return;
         }
         let gap = 22.0 * s;

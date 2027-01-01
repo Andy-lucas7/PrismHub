@@ -1875,6 +1875,15 @@ impl Overlay {
             let b = Rect::new(r.x + i as f32 * (bw + gap), r.y, bw, r.h);
             p.pill(22, &format!("{slot}.{i}"), label, *glyph, b, selected == Some(*c), self.on(*c), 14.0 * s);
             self.reg(p, ctls, *c);
+            // Os de mídia são só o ícone.
+            if let Ctl::Media(dir) = *c {
+                let name = match dir {
+                    -1 => "Faixa anterior",
+                    0 => "Tocar ou pausar",
+                    _ => "Próxima faixa",
+                };
+                crate::ui::tip::offer(("ov", name), self.on(*c), [b.x, b.y, b.w, b.h], name);
+            }
         }
     }
 
@@ -1924,8 +1933,11 @@ impl Overlay {
         let card = Rect::new(x, top, w, (46.0 + rows * 58.0 + 68.0) * s);
         let mut y = Self::card(p, s, "ov.q.cap", "Abrir rápido", card);
         let (bx, iw) = (card.x + 16.0 * s, card.w - 32.0 * s);
+        let none = if self.apps.is_empty() { "Procurando os apps…" } else { "Os apps que você abrir aparecem aqui." };
+        if let Some((t, a)) = crate::ui::fx::linger("ov.q.none", self.quick.is_empty().then_some(none)) {
+            p.text(21, "ov.q.none", &t, Txt::new(15.0 * s, 500, crate::ui::fx::fade(TEXT2, a)), bx + 4.0 * s, y + 14.0 * s);
+        }
         if self.quick.is_empty() {
-            p.text(21, "ov.q.none", if self.apps.is_empty() { "Procurando os apps…" } else { "Os apps que você abrir aparecem aqui." }, Txt::new(15.0 * s, 500, TEXT2), bx + 4.0 * s, y + 14.0 * s);
             y += 58.0 * s;
         }
         for (i, n) in self.quick.clone().into_iter().enumerate() {
@@ -2235,6 +2247,7 @@ impl Overlay {
         let r = Rect::new(f.right() + 12.0 * s, f.y, kb, 56.0 * s);
         p.pill(22, "ov.ap.kb", "", Some(ic::KEYBOARD), r, self.keys_open, self.on(Ctl::AppsKeyboard), 17.0 * s);
         self.reg(p, ctls, Ctl::AppsKeyboard);
+        crate::ui::tip::offer("ov.ap.kb", self.on(Ctl::AppsKeyboard), [r.x, r.y, r.w, r.h], "Teclado de tela");
 
         let cap = match self.hits.len() {
             _ if self.query.is_empty() => "Sugeridos".to_string(),
@@ -2243,9 +2256,11 @@ impl Overlay {
         };
         p.cap(21, "ov.ap.cap", &cap, card.x + 24.0 * s, f.bottom() + 14.0 * s);
         let mut y = f.bottom() + 36.0 * s;
+        let msg = if self.apps.is_empty() { "Procurando os apps…" } else { "Nenhum app com esse nome." };
+        if let Some((t, a)) = crate::ui::fx::linger("ov.ap.none", self.hits.is_empty().then_some(msg)) {
+            p.text(21, "ov.ap.none", &t, Txt::new(15.0 * s, 500, crate::ui::fx::fade(TEXT2, a)), card.x + 24.0 * s, y + 14.0 * s);
+        }
         if self.hits.is_empty() {
-            let msg = if self.apps.is_empty() { "Procurando os apps…" } else { "Nenhum app com esse nome." };
-            p.text(21, "ov.ap.none", msg, Txt::new(15.0 * s, 500, TEXT2), card.x + 24.0 * s, y + 14.0 * s);
             y += rh;
         }
         self.icons_pending = false;
@@ -2266,8 +2281,10 @@ impl Overlay {
                 p.icon(23, &format!("ov.ap.{i}.i"), ic::APP, 20.0 * s, TEXT2, ir.x + ir.w * 0.5, ir.y + ir.h * 0.5);
             }
             p.mid(23, &format!("ov.ap.{i}.t"), &ellipsize(&app.name, 44), Txt::new(17.0 * s, 600, crate::ui::fx::mix(TEXT, BLACK, lit)), r.x + 58.0 * s, r.y + r.h * 0.5);
-            if on {
-                p.mid(23, "ov.ap.open", "Abrir", Txt::new(13.0 * s, 600, crate::ui::fx::mix(TEXT2, gray(0.0, 0.7), lit)).align(Align::End), r.right() - 16.0 * s, r.y + r.h * 0.5);
+            let open = crate::ui::fx::on(("ov.ap.open", i), on);
+            if open > 0.01 {
+                let ink = crate::ui::fx::fade(crate::ui::fx::mix(TEXT2, gray(0.0, 0.7), lit), open);
+                p.mid(23, &format!("ov.ap.{i}.o"), "Abrir", Txt::new(13.0 * s, 600, ink).align(Align::End), r.right() - 16.0 * s, r.y + r.h * 0.5);
             }
             p.last = Some(r);
             self.reg(p, ctls, Ctl::App(i));
@@ -2283,10 +2300,12 @@ impl Overlay {
         let cw = ((m.w - gap * (cols as f32 - 1.0)) / cols as f32).min(420.0 * s);
         let ch = (cw - 20.0 * s) * 9.0 / 16.0 + 82.0 * s;
         let n = self.tasks.len();
+        let card = Rect::new(m.x, top, (600.0 * s).min(m.w), 96.0 * s);
+        if let Some((t, a)) = crate::ui::fx::linger("ov.tk.none", (n == 0).then_some("Nenhum outro app aberto.")) {
+            p.text(21, "ov.tk.none", &t, Txt::new(16.0 * s, 500, crate::ui::fx::fade(TEXT2, a)), card.x + 24.0 * s, card.y + 36.0 * s);
+        }
         if n == 0 {
-            let card = Rect::new(m.x, top, (600.0 * s).min(m.w), 96.0 * s);
             p.glass(20, card, 24.0 * s);
-            p.text(21, "ov.tk.none", "Nenhum outro app aberto.", Txt::new(16.0 * s, 500, TEXT2), card.x + 24.0 * s, card.y + 36.0 * s);
             return;
         }
         let vis = (((m.bottom() - top + gap) / (ch + gap)) as usize).max(1);
@@ -2354,6 +2373,7 @@ impl Overlay {
                 crate::ui::fx::mark_focus(x);
             }
             p.icon(25, &format!("ov.tk.{i}.x"), ic::CLOSE, 13.0 * s, if cf { BLACK } else { fg }, x.x + x.w * 0.5, x.y + x.h * 0.5);
+            crate::ui::tip::offer(("ov.tk.x", i), cf, [x.x, x.y, x.w, x.h], "Fechar app");
             if fade > 0.9 {
                 self.reg_at(p, ctls, Ctl::TaskClose(i), x, true);
             }
@@ -2442,8 +2462,8 @@ impl Overlay {
                 p.choice(22, &format!("{slot}.{i}"), l, None, r, *c == cur, this.on(*c), 16.0 * s);
                 this.reg(p, ctls, *c);
             }
-            if !note.is_empty() {
-                p.text(21, &format!("{slot}.n"), note, Txt::new(13.0 * s, 500, TEXT3), card.x + 20.0 * s, iy + 66.0 * s);
+            if let Some((t, a)) = crate::ui::fx::linger(("ov.note", slot), (!note.is_empty()).then_some(note)) {
+                p.text(21, &format!("{slot}.n"), &t, Txt::new(13.0 * s, 500, crate::ui::fx::fade(TEXT3, a)), card.x + 20.0 * s, iy + 66.0 * s);
             }
             card.bottom() + 16.0 * s
         };
@@ -2563,8 +2583,8 @@ impl Overlay {
         // Avisos guardados.
         let card = Rect::new(m.x, y, m.w, (m.bottom() - y).clamp(100.0 * s, 240.0 * s));
         let iy = Self::card(p, s, "ov.av.cap", "Avisos guardados", card);
-        if self.history.is_empty() {
-            p.text(21, "ov.av.none", "Nenhum aviso nesta sessão.", Txt::new(15.0 * s, 500, TEXT2), card.x + 20.0 * s, iy);
+        if let Some((t, a)) = crate::ui::fx::linger("ov.av.none", self.history.is_empty().then_some("Nenhum aviso nesta sessão.")) {
+            p.text(21, "ov.av.none", &t, Txt::new(15.0 * s, 500, crate::ui::fx::fade(TEXT2, a)), card.x + 20.0 * s, iy);
         }
         let max = ((card.bottom() - iy - 10.0 * s) / (30.0 * s)) as usize;
         for (i, h) in self.history.iter().take(max).enumerate() {

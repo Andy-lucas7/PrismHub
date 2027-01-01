@@ -412,6 +412,23 @@ impl Painter<'_> {
 
     /// Como `text`, com espaçamento entre letras (em).
     pub fn text_spaced(&mut self, z: u32, slot: &str, text: &str, st: Txt, spacing_em: f32, x: f32, y: f32) -> (f32, f32) {
+        if st.color[3] <= 0.001 {
+            return self.put(z, slot, text, st, spacing_em, x, y);
+        }
+        let m = super::fx::morph(super::fx::key(("ui", slot)), text, true);
+        let faded = |a: f32| {
+            let mut st = st;
+            st.color[3] *= a;
+            st
+        };
+        if let Some((old, a)) = m.old {
+            self.put(z, &format!("{slot}~"), &old, faded(a), spacing_em, x, y);
+        }
+        self.put(z, slot, text, faded(m.a), spacing_em, x, y)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn put(&mut self, z: u32, slot: &str, text: &str, st: Txt, spacing_em: f32, x: f32, y: f32) -> (f32, f32) {
         let layout = self.layout_txt(slot, text, st, spacing_em);
         if layout.empty {
             return (layout.width, layout.height);
