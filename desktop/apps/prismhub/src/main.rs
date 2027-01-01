@@ -83,7 +83,11 @@ fn main() {
             let mut args = args.map(|a| a.to_string_lossy().into_owned());
             let mode = args.next().unwrap_or_default();
             let mut number = |or: u32| args.next().and_then(|a| a.parse().ok()).unwrap_or(or);
-            let done = if mode == "residente" { mem::resident::run(number(0), number(10).into(), number(1)) } else { mem::floor::run(&mode) };
+            let done = match mode.as_str() {
+                "residente" => mem::resident::run(number(0), number(10).into(), number(1)),
+                "faltas" => mem::faults::run(number(0), number(40)),
+                _ => mem::floor::run(&mode),
+            };
             if let Err(e) = done {
                 eprintln!("{e}");
             }

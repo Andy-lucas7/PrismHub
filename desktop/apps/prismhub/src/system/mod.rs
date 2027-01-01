@@ -92,9 +92,6 @@ pub fn read_now() -> DeviceStatus {
     DeviceStatus { network: network::read(), battery, power_mode }
 }
 
-/// Entre leituras com o hub dormindo: ninguém está vendo.
-const REST_PERIOD: Duration = Duration::from_secs(60);
-
 /// Estado vivo: uma thread atualiza a cada `period` e chama `on_change` quando algo muda.
 #[derive(Clone)]
 pub struct StatusMonitor {
@@ -123,7 +120,12 @@ impl StatusMonitor {
                 if changed {
                     on_change();
                 }
-                std::thread::park_timeout(if rest.load(Ordering::Relaxed) { REST_PERIOD } else { period });
+                // Dormindo ninguém está vendo: a próxima leitura é a de acordar.
+                if rest.load(Ordering::Relaxed) {
+                    std::thread::park();
+                } else {
+                    std::thread::park_timeout(period);
+                }
             }
         });
         Self { shared, resting, thread: thread.ok().map(|t| t.thread().clone()) }

@@ -36,15 +36,17 @@ impl Slim {
     }
 
     /// Chamar no relógio da janela enquanto o app dorme.
-    pub fn tick(&mut self) {
+    /// `true` = esvaziou.
+    pub fn tick(&mut self) -> bool {
         if Instant::now() < self.next {
-            return;
+            return false;
         }
         let (step, wait, trim) = after(self.step, resident());
         if trim {
             empty();
         }
         (self.step, self.next) = (step, Instant::now() + wait);
+        trim
     }
 }
 
@@ -66,6 +68,10 @@ fn resident() -> usize {
 }
 
 fn empty() {
+    #[cfg(feature = "medir-memoria")]
+    if std::env::var_os("PRISM_SEM_ESVAZIAR").is_some() {
+        return;
+    }
     // SAFETY: os dois limites no máximo só pedem ao Windows que esvazie a RAM deste processo.
     if let Err(e) = unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) } {
         eprintln!("[prismhub] memória residente: {e}");

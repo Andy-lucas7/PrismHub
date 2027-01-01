@@ -2,6 +2,7 @@
 //! registro separa o que o app alocou, o que a wgpu reservou por nome, o que o driver e o Windows
 //! puseram no processo e o que a placa diz ocupar.
 
+pub mod faults;
 pub mod floor;
 pub mod resident;
 

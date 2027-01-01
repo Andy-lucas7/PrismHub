@@ -182,6 +182,11 @@ impl<T> std::ops::DerefMut for Awake<T> {
     }
 }
 
+/// Cópia de teste com os controles ligados, para medir o que eles custam, mas surda a eles.
+fn deaf_pads() -> bool {
+    cfg!(feature = "medir-memoria") && std::env::var_os("PRISM_CONTROLES").is_some()
+}
+
 /// Fechado por este tempo, sem sobreposição nem teclado na tela, o PrismHub dorme.
 const SLEEP_AFTER: Duration = Duration::from_secs(10);
 /// Abertura da sobreposição mais lenta que isto vai para o `inicio.log`.
@@ -325,6 +330,7 @@ pub struct App {
     drew: [Instant; 2],
     /// Próxima vez de soltar imagens de telas que já saíram.
     sweep: Instant,
+    fps_checked: Instant,
 }
 
 impl App {
@@ -368,7 +374,7 @@ impl App {
         setup.open_first_run_if_needed();
 
         let mut input = InputRouter::new();
-        let pads = if crate::system::test_copy() { Err("cópia de teste".into()) } else { prism_ui::sdl::SdlGamepads::new() }
+        let pads = if crate::system::test_copy() && !deaf_pads() { Err("cópia de teste".into()) } else { prism_ui::sdl::SdlGamepads::new() }
             .map_err(|e| eprintln!("[prismhub] controles indisponíveis: {e}"))
             .ok();
         if let Some(p) = &pads {
@@ -460,6 +466,7 @@ impl App {
             gpu_lost: None,
             drew: [Instant::now(); 2],
             sweep: Instant::now(),
+            fps_checked: Instant::now(),
         };
         if !asleep {
             app.wake()?;
@@ -586,8 +593,8 @@ impl App {
     fn sleep_when_idle(&mut self) {
         let seen = self.on_screen();
         if self.surface.0.is_none() {
-            if let Some(s) = &mut self.slim {
-                s.tick();
+            if self.slim.as_mut().is_some_and(|s| s.tick()) {
+                self.settle_gpu();
             }
             // Voltou a aparecer sem o Windows pedir pintura (o jogo saiu da frente).
             if seen {
@@ -631,11 +638,26 @@ impl App {
             pc::walls::close(&mut g.compositor);
             crate::ui::goo::rest(&mut g.compositor, g.gpu.device());
             g.release_memory();
-            // O que já saiu só volta ao Windows quando a wgpu olha, e dormindo ninguém mais olha.
+        }
+        self.settle_gpu();
+        crate::system::trim_heaps();
+    }
+
+    /// Os quadros são contados com o hub acordado ou com um jogo aberto.
+    fn keep_fps(&mut self) {
+        if self.fps_checked.elapsed() >= Duration::from_secs(1) {
+            self.fps_checked = Instant::now();
+            let wanted = self.surface.0.is_some() || self.overlay.open || crate::system::playtime::playing() || crate::launch_wait::full_front();
+            overlay::fps::keep(wanted);
+        }
+    }
+
+    /// O que já saiu só volta ao Windows quando a wgpu olha, e dormindo ninguém mais olha.
+    fn settle_gpu(&mut self) {
+        if let Some(g) = &self.gfx.0 {
             g.gpu.queue().submit([]);
             g.gpu.device().poll(wgpu::Maintain::Wait);
         }
-        crate::system::trim_heaps();
     }
 
     /// As artes de uma tela fechada ficam um pouco, para a volta ser na hora, e depois saem aos poucos.
@@ -969,6 +991,7 @@ impl App {
         let keys = prof::span("teclado", || self.sync_text());
         let saver = self.sync_saver();
         prof::span("dormir", || self.sleep_when_idle());
+        self.keep_fps();
         self.sweep_images();
         #[cfg(feature = "medir-memoria")]
         crate::mem::tick(self.gfx.0.as_ref().map(|g| (g.gpu.device(), g.images.bytes())), if self.surface.0.is_some() { "acordado" } else { "dormindo" });
@@ -1468,6 +1491,11 @@ impl App {
         self.input.set_card_mode(cards);
         if let Some(p) = &mut self.pads {
             prof::span("pads.pump", || p.pump(&mut self.input));
+            if deaf_pads() {
+                self.input.reset();
+                p.take_presses();
+                p.take_activity();
+            }
         }
         let pressed = self.pads.as_mut().is_some_and(|p| p.take_activity());
         self.overlay.held = self.pads.as_ref().is_some_and(|p| p.any_held());

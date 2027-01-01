@@ -8,7 +8,7 @@ use prism_library::Game;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId};
 
 use crate::app::Waker;
 use crate::launch;
@@ -95,6 +95,18 @@ pub fn covers(pid: u32, hub: isize) -> bool {
             && front.0 as isize != hub
             && MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(HWND(hub as _), MONITOR_DEFAULTTONEAREST)
             && fills_monitor(front.0 as isize)
+    }
+}
+
+/// A janela da frente, que não é a área de trabalho, cobre o monitor inteiro: pode ser um jogo que a
+/// biblioteca não conhece.
+pub fn full_front() -> bool {
+    // SAFETY: só leem a janela da frente e a classe dela.
+    unsafe {
+        let front = GetForegroundWindow();
+        let mut class = [0u16; 16];
+        let n = GetClassNameW(front, &mut class).max(0) as usize;
+        !matches!(String::from_utf16_lossy(&class[..n]).as_str(), "" | "Progman" | "WorkerW") && fills_monitor(front.0 as isize)
     }
 }
 

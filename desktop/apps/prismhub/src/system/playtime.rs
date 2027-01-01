@@ -36,6 +36,11 @@ pub fn summary() -> Summary {
     SUMMARY.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// Há um jogo da biblioteca aberto.
+pub fn playing() -> bool {
+    SUMMARY.lock().unwrap_or_else(|e| e.into_inner()).playing.is_some()
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Log {

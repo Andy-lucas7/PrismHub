@@ -2,9 +2,10 @@
 //! emite (o mesmo caminho do PresentMon). `Present_Start` do DXGI cobre DirectX 10, 11 e 12;
 //! `Present_Info` do DxgKrnl cobre o que não passa por ele (Vulkan, OpenGL e DirectX 9).
 //!
-//! A sessão fica aberta enquanto o hub roda: a sobreposição pausa o jogo ao abrir, então os quadros
-//! têm de ter sido contados antes. Só o evento de Present é entregue (filtro por id no próprio
-//! Windows), e parado na área de trabalho quase nada chega.
+//! A sobreposição pausa o jogo ao abrir, então os quadros têm de ter sido contados antes: a sessão fica
+//! aberta com o hub acordado ou com um jogo aberto ([`keep`]). Dormindo na área de trabalho ela fecha,
+//! ou o Windows acordaria o hub a cada segundo para contar os quadros do navegador. Só o evento de
+//! Present é entregue (filtro por id no próprio Windows).
 //!
 //! Sessões de tempo real pedem o PrismHub como administrador ou o usuário no grupo "Usuários de log
 //! de desempenho" ([`super::perflog`] põe o usuário lá).
@@ -265,7 +266,20 @@ fn run() -> u8 {
         let _ = ProcessTrace(&[trace], None, None);
         let _ = CloseTrace(trace);
     }
+    if let Ok(mut f) = FRAMES.lock() {
+        *f = None;
+    }
     OFF
+}
+
+/// Deixa a sessão aberta só com `wanted`. Chamar de tempos em tempos: fechar leva um instante, e um pedido
+/// que chegue no meio vale na volta seguinte.
+pub fn keep(wanted: bool) {
+    match (wanted, STATE.load(Ordering::Relaxed)) {
+        (true, OFF) => start(),
+        (false, RUNNING) => stop(),
+        _ => {}
+    }
 }
 
 /// Fecha a sessão (ela sobreviveria ao programa).
