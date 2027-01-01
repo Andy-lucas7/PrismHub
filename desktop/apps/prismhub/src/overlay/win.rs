@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FOR
 use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, KillTimer,
+    CreateWindowExW, DefWindowProcW, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsHungAppWindow, KillTimer,
     RegisterClassExW, SetForegroundWindow, LoadCursorW, IDC_ARROW, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, BringWindowToTop, SWP_NOZORDER, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     GWL_EXSTYLE, HMENU, HWND_TOPMOST, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, WINDOW_EX_STYLE,
     WM_CHAR, WM_CLOSE, WM_MOUSEWHEEL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_MOUSEACTIVATE, WM_PAINT, WM_SIZE, WM_WINDOWPOSCHANGING, WM_SYSKEYDOWN,
@@ -87,15 +87,21 @@ pub fn show_full(hwnd: HWND, r: RECT) {
         set_ex(hwnd, false);
         let _ = SetWindowPos(hwnd, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_SHOWWINDOW);
         // O Windows só deixa trocar o primeiro plano de quem recebeu a última entrada: com o
-        // controle (SDL) não fomos nós, então junta a fila de entrada da janela da frente.
+        // controle (SDL) não fomos nós, então um movimento de zero pixel nos dá essa vez.
         let fg = GetForegroundWindow();
-        let fg_thread = GetWindowThreadProcessId(fg, None);
-        let me = GetCurrentThreadId();
-        let attached = fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, true).as_bool();
+        super::sys::allow_foreground();
         let _ = BringWindowToTop(hwnd);
         let _ = SetForegroundWindow(hwnd);
-        if attached {
-            let _ = AttachThreadInput(me, fg_thread, false);
+        // Recusado: junta a fila de entrada da janela da frente. Só em último caso, porque com o jogo
+        // ocupado (carregando) a troca fica esperando por ele; travado, nem tenta.
+        if GetForegroundWindow() != hwnd && !IsHungAppWindow(fg).as_bool() {
+            let fg_thread = GetWindowThreadProcessId(fg, None);
+            let me = GetCurrentThreadId();
+            if fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, true).as_bool() {
+                let _ = BringWindowToTop(hwnd);
+                let _ = SetForegroundWindow(hwnd);
+                let _ = AttachThreadInput(me, fg_thread, false);
+            }
         }
         let _ = SetTimer(hwnd, HUD_TIMER, 250, None);
         let _ = InvalidateRect(hwnd, None, false);

@@ -179,6 +179,10 @@ impl<T> std::ops::DerefMut for Awake<T> {
 
 /// Fechado por este tempo, sem sobreposição nem teclado na tela, o PrismHub dorme.
 const SLEEP_AFTER: Duration = Duration::from_secs(10);
+/// Dormindo, a cada quanto olha se um jogo veio para a frente.
+const GAME_CHECK: Duration = Duration::from_secs(2);
+/// Abertura da sobreposição mais lenta que isto vai para o `inicio.log`.
+const SLOW_OPEN: Duration = Duration::from_millis(250);
 /// Quanto tempo uma GPU integrada continua desenhando depois do último comando. Custa bateria só nesse
 /// intervalo.
 const HOT: Duration = Duration::from_secs(3);
@@ -234,6 +238,7 @@ pub struct App {
     waiting: Option<LaunchWait>,
     /// Processo do último jogo aberto que chegou à tela: coberto por ele, o hub não desenha.
     game_pid: Option<u32>,
+    game_checked: Instant,
     /// Arrasto do dedo/mouse no Destaque e na Grade: (início, último ponto, já arrastou, velocidade).
     tv_drag: Option<TvDrag>,
     /// Inércia depois de soltar (unidades do desenho por segundo).
@@ -396,6 +401,7 @@ impl App {
             portal: None,
             waiting: None,
             game_pid: None,
+            game_checked: Instant::now(),
             tv_drag: None,
             tv_fling: (0.0, 0.0),
             touch_down: false,
@@ -526,14 +532,30 @@ impl App {
         self.wake().map_err(|e| eprintln!("[prismhub] não acordou: {e}")).is_ok()
     }
 
-    /// Dorme quando a janela está fechada e nada nosso aparece: solta a GPU e o áudio. Controles,
-    /// atalhos, biblioteca e celular continuam.
+    /// Um jogo ocupa a tela e a sobreposição pode ser chamada a qualquer momento. Transmitindo não
+    /// vale: aí a VRAM fica toda para o jogo.
+    fn warm_for_game(&self) -> bool {
+        let hwnd = overlay::sys::front_window();
+        if self.cast.streaming() || hwnd == 0 || hwnd == self.hwnd || !overlay::sys::fills_screen(hwnd) {
+            return false;
+        }
+        overlay::sys::foreground().is_some_and(|f| self.game_pid == Some(f.pid) || self.overlay.is_game(&f))
+    }
+
+    /// Dorme quando a janela está fechada, nada nosso aparece e não há jogo na tela: solta a GPU e o
+    /// áudio. Controles, atalhos, biblioteca e celular continuam. Com um jogo na frente fica pronto:
+    /// religar a GPU na hora de abrir a sobreposição leva segundos com o jogo a ocupando.
     fn sleep_when_idle(&mut self) {
         let seen = self.on_screen();
         if self.gfx.0.is_none() {
             // Voltou a aparecer sem o Windows pedir pintura (o jogo saiu da frente).
             if seen {
                 let _ = unsafe { windows::Win32::Graphics::Gdi::InvalidateRect(HWND(self.hwnd as _), None, false) };
+            } else if self.game_checked.elapsed() >= GAME_CHECK {
+                self.game_checked = Instant::now();
+                if self.warm_for_game() {
+                    self.wake_or_log();
+                }
             }
             return;
         }
@@ -551,6 +573,9 @@ impl App {
             return;
         }
         self.idle_since = None;
+        if self.warm_for_game() {
+            return;
+        }
         self.drop_gpu();
         self.saber = None;
         self._sfx = None;
@@ -1909,12 +1934,13 @@ impl App {
     }
 
     fn open_overlay(&mut self) {
+        let t = Instant::now();
         if !self.wake_or_log() {
             return;
         }
+        let woke = t.elapsed();
         let Some(ov) = &self.ov else { return };
         let (hwnd, shown) = (HWND(ov.hwnd as _), ov.shown);
-        let t = Instant::now();
         let own = [self.hwnd, ov.hwnd];
         // Esconde o HUD antes da captura para ele não sair no fundo.
         if shown != Shown::Hidden {
@@ -1924,6 +1950,7 @@ impl App {
         }
         self.end_frost();
         let fg = self.overlay.open(&own);
+        let read = t.elapsed();
         // Jogo reconhecido na frente: o hub passa a oferecer a volta para ele.
         if let Some(r) = self.overlay.running(true) {
             self.resume.set(r, false);
@@ -1952,7 +1979,17 @@ impl App {
                 p.rumble(0x3000, 0x3000, 60);
             }
         }
-        eprintln!("[prismhub] sobreposição pronta em {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+        let total = t.elapsed();
+        eprintln!("[prismhub] sobreposição pronta em {:.1} ms", total.as_secs_f64() * 1000.0);
+        if total >= SLOW_OPEN {
+            crate::startlog::write(format_args!(
+                "sobreposição demorou {} ms: acordar {}, ler a tela {}, mostrar {}",
+                total.as_millis(),
+                woke.as_millis(),
+                (read - woke).as_millis(),
+                (total - read).as_millis()
+            ));
+        }
     }
 
     pub fn close_overlay(&mut self) {
