@@ -275,7 +275,8 @@ fn add_shortcuts(apps: &mut Vec<App>, targets: &mut HashSet<String>) {
             // O mesmo programa já listado: sem argumentos, ou com o nome dele e um enfeite
             // ("Discord - atalho"). Com outro nome e argumentos é outro app (PWA, perfil, jogo).
             let repeated = if dest.is_empty() {
-                is_copy(&n, &known)
+                // Sem destino para comparar, só o que o próprio Windows marca como cópia.
+                is_marked_copy(&n, &known)
             } else {
                 targets.contains(&dest) && (args.is_empty() || is_copy(&n, &known))
             };
@@ -326,6 +327,11 @@ fn app_target(path: &Path, desktop: bool) -> Option<(String, String)> {
             (ext_of(&t) == "exe").then_some((t, sc.args))
         }
     }
+}
+
+/// "opera gx - copia": o sufixo que o Explorer põe ao duplicar um atalho.
+fn is_marked_copy(name: &str, known: &HashSet<String>) -> bool {
+    [" - copia", " - copy", " - atalho", " - shortcut", " (2)"].iter().any(|m| name.strip_suffix(m).is_some_and(|base| known.contains(base)))
 }
 
 /// "discord - atalho" e "google chrome - copia" são cópias de um nome já listado.
@@ -455,6 +461,7 @@ mod tests {
         assert!(is_junk("Foo Help", "C:\\Foo\\help.chm"));
         let known = HashSet::from(["discord".to_string()]);
         assert!(is_copy("discord - atalho", &known) && !is_copy("discordia", &known));
+        assert!(is_marked_copy("discord - copia", &known) && !is_marked_copy("discord-conta2", &known));
         assert!(is_junk("Foo no site", "https://foo.com"));
         assert!(!is_junk("Foo", "C:\\Foo\\foo.exe"));
         // Id de pacote: os pontos não são extensão.
