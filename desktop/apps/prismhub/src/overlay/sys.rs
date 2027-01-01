@@ -433,6 +433,9 @@ pub fn system_volume() -> Option<f32> {
 pub fn set_system_volume(v: f32) {
     if let Some(e) = endpoint_volume() {
         unsafe {
+            if v > 0.0 {
+                let _ = e.SetMute(false, std::ptr::null());
+            }
             let _ = e.SetMasterVolumeLevelScalar(v.clamp(0.0, 1.0), std::ptr::null());
         }
     }
