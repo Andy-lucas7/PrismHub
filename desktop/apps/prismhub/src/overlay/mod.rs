@@ -678,13 +678,6 @@ impl Overlay {
         Some(crate::screens::resume::Running { hwnd: f.hwnd, title, game: self.game.clone() })
     }
 
-    /// Este programa é um jogo da biblioteca (não o lançador dele) ou um emulador.
-    pub fn is_game(&self, f: &Foreground) -> bool {
-        let Some(exe) = f.exe.as_deref() else { return false };
-        self.recognize(exe, f.pid).is_some_and(|(_, launcher)| !launcher)
-            || exe.file_stem().and_then(|s| emu_keys(&s.to_string_lossy())).is_some()
-    }
-
     /// Há um jogo da biblioteca (ou um emulador) na frente.
     fn playing(&self) -> bool {
         self.game.is_some() || self.emu.is_some()
