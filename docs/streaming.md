@@ -333,7 +333,9 @@ volta, congelando a imagem e às vezes o PC.
 | Ajuste | Valor | Motivo |
 |---|---|---|
 | Codificador | NVENC direto (NVIDIA) | menor latência e controle total |
-| Reserva | codificador de hardware do Windows (Media Foundation) | AMD e Intel |
+| AMD | AMF direto (`amfrt64.dll` do driver) | mesma forma do NVENC: um quadro entra, um sai |
+| Intel | Quick Sync direto (runtime do driver) | idem |
+| Reserva | codificador de hardware do Windows (Media Foundation) | quando o direto não abre, não passa no quadro de prova ou falha no meio (até o programa fechar) |
 | Codec | HEVC, ou H.264 se o celular não tiver | mais qualidade no mesmo bitrate |
 | Predefinição | P4, ajuste de latência ultrabaixa | |
 | Taxa | CBR, duas passadas em um quarto da resolução | |
