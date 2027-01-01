@@ -2000,6 +2000,10 @@ impl App {
         self.overlay_resize(w, h);
         self.begin_frost(r, still);
         self.render_overlay();
+        // A GPU caiu neste quadro: mostrar a janela poria por cima do jogo uma tela que ninguém pinta.
+        if self.ov.is_none() {
+            return;
+        }
         overlay::win::show_full(hwnd, r);
         if self.overlay.vibration() {
             if let Some(p) = &mut self.pads {
