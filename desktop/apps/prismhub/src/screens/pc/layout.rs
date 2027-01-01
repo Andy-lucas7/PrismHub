@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use super::weather::City;
+
 pub const COLS: i32 = 10;
 pub const ROWS: i32 = 5;
 /// Páginas que se pode ter.
@@ -30,11 +32,28 @@ pub enum Widget {
     Pad,
     System,
     Photo,
+    Weather,
+    Disk,
+    Net,
+    Bright,
 }
 
 impl Widget {
-    pub const ALL: [Widget; 9] =
-        [Widget::Clock, Widget::Music, Widget::Calendar, Widget::Volume, Widget::LastGame, Widget::Cat, Widget::Pad, Widget::System, Widget::Photo];
+    pub const ALL: [Widget; 13] = [
+        Widget::Clock,
+        Widget::Weather,
+        Widget::Music,
+        Widget::Calendar,
+        Widget::Volume,
+        Widget::Bright,
+        Widget::LastGame,
+        Widget::Cat,
+        Widget::Pad,
+        Widget::System,
+        Widget::Disk,
+        Widget::Net,
+        Widget::Photo,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -47,6 +66,10 @@ impl Widget {
             Widget::Pad => "Controle",
             Widget::System => "Desempenho",
             Widget::Photo => "Foto",
+            Widget::Weather => "Clima",
+            Widget::Disk => "Armazenamento",
+            Widget::Net => "Rede",
+            Widget::Bright => "Brilho",
         }
     }
 
@@ -57,9 +80,10 @@ impl Widget {
             Widget::Cat => &[(2, 2), (3, 3), (4, 4)],
             Widget::Music => &[(2, 2), (3, 2), (4, 2)],
             Widget::Calendar | Widget::Pad => &[(2, 2)],
-            Widget::Volume => &[(1, 2), (1, 3)],
+            Widget::Volume | Widget::Bright => &[(1, 2), (1, 3)],
             Widget::LastGame => &[(2, 2), (3, 2), (3, 3), (4, 3)],
-            Widget::System => &[(2, 2), (3, 2), (4, 2)],
+            Widget::System | Widget::Weather | Widget::Disk => &[(2, 2), (3, 2), (4, 2)],
+            Widget::Net => &[(2, 1), (2, 2), (3, 2)],
             Widget::Photo => &[(2, 2), (3, 2), (3, 3), (4, 3)],
         }
     }
@@ -70,8 +94,9 @@ impl Widget {
             Widget::Clock | Widget::Music | Widget::System => (4, 2),
             Widget::Cat => (4, 4),
             Widget::LastGame | Widget::Photo => (3, 3),
-            Widget::Calendar | Widget::Pad => (2, 2),
-            Widget::Volume => (1, 2),
+            Widget::Calendar | Widget::Pad | Widget::Net => (2, 2),
+            Widget::Weather | Widget::Disk => (3, 2),
+            Widget::Volume | Widget::Bright => (1, 2),
         }
     }
 }
@@ -168,6 +193,8 @@ pub struct Layout {
     pub seeded: bool,
     /// Imagem do widget de foto.
     pub picture: Option<PathBuf>,
+    /// Cidade do widget de clima.
+    pub city: Option<City>,
 }
 
 impl Layout {

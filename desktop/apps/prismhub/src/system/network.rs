@@ -167,6 +167,18 @@ unsafe fn address(a: &SOCKET_ADDRESS) -> Option<IpAddr> {
     }
 }
 
+/// Bytes recebidos e enviados até agora pelas placas que levam à internet.
+pub fn traffic() -> (u64, u64) {
+    let mut sum = (0u64, 0u64);
+    each_active(GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, |a| {
+        let mut row = MIB_IF_ROW2 { InterfaceLuid: a.Luid, ..Default::default() };
+        if unsafe { GetIfEntry2(&mut row) }.0 == 0 {
+            sum = (sum.0 + row.InOctets, sum.1 + row.OutOctets);
+        }
+    });
+    sum
+}
+
 /// Nome da rede Wi-Fi em uso, sem contar como acesso à localização.
 pub fn wifi_name() -> Option<String> {
     wifi_link().and_then(|(_, name)| name)

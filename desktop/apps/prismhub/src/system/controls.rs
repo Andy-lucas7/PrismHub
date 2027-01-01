@@ -32,8 +32,8 @@ type Endpoint = std::cell::RefCell<Option<IAudioEndpointVolume>>;
 
 thread_local! {
     /// Achar o dispositivo custa várias chamadas COM; arrastar o deslizador escreve a cada
-    /// movimento do mouse, então a escrita reaproveita o que a última leitura abriu.
-    static OUTPUT: Endpoint = const { std::cell::RefCell::new(None) };
+    /// movimento do mouse, então a escrita reaproveita o que a última leitura abriu. Só o microfone:
+    /// a saída é procurada a cada escrita.
     static INPUT: Endpoint = const { std::cell::RefCell::new(None) };
 }
 
@@ -56,13 +56,28 @@ fn write_level(cell: &Endpoint, flow: EDataFlow, level: f32) -> bool {
     c.as_ref().is_some_and(write)
 }
 
-/// Volume da saída padrão. Espera o Windows: só fora da thread da janela.
+/// Volume que se ouve na saída padrão (0 no mudo). Espera o Windows: só fora da thread da janela.
 pub fn volume() -> Option<f32> {
-    OUTPUT.with(|c| read_level(c, eRender))
+    let v = endpoint(eRender)?;
+    unsafe {
+        if v.GetMute().is_ok_and(|m| m.as_bool()) {
+            return Some(0.0);
+        }
+        v.GetMasterVolumeLevelScalar().ok()
+    }
 }
 
+/// A saída é procurada a cada escrita: quem trocou de aparelho (fone, TV, controle) deixaria o antigo
+/// aceitando o volume sem som nenhum mudar. Subir o volume também tira do mudo, como no Windows.
 fn set_volume(level: f32) -> bool {
-    OUTPUT.with(|c| write_level(c, eRender, level))
+    let Some(v) = endpoint(eRender) else { return false };
+    let level = level.clamp(0.0, 1.0);
+    unsafe {
+        if level > 0.0 {
+            let _ = v.SetMute(false, std::ptr::null());
+        }
+        v.SetMasterVolumeLevelScalar(level, std::ptr::null()).is_ok()
+    }
 }
 
 enum Ask {
