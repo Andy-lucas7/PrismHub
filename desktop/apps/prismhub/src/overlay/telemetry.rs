@@ -6,6 +6,7 @@
 //! de um driver de kernel; sem ele vale a que o driver da AMD informa ou a zona térmica da placa.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR};
 use windows::Wdk::Graphics::Direct3D::{
@@ -96,21 +97,96 @@ impl Default for Stats {
     }
 }
 
-// ───────────────────────── Contadores do Windows ─────────────────────────
-
-struct Counters {
-    query: isize,
-    engines: Option<isize>,
-    dedicated: Option<isize>,
-    shared: Option<isize>,
-    core_use: Option<isize>,
-    performance: Option<isize>,
-    energy: Option<isize>,
-    thermal: Option<isize>,
+impl Stats {
+    /// Uma leitura de `depth`, com o que ela não trouxe como estava em `old`.
+    pub fn over(self, old: &Self, depth: Depth) -> Self {
+        let board_temp = if depth >= Depth::Basic { self.board_temp } else { old.board_temp };
+        if depth == Depth::Full {
+            return self;
+        }
+        if depth == Depth::Windows {
+            return Self {
+                gpu_hotspot: self.gpu_hotspot.or(old.gpu_hotspot),
+                gpu_watts: self.gpu_watts.or(old.gpu_watts),
+                fan_percent: self.fan_percent.or(old.fan_percent),
+                ..self
+            };
+        }
+        Self {
+            cpu: self.cpu,
+            cpu_temp: self.cpu_temp,
+            board_temp,
+            gpu: self.gpu,
+            gpu_temp: self.gpu_temp,
+            ram_used: self.ram_used,
+            ram_total: self.ram_total,
+            battery: self.battery,
+            ..*old
+        }
+    }
 }
 
-impl Counters {
-    fn open() -> Option<Self> {
+// ───────────────────────── Contadores do Windows ─────────────────────────
+
+/// Uma coleta lê todos os contadores da consulta, usados ou não: cada grupo tem a sua, aberta só quando
+/// alguém mostra o que ela traz.
+struct Counters<const N: usize> {
+    query: isize,
+    all: [Option<isize>; N],
+}
+
+/// Uso da GPU por motor.
+fn engines() -> Option<Counters<1>> {
+    Counters::open([w!("\\GPU Engine(*engtype_3D)\\Utilization Percentage")])
+}
+
+/// Memória de vídeo dedicada e compartilhada, uso de cada núcleo e relógio da CPU.
+fn details() -> Option<Counters<4>> {
+    Counters::open([
+        w!("\\GPU Adapter Memory(*)\\Dedicated Usage"),
+        w!("\\GPU Adapter Memory(*)\\Shared Usage"),
+        w!("\\Processor Information(*)\\% Processor Utility"),
+        w!("\\Processor Information(_Total)\\% Processor Performance"),
+    ])
+}
+
+/// Consumo da CPU.
+fn energy() -> Option<Counters<1>> {
+    Counters::open([w!("\\Energy Meter(*)\\Power")])
+}
+
+/// Temperatura da placa (ACPI).
+fn thermal() -> Option<Counters<1>> {
+    Counters::open([w!("\\Thermal Zone Information(*)\\High Precision Temperature")])
+}
+
+/// Temperatura e consumo da CPU mudam devagar, e perguntar por eles passa pelo firmware.
+const SLOW: Duration = Duration::from_secs(2);
+/// Depois disto sem amostras, a próxima mediria o tempo todo em que ninguém olhava.
+const STALE: Duration = Duration::from_secs(3);
+const FRESH: Duration = Duration::from_millis(120);
+
+/// Lugar de cada contador em [`details`].
+const DEDICATED: usize = 0;
+const SHARED: usize = 1;
+const CORES: usize = 2;
+const PERFORMANCE: usize = 3;
+
+/// Quanto da leitura alguém está mostrando.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Depth {
+    /// Uso, memória, bateria e temperatura da GPU (Início da sobreposição).
+    Summary,
+    /// Mais a temperatura da placa (HUD básico).
+    Basic,
+    /// Tudo o que se sabe sem a biblioteca da NVIDIA (a leitura adiantada ao abrir a sobreposição).
+    Windows,
+    /// Tudo (aba Desempenho e HUD completo).
+    Full,
+}
+
+impl<const N: usize> Counters<N> {
+    fn open(paths: [PCWSTR; N]) -> Option<Self> {
         let mut query = 0isize;
         // SAFETY: consulta nova, fechada no `Drop`.
         if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) } != 0 {
@@ -121,16 +197,7 @@ impl Counters {
             // SAFETY: caminho terminado em zero e consulta aberta.
             (unsafe { PdhAddEnglishCounterW(query, path, 0, &mut c) } == 0).then_some(c)
         };
-        let me = Self {
-            query,
-            engines: add(w!("\\GPU Engine(*engtype_3D)\\Utilization Percentage")),
-            dedicated: add(w!("\\GPU Adapter Memory(*)\\Dedicated Usage")),
-            shared: add(w!("\\GPU Adapter Memory(*)\\Shared Usage")),
-            core_use: add(w!("\\Processor Information(*)\\% Processor Utility")),
-            performance: add(w!("\\Processor Information(_Total)\\% Processor Performance")),
-            energy: add(w!("\\Energy Meter(*)\\Power")),
-            thermal: add(w!("\\Thermal Zone Information(*)\\High Precision Temperature")),
-        };
+        let me = Self { query, all: paths.map(add) };
         me.collect();
         Some(me)
     }
@@ -141,8 +208,8 @@ impl Counters {
     }
 
     /// Nome e valor de cada instância do contador.
-    fn read(counter: Option<isize>) -> Vec<(String, f64)> {
-        let Some(c) = counter else { return Vec::new() };
+    fn read(&self, i: usize) -> Vec<(String, f64)> {
+        let Some(c) = self.all[i] else { return Vec::new() };
         let (mut size, mut count) = (0u32, 0u32);
         // SAFETY: a primeira chamada só mede; o buffer da segunda tem ao menos `size` bytes e está
         // alinhado como o item. Os nomes apontam para dentro dele.
@@ -166,7 +233,7 @@ impl Counters {
     }
 }
 
-impl Drop for Counters {
+impl<const N: usize> Drop for Counters<N> {
     fn drop(&mut self) {
         // SAFETY: consulta aberta por este valor.
         unsafe { PdhCloseQuery(self.query) };
@@ -335,15 +402,59 @@ fn filetime(f: FILETIME) -> u64 {
 
 pub struct Probe {
     last: Option<(u64, u64)>,
-    counters: Option<Counters>,
+    engines: Option<Counters<1>>,
+    details: Lazy<4>,
+    energy: Lazy<1>,
+    thermal: Lazy<1>,
+    /// Última leitura do que muda devagar: consumo da CPU e temperatura da placa.
+    cpu_watts: Option<f32>,
+    board_temp: Option<f32>,
+    /// Quando cada profundidade foi lida pela última vez.
+    read: [Option<Instant>; 4],
     adapters: Vec<Adapter>,
     vendor: Vendor,
     base_mhz: Option<f32>,
 }
 
+/// Um grupo de contadores aberto no primeiro uso. `Some(None)` = este Windows não o tem.
+struct Lazy<const N: usize> {
+    open: fn() -> Option<Counters<N>>,
+    counters: Option<Option<Counters<N>>>,
+    at: Option<Instant>,
+}
+
+impl<const N: usize> Lazy<N> {
+    fn new(open: fn() -> Option<Counters<N>>) -> Self {
+        Self { open, counters: None, at: None }
+    }
+
+    /// Lê de novo, se já passou `every` da última vez.
+    fn collect(&mut self, every: Duration) -> Option<&Counters<N>> {
+        if self.at.is_some_and(|t| t.elapsed() < every) {
+            return None;
+        }
+        self.at = Some(Instant::now());
+        let c = self.counters.get_or_insert_with(self.open).as_ref()?;
+        c.collect();
+        Some(c)
+    }
+}
+
 impl Probe {
     pub fn new() -> Self {
-        Self { last: None, counters: Counters::open(), adapters: Adapter::list(), vendor: Vendor::default(), base_mhz: base_mhz() }
+        Self {
+            last: None,
+            engines: engines(),
+            details: Lazy::new(details),
+            energy: Lazy::new(energy),
+            thermal: Lazy::new(thermal),
+            cpu_watts: None,
+            board_temp: None,
+            read: [None; 4],
+            adapters: Adapter::list(),
+            vendor: Vendor::default(),
+            base_mhz: base_mhz(),
+        }
     }
 
     /// Só CPU, RAM e uso da GPU: barato e sem acordar a placa dedicada (widgets do Início).
@@ -355,9 +466,9 @@ impl Probe {
         let mut s = Stats::default();
         self.cpu_and_ram(&mut s);
         let mut usage = HashMap::new();
-        if let Some(c) = &self.counters {
+        if let Some(c) = &self.engines {
             c.collect();
-            usage = usage_by_adapter(&Counters::read(c.engines));
+            usage = usage_by_adapter(&c.read(0));
         }
         s.gpu = self.adapter(&usage).and_then(|a| usage.get(&a.luid).copied());
         (s, usage)
@@ -368,26 +479,49 @@ impl Probe {
     pub fn usage_with_temp(&mut self) -> Stats {
         let (mut s, usage) = self.light();
         if s.gpu.is_some_and(|u| u >= 1.0) {
-            self.gpu(&mut s, &usage, false);
+            self.gpu(&mut s, &usage, Depth::Summary);
         }
         s
     }
 
-    /// O que a sobreposição mostra; com `full`, também o que só o painel de desempenho mostra.
-    pub fn sample(&mut self, full: bool) -> Stats {
+    /// O que `depth` mostra, medido desde a última vez. Sem uma leitura recente dela, mede agora um
+    /// intervalo curto: o outro contaria o tempo todo em que ninguém olhava.
+    pub fn sample(&mut self, depth: Depth) -> Stats {
+        // A mais funda inclui as outras.
+        let recent = self.read[depth as usize..].iter().flatten().any(|t| t.elapsed() < STALE);
+        if !recent {
+            self.take(depth, Duration::ZERO);
+            std::thread::sleep(FRESH);
+        }
+        self.read[depth as usize] = Some(Instant::now());
+        self.take(depth, if recent { SLOW } else { Duration::ZERO })
+    }
+
+    fn take(&mut self, depth: Depth, slow: Duration) -> Stats {
+        let full = depth >= Depth::Windows;
         let (mut s, usage) = self.light();
-        if let Some(c) = &self.counters {
-            let cores = cores_in_order(&Counters::read(c.core_use));
+        if let Some(c) = full.then(|| self.details.collect(Duration::ZERO)).flatten() {
+            let cores = cores_in_order(&c.read(CORES));
             s.ncores = cores.len().min(MAX_CORES);
             s.cores[..s.ncores].copy_from_slice(&cores[..s.ncores]);
-            let perf = Counters::read(c.performance).first().map(|p| p.1 as f32);
+            let perf = c.read(PERFORMANCE).first().map(|p| p.1 as f32);
             s.cpu_mhz = self.base_mhz.zip(perf).filter(|p| p.1 > 0.0).map(|(base, p)| base * p / 100.0);
-            s.cpu_watts = package_watts(&Counters::read(c.energy));
-            s.board_temp = hottest_zone(&Counters::read(c.thermal));
         }
-        self.gpu(&mut s, &usage, full);
+        if full {
+            if let Some(c) = self.energy.collect(slow) {
+                self.cpu_watts = package_watts(&c.read(0));
+            }
+            s.cpu_watts = self.cpu_watts;
+        }
+        if depth >= Depth::Basic {
+            if let Some(c) = self.thermal.collect(slow) {
+                self.board_temp = hottest_zone(&c.read(0));
+            }
+            s.board_temp = self.board_temp;
+        }
+        self.gpu(&mut s, &usage, depth);
         s.battery = crate::system::power::battery();
-        if s.battery.is_some() {
+        if full && s.battery.is_some() {
             if let Some(b) = battery_state() {
                 // `Rate` é um inteiro com sinal, em mW; negativo = descarregando.
                 let rate = b.Rate as i32;
@@ -425,12 +559,14 @@ impl Probe {
         self.adapters.iter().max_by_key(|a| rank(usage.get(&a.luid).copied(), a.bus, a.dedicated))
     }
 
-    fn gpu(&mut self, s: &mut Stats, usage: &HashMap<u64, f32>, full: bool) {
+    /// `full` = tudo o que a placa informa; senão, só as temperaturas.
+    fn gpu(&mut self, s: &mut Stats, usage: &HashMap<u64, f32>, depth: Depth) {
+        let full = depth >= Depth::Windows;
         let Some(a) = self.adapter(usage) else { return };
-        if let Some(c) = &self.counters {
-            let of = |counter| Counters::read(counter).into_iter().find(|(n, _)| luid_of(n) == Some(a.luid)).map(|(_, v)| v as f32 / GB);
-            s.vram_used = of(c.dedicated);
-            s.vram_shared = of(c.shared);
+        if let Some(c) = self.details.counters.as_ref().and_then(Option::as_ref).filter(|_| full) {
+            let of = |i| c.read(i).into_iter().find(|(n, _)| luid_of(n) == Some(a.luid)).map(|(_, v)| v as f32 / GB);
+            s.vram_used = of(DEDICATED);
+            s.vram_shared = of(SHARED);
         }
         s.vram_total = (a.dedicated > 0).then_some(a.dedicated as f32 / GB);
         if let Some(p) = a.query(KMTQAITYPE_ADAPTERPERFDATA, D3DKMT_ADAPTER_PERFDATA::default()) {
@@ -439,16 +575,16 @@ impl Probe {
             s.fan_rpm = (p.FanRPM > 0).then_some(p.FanRPM);
             s.gpu_mem_mhz = (p.MemoryFrequency > 0).then_some((p.MemoryFrequency / 1_000_000) as f32);
         }
-        if let Some(n) = a.query(KMTQAITYPE_NODEPERFDATA, D3DKMT_NODE_PERFDATA::default()) {
+        if let Some(n) = full.then(|| a.query(KMTQAITYPE_NODEPERFDATA, D3DKMT_NODE_PERFDATA::default())).flatten() {
             s.gpu_mhz = (n.Frequency > 0).then_some((n.Frequency / 1_000_000) as f32);
         }
         // A biblioteca da NVIDIA deixa 20 MB no programa até ele sair, e a temperatura o Windows já deu.
-        if a.vendor == NVIDIA && !full && s.gpu_temp.is_some() {
+        if a.vendor == NVIDIA && depth != Depth::Full && s.gpu_temp.is_some() {
             return;
         }
         // O que a biblioteca do driver souber vale mais que o número genérico do Windows.
         let (vendor, bus) = (a.vendor, a.bus);
-        let v = self.vendor.read(vendor, bus);
+        let v = self.vendor.read(vendor, bus, full);
         s.gpu_temp = v.gpu_temp.or(s.gpu_temp);
         s.gpu_hotspot = v.gpu_hotspot;
         s.gpu_watts = v.gpu_watts;
@@ -465,6 +601,27 @@ impl Probe {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_shallow_reading_keeps_what_it_did_not_read() {
+        let old = Stats { cpu: 10.0, board_temp: Some(40.0), cpu_watts: Some(30.0), gpu_temp: Some(50.0), ncores: 8, ..Stats::default() };
+        let new = Stats { cpu: 20.0, ..Stats::default() };
+        let s = new.over(&old, Depth::Summary);
+        assert_eq!((s.cpu, s.gpu_temp, s.board_temp, s.cpu_watts, s.ncores), (20.0, None, Some(40.0), Some(30.0), 8));
+        assert_eq!(new.over(&old, Depth::Basic).board_temp, None);
+        assert_eq!(new.over(&old, Depth::Full).ncores, 0);
+        let old = Stats { gpu_watts: Some(90.0), ..old };
+        let s = new.over(&old, Depth::Windows);
+        assert_eq!((s.gpu_watts, s.ncores), (Some(90.0), 0));
+    }
+
+    fn thread_cpu_ms() -> f64 {
+        let mut t = [FILETIME::default(); 4];
+        let [a, b, kernel, user] = &mut t;
+        // SAFETY: saídas locais; a thread é a atual.
+        let _ = unsafe { windows::Win32::System::Threading::GetThreadTimes(windows::Win32::System::Threading::GetCurrentThread(), a, b, kernel, user) };
+        (filetime(*kernel) + filetime(*user)) as f64 / 10_000.0
+    }
+
     fn items(v: &[(&str, f64)]) -> Vec<(String, f64)> {
         v.iter().map(|(n, v)| (n.to_string(), *v)).collect()
     }
@@ -479,10 +636,20 @@ mod tests {
         for a in &p.adapters {
             println!("placa {:04X} dedicada {} MB kmt {} barramento {:?} luid {:X}", a.vendor, a.dedicated >> 20, a.kmt != 0, a.bus, a.luid);
         }
-        p.sample(true);
+        // Quanto de CPU custa cada profundidade, por leitura (a 2 por segundo, 10 ms são 2% de um núcleo).
+        for depth in [Depth::Summary, Depth::Basic, Depth::Windows, Depth::Full] {
+            p.sample(depth);
+            let before = thread_cpu_ms();
+            let n = 20;
+            for _ in 0..n {
+                std::thread::sleep(Duration::from_millis(100));
+                p.sample(depth);
+            }
+            println!("{depth:?}: {:.2} ms de CPU por leitura", (thread_cpu_ms() - before) / f64::from(n));
+        }
         for _ in 0..3 {
             std::thread::sleep(std::time::Duration::from_secs(2));
-            println!("{:#?}", p.sample(true));
+            println!("{:#?}", p.sample(Depth::Full));
         }
         println!("fps: negado={} falhou={}", fps::denied(), fps::failed());
         let front = super::super::sys::foreground();

@@ -48,7 +48,7 @@ use crate::ui::{TextField, Toast};
 use sensor::{Ask, Reading, Sensor};
 use settings::{emu_keys, is_emulator, EmuKeys, Hud, OverlaySettings, Power, Shortcut, MAX_SHORTCUTS, SHORTCUT_KEYS};
 use sys::{Foreground, Frame};
-use telemetry::Stats;
+use telemetry::{Depth, Stats};
 
 /// Linhas de resultado na pesquisa de apps.
 const APP_ROWS: usize = 6;
@@ -244,8 +244,6 @@ pub struct Overlay {
     settings: OverlaySettings,
     sensor: Sensor,
     stats: Stats,
-    /// O último quadro mostrava o painel completo.
-    full_stats: bool,
     frames: Option<fps::FrameStats>,
     /// Até quando contar quadros: parado o jogo, vale o último instante em que ele andava.
     fps_at: i64,
@@ -253,6 +251,9 @@ pub struct Overlay {
     grant: Option<std::sync::mpsc::Receiver<bool>>,
     granted: bool,
     sampled: Instant,
+    sampled_depth: Option<Depth>,
+    /// Ao abrir, a primeira leitura traz tudo o que o Windows informa: a aba Desempenho já aparece com os números.
+    first_read: bool,
     game_vol: Option<f32>,
     sys_vol: f32,
     sound_read: Option<std::sync::mpsc::Receiver<Sound>>,
@@ -376,12 +377,13 @@ impl Overlay {
                 s
             },
             stats: Stats::default(),
-            full_stats: false,
             frames: None,
             fps_at: 0,
             grant: None,
             granted: false,
             sampled: Instant::now() - Duration::from_secs(5),
+            sampled_depth: None,
+            first_read: false,
             game_vol: None,
             sys_vol: 0.5,
             sound_read: None,
@@ -629,6 +631,7 @@ impl Overlay {
         self.opened_at = Instant::now();
         self.turned = Instant::now();
         self.sampled = Instant::now() - Duration::from_secs(5);
+        self.first_read = true;
         self.fg.clone()
     }
 
@@ -702,15 +705,29 @@ impl Overlay {
         self.sensor = Sensor::default();
     }
 
+    /// Quanto das leituras do PC está à mostra.
+    fn shown_stats(&self) -> Option<Depth> {
+        match (self.open, self.tab, self.hud()) {
+            (true, HOME, _) => Some(Depth::Summary),
+            (true, PERF, _) | (false, _, Hud::Full) => Some(Depth::Full),
+            (false, _, Hud::Basic) => Some(Depth::Basic),
+            _ => None,
+        }
+    }
+
     /// Atualiza números e o lembrete de pausa. `true` = redesenhar.
     pub fn tick(&mut self, dt: f32) -> bool {
         let mut again = false;
         let wanted = self.open || self.hud() != Hud::Off;
-        let full = (self.open && self.tab == PERF) || self.hud() == Hud::Full;
-        // Quem entra no painel completo não espera a próxima volta.
-        let entered = !std::mem::replace(&mut self.full_stats, full) && full;
-        if (entered || self.sampled.elapsed() >= Duration::from_millis(500)) && wanted {
-            self.sensor.ask(Ask::Stats(full));
+        let depth = self.shown_stats();
+        // Uma tela que mostra mais do que a última leitura trouxe não espera a próxima hora.
+        if (self.sampled.elapsed() >= Duration::from_millis(500) || depth > self.sampled_depth) && wanted {
+            let depth = if std::mem::take(&mut self.first_read) { depth.max(Some(Depth::Windows)) } else { depth };
+            self.sampled_depth = depth;
+            // Leitura que ninguém mostra só gastava: as outras abas e o HUD de FPS não pedem nenhuma.
+            if let Some(d) = depth {
+                self.sensor.ask(Ask::Stats(d));
+            }
             if self.paused.is_none() {
                 self.fps_at = fps::now();
             }
@@ -724,7 +741,7 @@ impl Overlay {
         }
         while let Some(r) = self.sensor.take() {
             match r {
-                Reading::Stats(s) => self.stats = s,
+                Reading::Stats(d, s) => self.stats = s.over(&self.stats, d),
                 Reading::Screens { projecting, screens } => (self.projecting, self.screens) = (projecting, screens),
                 Reading::Tasks(all) => self.sync_tasks(all),
             }

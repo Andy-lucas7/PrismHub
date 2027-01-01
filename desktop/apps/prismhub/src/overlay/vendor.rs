@@ -32,9 +32,10 @@ pub struct Vendor {
 }
 
 impl Vendor {
-    pub fn read(&mut self, vendor: u32, bus: Option<u32>) -> Reading {
+    /// Sem `full`, só as temperaturas (e o que vier na mesma leitura).
+    pub fn read(&mut self, vendor: u32, bus: Option<u32>, full: bool) -> Reading {
         match vendor {
-            NVIDIA => self.nvml.get_or_insert_with(Nvml::load).as_ref().map(|n| n.read(bus)),
+            NVIDIA => self.nvml.get_or_insert_with(Nvml::load).as_ref().map(|n| n.read(bus, full)),
             AMD => self.adl.get_or_insert_with(Adl::load).as_ref().map(|a| a.read(bus)),
             _ => None,
         }
@@ -141,7 +142,7 @@ impl Nvml {
         }
     }
 
-    fn read(&self, bus: Option<u32>) -> Reading {
+    fn read(&self, bus: Option<u32>, full: bool) -> Reading {
         let Some(d) = self.device(bus) else { return Reading::default() };
         let value = |f: NvValue| {
             let mut v = 0;
@@ -153,8 +154,12 @@ impl Nvml {
             // SAFETY: idem.
             (unsafe { f(d, kind, &mut v) } == 0).then_some(v)
         };
+        let gpu_temp = typed(self.temperature, 0).map(|t| t as f32);
+        if !full {
+            return Reading { gpu_temp, ..Reading::default() };
+        }
         Reading {
-            gpu_temp: typed(self.temperature, 0).map(|t| t as f32),
+            gpu_temp,
             gpu_watts: value(self.power).map(|mw| mw as f32 / 1000.0),
             gpu_mhz: typed(self.clock, 0).map(|c| c as f32),
             gpu_mem_mhz: typed(self.clock, 2).map(|c| c as f32),

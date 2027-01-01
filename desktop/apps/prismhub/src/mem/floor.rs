@@ -105,7 +105,7 @@ pub fn run(mode: &str) -> Result<()> {
             say("contadores do Windows abertos");
             p.usage();
             say("+ uso lido");
-            p.sample(true);
+            p.sample(crate::overlay::telemetry::Depth::Full);
             say("+ nvml");
             drop(p);
             say("tudo solto");
