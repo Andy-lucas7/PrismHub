@@ -25,7 +25,7 @@ use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
 
-use super::vendor::Vendor;
+use super::vendor::{Vendor, NVIDIA};
 
 /// Núcleos lógicos desenhados no painel completo.
 pub const MAX_CORES: usize = 64;
@@ -368,13 +368,13 @@ impl Probe {
     pub fn usage_with_temp(&mut self) -> Stats {
         let (mut s, usage) = self.light();
         if s.gpu.is_some_and(|u| u >= 1.0) {
-            self.gpu(&mut s, &usage);
+            self.gpu(&mut s, &usage, false);
         }
         s
     }
 
-    /// Tudo o que o painel de desempenho mostra.
-    pub fn sample(&mut self) -> Stats {
+    /// O que a sobreposição mostra; com `full`, também o que só o painel de desempenho mostra.
+    pub fn sample(&mut self, full: bool) -> Stats {
         let (mut s, usage) = self.light();
         if let Some(c) = &self.counters {
             let cores = cores_in_order(&Counters::read(c.core_use));
@@ -385,7 +385,7 @@ impl Probe {
             s.cpu_watts = package_watts(&Counters::read(c.energy));
             s.board_temp = hottest_zone(&Counters::read(c.thermal));
         }
-        self.gpu(&mut s, &usage);
+        self.gpu(&mut s, &usage, full);
         s.battery = crate::system::power::battery();
         if s.battery.is_some() {
             if let Some(b) = battery_state() {
@@ -425,7 +425,7 @@ impl Probe {
         self.adapters.iter().max_by_key(|a| rank(usage.get(&a.luid).copied(), a.bus, a.dedicated))
     }
 
-    fn gpu(&mut self, s: &mut Stats, usage: &HashMap<u64, f32>) {
+    fn gpu(&mut self, s: &mut Stats, usage: &HashMap<u64, f32>, full: bool) {
         let Some(a) = self.adapter(usage) else { return };
         if let Some(c) = &self.counters {
             let of = |counter| Counters::read(counter).into_iter().find(|(n, _)| luid_of(n) == Some(a.luid)).map(|(_, v)| v as f32 / GB);
@@ -441,6 +441,10 @@ impl Probe {
         }
         if let Some(n) = a.query(KMTQAITYPE_NODEPERFDATA, D3DKMT_NODE_PERFDATA::default()) {
             s.gpu_mhz = (n.Frequency > 0).then_some((n.Frequency / 1_000_000) as f32);
+        }
+        // A biblioteca da NVIDIA deixa 20 MB no programa até ele sair, e a temperatura o Windows já deu.
+        if a.vendor == NVIDIA && !full && s.gpu_temp.is_some() {
+            return;
         }
         // O que a biblioteca do driver souber vale mais que o número genérico do Windows.
         let (vendor, bus) = (a.vendor, a.bus);
@@ -475,10 +479,10 @@ mod tests {
         for a in &p.adapters {
             println!("placa {:04X} dedicada {} MB kmt {} barramento {:?} luid {:X}", a.vendor, a.dedicated >> 20, a.kmt != 0, a.bus, a.luid);
         }
-        p.sample();
+        p.sample(true);
         for _ in 0..3 {
             std::thread::sleep(std::time::Duration::from_secs(2));
-            println!("{:#?}", p.sample());
+            println!("{:#?}", p.sample(true));
         }
         println!("fps: negado={} falhou={}", fps::denied(), fps::failed());
         let front = super::super::sys::foreground();

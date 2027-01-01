@@ -14,7 +14,8 @@ use super::{monitors, tasks, win};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Ask {
-    Stats,
+    /// `true` = com tudo o que o painel de desempenho mostra.
+    Stats(bool),
     Screens,
     Tasks,
 }
@@ -53,12 +54,11 @@ impl Sensor {
 
     pub fn take(&mut self) -> Option<Reading> {
         let got = self.link.as_ref()?.1.try_recv().ok()?;
-        let what = match &got {
-            Reading::Stats(_) => Ask::Stats,
-            Reading::Screens { .. } => Ask::Screens,
-            Reading::Tasks(_) => Ask::Tasks,
-        };
-        self.waiting.retain(|w| *w != what);
+        let answers = |w: &Ask| matches!((w, &got), (Ask::Stats(_), Reading::Stats(_)) | (Ask::Screens, Reading::Screens { .. }) | (Ask::Tasks, Reading::Tasks(_)));
+        // As respostas vêm na ordem dos pedidos.
+        if let Some(i) = self.waiting.iter().position(answers) {
+            self.waiting.remove(i);
+        }
         Some(got)
     }
 }
@@ -70,7 +70,7 @@ fn start() -> (mpsc::Sender<Ask>, mpsc::Receiver<Reading>) {
         let mut probe: Option<(Probe, Instant)> = None;
         while let Ok(what) = asks.recv() {
             let reading = match what {
-                Ask::Stats => Reading::Stats(stats(&mut probe)),
+                Ask::Stats(full) => Reading::Stats(stats(&mut probe, full)),
                 Ask::Screens => Reading::Screens { projecting: sys::projecting(), screens: monitors::list() },
                 Ask::Tasks => Reading::Tasks(tasks::list()),
             };
@@ -88,12 +88,12 @@ fn start() -> (mpsc::Sender<Ask>, mpsc::Receiver<Reading>) {
 }
 
 /// Uso desde a última amostra; sem uma recente, mede agora um intervalo curto.
-fn stats(probe: &mut Option<(Probe, Instant)>) -> Stats {
+fn stats(probe: &mut Option<(Probe, Instant)>, full: bool) -> Stats {
     let (p, last) = probe.get_or_insert_with(|| (Probe::new(), Instant::now() - STALE));
     if last.elapsed() >= STALE {
-        p.sample();
+        p.sample(full);
         std::thread::sleep(FRESH);
     }
     *last = Instant::now();
-    p.sample()
+    p.sample(full)
 }

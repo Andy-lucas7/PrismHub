@@ -8,7 +8,7 @@ use windows::Win32::System::Com::CoTaskMemAlloc;
 use windows::Win32::Foundation::FreeLibrary;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 
-const NVIDIA: u32 = 0x10DE;
+pub const NVIDIA: u32 = 0x10DE;
 const AMD: u32 = 0x1002;
 
 #[derive(Default, Clone, Copy)]

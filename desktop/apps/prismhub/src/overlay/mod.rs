@@ -64,6 +64,7 @@ const HELD_MAX: Duration = Duration::from_millis(1500);
 const TABS: [(&str, char); 5] = [("Início", ic::HOME), ("Apps", ic::APP), ("Jogo", ic::GAME), ("Desempenho", ic::SPEED), ("Ajustes", ic::SETTINGS)];
 const HOME: usize = 0;
 const APPS: usize = 1;
+const PERF: usize = 3;
 
 /// Modos do Win+P: rótulo e argumento do DisplaySwitch.
 const PROJECTIONS: [(&str, &str); 4] = [("Só PC", "/internal"), ("Duplicar", "/clone"), ("Estender", "/extend"), ("Só TV", "/external")];
@@ -243,6 +244,8 @@ pub struct Overlay {
     settings: OverlaySettings,
     sensor: Sensor,
     stats: Stats,
+    /// O último quadro mostrava o painel completo.
+    full_stats: bool,
     frames: Option<fps::FrameStats>,
     /// Até quando contar quadros: parado o jogo, vale o último instante em que ele andava.
     fps_at: i64,
@@ -373,6 +376,7 @@ impl Overlay {
                 s
             },
             stats: Stats::default(),
+            full_stats: false,
             frames: None,
             fps_at: 0,
             grant: None,
@@ -702,8 +706,11 @@ impl Overlay {
     pub fn tick(&mut self, dt: f32) -> bool {
         let mut again = false;
         let wanted = self.open || self.hud() != Hud::Off;
-        if self.sampled.elapsed() >= Duration::from_millis(500) && wanted {
-            self.sensor.ask(Ask::Stats);
+        let full = (self.open && self.tab == PERF) || self.hud() == Hud::Full;
+        // Quem entra no painel completo não espera a próxima volta.
+        let entered = !std::mem::replace(&mut self.full_stats, full) && full;
+        if (entered || self.sampled.elapsed() >= Duration::from_millis(500)) && wanted {
+            self.sensor.ask(Ask::Stats(full));
             if self.paused.is_none() {
                 self.fps_at = fps::now();
             }
@@ -1817,7 +1824,7 @@ impl Overlay {
                 self.draw_apps(p, s, Rect::new(m.right() - side, m.y, side, m.h), &mut ctls);
             }
             2 => self.draw_game(p, s, centered(920.0), &mut ctls),
-            3 => self.draw_perf(p, s, centered(920.0), &mut ctls),
+            PERF => self.draw_perf(p, s, centered(920.0), &mut ctls),
             _ => {
                 let pair = centered(1500.0);
                 let cw = (pair.w - 24.0 * s) * 0.5;
