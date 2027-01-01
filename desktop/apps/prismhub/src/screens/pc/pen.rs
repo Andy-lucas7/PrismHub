@@ -227,6 +227,21 @@ impl<'a> Pen<'a> {
         self.push(TextureId::WHITE, q);
     }
 
+    /// Escurecido da seta de um botão dividido: o `arrow_shade` do pincel comum, aqui.
+    pub fn arrow_shade(&mut self, button: R, radius: f32, zone: R, k: f32) {
+        if k <= 0.0 {
+            return;
+        }
+        let (px, s) = (self.p.k, self.scale());
+        let b = self.on_screen(button);
+        let q = self
+            .quad(zone)
+            .color([0.0; 4])
+            .gradient(GradientKind::Linear, [0.0, 0.0, 0.0, crate::ui::paint::ARROW_SHADE * k], [1.0, 0.0])
+            .clip([(b.x + b.w * 0.5) * px, (b.y + b.h * 0.5) * px], [b.w * 0.5 * px, b.h * 0.5 * px], radius * s * px);
+        self.push(TextureId::WHITE, q);
+    }
+
     /// Imagem cobrindo `r`. `false` enquanto decodifica.
     pub fn cover(&mut self, path: &Path, r: R, radius: f32, tint: [f32; 4]) -> bool {
         let k = self.p.k * self.scale().max(1.0);

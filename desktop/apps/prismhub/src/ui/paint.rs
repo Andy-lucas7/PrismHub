@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use nivra::text::{TextAlignment, TextLayout};
+use nivra::compositor::{GradientKind, TextureId};
 use nivra::{Font, GlassLook};
 pub use nivra::Rect;
 
@@ -28,6 +29,9 @@ pub const TEXT: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 pub const TEXT2: [f32; 4] = [0.706, 0.706, 0.737, 1.0];
 pub const TEXT3: [f32; 4] = [0.557, 0.557, 0.588, 1.0];
 pub const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+/// Aviso de que algo não deu certo, no escuro e sobre o branco.
+pub const WARN: [f32; 4] = [1.0, 0.72, 0.30, 1.0];
+pub const WARN_ON_WHITE: [f32; 4] = [0.55, 0.30, 0.0, 1.0];
 
 /// Fonte de ícones do Windows 11 (cai para a do Windows 10).
 pub fn icon_font() -> &'static str {
@@ -112,6 +116,23 @@ impl Txt {
         self
     }
 }
+
+/// O `arrow_shade` para quem desenha direto com o pincel da Nivra.
+pub fn arrow_shade(p: &mut nivra::Painter<'_>, z: u32, button: Rect, radius: f32, zone: Rect, k: f32) {
+    if k <= 0.0 {
+        return;
+    }
+    let s = p.k;
+    let q = p
+        .shape(zone)
+        .color([0.0; 4])
+        .gradient(GradientKind::Linear, [0.0, 0.0, 0.0, ARROW_SHADE * k], [1.0, 0.0])
+        .clip([(button.x + button.w * 0.5) * s, (button.y + button.h * 0.5) * s], [button.w * 0.5 * s, button.h * 0.5 * s], radius * s);
+    p.push(z, TextureId::WHITE, q);
+}
+
+/// Opacidade do escurecido na borda.
+pub const ARROW_SHADE: f32 = 0.5;
 
 pub struct Painter<'a> {
     pen: nivra::Painter<'a>,
@@ -470,7 +491,7 @@ impl Painter<'_> {
 
     /// Botão de apertar: fica branco (texto preto) com o foco. Um que já é branco (`on`)
     /// cresce um pouco, como o `pressAndFocusScale` do Android.
-    pub fn pill(&mut self, z: u32, slot: &str, label: &str, glyph: Option<char>, r: Rect, on: bool, focus: bool, size: f32) {
+    pub fn pill(&mut self, z: u32, slot: &str, label: &str, glyph: Option<char>, r: Rect, on: bool, focus: bool, size: f32) -> Rect {
         self.last = Some(r);
         if focus {
             super::fx::mark_focus(r);
@@ -478,6 +499,13 @@ impl Painter<'_> {
         let g = super::fx::on(("pill.g", slot), on && focus);
         let grown = Rect::new(r.x - r.w * 0.025 * g, r.y - r.h * 0.025 * g, r.w * (1.0 + 0.05 * g), r.h * (1.0 + 0.05 * g));
         self.pill_body(z, slot, label, glyph, grown, on || focus, size);
+        grown
+    }
+
+    /// Escurecido da seta de um botão dividido: forte na borda direita de `button`, sumindo até o
+    /// começo de `zone`, recortado nos cantos do botão. `k` = quanto a seta está acesa.
+    pub fn arrow_shade(&mut self, z: u32, button: Rect, radius: f32, zone: Rect, k: f32) {
+        arrow_shade(self, z, button, radius, zone, k);
     }
 
     /// Opção de um grupo (seletor): branca quando escolhida, anel no foco.

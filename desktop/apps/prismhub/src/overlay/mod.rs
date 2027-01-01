@@ -1048,10 +1048,23 @@ impl Overlay {
 
     /// Anda o foco para o lado pedido, pelo que está desenhado.
     fn step_focus(&mut self, d: Direction) {
-        // O ">" de Wi-Fi e Bluetooth é parte do botão: as setas não param nele.
+        // Wi-Fi e Bluetooth: o botão e a seta dele são duas paradas, lado a lado.
+        let body = |w| if w == RadioWhich::Wifi { Ctl::Wifi } else { Ctl::Bluetooth };
+        match (self.focus, d) {
+            (Some(Ctl::Wifi), Direction::Right) => return self.focus_on(Ctl::NetList(RadioWhich::Wifi)),
+            (Some(Ctl::Bluetooth), Direction::Right) => return self.focus_on(Ctl::NetList(RadioWhich::Bluetooth)),
+            (Some(Ctl::NetList(w)), Direction::Left) => return self.focus_on(body(w)),
+            // De uma seta para a outra, sem sair da coluna delas.
+            (Some(Ctl::NetList(RadioWhich::Wifi)), Direction::Down) if self.ctls.contains(&Ctl::NetList(RadioWhich::Bluetooth)) => {
+                return self.focus_on(Ctl::NetList(RadioWhich::Bluetooth))
+            }
+            (Some(Ctl::NetList(RadioWhich::Bluetooth)), Direction::Up) if self.ctls.contains(&Ctl::NetList(RadioWhich::Wifi)) => {
+                return self.focus_on(Ctl::NetList(RadioWhich::Wifi))
+            }
+            _ => {}
+        }
         let from = self.focus.map(|f| match f {
-            Ctl::NetList(RadioWhich::Wifi) => Ctl::Wifi,
-            Ctl::NetList(RadioWhich::Bluetooth) => Ctl::Bluetooth,
+            Ctl::NetList(w) => body(w),
             f => f,
         });
         // Na ponta da lista de resultados, ela rola em vez de o foco sair.
@@ -1327,8 +1340,6 @@ impl Overlay {
             }
             NavAction::TabPrev => self.set_tab((self.tab + TABS.len() - 1) % TABS.len()),
             NavAction::TabNext => self.set_tab((self.tab + 1) % TABS.len()),
-            NavAction::Move(Direction::Right) if matches!(self.focus, Some(Ctl::Wifi | Ctl::NetList(RadioWhich::Wifi))) => return Out::NetMenu(RadioWhich::Wifi),
-            NavAction::Move(Direction::Right) if matches!(self.focus, Some(Ctl::Bluetooth | Ctl::NetList(RadioWhich::Bluetooth))) => return Out::NetMenu(RadioWhich::Bluetooth),
             NavAction::Move(d) => {
                 let delta = match d {
                     Direction::Right => 0.05,
@@ -1843,7 +1854,7 @@ impl Overlay {
         }
         use prism_ui::input::hint;
         let extra = match self.focus {
-            Some(Ctl::Wifi | Ctl::Bluetooth | Ctl::NetList(_)) => format!("    → ou {} ver a lista", hint(NavAction::Options)),
+            Some(Ctl::Wifi | Ctl::Bluetooth | Ctl::NetList(_)) => format!("    → até a seta ou {} ver a lista", hint(NavAction::Options)),
             Some(Ctl::Task(_) | Ctl::TaskClose(_)) => format!("    {} fechar o app", hint(NavAction::Options)),
             Some(Ctl::GameVol | Ctl::SysVol | Ctl::Brightness | Ctl::Warmth) => format!("    ← → ou {} {} ajustar", hint(NavAction::PagePrev), hint(NavAction::PageNext)),
             Some(Ctl::App(_) | Ctl::AppsKeyboard) => format!("    {} apagar    {} espaço", hint(NavAction::Options), hint(NavAction::Favorite)),
@@ -2110,19 +2121,16 @@ impl Overlay {
                     format!("{label} · {}", if on { "ligado" } else { "desligado" })
                 };
                 let b = Rect::new(bx, y, iw, 58.0 * s);
-                p.pill(22, &format!("ov.net.{i}"), &state, Some(glyph), b, on, self.on(c), 15.0 * s);
+                let arrow = self.on(Ctl::NetList(which));
+                let lit = on || self.on(c) || arrow;
+                let drawn = p.pill(22, &format!("ov.net.{i}"), &state, Some(glyph), b, on, self.on(c) || arrow, 15.0 * s);
                 self.reg(p, ctls, c);
-                // O ">" mora dentro do botão: clique nele (ou seta para o lado) abre a lista.
+                // A seta é um botão dentro do botão: só o pedaço dela escurece, vindo da borda.
                 let more = Rect::new(b.right() - 60.0 * s, y, 60.0 * s, 58.0 * s);
-                let h = crate::ui::fx::on(("ov.net.more", i), self.on(Ctl::NetList(which)));
-                let white_pill = on || self.on(c);
-                let (rest, chip, over) = if white_pill { (BLACK, BLACK, TEXT) } else { (TEXT, TEXT, BLACK) };
-                let mid = (more.x + more.w * 0.5, more.y + more.h * 0.5);
-                if h > 0.0 {
-                    let d = 42.0 * s;
-                    p.rect(24, Rect::new(mid.0 - d * 0.5, mid.1 - d * 0.5, d, d), d * 0.5, [chip[0], chip[1], chip[2], h]);
-                }
-                p.icon(25, &format!("ov.net.{i}.m"), '\u{E76C}', 16.0 * s, crate::ui::fx::mix(rest, over, h), mid.0, mid.1);
+                let h = crate::ui::fx::on(("ov.net.more", i), arrow);
+                p.arrow_shade(23, drawn, drawn.h.min(56.0 * s) * 0.5, Rect::new(more.x, drawn.y, drawn.right() - more.x, drawn.h), h);
+                let ink = crate::ui::fx::mix(TEXT, BLACK, crate::ui::fx::on(("ov.net.ink", i), lit));
+                p.icon(25, &format!("ov.net.{i}.m"), '\u{E76C}', 16.0 * s, ink, more.x + more.w * 0.5, more.y + more.h * 0.5);
                 p.last = Some(more);
                 self.reg(p, ctls, Ctl::NetList(which));
                 y += 66.0 * s;
@@ -2666,4 +2674,28 @@ fn stamp() -> String {
 
 fn safe_name(s: &str) -> String {
     s.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect::<String>().trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_seta_dos_radios_e_uma_parada() {
+        use Direction::{Down, Left, Right, Up};
+        let (wifi, bt) = (Ctl::NetList(RadioWhich::Wifi), Ctl::NetList(RadioWhich::Bluetooth));
+        let mut o = Overlay::new();
+        o.ctls = vec![Ctl::Wifi, wifi, Ctl::Bluetooth, bt];
+        *o.rects.borrow_mut() = vec![
+            Rect::new(0.0, 0.0, 400.0, 60.0),
+            Rect::new(340.0, 0.0, 60.0, 60.0),
+            Rect::new(0.0, 70.0, 400.0, 60.0),
+            Rect::new(340.0, 70.0, 60.0, 60.0),
+        ];
+        o.focus = Some(Ctl::Wifi);
+        for (d, want) in [(Right, wifi), (Down, bt), (Up, wifi), (Left, Ctl::Wifi), (Down, Ctl::Bluetooth), (Right, bt), (Left, Ctl::Bluetooth), (Up, Ctl::Wifi)] {
+            o.step_focus(d);
+            assert_eq!(o.focus, Some(want), "{d:?}");
+        }
+    }
 }

@@ -212,7 +212,10 @@ impl NetPage {
             (false, Item::Net(_)) => "Esquecer",
             (false, Item::Dev(_)) => "Remover",
         });
-        Row::Item { index: i, glyph: it.glyph(), detail: it.detail(), action: busy.unwrap_or_else(|| it.action().into()), forget, on: it.connected(), name }
+        let why = self.net.failure(&name);
+        let failed = why.is_some();
+        let detail = why.map_or_else(|| it.detail(), str::to_string);
+        Row::Item { index: i, glyph: it.glyph(), detail, failed, action: busy.unwrap_or_else(|| it.action().into()), forget, on: it.connected(), name }
     }
 
     fn items(&self, keep: impl Fn(&Item) -> bool) -> Vec<Row> {
