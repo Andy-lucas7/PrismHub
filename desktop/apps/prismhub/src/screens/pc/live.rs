@@ -4,7 +4,7 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crate::overlay::sys::Probe;
+use crate::overlay::telemetry::Probe;
 use crate::system::controls;
 
 const PERIOD: Duration = Duration::from_secs(2);
@@ -59,11 +59,11 @@ impl Live {
                     let p = probe.get_or_insert_with(|| {
                         // O uso é a diferença entre duas leituras: a primeira só marca o começo.
                         let mut p = Probe::new();
-                        p.sample();
+                        p.usage();
                         std::thread::sleep(Duration::from_millis(250));
                         p
                     });
-                    let s = p.sample();
+                    let s = p.usage();
                     now.cpu = percent(s.cpu);
                     now.gpu = s.gpu.map(percent);
                     now.memory = percent(100.0 * s.ram_used / s.ram_total.max(0.1));

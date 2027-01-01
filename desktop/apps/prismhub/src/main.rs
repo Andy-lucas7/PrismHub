@@ -75,10 +75,12 @@ fn main() {
         Some(a) if a == prism_stream::vhid::INSTALL_ARG || a == prism_stream::vhid::REMOVE_ARG => {
             std::process::exit(mouse_driver::elevated(a == prism_stream::vhid::INSTALL_ARG, &args.collect::<Vec<_>>()));
         }
+        Some(a) if a == overlay::perflog::ARG => std::process::exit(overlay::perflog::elevated(&args.collect::<Vec<_>>())),
         _ => {}
     }
     prism_stream::vdisplay::recover(&prism_library::Library::default_dir().join("tela-virtual.txt"));
     let ran = window::run();
+    overlay::fps::stop();
     saves::flush();
     if let Err(err) = ran {
         eprintln!("[prismhub] {err}");
