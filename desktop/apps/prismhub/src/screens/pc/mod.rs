@@ -1011,6 +1011,11 @@ impl PcScreen {
         moving
     }
 
+    /// O hub dormiu: as miniaturas das cartas saem da memória de vídeo e são lidas de novo ao voltar.
+    pub fn release_thumbs(&mut self) {
+        self.deck.close();
+    }
+
     pub fn take_thumb(&mut self) -> Option<(isize, crate::overlay::sys::Frame)> {
         self.deck.take_thumb()
     }

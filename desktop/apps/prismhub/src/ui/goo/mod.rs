@@ -26,10 +26,16 @@ struct Gpu {
 static GPU: Mutex<Option<Gpu>> = Mutex::new(None);
 
 pub fn init(c: &mut Compositor2D, device: &wgpu::Device) {
-    let view = device
+    let view = target(device, TEXTURE);
+    let id = c.bind_view(device, None, &view);
+    *GPU.lock().unwrap_or_else(|e| e.into_inner()) = Some(Gpu { renderer: field::Renderer::new(device), view, id, wanted: None });
+}
+
+fn target(device: &wgpu::Device, size: [u32; 2]) -> wgpu::TextureView {
+    device
         .create_texture(&wgpu::TextureDescriptor {
             label: Some("goo"),
-            size: wgpu::Extent3d { width: TEXTURE[0], height: TEXTURE[1], depth_or_array_layers: 1 },
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -37,9 +43,17 @@ pub fn init(c: &mut Compositor2D, device: &wgpu::Device) {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         })
-        .create_view(&Default::default());
-    let id = c.bind_view(device, None, &view);
-    *GPU.lock().unwrap_or_else(|e| e.into_inner()) = Some(Gpu { renderer: field::Renderer::new(device), view, id, wanted: None });
+        .create_view(&Default::default())
+}
+
+/// Dormindo com o device guardado, a textura cheia dá lugar a uma de 1 px (`awake` = volta a cheia).
+/// O shader fica pronto e o id não muda.
+pub fn resize(c: &mut Compositor2D, device: &wgpu::Device, awake: bool) {
+    if let Some(gpu) = GPU.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        gpu.view = target(device, if awake { TEXTURE } else { [1, 1] });
+        gpu.wanted = None;
+        c.bind_view(device, Some(gpu.id), &gpu.view);
+    }
 }
 
 /// Solta a textura junto com a GPU: com o hub dormindo, nada dela fica na memória de vídeo.
