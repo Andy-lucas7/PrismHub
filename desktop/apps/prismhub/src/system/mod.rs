@@ -15,6 +15,7 @@ pub mod network;
 pub mod playtime;
 pub mod power;
 pub mod radios;
+pub mod slim;
 pub mod trial;
 pub mod wlan;
 

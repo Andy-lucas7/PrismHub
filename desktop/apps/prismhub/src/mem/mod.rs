@@ -3,6 +3,7 @@
 //! puseram no processo e o que a placa diz ocupar.
 
 pub mod floor;
+pub mod resident;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::RefCell;

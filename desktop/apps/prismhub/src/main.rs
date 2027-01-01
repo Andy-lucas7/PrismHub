@@ -80,7 +80,11 @@ fn main() {
         Some(a) if a == overlay::perflog::ARG => std::process::exit(overlay::perflog::elevated(&args.collect::<Vec<_>>())),
         #[cfg(feature = "medir-memoria")]
         Some(a) if a == "--piso" => {
-            if let Err(e) = mem::floor::run(&args.next().unwrap_or_default().to_string_lossy()) {
+            let mut args = args.map(|a| a.to_string_lossy().into_owned());
+            let mode = args.next().unwrap_or_default();
+            let mut number = |or: u32| args.next().and_then(|a| a.parse().ok()).unwrap_or(or);
+            let done = if mode == "residente" { mem::resident::run(number(0), number(10).into(), number(1)) } else { mem::floor::run(&mode) };
+            if let Err(e) = done {
                 eprintln!("{e}");
             }
             return;

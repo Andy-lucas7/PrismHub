@@ -215,6 +215,8 @@ pub struct App {
     ov_handles: Option<(isize, NativeHandles)>,
     /// Desde quando não há nada nosso na tela.
     idle_since: Option<Instant>,
+    /// Com o app dormindo.
+    slim: Option<crate::system::slim::Slim>,
     /// Quando a GPU foi ligada.
     woke: Instant,
     size: (u32, u32),
@@ -390,6 +392,7 @@ impl App {
             handles,
             ov_handles: overlay_handles,
             idle_since: None,
+            slim: asleep.then(crate::system::slim::Slim::start),
             woke: Instant::now(),
             size: (width, height),
             scale,
@@ -467,6 +470,7 @@ impl App {
     /// Cria as superfícies e o áudio e, na primeira vez, o device. Nada a fazer se já acordado.
     fn wake(&mut self) -> Result<(), String> {
         self.idle_since = None;
+        self.slim = None;
         if self.surface.0.is_some() {
             return Ok(());
         }
@@ -582,6 +586,9 @@ impl App {
     fn sleep_when_idle(&mut self) {
         let seen = self.on_screen();
         if self.surface.0.is_none() {
+            if let Some(s) = &mut self.slim {
+                s.tick();
+            }
             // Voltou a aparecer sem o Windows pedir pintura (o jogo saiu da frente).
             if seen {
                 let _ = unsafe { windows::Win32::Graphics::Gdi::InvalidateRect(HWND(self.hwnd as _), None, false) };
@@ -607,10 +614,7 @@ impl App {
         self._sfx = None;
         self.handheld.status.rest(true);
         crate::window::input_pace(self.hwnd, true);
-        unsafe {
-            use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
-            let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
-        }
+        self.slim = Some(crate::system::slim::Slim::start());
         eprintln!("[prismhub] dormindo");
     }
 
