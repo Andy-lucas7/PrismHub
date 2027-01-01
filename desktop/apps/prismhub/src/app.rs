@@ -2515,7 +2515,7 @@ impl App {
         if self.idle {
             self.clock.set_refresh(refresh_hz(self.hwnd));
         }
-        self.gfx.wait_frame(&mut self.surface);
+        prof::span("esperar a tela", || self.gfx.wait_frame(&mut self.surface));
         let now = Instant::now();
         // Depois de uma pausa o tempo parado não é tempo de animação: o primeiro quadro anda um só.
         // O primeiro quadro depois de acordar faz tudo pela primeira vez (textos, blur, texturas): sai com
