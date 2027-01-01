@@ -29,7 +29,7 @@ use crate::system::controls::{self, Brightness};
 use crate::system::radios::{self, RadioWhich, Radios};
 use crate::system::DeviceStatus;
 use crate::ui::{fx, TextField};
-use layout::{AppRef, Item, Kind, Layout, Plate, Turn, Widget, COLS, MAX_PAGES, ROWS};
+use layout::{AppRef, Item, Kind, Layout, Plate, Turn, Widget, MAX_PAGES};
 use panel::{Change, Energy};
 use pen::R;
 
@@ -131,6 +131,7 @@ pub(crate) enum Cell {
     Turn(usize),
     Glass(usize),
     Plate(usize),
+    Scale(usize),
     Do(Do),
     New(Widget),
     File,
@@ -202,6 +203,8 @@ pub struct PcScreen {
     level: [Spring; MODES],
     editing: bool,
     edit: Spring,
+    /// Escala da página à vista, a caminho da escolhida.
+    zoom: Spring,
     page: usize,
     slide: Spring,
     /// Lugar de cada item na tela (x, y, largura, altura) e o quanto ele já apareceu.
@@ -283,6 +286,14 @@ fn rect_of(c: i32, r: i32, w: i32, h: i32) -> R {
     R::new(96.0 + c as f32 * 174.4, 132.0 + r as f32 * 170.4, w as f32 * 174.4 - 16.0, h as f32 * 170.4 - 16.0)
 }
 
+/// O canto da grade: a página encolhe em volta dele.
+const ORIGIN: [f32; 2] = [96.0, 132.0];
+
+/// Onde um lugar da grade cai na tela com a página em `zoom`.
+fn zoomed(r: R, zoom: f32) -> R {
+    R::new(ORIGIN[0] + (r.x - ORIGIN[0]) * zoom, ORIGIN[1] + (r.y - ORIGIN[1]) * zoom, r.w * zoom, r.h * zoom)
+}
+
 fn bar(v: f32) -> Spring {
     Spring::tactile(v).with_rest(0.002, 0.01)
 }
@@ -307,6 +318,7 @@ impl PcScreen {
             level: std::array::from_fn(|_| level()),
             editing: false,
             edit: level(),
+            zoom: Spring::expand(1.0).with_rest(0.001, 0.01),
             page: 0,
             slide: Spring::carousel(0.0).with_rest(0.001, 0.01),
             pos: HashMap::new(),
@@ -389,6 +401,7 @@ impl PcScreen {
         if !self.lay.seeded && self.lay.items.is_empty() {
             self.lay = Layout::load();
         }
+        self.zoom.snap(self.lay.zoom());
         if self.lay.look.wall == walls::DESKTOP {
             self.desktop = controls::wallpaper();
             if self.desktop.is_none() {
@@ -585,6 +598,8 @@ impl PcScreen {
             moving |= go(l);
         }
         self.edit.set_target(if self.editing { 1.0 } else { 0.0 });
+        self.zoom.set_target(self.lay.zoom());
+        moving |= go(&mut self.zoom);
         moving |= go(&mut self.edit) | go(&mut self.slide) | go(&mut self.scroll) | go(&mut self.pics_scroll) | go(&mut self.tick);
         for b in self.bars.iter_mut().flatten() {
             moving |= go(b);
@@ -728,7 +743,7 @@ impl PcScreen {
     /// Onde fica o menu de opções: ao lado do item em foco.
     fn menu_rect(&self) -> R {
         let h = 88.0 + self.todo().len() as f32 * 76.0;
-        let r = self.focused_item().map_or(R::new(750.0, 300.0, 0.0, 0.0), |i| rect_of(i.c, i.r, i.w, i.h));
+        let r = self.focused_item().map_or(R::new(750.0, 300.0, 0.0, 0.0), |i| zoomed(rect_of(i.c, i.r, i.w, i.h), self.lay.zoom()));
         let x = if r.x + r.w + 460.0 < 1880.0 { r.x + r.w + 28.0 } else { (r.x - 448.0).max(40.0) };
         R::new(x, (r.y + r.h * 0.5 - h * 0.5).clamp(40.0, 1040.0 - h), 420.0, h)
     }
@@ -743,7 +758,7 @@ impl PcScreen {
                     out.push((Cell::Console, R::new(176.0, 38.0, 64.0, 64.0)));
                     out.push((Cell::Tasks, TASKS));
                 }
-                out.extend(self.lay.items.iter().filter(|i| i.page == self.page).map(|i| (Cell::Item(i.uid), rect_of(i.c, i.r, i.w, i.h))));
+                out.extend(self.lay.items.iter().filter(|i| i.page == self.page).map(|i| (Cell::Item(i.uid), zoomed(rect_of(i.c, i.r, i.w, i.h), self.lay.zoom()))));
             }
             // O baralho se move: o ponteiro usa o que foi desenhado e as setas, `nav_deck`.
             Mode::Deck => {}
@@ -759,11 +774,11 @@ impl PcScreen {
             }
             Mode::Look => {
                 let (x, y) = (1216.0 + 40.0, 48.0);
-                out.extend((0..8).map(|i| (Cell::Wall(i), R::new(x + (i % 4) as f32 * 146.0, y + 142.0 + (i / 4) as f32 * 96.0, 132.0, 82.0))));
+                out.extend((0..8).map(|i| (Cell::Wall(i), R::new(x + (i % 4) as f32 * 146.0, y + 110.0 + (i / 4) as f32 * 94.0, 132.0, 82.0))));
                 for (c, at, w) in [(Cell::Animated(true), 0.0, 128.0), (Cell::Animated(false), 140.0, 116.0), (Cell::Desktop, 268.0, 176.0), (Cell::Photo, 456.0, 104.0)] {
-                    out.push((c, R::new(x + at, y + 338.0, w, 54.0)));
+                    out.push((c, R::new(x + at, y + 298.0, w, 54.0)));
                 }
-                out.extend((0..4).map(|i| (Cell::Font(i), R::new(x + (i % 2) as f32 * 288.0, y + 454.0 + (i / 2) as f32 * 66.0, 272.0, 54.0))));
+                out.extend((0..4).map(|i| (Cell::Font(i), R::new(x + (i % 2) as f32 * 288.0, y + 402.0 + (i / 2) as f32 * 64.0, 272.0, 54.0))));
                 let mut row = |y: f32, wide: [f32; 4], c: fn(usize) -> Cell| {
                     let mut x = x;
                     for (i, w) in wide.into_iter().enumerate() {
@@ -771,9 +786,10 @@ impl PcScreen {
                         x += w + 12.0;
                     }
                 };
-                row(y + 632.0, [118.0, 130.0, 170.0, 106.0], Cell::Turn);
-                row(y + 744.0, [138.0, 118.0, 114.0, 154.0], Cell::Plate);
-                out.extend((0..3).map(|i| (Cell::Glass(i), R::new(x + i as f32 * 192.0, y + 856.0, 176.0, 54.0))));
+                row(y + 572.0, [118.0, 130.0, 170.0, 106.0], Cell::Turn);
+                row(y + 678.0, [138.0, 118.0, 114.0, 154.0], Cell::Plate);
+                out.extend((0..3).map(|i| (Cell::Glass(i), R::new(x + i as f32 * 192.0, y + 784.0, 176.0, 54.0))));
+                out.extend((0..layout::SCALES.len()).map(|i| (Cell::Scale(i), R::new(x + i as f32 * 144.0, y + 890.0, 132.0, 54.0))));
             }
             Mode::Menu => {
                 let r = self.menu_rect();
@@ -1181,7 +1197,7 @@ impl PcScreen {
         let cells = self.cells(self.mode);
         let cur = self.foc();
         let side = matches!(d, Direction::Left | Direction::Right);
-        let top = |c: Cell| matches!(c, Cell::Cat | Cell::Console);
+        let top = |c: Cell| matches!(c, Cell::Cat | Cell::Console | Cell::Tasks);
         let Some(&(_, from)) = cells.iter().find(|c| c.0 == cur) else {
             if side && self.mode == Mode::Home {
                 return self.flip(if d == Direction::Right { 1 } else { -1 }, true);
@@ -1239,9 +1255,10 @@ impl PcScreen {
             h.page = self.page;
             return self.carry(0, 0);
         }
+        let cols = self.lay.cols();
         let next = self.lay.items.iter().filter(|i| i.page == self.page).min_by_key(|i| {
-            let x = if by > 0 { i.c } else { COLS - i.c - i.w };
-            if edge { (i.r - from).abs() * 4 + x } else { i.r * COLS + i.c }
+            let x = if by > 0 { i.c } else { cols - i.c - i.w };
+            if edge { (i.r - from).abs() * 4 + x } else { i.r * cols + i.c }
         });
         self.focus[0] = next.map_or(Cell::Cat, |i| Cell::Item(i.uid));
     }
@@ -1324,19 +1341,20 @@ impl PcScreen {
 
     /// Anda com o item na mão: ícone sobre ícone prepara a pasta, o resto abre espaço.
     fn carry(&mut self, dx: i32, dy: i32) {
+        let (cols, rows) = (self.lay.cols(), self.lay.rows());
         let Some(h) = &mut self.held else { return };
         let Some(it) = h.undo.get(h.uid).cloned() else { return };
         let (c, r) = (h.c + dx, h.r + dy);
         // Passou da ponta: a página vira e ele vai junto.
-        if dx != 0 && (c < 0 || c + it.w > COLS) {
+        if dx != 0 && (c < 0 || c + it.w > cols) {
             let pages = (h.undo.pages() + 1).min(MAX_PAGES) as i32;
             let to = h.page as i32 + dx;
             if (0..pages).contains(&to) {
-                h.c = if dx > 0 { 0 } else { COLS - it.w };
+                h.c = if dx > 0 { 0 } else { cols - it.w };
                 return self.flip(dx, true);
             }
         }
-        (h.c, h.r) = (c.clamp(0, COLS - it.w), r.clamp(0, ROWS - it.h));
+        (h.c, h.r) = (c.clamp(0, cols - it.w), r.clamp(0, rows - it.h));
         let under = matches!(it.kind, Kind::App(_)).then(|| h.undo.icon_at(h.page, h.c, h.r, h.uid).map(|i| i.uid)).flatten();
         h.into = under;
         self.lay = h.undo.clone();
@@ -1615,6 +1633,7 @@ impl PcScreen {
                 self.lay.look.plate = Plate::ALL[i].0;
                 self.dirty = true;
             }
+            Cell::Scale(i) => self.set_scale(i),
             Cell::Do(d) => self.do_it(d),
             Cell::New(w) => match self.lay.add(Kind::Widget(w), self.page) {
                 Some(uid) => {
@@ -1645,6 +1664,19 @@ impl PcScreen {
             }
             // As cartas são do baralho: `click` e `nav_deck`.
             Cell::Search | Cell::Name | Cell::Card(_) | Cell::CardClose(_) => {}
+        }
+    }
+
+    fn set_scale(&mut self, i: usize) {
+        if !self.lay.set_scale(i) {
+            return self.toast("Não cabe tudo nesse tamanho");
+        }
+        self.dirty = true;
+        // A página à vista segue o item em foco, se ele mudou de página.
+        let page = self.focused_item().map_or(self.page.min(self.lay.pages() - 1), |it| it.page);
+        if page != self.page {
+            self.page = page;
+            self.slide.set_target(page as f32);
         }
     }
 
@@ -1915,7 +1947,7 @@ impl PcScreen {
         }
         if let Some((w, h)) = self.held.as_ref().and_then(|h| h.undo.get(h.uid)).map(|i| (i.w, i.h)) {
             let (c, r) = self.slot(x, y, w, h);
-            let (c, r) = (c.clamp(0, COLS - w), r.clamp(0, ROWS - h));
+            let (c, r) = (c.clamp(0, self.lay.cols() - w), r.clamp(0, self.lay.rows() - h));
             if let Some(h) = &mut self.held {
                 if (h.c, h.r) != (c, r) {
                     (h.c, h.r) = (c, r);
@@ -2048,6 +2080,55 @@ fn pictures() -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ida(s: &mut PcScreen, from: Cell, d: Direction) -> Cell {
+        s.focus[0] = from;
+        s.walk(d);
+        s.focus[0]
+    }
+
+    #[test]
+    fn do_botao_dos_apps_abertos_a_esquerda_vai_aos_botoes_do_topo() {
+        let mut s = PcScreen::new();
+        s.lay.seed(&[AppRef { id: "a".into(), name: "a".into() }]);
+        assert_eq!(ida(&mut s, Cell::Tasks, Direction::Left), Cell::Console);
+        assert_eq!(ida(&mut s, Cell::Console, Direction::Left), Cell::Cat);
+        assert_eq!(ida(&mut s, Cell::Cat, Direction::Left), Cell::Cat);
+        assert_eq!(ida(&mut s, Cell::Cat, Direction::Right), Cell::Console);
+        assert_eq!(ida(&mut s, Cell::Console, Direction::Right), Cell::Tasks);
+        assert_eq!(ida(&mut s, Cell::Tasks, Direction::Right), Cell::Tasks);
+        assert_eq!(s.page, 0, "o topo não vira a página");
+    }
+
+    /// Em todos os tamanhos: as setas alcançam tudo o que está na página, a partir de qualquer lugar.
+    #[test]
+    fn as_setas_alcancam_tudo_em_todos_os_tamanhos() {
+        let apps: Vec<AppRef> = (0..14).map(|n| AppRef { id: n.to_string(), name: n.to_string() }).collect();
+        for scale in 0..layout::SCALES.len() {
+            let mut s = PcScreen::new();
+            s.lay.seed(&apps);
+            assert!(s.lay.set_scale(scale));
+            for page in 0..s.lay.pages() {
+                s.page = page;
+                let all: Vec<Cell> = s.cells(Mode::Home).iter().map(|c| c.0).collect();
+                for &start in &all {
+                    let mut seen = vec![start];
+                    let mut at = 0;
+                    while at < seen.len() {
+                        for d in [Direction::Up, Direction::Down, Direction::Left, Direction::Right] {
+                            s.page = page;
+                            let to = ida(&mut s, seen[at], d);
+                            if s.page == page && !seen.contains(&to) {
+                                seen.push(to);
+                            }
+                        }
+                        at += 1;
+                    }
+                    assert_eq!(seen.len(), all.len(), "tamanho {scale}, página {page}, de {start:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_barra_vale_o_ponto_tocado() {

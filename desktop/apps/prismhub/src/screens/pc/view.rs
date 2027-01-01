@@ -11,7 +11,7 @@ use prism_ui::Direction;
 
 use super::layout::{self, AppRef, Item, Kind, Plate, Turn, Widget};
 use super::pen::{grow, lerp, lerp_r, stagger, white, At, Pen, HEAD, R};
-use super::{folder_rect, panel, rect_of, walls, Cell, Do, Mode, PcScreen, BRIGHT, Q, SLIDER, TASKS, VOLUME};
+use super::{folder_rect, panel, rect_of, walls, zoomed, Cell, Do, Mode, PcScreen, BRIGHT, ORIGIN, Q, SLIDER, TASKS, VOLUME};
 use crate::screens::tv::paint::Painter;
 use crate::system::radios::RadioWhich;
 use crate::ui::fx;
@@ -140,11 +140,12 @@ impl PcScreen {
         self.draw_wall(&mut c);
 
         let sc = 1.0 - 0.05 * deep - 0.045 * edit * (1.0 - look) - 0.36 * look;
-        let g = c.with([960.0, 540.0], sc, 0.0, [-316.0 * look, 0.0], 1.0, |p| p.on_screen(R::new(96.0, 132.0, 174.4, 170.4)));
+        let zoom = self.zoom.value;
+        let g = c.with([960.0, 540.0], sc, 0.0, [-316.0 * look, 0.0], 1.0, |p| p.on_screen(zoomed(R::new(ORIGIN[0], ORIGIN[1], 174.4, 170.4), zoom)));
         self.grid = g;
         c.with([960.0, 540.0], sc, 0.0, [-316.0 * look, 0.0], 1.0, |c| {
             if edit > 0.01 {
-                self.draw_slots(c, edit);
+                c.zoomed(ORIGIN, zoom, self.lay.zoom(), |c| self.draw_slots(c, edit));
             }
             let count = self.lay.pages() + usize::from(self.held.is_some());
             for i in 0..count.max(self.page + 1) {
@@ -212,8 +213,9 @@ impl PcScreen {
 
     fn draw_slots(&self, c: &mut Ctx, edit: f32) {
         c.z = BACK;
-        for i in 0..layout::COLS * layout::ROWS {
-            let r = rect_of(i % layout::COLS, i / layout::COLS, 1, 1);
+        let cols = self.lay.cols();
+        for i in 0..cols * self.lay.rows() {
+            let r = rect_of(i % cols, i / cols, 1, 1);
             c.stroke(grow(r, -4.0), 34.0, 2.0, white(0.1 * edit));
         }
         if let Some(h) = &self.held {
@@ -246,6 +248,11 @@ impl PcScreen {
     }
 
     fn draw_items(&mut self, c: &mut Ctx, page: usize, lag: f32, cat: f32) {
+        let (zoom, ink) = (self.zoom.value, self.lay.zoom());
+        c.zoomed(ORIGIN, zoom, ink, |c| self.draw_grid(c, page, lag, cat));
+    }
+
+    fn draw_grid(&mut self, c: &mut Ctx, page: usize, lag: f32, cat: f32) {
         let held = self.held.as_ref().map(|h| (h.uid, h.into));
         let live = page == self.page && self.mode == Mode::Home;
         let mut list: Vec<Item> = self.lay.items.iter().filter(|i| i.page == page).cloned().collect();
@@ -255,7 +262,7 @@ impl PcScreen {
         for it in list {
             let Some(pos) = self.pos.get(&it.uid) else { continue };
             let [x, y, w, h, born] = std::array::from_fn(|i| pos[i].value);
-            let r = R::new(x + lag * (it.c as f32 + it.w as f32 * 0.5 - 5.0) * 0.45, y, w.max(8.0), h.max(8.0));
+            let r = R::new(x + lag * (it.c as f32 + it.w as f32 * 0.5 - self.lay.cols() as f32 * 0.5) * 0.45, y, w.max(8.0), h.max(8.0));
             let cell = Cell::Item(it.uid);
             if live {
                 c.hits.push((c.on_screen(r), cell));
@@ -724,7 +731,7 @@ impl PcScreen {
         let n = self.inside().len();
         let to = folder_rect(n);
         let from = self.lay.get(self.folder).map_or(to, |i| {
-            let r = rect_of(i.c, i.r, i.w, i.h);
+            let r = zoomed(rect_of(i.c, i.r, i.w, i.h), self.lay.zoom());
             R::new(r.x + r.w * 0.5 - 52.0, r.y + 6.0, 104.0, 104.0)
         });
         let r = lerp_r(from, to, v);
@@ -808,10 +815,10 @@ impl PcScreen {
     }
 
     fn look_panel(&self, c: &mut Ctx, v: f32) {
-        let r = R::new(1216.0, 48.0, 656.0, 952.0);
+        let r = R::new(1216.0, 40.0, 656.0, 1000.0);
         c.panel(r, 56.0, v.min(1.0));
-        c.text("Aparência", head(44.0, 600), 1258.0, 104.0, At::Left, white(1.0));
-        for (s, y) in [("Fundo", 170.0), ("Fonte do relógio", 482.0), ("Troca de página", 660.0), ("Ícones", 772.0), ("Vidro", 884.0)] {
+        c.text("Aparência", head(44.0, 600), 1258.0, 92.0, At::Left, white(1.0));
+        for (s, y) in [("Fundo", 136.0), ("Fonte do relógio", 428.0), ("Troca de página", 598.0), ("Ícones", 704.0), ("Vidro", 810.0), ("Tamanho", 916.0)] {
             c.text(s, head(24.0, 600), 1258.0, y, At::Left, white(0.66));
         }
         let look = &self.lay.look;
@@ -840,6 +847,7 @@ impl PcScreen {
                         Cell::Turn(i) => (look.turn == Turn::ALL[i].0, Turn::ALL[i].1, HEAD),
                         Cell::Glass(i) => (look.glass == i, layout::GLASS[i].0, HEAD),
                         Cell::Plate(i) => (look.plate == Plate::ALL[i].0, Plate::ALL[i].1, HEAD),
+                        Cell::Scale(i) => (look.scale == i, layout::SCALES[i].0, HEAD),
                         _ => (false, "", HEAD),
                     };
                     let on = fx::on(("pc.set", cell), on);
