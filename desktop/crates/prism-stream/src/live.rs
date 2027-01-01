@@ -70,38 +70,47 @@ fn half(src: &Image) -> Image {
 /// Média móvel de raio `r`, na horizontal e na vertical.
 fn box_blur(img: &mut Image, r: usize) {
     let (w, h) = (img.w as usize, img.h as usize);
-    let mut line = Vec::new();
-    let mut pass = |data: &mut [u8], start: usize, step: usize, n: usize| {
-        line.clear();
-        line.extend((0..n).map(|i| {
-            let p = start + i * step;
-            [data[p] as u32, data[p + 1] as u32, data[p + 2] as u32]
-        }));
-        let at = |i: isize| line[i.clamp(0, n as isize - 1) as usize];
-        let r = r as isize;
-        let mut sum = [0u32; 3];
-        for i in -r..=r {
-            let v = at(i);
-            for c in 0..3 {
-                sum[c] += v[c];
+    let stride = w * 4;
+    // Divisão por multiplicação, arredondada, em 16 bits: assim o compilador faz 8 canais por instrução.
+    let k = ((1u32 << 16) / (2 * r as u32 + 1)) as u16;
+    let mean = |sum: u16| (((u32::from(sum) * u32::from(k)) >> 16) as u16 + (sum.wrapping_mul(k) >> 15)) as u8;
+    let mut mid = vec![0u8; img.rgba.len()];
+    let mut sum = vec![0u16; stride];
+    // Na horizontal, a linha com a borda repetida, somada a ela mesma deslocada: até 7 somas de uma vez saem
+    // mais baratas que a média móvel, que depende do pixel anterior.
+    let mut line = vec![0u8; stride + 8 * r];
+    for (from, to) in img.rgba.chunks_exact(stride).zip(mid.chunks_exact_mut(stride)) {
+        line[4 * r..][..stride].copy_from_slice(from);
+        for i in 0..r {
+            line[4 * i..][..4].copy_from_slice(&from[..4]);
+            line[4 * r + stride + 4 * i..][..4].copy_from_slice(&from[stride - 4..]);
+        }
+        sum.fill(0);
+        for d in 0..=2 * r {
+            for (s, v) in sum.iter_mut().zip(&line[4 * d..]) {
+                *s += *v as u16;
             }
         }
-        // Divisão por multiplicação: este é o laço quente.
-        let k = (1u32 << 16) / (2 * r as u32 + 1);
-        for i in 0..n as isize {
-            let p = start + i as usize * step;
-            let (add, sub) = (at(i + r + 1), at(i - r));
-            for c in 0..3 {
-                data[p + c] = ((sum[c] * k + (1 << 15)) >> 16) as u8;
-                sum[c] = sum[c] + add[c] - sub[c];
-            }
+        for (o, s) in to.iter_mut().zip(&sum) {
+            *o = mean(*s);
         }
-    };
-    for y in 0..h {
-        pass(&mut img.rgba, y * w * 4, 4, w);
     }
-    for x in 0..w {
-        pass(&mut img.rgba, x * 4, w * 4, h);
+    // Na vertical, a linha inteira de uma vez: coluna por coluna, cada pixel sairia de outra linha de cache.
+    let row = |i: usize| {
+        let y = i.saturating_sub(r).min(h - 1);
+        &mid[y * stride..][..stride]
+    };
+    sum.fill(0);
+    for i in 0..=2 * r {
+        for (s, v) in sum.iter_mut().zip(row(i)) {
+            *s += *v as u16;
+        }
+    }
+    for (y, out) in img.rgba.chunks_exact_mut(stride).enumerate() {
+        for (((o, s), a), b) in out.iter_mut().zip(&mut sum).zip(row(y + 2 * r + 1)).zip(row(y)) {
+            *o = mean(*s);
+            *s = (*s + *a as u16).wrapping_sub(*b as u16);
+        }
     }
 }
 
@@ -271,6 +280,29 @@ fn run(mon: HMONITOR, region: RECT, stop: &AtomicBool, sharp: &AtomicBool, put: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Cada pixel é a média da vizinhança, com a borda repetida: na horizontal e depois na vertical.
+    #[test]
+    fn blur_is_the_plain_mean_of_the_neighbors() {
+        for (w, h, r) in [(23usize, 17usize, 3usize), (16, 9, 1), (2, 5, 3), (1, 1, 3)] {
+            let rgba: Vec<u8> = (0..w * h * 4).map(|i| if i % 4 == 3 { 255 } else { (i * 7919 % 251) as u8 }).collect();
+            let k = (1u32 << 16) / (2 * r as u32 + 1);
+            let pass = |src: &[u8], dx: isize, dy: isize| -> Vec<u8> {
+                let at = |x: isize, y: isize, c: usize| src[(y.clamp(0, h as isize - 1) as usize * w + x.clamp(0, w as isize - 1) as usize) * 4 + c] as u32;
+                (0..w * h * 4)
+                    .map(|i| {
+                        let (x, y) = ((i / 4 % w) as isize, (i / 4 / w) as isize);
+                        let sum: u32 = (-(r as isize)..=r as isize).map(|d| at(x + d * dx, y + d * dy, i % 4)).sum();
+                        ((sum * k + (1 << 15)) >> 16) as u8
+                    })
+                    .collect()
+            };
+            let want = pass(&pass(&rgba, 1, 0), 0, 1);
+            let mut got = Image { w: w as u32, h: h as u32, rgba };
+            box_blur(&mut got, r);
+            assert_eq!(got.rgba, want, "{w}x{h} raio {r}");
+        }
+    }
 
     #[test]
     fn blur_keeps_flat_color_and_spreads_a_dot() {
