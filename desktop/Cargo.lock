@@ -1066,7 +1066,7 @@ dependencies = [
 [[package]]
 name = "nivra"
 version = "0.1.5"
-source = "git+https://github.com/Andy-lucas7/nivra?rev=638d8494e90c19d6d38b24288dc00169a29c780b#638d8494e90c19d6d38b24288dc00169a29c780b"
+source = "git+https://github.com/Andy-lucas7/nivra?rev=694457f13574228000f3bdf291f44dd216152524#694457f13574228000f3bdf291f44dd216152524"
 dependencies = [
  "bytemuck",
  "cosmic-text",
@@ -1294,6 +1294,7 @@ dependencies = [
  "embed-resource",
  "image",
  "nivra",
+ "pollster",
  "prism-cat",
  "prism-library",
  "prism-stream",
