@@ -1,7 +1,7 @@
 //! O que a sobreposição faz no Windows sem tocar no jogo (sem hook de DirectX):
 //! descobrir o jogo em primeiro plano, capturar a tela, mandar teclas (Game Bar e atalhos dos
 //! emuladores), volume por processo (WASAPI), plano de energia, brilho e luz noturna (rampa de
-//! gama) e números do sistema (CPU, RAM, GPU).
+//! gama). Os números do sistema ficam em [`super::telemetry`].
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
@@ -20,13 +20,8 @@ use windows::Win32::Media::Audio::{
     MMDeviceEnumerator,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
-use windows::Win32::System::Performance::{
-    PdhAddEnglishCounterW, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW, PDH_FMT_COUNTERVALUE_ITEM_W,
-    PDH_FMT_DOUBLE,
-};
-use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{
-    GetProcessTimes, GetSystemTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
 };
 use windows::Win32::UI::ColorSystem::SetDeviceGammaRamp;
@@ -503,80 +498,6 @@ pub fn set_gamma(brightness: f32, warmth: f32) -> bool {
         let ok = SetDeviceGammaRamp(dc, ramp.as_ptr().cast()).as_bool();
         ReleaseDC(HWND::default(), dc);
         ok
-    }
-}
-
-// ───────────────────────── Números do sistema ─────────────────────────
-
-/// CPU (%), RAM usada (GB) e total, GPU 3D (%) quando o contador existe.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Stats {
-    pub cpu: f32,
-    pub ram_used: f32,
-    pub ram_total: f32,
-    pub gpu: Option<f32>,
-}
-
-pub struct Probe {
-    last: Option<(u64, u64)>,
-    pdh: Option<(isize, isize)>,
-}
-
-fn ft(f: FILETIME) -> u64 {
-    ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64
-}
-
-impl Probe {
-    pub fn new() -> Self {
-        let pdh = unsafe {
-            let mut q = 0isize;
-            let mut c = 0isize;
-            let path: Vec<u16> = "\\GPU Engine(*engtype_3D)\\Utilization Percentage\0".encode_utf16().collect();
-            if PdhOpenQueryW(PCWSTR::null(), 0, &mut q) == 0 && PdhAddEnglishCounterW(q, PCWSTR(path.as_ptr()), 0, &mut c) == 0 {
-                let _ = PdhCollectQueryData(q);
-                Some((q, c))
-            } else {
-                None
-            }
-        };
-        Self { last: None, pdh }
-    }
-
-    pub fn sample(&mut self) -> Stats {
-        let mut s = Stats::default();
-        unsafe {
-            let (mut idle, mut kern, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
-            if GetSystemTimes(Some(&mut idle), Some(&mut kern), Some(&mut user)).is_ok() {
-                let (i, t) = (ft(idle), ft(kern) + ft(user));
-                if let Some((li, lt)) = self.last {
-                    let dt = t.saturating_sub(lt).max(1);
-                    s.cpu = 100.0 * (1.0 - i.saturating_sub(li) as f32 / dt as f32);
-                }
-                self.last = Some((i, t));
-            }
-            let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-            if GlobalMemoryStatusEx(&mut m).is_ok() {
-                let gb = 1024.0 * 1024.0 * 1024.0;
-                s.ram_total = m.ullTotalPhys as f32 / gb;
-                s.ram_used = (m.ullTotalPhys - m.ullAvailPhys) as f32 / gb;
-            }
-            if let Some((q, c)) = self.pdh {
-                if PdhCollectQueryData(q) == 0 {
-                    let (mut size, mut count) = (0u32, 0u32);
-                    let _ = PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, &mut size, &mut count, None);
-                    if size > 0 {
-                        let n = size as usize / std::mem::size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>() + 1;
-                        let mut buf: Vec<PDH_FMT_COUNTERVALUE_ITEM_W> = Vec::with_capacity(n);
-                        if PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, &mut size, &mut count, Some(buf.as_mut_ptr())) == 0 {
-                            buf.set_len(count as usize);
-                            let total: f64 = buf.iter().map(|it| it.FmtValue.Anonymous.doubleValue).sum();
-                            s.gpu = Some(total.min(100.0) as f32);
-                        }
-                    }
-                }
-            }
-        }
-        s
     }
 }
 

@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::HWND;
 
-use super::sys::{self, Probe, Stats};
+use super::sys;
+use super::telemetry::{Probe, Stats};
 use super::{monitors, tasks, win};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
