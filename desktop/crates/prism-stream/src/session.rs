@@ -1098,15 +1098,23 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
             let mut data = Vec::with_capacity(kbps as usize * 1000 / 8 / fps as usize * 2 + 64);
             let converted = began.elapsed();
             l.at(Stage::Encode);
-            let key = enc.encode(idr, &mut data)?;
+            let mut key = enc.encode(idr, &mut data)?;
             if data.is_empty() {
                 continue;
             }
             meter.sent(converted, began.elapsed() - converted);
             sent = now;
-            l.queued.fetch_add(1, Relaxed);
-            if tx.send(Job::Video { data, key, stamp, at: now, fec, gap }).is_err() {
-                return Ok(());
+            loop {
+                l.queued.fetch_add(1, Relaxed);
+                if tx.send(Job::Video { data, key, stamp, at: now, fec, gap }).is_err() {
+                    return Ok(());
+                }
+                // Codificador do Windows que atrasou: manda o que sobrou em vez de ficar um quadro atrás.
+                data = Vec::new();
+                match enc.take(&mut data) {
+                    Some(k) => key = k,
+                    None => break,
+                }
             }
             trouble = None;
             say("live");

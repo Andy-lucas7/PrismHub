@@ -39,6 +39,15 @@ impl Encoder {
         }
     }
 
+    /// Quadro que o codificador soltou atrasado, além do já devolvido por [`Self::encode`]. O NVENC
+    /// entrega um por um e nunca tem.
+    pub fn take(&mut self, out: &mut Vec<u8>) -> Option<bool> {
+        match self {
+            Self::Nvenc(_) => None,
+            Self::Mft(m) => m.take(out),
+        }
+    }
+
     /// Acrescenta o quadro codificado em `out` (vazio se o codificador ainda não soltou) e diz se é completo.
     pub fn encode(&mut self, idr: bool, out: &mut Vec<u8>) -> Result<bool, String> {
         match self {

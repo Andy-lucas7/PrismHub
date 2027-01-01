@@ -1,10 +1,13 @@
 //! Codificador de hardware pelo Media Foundation: o caminho de quem não tem NVIDIA (AMD e Intel).
 
+use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
 
 use windows::core::{Interface, GUID, VARIANT};
-use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Multithread, ID3D11Texture2D};
+use windows::Win32::Graphics::Direct3D11::{
+    ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D, D3D11_TEXTURE2D_DESC,
+};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -12,11 +15,25 @@ use windows::Win32::System::Com::CoTaskMemFree;
 use crate::nvenc::Settings;
 use crate::Codec;
 
+/// Texturas que o codificador pode segurar ao mesmo tempo; passou disso, ele descartou algum quadro.
+const HELD: usize = 8;
+
 pub struct Mft {
     t: IMFTransform,
     ev: IMFMediaEventGenerator,
     api: ICodecAPI,
+    dev: ID3D11Device,
+    ctx: ID3D11DeviceContext,
+    /// Onde a captura escreve cada quadro.
     input: ID3D11Texture2D,
+    /// Cópias entregues ao codificador e ainda sem saída, da mais antiga à mais nova. O codificador
+    /// lê depois do `ProcessInput`: sem cópia própria, o quadro seguinte escreveria por cima.
+    busy: VecDeque<ID3D11Texture2D>,
+    free: Vec<ID3D11Texture2D>,
+    /// Quadros codificados que ainda não foram entregues, com a marca de quadro completo.
+    ready: VecDeque<(Vec<u8>, bool)>,
+    /// Saídas já retiradas do codificador.
+    produced: u64,
     _mgr: IMFDXGIDeviceManager,
     /// Pedidos de entrada ainda não atendidos.
     needs: u32,
@@ -27,6 +44,11 @@ pub struct Mft {
 }
 
 unsafe impl Send for Mft {}
+
+/// Buffer de um quadro, em **bytes** (no NVENC o `vbv_size` é em bits).
+fn frame_bytes(kbps: u32, fps: u32) -> u32 {
+    kbps.saturating_mul(125) / fps.max(1)
+}
 
 fn pair(a: u32, b: u32) -> u64 {
     (a as u64) << 32 | b as u64
@@ -62,7 +84,7 @@ impl Mft {
             };
             set(&CODECAPI_AVEncCommonRateControlMode, (eAVEncCommonRateControlMode_CBR.0 as u32).into());
             set(&CODECAPI_AVEncCommonMeanBitRate, (s.kbps * 1000).into());
-            set(&CODECAPI_AVEncCommonBufferSize, (s.kbps * 1000 / s.fps).into());
+            set(&CODECAPI_AVEncCommonBufferSize, frame_bytes(s.kbps, s.fps).into());
             set(&CODECAPI_AVLowLatencyMode, true.into());
             set(&CODECAPI_AVEncMPVDefaultBPictureCount, 0u32.into());
             set(&CODECAPI_AVEncMPVGOPSize, 0x7fff_ffffu32.into());
@@ -98,7 +120,23 @@ impl Mft {
             t.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).map_err(e("início"))?;
             t.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(e("início"))?;
             let ev = t.cast().map_err(e("eventos"))?;
-            Ok(Self { t, ev, api, input: input.clone(), _mgr: mgr, needs: 0, fps: s.fps, n: 0, head })
+            Ok(Self {
+                t,
+                ev,
+                api,
+                dev: dev.clone(),
+                ctx: dev.GetImmediateContext().map_err(e("dispositivo"))?,
+                input: input.clone(),
+                busy: VecDeque::new(),
+                free: Vec::new(),
+                ready: VecDeque::new(),
+                produced: 0,
+                _mgr: mgr,
+                needs: 0,
+                fps: s.fps,
+                n: 0,
+                head,
+            })
         }
     }
 
@@ -130,48 +168,82 @@ impl Mft {
 
     pub fn set_bitrate(&mut self, kbps: u32) -> Result<(), String> {
         unsafe {
-            let _ = self.api.SetValue(&CODECAPI_AVEncCommonBufferSize, &(kbps * 1000 / self.fps).into());
+            let _ = self.api.SetValue(&CODECAPI_AVEncCommonBufferSize, &frame_bytes(kbps, self.fps).into());
             self.api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &(kbps * 1000).into()).map_err(e("bitrate"))
         }
     }
 
-    /// Lê eventos até `want`. Falso se o tempo acabar.
-    unsafe fn until(&mut self, want: MF_EVENT_TYPE, end: Instant) -> Result<bool, String> {
-        loop {
-            if want == METransformNeedInput && self.needs > 0 {
-                self.needs -= 1;
-                return Ok(true);
+    /// Trata um evento, se houver. A saída pronta é retirada na hora, seja o que for que se esteja
+    /// esperando: um aviso descartado deixaria o codificador parado com o quadro dentro.
+    unsafe fn pump(&mut self) -> Result<bool, String> {
+        match self.ev.GetEvent(MF_EVENT_FLAG_NO_WAIT) {
+            Ok(v) => {
+                let k = MF_EVENT_TYPE(v.GetType().map_err(e("eventos"))? as i32);
+                if k == METransformNeedInput {
+                    self.needs += 1;
+                } else if k == METransformHaveOutput {
+                    self.pull()?;
+                }
+                Ok(true)
             }
-            match self.ev.GetEvent(MF_EVENT_FLAG_NO_WAIT) {
-                Ok(v) => {
-                    let k = MF_EVENT_TYPE(v.GetType().map_err(e("eventos"))? as i32);
-                    if k == METransformNeedInput {
-                        self.needs += 1;
-                    } else if k == want {
-                        return Ok(true);
-                    }
+            Err(x) if x.code() == MF_E_NO_EVENTS_AVAILABLE => Ok(false),
+            Err(x) => Err(e("eventos")(x)),
+        }
+    }
+
+    /// Lê eventos até `done`. Falso se o tempo acabar.
+    unsafe fn until(&mut self, done: impl Fn(&Self) -> bool, wait: Duration) -> Result<bool, String> {
+        let end = Instant::now() + wait;
+        while !done(self) {
+            if !self.pump()? {
+                if Instant::now() > end {
+                    return Ok(false);
                 }
-                Err(x) if x.code() == MF_E_NO_EVENTS_AVAILABLE => {
-                    if Instant::now() > end {
-                        return Ok(false);
-                    }
-                    std::thread::sleep(Duration::from_micros(200));
-                }
-                Err(x) => return Err(e("eventos")(x)),
+                std::thread::sleep(Duration::from_micros(200));
             }
         }
+        Ok(true)
+    }
+
+    /// Copia o quadro atual para uma textura que o codificador não esteja lendo.
+    unsafe fn copy_input(&mut self) -> Result<ID3D11Texture2D, String> {
+        let spare = if self.busy.len() < HELD { self.free.pop() } else { self.busy.pop_front() };
+        let t = match spare {
+            Some(t) => t,
+            None => {
+                let mut d = D3D11_TEXTURE2D_DESC::default();
+                self.input.GetDesc(&mut d);
+                let mut t = None;
+                self.dev.CreateTexture2D(&d, None, Some(&mut t)).map_err(e("quadro"))?;
+                t.ok_or("quadro: sem textura")?
+            }
+        };
+        self.ctx.CopyResource(&t, &self.input);
+        self.ctx.Flush();
+        self.busy.push_back(t.clone());
+        Ok(t)
+    }
+
+    /// Acrescenta em `out` o quadro codificado mais antigo à espera e diz se é completo.
+    pub fn take(&mut self, out: &mut Vec<u8>) -> Option<bool> {
+        let (mut data, key) = self.ready.pop_front()?;
+        out.append(&mut data);
+        Some(key)
     }
 
     pub fn encode(&mut self, idr: bool, out: &mut Vec<u8>) -> Result<bool, String> {
         unsafe {
-            let end = Instant::now() + Duration::from_millis(500);
-            if !self.until(METransformNeedInput, end)? {
+            // Saídas que atrasaram desde o quadro anterior.
+            while self.pump()? {}
+            if !self.until(|m| m.needs > 0, Duration::from_millis(500))? {
                 return Err("o codificador parou de aceitar quadros".into());
             }
+            self.needs -= 1;
             if idr {
                 let _ = self.api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &1u32.into());
             }
-            let b = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &self.input, 0, false).map_err(e("quadro"))?;
+            let frame = self.copy_input()?;
+            let b = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &frame, 0, false).map_err(e("quadro"))?;
             if let Ok(b2) = b.cast::<IMF2DBuffer>() {
                 let _ = b.SetCurrentLength(b2.GetContiguousLength().unwrap_or(0));
             }
@@ -181,34 +253,37 @@ impl Mft {
             let _ = s.SetSampleTime(self.n * dur);
             let _ = s.SetSampleDuration(dur);
             self.n += 1;
+            let next = self.produced + 1;
             self.t.ProcessInput(0, &s, 0).map_err(e("quadro"))?;
             // Alguns codificadores seguram o primeiro quadro: ele sai junto do próximo.
-            if !self.until(METransformHaveOutput, Instant::now() + Duration::from_millis(60))? {
-                return Ok(false);
-            }
-            self.pull(out)
+            self.until(|m| m.produced >= next, Duration::from_millis(60))?;
+            Ok(self.take(out).unwrap_or(false))
         }
     }
 
-    unsafe fn pull(&mut self, out: &mut Vec<u8>) -> Result<bool, String> {
+    unsafe fn pull(&mut self) -> Result<(), String> {
         let mut d = [MFT_OUTPUT_DATA_BUFFER::default()];
         let mut st = 0;
         let r = self.t.ProcessOutput(0, &mut d, &mut st);
         let sample = ManuallyDrop::take(&mut d[0].pSample);
         drop(ManuallyDrop::take(&mut d[0].pEvents));
         r.map_err(e("saída"))?;
-        let Some(s) = sample else { return Ok(false) };
+        let Some(s) = sample else { return Ok(()) };
         let key = s.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
         let b = s.ConvertToContiguousBuffer().map_err(e("saída"))?;
         let (mut p, mut n) = (std::ptr::null_mut(), 0);
         b.Lock(&mut p, None, Some(&mut n)).map_err(e("saída"))?;
         let data = std::slice::from_raw_parts(p, n as usize);
+        let mut out = Vec::with_capacity(data.len() + self.head.len());
         if key && !self.head.is_empty() && !data.windows(self.head.len().min(16)).take(64).any(|w| self.head.starts_with(w)) {
             out.extend_from_slice(&self.head);
         }
         out.extend_from_slice(data);
         let _ = b.Unlock();
-        Ok(key)
+        self.ready.push_back((out, key));
+        self.produced += 1;
+        self.free.extend(self.busy.pop_front());
+        Ok(())
     }
 }
 
