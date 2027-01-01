@@ -122,10 +122,21 @@ pub fn event(what: &str) {
     });
 }
 
+/// A thread que desenha.
+static WINDOW: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
+
 /// Junta às notas as partes que a Nivra mede.
 pub fn listen() {
     if P.with(|p| p.borrow().on) {
-        nivra::trace::listen(note);
+        WINDOW.get_or_init(|| std::thread::current().id());
+        nivra::trace::listen(|what, ms| {
+            if WINDOW.get() == Some(&std::thread::current().id()) {
+                note(what, ms);
+            } else if ms > 1.0 {
+                // Sai na ordem dos engasgos: mostra se um trecho de outra thread caiu em cima do quadro.
+                say!("[prof] em outra thread: {what} {ms:.1} ms");
+            }
+        });
     }
 }
 
