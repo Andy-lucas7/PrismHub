@@ -25,6 +25,8 @@ struct Anim {
     over: bool,
     /// Piscadinha marcada para daqui a alguns instantes (o painel PrismHub abrindo).
     wink_in: Option<f32>,
+    /// Foi desenhado desde a última pergunta de [`animating`].
+    drawn: bool,
 }
 
 static M: Mutex<Option<Anim>> = Mutex::new(None);
@@ -41,6 +43,7 @@ fn with<R>(f: impl FnOnce(&mut Anim) -> R) -> Option<R> {
         rect: [0.0; 4],
         over: false,
         wink_in: None,
+        drawn: false,
     });
     Some(f(a))
 }
@@ -145,9 +148,13 @@ pub fn home(on: bool) {
 }
 
 /// Há movimento em curso (pede quadros). Entre um gesto e outro o gato está parado: aí só fica marcada
-/// a hora do próximo.
+/// a hora do próximo. Fora da tela ele não pede nada: o gesto, que só anda ao desenhar, ficava no meio
+/// e a tela se redesenhava sem parar.
 pub fn animating() -> bool {
     with(|a| {
+        if !std::mem::take(&mut a.drawn) {
+            return false;
+        }
         let step = a.seq.and_then(|t| [LOOK_DOWN, LOOK_BLINK, LOOK_END].into_iter().find(|s| *s >= t).map(|s| s - t));
         for wait in step.into_iter().chain(a.wink_in) {
             super::fx::frame_at(a.last + Duration::from_secs_f32(wait.max(0.0) + 0.002));
@@ -161,6 +168,7 @@ pub fn animating() -> bool {
 pub fn pose(op: f32) -> CatPose {
     with(|a| {
         advance(a);
+        a.drawn = true;
         let blink = a.blink.map_or(1.0, |t| 1.0 - (std::f32::consts::PI * t / BLINK_SECS).sin() * 0.95);
         let mut p = a.cat.mark_pose(blink);
         p.opacity = op;

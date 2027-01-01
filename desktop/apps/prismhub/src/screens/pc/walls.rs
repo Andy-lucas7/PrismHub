@@ -137,6 +137,8 @@ pub fn warm(device: &wgpu::Device) {
             drop(lock);
             nivra::images::wake();
         }
+        // Os últimos shaders da abertura.
+        crate::system::trim_heaps();
     });
     if let Err(e) = made {
         eprintln!("[prismhub] sem os fundos da Home PC: {e}");

@@ -86,22 +86,27 @@ pub const GLOSS_SLANT: f32 = 0.45;
 /// figura, e nos mips a beirada deixaria de ser transparente).
 const GLOSS_RES: f32 = 3.0;
 
-/// Resolução das texturas nítidas (px por unidade): ~3× a entrada a 1080p, com mips para baixo.
-const SHARP_RES: f32 = 20.0;
+/// Resolução das texturas nítidas (px por unidade), com mips para baixo. Até 1440p o gato não passa de
+/// 1000 px de altura, e a de 10 é o primeiro mip da de 20: a mesma imagem com um quarto da memória.
+fn sharp_res(output_height: u32) -> f32 {
+    if output_height > 1440 { 20.0 } else { 10.0 }
+}
 /// O brilho é desfocado: 2 px por unidade bastam.
 const GLOW_RES: f32 = 2.0;
 /// Desvio do brilho no canvas (`feGaussianBlur stdDeviation=7`), em unidades.
 const GLOW_SIGMA: f32 = 7.0;
 
 impl CatAssets {
-    /// Assa as texturas na CPU (alguns ms) e as envia. `None` se a GPU recusar alguma textura.
+    /// Assa as texturas na CPU (alguns ms) e as envia, para uma saída de `output_height` px. `None` se a GPU recusar alguma textura.
     pub fn new(
         compositor: &mut Compositor2D,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        output_height: u32,
     ) -> Option<Self> {
-        let body_frame = Frame::new(BODY_BOX, 1.0, SHARP_RES);
-        let ear_frame = Frame::new(EAR_BOX, 1.5, SHARP_RES);
+        let res = sharp_res(output_height);
+        let body_frame = Frame::new(BODY_BOX, 1.0, res);
+        let ear_frame = Frame::new(EAR_BOX, 1.5, res);
         let glow_frame = Frame::new(BODY_BOX, 3.5 * GLOW_SIGMA, GLOW_RES);
         let body_poly = raster::smooth_polygon(&BODY, 8);
         let ear_poly = raster::smooth_polygon(&EAR, 8);
