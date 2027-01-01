@@ -203,12 +203,7 @@ fn list() -> windows::core::Result<(Vec<App>, HashSet<String>)> {
                 s.filter(|s| !s.is_empty())
             };
             if let (Some(name), Some(id)) = (text(SIGDN_NORMALDISPLAY), text(SIGDN_PARENTRELATIVEPARSING)) {
-                let target = item.cast::<IShellItem2>().ok().and_then(|i| {
-                    let p = i.GetString(&PKEY_Link_TargetParsingPath).ok()?;
-                    let s = p.to_string().ok();
-                    CoTaskMemFree(Some(p.0 as *const _));
-                    s
-                });
+                let target = link_target(&item);
                 // Programas clássicos trazem o caminho no próprio id quando não há atalho com destino.
                 let dest = target.as_deref().unwrap_or(&id);
                 if is_junk(&name, dest) {
@@ -220,6 +215,16 @@ fn list() -> windows::core::Result<(Vec<App>, HashSet<String>)> {
             }
         }
         Ok((out, targets))
+    }
+}
+
+/// O destino que o Shell enxerga num atalho (ou num item da pasta de apps).
+fn link_target(item: &IShellItem) -> Option<String> {
+    unsafe {
+        let p = item.cast::<IShellItem2>().ok()?.GetString(&PKEY_Link_TargetParsingPath).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.filter(|s| !s.is_empty())
     }
 }
 
@@ -267,7 +272,11 @@ fn add_shortcuts(apps: &mut Vec<App>, targets: &mut HashSet<String>) {
             let (n, dest) = (fold(&name), fold(&target));
             // O mesmo programa já listado: sem argumentos, ou com o nome dele e um enfeite
             // ("Discord - atalho"). Com outro nome e argumentos é outro app (PWA, perfil, jogo).
-            let repeated = targets.contains(&dest) && (args.is_empty() || is_copy(&n, &known));
+            let repeated = if dest.is_empty() {
+                is_copy(&n, &known)
+            } else {
+                targets.contains(&dest) && (args.is_empty() || is_copy(&n, &known))
+            };
             if !is_junk(&name, &target) && !repeated && known.insert(n) {
                 // Vazio = atalho que não deu para ler; não serve para comparar.
                 if !dest.is_empty() && args.is_empty() {
@@ -291,14 +300,21 @@ fn app_target(path: &Path, desktop: bool) -> Option<(String, String)> {
         return None;
     }
     let Some(sc) = lnk::read(path) else {
-        // `.url` na nuvem com o OneDrive parado não abre para leitura, mas na Área de Trabalho
-        // é o atalho de um jogo: fica na lista.
-        return (ext == "url" && desktop && std::fs::read(path).is_err()).then(Default::default);
+        // Atalho na nuvem com o OneDrive parado não abre para leitura, mas na Área de Trabalho
+        // é quase sempre de um jogo ou programa: fica na lista pelo nome.
+        return (desktop && std::fs::read(path).is_err()).then(Default::default);
     };
     match sc.url {
         Some(url) => is_store_link(&url).then_some((url, String::new())),
         None => {
-            let t = sc.target?.to_string_lossy().into_owned();
+            // Alguns `.lnk` só guardam a lista de ids do Shell, sem o caminho em texto.
+            let t = match sc.target {
+                Some(t) => t.to_string_lossy().into_owned(),
+                None => {
+                    let item: IShellItem = unsafe { SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None) }.ok()?;
+                    link_target(&item)?
+                }
+            };
             (ext_of(&t) == "exe").then_some((t, sc.args))
         }
     }
