@@ -1010,9 +1010,11 @@ impl TvScreen {
         if self.grid {
         } else if let Some(g) = &cur {
             self.draw_info(p, g);
-        } else if !scanning {
-            p.text(30, "tv.empty", "Nenhum jogo encontrado", HEAD, 44.0, 700, 96.0, h - 300.0, Anchor::Start, white(1.0), 0.0);
-            p.text(30, "tv.empty2", "Instale um jogo na Steam, Epic ou Xbox, ou adicione uma pasta de ROMs.", BODY, 21.0, 400, 96.0, h - 236.0, Anchor::Start, rgb(0xd0d0d6, 1.0), 0.0);
+        }
+        let empty = !self.grid && cur.is_none() && !scanning;
+        if let Some((t, a)) = crate::ui::fx::linger("tv.empty", empty.then_some("Nenhum jogo encontrado")) {
+            p.text(30, "tv.empty", &t, HEAD, 44.0, 700, 96.0, h - 300.0, Anchor::Start, white(a), 0.0);
+            p.text(30, "tv.empty2", "Instale um jogo na Steam, Epic ou Xbox, ou adicione uma pasta de ROMs.", BODY, 21.0, 400, 96.0, h - 236.0, Anchor::Start, rgb(0xd0d0d6, a), 0.0);
         }
 
         if let Some(t) = self.tab_in {

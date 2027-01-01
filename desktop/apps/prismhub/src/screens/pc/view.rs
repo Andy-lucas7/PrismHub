@@ -775,10 +775,12 @@ impl PcScreen {
                     c.glyph('\u{E721}', 28.0, [r.x + 42.0, r.y + 36.0], white(0.9));
                     let hint = prism_ui::input::hint(N::Favorite);
                     self.draw_field(c, &self.query, "Buscar app", R::new(r.x + 76.0, r.y, r.w - 160.0, r.h), head(28.0, 500), At::Left, f);
-                    if !hint.is_empty() && !self.typing {
+                    if let Some((t, a)) = fx::linger("pc.apps.key", (!hint.is_empty() && !self.typing).then_some(hint)) {
                         let key = R::new(r.x + r.w - 56.0, r.y + 18.0, 36.0, 36.0);
-                        c.key(key, 18.0);
-                        c.text(hint, head(20.0, 600), key.x + 18.0, key.y + 18.0, At::Mid, white(1.0));
+                        c.fade(a, |c| {
+                            c.key(key, 18.0);
+                            c.text(&t, head(20.0, 600), key.x + 18.0, key.y + 18.0, At::Mid, white(1.0));
+                        });
                     }
                     c.ring(grow(r, 7.0), 43.0, f);
                 }),
@@ -796,9 +798,9 @@ impl PcScreen {
                 _ => {}
             }
         }
-        if self.found.is_empty() {
-            let s = if self.apps.is_empty() { "Lendo os apps do PC…" } else { "Nenhum app com esse nome" };
-            c.text(s, head(34.0, 500), 960.0, 560.0, At::Mid, white(0.8 * e));
+        let none = if self.apps.is_empty() { "Lendo os apps do PC…" } else { "Nenhum app com esse nome" };
+        if let Some((t, a)) = fx::linger("pc.apps.none", self.found.is_empty().then_some(none)) {
+            c.text(&t, head(34.0, 500), 960.0, 560.0, At::Mid, white(0.8 * e * a));
         }
         c.hints(&[(&[N::Confirm], "Abrir"), (&[N::Options], "Pôr na home"), (&[N::Favorite], "Buscar"), (&[N::TabPrev, N::TabNext], "Pular linhas"), (&[N::Back], "Voltar")], e);
     }
@@ -961,9 +963,9 @@ impl PcScreen {
                 _ => {}
             }
         }
-        if self.pics.is_empty() {
-            let s = if self.pics_rx.is_some() { "Procurando imagens…" } else { "Nenhuma imagem em Imagens" };
-            c.text(s, head(34.0, 500), 960.0, 560.0, At::Mid, white(0.8 * e));
+        let none = if self.pics_rx.is_some() { "Procurando imagens…" } else { "Nenhuma imagem em Imagens" };
+        if let Some((t, a)) = fx::linger("pc.pics.none", self.pics.is_empty().then_some(none)) {
+            c.text(&t, head(34.0, 500), 960.0, 560.0, At::Mid, white(0.8 * e * a));
         }
         c.hints(&[(&[N::Confirm], "Usar"), (&[N::TabPrev, N::TabNext], "Pular linhas"), (&[N::Back], "Voltar")], e);
     }
@@ -977,8 +979,8 @@ impl PcScreen {
         c.fade((e * 2.0 - 1.0).max(0.0), |p| {
             self.time(p, Font::new(self.clock_font(), 150.0, 600), 756.0, 200.0, At::Left);
             p.text(&self.date(), head(32.0, 500), 764.0, 312.0, At::Left, white(0.82));
-            if notes.is_empty() {
-                p.text("Nenhuma notificação", head(28.0, 500), 764.0, 400.0, At::Left, white(0.6));
+            if let Some((t, a)) = fx::linger("pc.notes.none", notes.is_empty().then_some("Nenhuma notificação")) {
+                p.text(&t, head(28.0, 500), 764.0, 400.0, At::Left, white(0.6 * a));
             }
         });
         for (i, (cell, r)) in self.cells(Mode::Quick).into_iter().enumerate() {
@@ -999,7 +1001,7 @@ impl PcScreen {
                 _ => {}
             });
         }
-        if let Cell::Quick(q) = self.focus[Mode::Quick as usize] {
+        let caption = if let Cell::Quick(q) = self.focus[Mode::Quick as usize] {
             let armed = self.armed.is_some_and(|a| a.0 == q);
             let s = match q {
                 Q::Wifi => "Wi-Fi",
@@ -1028,7 +1030,12 @@ impl PcScreen {
                 Q::Restart => "Reiniciar",
                 Q::Off => "Desligar",
             };
-            c.text(s, head(30.0, 600), 96.0, 1028.0, At::Left, white(e));
+            Some(s)
+        } else {
+            None
+        };
+        if let Some((t, a)) = fx::linger("pc.quick.name", caption) {
+            c.text(&t, head(30.0, 600), 96.0, 1028.0, At::Left, white(e * a));
         }
         let note = matches!(self.focus[Mode::Quick as usize], Cell::Note(_));
         let bar = self.bar_of(self.focus[Mode::Quick as usize]);

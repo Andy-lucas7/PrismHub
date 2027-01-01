@@ -41,6 +41,8 @@ struct Channel {
     focus: Option<Rect>,
     busy: bool,
     texts: HashMap<u64, Line>,
+    /// Último texto de cada lugar que pode esvaziar (`linger`), e o quadro em que foi pedido.
+    kept: HashMap<u64, (String, u64)>,
 }
 
 thread_local! {
@@ -111,6 +113,7 @@ pub fn frame(ch: usize) {
         let prev = c.frame - 1;
         c.values.retain(|_, v| v.seen >= prev);
         c.texts.retain(|_, v| v.seen >= prev);
+        c.kept.retain(|_, v| v.1 >= prev);
         c.focus = None;
         c.busy = false;
     });
@@ -121,6 +124,7 @@ pub fn reset() {
     with(CUR.with(|c| c.get()), |c| {
         c.values.clear();
         c.texts.clear();
+        c.kept.clear();
     });
 }
 
@@ -148,6 +152,32 @@ pub fn anim(id: impl Hash, target: f32) -> f32 {
 
 pub fn on(id: impl Hash, on: bool) -> f32 {
     anim(id, if on { 1.0 } else { 0.0 })
+}
+
+/// Texto que pode sumir: chame em todo quadro, com `None` quando não há o que dizer. Devolve o que
+/// desenhar e a opacidade; ao sumir, o último texto ainda sai em fade.
+pub fn linger(id: impl Hash, text: Option<&str>) -> Option<(String, f32)> {
+    let k = key(("linger", key(id)));
+    let a = anim(k, if text.is_some() && !still() { 1.0 } else { 0.0 });
+    with(CUR.with(|c| c.get()), |c| {
+        let frame = c.frame;
+        if let Some(t) = text {
+            c.kept.insert(k, (t.to_string(), frame));
+            return Some((t.to_string(), if still() { 1.0 } else { a }));
+        }
+        if a <= 0.004 {
+            c.kept.remove(&k);
+        }
+        c.kept.get_mut(&k).map(|v| {
+            v.1 = frame;
+            (v.0.clone(), a)
+        })
+    })
+}
+
+/// A cor com a opacidade multiplicada.
+pub fn fade(c: [f32; 4], a: f32) -> [f32; 4] {
+    [c[0], c[1], c[2], c[3] * a]
 }
 
 pub fn mix(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
@@ -377,6 +407,20 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         frame(0);
         assert!(morph(3, "CPU 12%", false).old.is_none());
+    }
+
+    #[test]
+    fn texto_que_some_sai_em_fade() {
+        frame(0);
+        assert_eq!(linger("v", Some("Nada aqui")).map(|t| t.1), Some(1.0));
+        frame(0);
+        let (t, a) = linger("v", None).expect("ainda à vista");
+        assert!(t == "Nada aqui" && a > 0.0);
+        std::thread::sleep(Duration::from_millis(250));
+        frame(0);
+        assert!(linger("v", None).is_none());
+        frame(0);
+        assert!(linger("w", None).is_none(), "o que nunca apareceu não pisca");
     }
 
     #[test]

@@ -516,9 +516,12 @@ impl Deck {
 
     /// `v` é a entrada da folha (0 a 1); `lit` diz se o baralho tem o foco.
     pub fn draw(&self, c: &mut Pen, v: f32, live: bool) {
-        if self.cards.is_empty() && self.gone.is_empty() {
-            let s = if self.listed { "Nenhum outro app aberto" } else { "Lendo os apps abertos…" };
-            c.text(s, Font::new(HEAD, 34.0, 500), 960.0, 560.0, At::Mid, white(0.8 * v));
+        let empty = self.cards.is_empty() && self.gone.is_empty();
+        let none = if self.listed { "Nenhum outro app aberto" } else { "Lendo os apps abertos…" };
+        if let Some((t, a)) = crate::ui::fx::linger("pc.deck.none", empty.then_some(none)) {
+            c.text(&t, Font::new(HEAD, 34.0, 500), 960.0, 560.0, At::Mid, white(0.8 * v * a));
+        }
+        if empty {
             return;
         }
         let spread = 1.0 + self.spread.map_or(0.0, |s| s.value);
