@@ -983,7 +983,7 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
         let start_kbps = adapt.kbps(wish.kbps);
         l.at(Stage::OpenEncoder);
         let (mut enc, codec) = Encoder::open(&cap, &wish.codecs, fps, start_kbps)?;
-        l.log.line(&format!("captura {}x{} {} a {fps} fps, monitor {} Hz", cap.out[0], cap.out[1], codec.name(), cap.monitor.hz));
+        l.log.line(&format!("captura {}x{} {} por {} a {fps} fps, monitor {} Hz", cap.out[0], cap.out[1], codec.name(), enc.name(), cap.monitor.hz));
         let mut meter = Meter::default();
         let r = cap.monitor.rect;
         *l.screen.lock().unwrap() = r;
@@ -1076,7 +1076,14 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
             };
             if want != kbps {
                 kbps = want;
-                enc.set_bitrate(kbps)?;
+                if let Err(e) = enc.set_bitrate(kbps) {
+                    if !enc.fall_back() {
+                        return Err(e);
+                    }
+                    l.log.line(&format!("{e}: passando ao codificador do Windows"));
+                    trouble = Some(Instant::now());
+                    break;
+                }
                 if std::env::var_os("PRISM_TRACE").is_some() {
                     eprintln!("[stream] bitrate {kbps} kbps");
                 }
@@ -1098,15 +1105,31 @@ fn film(sh: &Shared, l: &Live, tx: &mpsc::Sender<Job>, phone: &str) -> Result<()
             let mut data = Vec::with_capacity(kbps as usize * 1000 / 8 / fps as usize * 2 + 64);
             let converted = began.elapsed();
             l.at(Stage::Encode);
-            let key = enc.encode(idr, &mut data)?;
+            let mut key = match enc.encode(idr, &mut data) {
+                Ok(k) => k,
+                Err(e) if enc.fall_back() => {
+                    l.log.line(&format!("{e}: passando ao codificador do Windows"));
+                    trouble = Some(Instant::now());
+                    break;
+                }
+                Err(e) => return Err(e),
+            };
             if data.is_empty() {
                 continue;
             }
             meter.sent(converted, began.elapsed() - converted);
             sent = now;
-            l.queued.fetch_add(1, Relaxed);
-            if tx.send(Job::Video { data, key, stamp, at: now, fec, gap }).is_err() {
-                return Ok(());
+            loop {
+                l.queued.fetch_add(1, Relaxed);
+                if tx.send(Job::Video { data, key, stamp, at: now, fec, gap }).is_err() {
+                    return Ok(());
+                }
+                // Codificador do Windows que atrasou: manda o que sobrou em vez de ficar um quadro atrás.
+                data = Vec::new();
+                match enc.take(&mut data) {
+                    Some(k) => key = k,
+                    None => break,
+                }
             }
             trouble = None;
             say("live");

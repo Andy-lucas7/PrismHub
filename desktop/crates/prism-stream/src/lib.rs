@@ -21,9 +21,13 @@ pub mod input;
 #[cfg(windows)]
 pub mod live;
 #[cfg(windows)]
+mod amf;
+#[cfg(windows)]
 mod mft;
 #[cfg(windows)]
 pub mod nvenc;
+#[cfg(windows)]
+mod qsv;
 #[cfg(windows)]
 pub mod session;
 #[cfg(windows)]
