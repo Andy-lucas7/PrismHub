@@ -15,6 +15,7 @@ use super::weather;
 use super::pen::{grow, lerp, lerp_r, stagger, white, At, Pen, HEAD, R};
 use super::{folder_rect, live, panel, rect_of, walls, Cell, Do, Mode, PcScreen, BRIGHT, Q, SLIDER, TASKS, VOLUME};
 use crate::screens::tv::paint::Painter;
+use crate::system::playtime;
 use crate::system::radios::RadioWhich;
 use crate::ui::fx;
 
@@ -504,6 +505,8 @@ impl PcScreen {
             Widget::Calendar => self.w_calendar(p, r),
             Widget::Volume => self.w_level(p, r, VOLUME),
             Widget::Bright => self.w_level(p, r, BRIGHT),
+            Widget::Output => self.w_output(p, r),
+            Widget::Played => self.w_played(p, r),
             Widget::LastGame => self.w_game(p, r),
             Widget::Pad => self.w_pad(p, r),
             Widget::System => self.w_system(p, r),
@@ -713,16 +716,64 @@ impl PcScreen {
     fn w_system(&self, p: &mut Pen, r: R) {
         let now = self.live.as_ref().map(|l| l.now).unwrap_or_default();
         let rows: Vec<(&str, u8)> = [Some(("CPU", now.cpu)), now.gpu.map(|g| ("GPU", g)), Some(("Memória", now.memory))].into_iter().flatten().collect();
-        let step = (r.h - 40.0) / rows.len() as f32;
+        // Embaixo, a temperatura da GPU e o FPS do jogo aberto.
+        let foot = 52.0;
+        let step = (r.h - 32.0 - foot) / rows.len() as f32;
         for (i, (name, v)) in rows.into_iter().enumerate() {
-            let y = r.y + 20.0 + step * i as f32;
-            p.text(name, head(28.0, 500), r.x + 34.0, y + step * 0.34, At::Left, white(0.86));
-            self.turning(p, (6, i as u8), &format!("{v}%"), head(30.0, 600), r.x + r.w - 34.0, y + step * 0.34, At::Right, white(1.0));
-            let bar = R::new(r.x + 34.0, y + step * 0.64, r.w - 68.0, 14.0);
-            p.rect(bar, 7.0, white(0.16));
-            let w = (bar.w * fx_value(("pc.sys", i), f32::from(v) / 100.0)).max(14.0);
-            p.rect(R::new(bar.x, bar.y, w, 14.0), 7.0, if v >= 90 { [1.0, 0.55, 0.4, 1.0] } else { white(1.0) });
+            let y = r.y + 14.0 + step * i as f32;
+            p.text(name, head(26.0, 500), r.x + 34.0, y + step * 0.34, At::Left, white(0.86));
+            self.turning(p, (6, i as u8), &format!("{v}%"), head(28.0, 600), r.x + r.w - 34.0, y + step * 0.34, At::Right, white(1.0));
+            let bar = R::new(r.x + 34.0, y + step * 0.68, r.w - 68.0, 10.0);
+            p.rect(bar, 5.0, white(0.16));
+            let w = (bar.w * fx_value(("pc.sys", i), f32::from(v) / 100.0)).max(10.0);
+            p.rect(R::new(bar.x, bar.y, w, 10.0), 5.0, if v >= 90 { [1.0, 0.55, 0.4, 1.0] } else { white(1.0) });
         }
+        let y = r.y + r.h - 36.0;
+        let temp = now.gpu_temp.map_or("GPU —°".to_string(), |t| format!("GPU {t}°"));
+        self.turning(p, (6, 8), &temp, head(26.0, 600), r.x + 34.0, y, At::Left, white(0.92));
+        let fps = match now.fps {
+            Some(f) => format!("{f} FPS"),
+            None if now.fps_denied => "FPS sem permissão".into(),
+            None => "— FPS".into(),
+        };
+        let fps = p.fit(&fps, head(26.0, 600), r.w * 0.6);
+        self.turning(p, (6, 9), &fps, head(26.0, 600), r.x + r.w - 34.0, y, At::Right, white(0.92));
+    }
+
+    /// As saídas de som, a atual acesa.
+    fn w_output(&self, p: &mut Pen, r: R) {
+        p.text("Saída de som", head(24.0, 500), r.x + 32.0, r.y + 40.0, At::Left, white(0.75));
+        let outputs = self.live.as_ref().map(|l| &l.outputs);
+        let Some(outputs) = outputs.filter(|o| !o.list.is_empty()) else {
+            p.glyph('\u{E7F5}', 80.0, [r.x + r.w * 0.5, r.y + r.h * 0.55], white(0.9));
+            return;
+        };
+        for (slot, (i, row)) in output_rows(r, outputs.list.len(), outputs.current).into_iter().enumerate() {
+            let on = fx::on(("pc.out", self.drawing.get(), i), i == outputs.current);
+            p.rect(row, 22.0, white(lerp(0.1, 0.94, on)));
+            let name = p.fit(panel::short(&outputs.list[i].1), head(26.0, 600), row.w - 40.0);
+            self.turning(p, (12, slot as u8), &name, head(26.0, 600), row.x + 20.0, row.y + row.h * 0.5, At::Left, on_color(on));
+        }
+    }
+
+    fn w_played(&self, p: &mut Pen, r: R) {
+        let t = playtime::summary();
+        let (today, week) = (short_hours(t.today), short_hours(t.week));
+        let half = (r.w - 60.0) * 0.5;
+        for (i, (name, value)) in [("Hoje", today), ("7 dias", week)].into_iter().enumerate() {
+            let x = r.x + 30.0 + half * i as f32;
+            p.text(name, head(24.0, 500), x, r.y + 42.0, At::Left, white(0.75));
+            // O número encolhe até caber inteiro: cortado ele não diz nada.
+            let wide = p.measure(&value, head(54.0, 600))[0];
+            let size = (54.0 * ((half - 14.0) / wide.max(1.0)).min(1.0)).floor();
+            self.turning(p, (13, i as u8), &value, head(size, 600), x, r.y + r.h * 0.34, At::Left, white(1.0));
+        }
+        p.rect(R::new(r.x + 30.0, r.y + r.h * 0.52, r.w - 60.0, 2.0), 1.0, white(0.16));
+        p.text("Mais jogado", head(22.0, 500), r.x + 30.0, r.y + r.h * 0.63, At::Left, white(0.7));
+        let (title, time) = t.top.map_or_else(|| ("Nada ainda".to_string(), String::new()), |(title, s)| (title, hours(s)));
+        let title = p.fit(&title, head(30.0, 600), r.w - 60.0);
+        self.turning(p, (13, 2), &title, head(30.0, 600), r.x + 30.0, r.y + r.h * 0.76, At::Left, white(1.0));
+        self.turning(p, (13, 3), &time, head(24.0, 500), r.x + 30.0, r.y + r.h * 0.89, At::Left, white(0.75));
     }
 
     fn w_photo(&self, p: &mut Pen, r: R) {
@@ -1418,6 +1469,33 @@ fn ago(at: Instant) -> String {
     }
 }
 
+/// As linhas do widget de saída em `r`: a posição na lista e o lugar. Cabem três; com mais, a
+/// janela acompanha a atual.
+pub(super) fn output_rows(r: R, count: usize, current: usize) -> Vec<(usize, R)> {
+    const SHOWN: usize = 3;
+    let first = current.saturating_sub(1).min(count.saturating_sub(SHOWN));
+    let step = (r.h - 76.0 - 18.0) / SHOWN as f32;
+    (first..count.min(first + SHOWN)).enumerate().map(|(slot, i)| (i, R::new(r.x + 20.0, r.y + 72.0 + step * slot as f32, r.w - 40.0, step - 10.0))).collect()
+}
+
+/// Tempo jogado: "45 min", "3 h 5 min".
+fn hours(secs: u32) -> String {
+    let m = secs / 60;
+    match (m / 60, m % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+/// O mesmo para os números grandes: "45 min", "3h05".
+fn short_hours(secs: u32) -> String {
+    match (secs / 3600, secs / 60 % 60) {
+        (0, m) => format!("{m} min"),
+        (h, m) => format!("{h}h{m:02}"),
+    }
+}
+
 /// Onde ficam os botões do widget de música em `r`: o do meio e o passo até os lados.
 pub(super) fn music_buttons(r: R) -> (f32, f32, f32) {
     if r.w < r.h * 1.3 {
@@ -1431,6 +1509,18 @@ pub(super) fn music_buttons(r: R) -> (f32, f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lista_de_saidas_acompanha_a_atual() {
+        let r = R::new(0.0, 0.0, 500.0, 330.0);
+        let at = |count, current| output_rows(r, count, current).into_iter().map(|o| o.0).collect::<Vec<_>>();
+        assert_eq!(at(2, 1), [0, 1]);
+        assert_eq!(at(5, 0), [0, 1, 2]);
+        assert_eq!(at(5, 4), [2, 3, 4]);
+        assert!(output_rows(r, 5, 2).iter().all(|(_, row)| row.y + row.h <= r.h));
+        assert_eq!((short_hours(3 * 3600 + 5 * 60), short_hours(45 * 60)), ("3h05".into(), "45 min".into()));
+        assert_eq!((hours(59), hours(45 * 60), hours(3600), hours(3 * 3600 + 5 * 60)), ("0 min".into(), "45 min".into(), "1 h".into(), "3 h 5 min".into()));
+    }
 
     #[test]
     fn velocidade_e_espaco_em_palavras() {

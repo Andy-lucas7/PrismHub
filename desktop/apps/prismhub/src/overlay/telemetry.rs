@@ -363,6 +363,16 @@ impl Probe {
         (s, usage)
     }
 
+    /// O mesmo, com a temperatura da GPU. Só pergunta a uma placa que já está trabalhando: perguntar
+    /// a uma dedicada parada a acordaria.
+    pub fn usage_with_temp(&mut self) -> Stats {
+        let (mut s, usage) = self.light();
+        if s.gpu.is_some_and(|u| u >= 1.0) {
+            self.gpu(&mut s, &usage);
+        }
+        s
+    }
+
     /// Tudo o que o painel de desempenho mostra.
     pub fn sample(&mut self) -> Stats {
         let (mut s, usage) = self.light();
