@@ -159,6 +159,30 @@ pub struct Backdrop {
     pub strong: Option<TextureId>,
 }
 
+/// Volumes e saídas de som, lidos fora da thread da tela.
+struct Sound {
+    game: Option<f32>,
+    system: Option<f32>,
+    outputs: crate::system::audio::Endpoints,
+}
+
+/// O áudio do Windows pode levar segundos para responder (fone Bluetooth, driver acordando).
+fn read_sound(pid: Option<u32>) -> std::sync::mpsc::Receiver<Sound> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().name("prismhub-read-sound".into()).spawn(move || {
+        // SAFETY: inicia o COM só nesta thread, que acaba em seguida.
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let _ = tx.send(Sound {
+            game: pid.and_then(sys::app_volume),
+            system: sys::system_volume(),
+            outputs: crate::system::audio::outputs(),
+        });
+    });
+    rx
+}
+
 /// Resultado do mudo feito fora da thread da tela.
 pub struct MicDone {
     pub muted: Option<bool>,
@@ -218,6 +242,7 @@ pub struct Overlay {
     sampled: Instant,
     game_vol: Option<f32>,
     sys_vol: f32,
+    sound_read: Option<std::sync::mpsc::Receiver<Sound>>,
     /// Onde cada controle de `ctls` foi desenhado, para as setas seguirem a tela.
     rects: std::cell::RefCell<Vec<Rect>>,
     slot: u8,
@@ -342,6 +367,7 @@ impl Overlay {
             sampled: Instant::now() - Duration::from_secs(5),
             game_vol: None,
             sys_vol: 0.5,
+            sound_read: None,
             rects: Default::default(),
             slot: 1,
             capture: None,
@@ -534,6 +560,7 @@ impl Overlay {
         if fg.as_ref().map(|f| f.pid) != self.fg.as_ref().map(|f| f.pid) {
             // Outro jogo na frente: o lembrete de pausa vale de novo.
             self.break_warned = false;
+            self.game_vol = None;
         }
         self.game = fg.as_ref().and_then(|f| self.match_game(f));
         self.emu = self.game.as_ref().and_then(|g| match &g.launch {
@@ -554,8 +581,8 @@ impl Overlay {
         self.let_run(PAUSE_AFTER);
         self.pending = None;
         self.gone = None;
-        self.game_vol = self.fg.as_ref().and_then(|f| sys::app_volume(f.pid));
-        self.sys_vol = sys::system_volume().unwrap_or(0.5);
+        // Os volumes da última vez valem até a leitura nova chegar.
+        self.sound_read = Some(read_sound(self.fg.as_ref().map(|f| f.pid)));
         // As da última vez já servem; a leitura nova chega nos primeiros quadros.
         self.sensor.ask(Ask::Screens);
         self.projecting_read = Instant::now();
@@ -573,8 +600,6 @@ impl Overlay {
         self.drop_thumbs();
         // Guarda o nome de cada programa antes de a aba Apps precisar deles.
         self.sensor.ask(Ask::Tasks);
-        let out = crate::system::audio::outputs();
-        (self.outputs, self.output) = (out.list, out.current);
         self.radios_read = Some(radios::read());
         self.read_brightness();
         self.appear.snap(0.0);
@@ -636,6 +661,13 @@ impl Overlay {
         Some(crate::screens::resume::Running { hwnd: f.hwnd, title, game: self.game.clone() })
     }
 
+    /// Este programa é um jogo da biblioteca (não o lançador dele) ou um emulador.
+    pub fn is_game(&self, f: &Foreground) -> bool {
+        let Some(exe) = f.exe.as_deref() else { return false };
+        self.recognize(exe, f.pid).is_some_and(|(_, launcher)| !launcher)
+            || exe.file_stem().and_then(|s| emu_keys(&s.to_string_lossy())).is_some()
+    }
+
     /// Há um jogo da biblioteca (ou um emulador) na frente.
     fn playing(&self) -> bool {
         self.game.is_some() || self.emu.is_some()
@@ -690,6 +722,13 @@ impl Overlay {
                 again |= wait;
             }
         }
+        if let Some(s) = self.sound_read.as_ref().and_then(|c| c.try_recv().ok()) {
+            self.sound_read = None;
+            self.game_vol = s.game;
+            self.sys_vol = s.system.unwrap_or(self.sys_vol);
+            (self.outputs, self.output) = (s.outputs.list, s.outputs.current);
+            again = true;
+        }
         if let Some(ok) = self.saving.as_ref().and_then(|c| c.try_recv().ok()) {
             self.saving = None;
             self.say(if ok { "Captura salva em Imagens\\PrismHub" } else { "Não deu para gravar a captura" });
@@ -736,7 +775,7 @@ impl Overlay {
         // Ícones carregam fora da thread da tela: mais quadros só até os visíveis aparecerem.
         // Um ícone que não abre não pode redesenhar para sempre: a espera vale alguns segundos.
         let waiting = self.turned.elapsed() < Duration::from_secs(3);
-        again |= self.open && (self.mic_set.is_some() || self.radios_set.is_some() || self.saving.is_some());
+        again |= self.open && (self.sound_read.is_some() || self.mic_set.is_some() || self.radios_set.is_some() || self.saving.is_some());
         again |= self.open && ((self.icons_pending && waiting) || (self.tab == APPS && self.apps_read.is_some()));
         if self.capture.as_ref().is_some_and(|c| c.0.elapsed() > Duration::from_secs(6)) {
             self.capture = None;
@@ -1095,6 +1134,10 @@ impl Overlay {
     }
 
     fn adjust(&mut self, c: Ctl, d: f32) -> bool {
+        // Uma leitura ainda no ar traria o volume antigo.
+        if matches!(c, Ctl::GameVol | Ctl::SysVol) {
+            self.sound_read = None;
+        }
         match c {
             Ctl::GameVol => {
                 if let Some(f) = &self.fg {
@@ -1633,6 +1676,7 @@ impl Overlay {
                 if self.outputs.len() > 1 {
                     let next = (self.output + 1) % self.outputs.len();
                     if crate::system::audio::set_default(&self.outputs[next].0) {
+                        self.sound_read = None;
                         self.output = next;
                         self.sys_vol = sys::system_volume().unwrap_or(self.sys_vol);
                     } else {
