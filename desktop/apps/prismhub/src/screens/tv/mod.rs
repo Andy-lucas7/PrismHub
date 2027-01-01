@@ -1010,9 +1010,11 @@ impl TvScreen {
         if self.grid {
         } else if let Some(g) = &cur {
             self.draw_info(p, g);
-        } else if !scanning {
-            p.text(30, "tv.empty", "Nenhum jogo encontrado", HEAD, 44.0, 700, 96.0, h - 300.0, Anchor::Start, white(1.0), 0.0);
-            p.text(30, "tv.empty2", "Instale um jogo na Steam, Epic ou Xbox, ou adicione uma pasta de ROMs.", BODY, 21.0, 400, 96.0, h - 236.0, Anchor::Start, rgb(0xd0d0d6, 1.0), 0.0);
+        }
+        let empty = !self.grid && cur.is_none() && !scanning;
+        if let Some((t, a)) = crate::ui::fx::linger("tv.empty", empty.then_some("Nenhum jogo encontrado")) {
+            p.text(30, "tv.empty", &t, HEAD, 44.0, 700, 96.0, h - 300.0, Anchor::Start, white(a), 0.0);
+            p.text(30, "tv.empty2", "Instale um jogo na Steam, Epic ou Xbox, ou adicione uma pasta de ROMs.", BODY, 21.0, 400, 96.0, h - 236.0, Anchor::Start, rgb(0xd0d0d6, a), 0.0);
         }
 
         if let Some(t) = self.tab_in {
@@ -1113,6 +1115,12 @@ impl TvScreen {
         if self.hl_hit == Some(h) { self.hl_a } else { 0.0 }
     }
 
+    /// Botão só com ícone: com o destaque nele, o nome aparece depois de um tempo.
+    fn name_tip(&self, p: &Painter, h: Hit, r: R, label: &'static str) {
+        let k = p.k;
+        crate::ui::tip::offer(("tv", label), self.lit(h) > 0.5, [r.x * k, r.y * k, r.w * k, r.h * k], label);
+    }
+
     fn draw_header(&mut self, p: &mut Painter, clock: &str) {
         let w = p.w;
         let mid = 72.0;
@@ -1120,6 +1128,7 @@ impl TvScreen {
         let logo = R::new(EDGE, 44.0, 56.0, 56.0);
         draw_mark(p, 20, grow(R::new(EDGE + 4.0, 48.0, 48.0, 48.0), 3.0 * self.lit(Hit::HomeLogo)), 1.0);
         self.hits.push((logo, Hit::HomeLogo));
+        self.name_tip(p, Hit::HomeLogo, logo, "Painel rápido");
 
         // Abas de plataforma num trilho de vidro (o mesmo do modo portátil); a pílula branca
         // apaga numa aba e acende na outra. A aba Favoritos entra em 1 s, e o trilho cresce junto.
@@ -1167,6 +1176,9 @@ impl TvScreen {
         }
         crate::screens::style_icon::draw(p, 21, crate::screens::handheld::paint::Rect::new(sb.x + 14.0, sb.y + 14.0, 24.0, 24.0), self.style, ink(lit, 1.0));
         self.hits.push((sb, Hit::Style));
+        if crate::screens::style_icon::name_phase(self.style).is_none() {
+            self.name_tip(p, Hit::Style, sb, "Trocar estilo");
+        }
         // Home PC, ao lado dele.
         let pb = R::new(sb.x + sb.w + 12.0, sb.y, sb.w, sb.h);
         p.glass(19, pb, rail_h * 0.5, self.bg_cur.as_deref(), tint, 1.0, false);
@@ -1176,6 +1188,7 @@ impl TvScreen {
         }
         p.mid(21, "tv.pc", "\u{E7F4}", crate::ui::paint::icon_font(), 21.0, 400, pb.x + pb.w * 0.5, pb.y + pb.h * 0.5, Anchor::Center, ink(lit, 1.0));
         self.hits.push((pb, Hit::Pc));
+        self.name_tip(p, Hit::Pc, pb, "Home PC");
         if let Some((a, b)) = crate::screens::style_icon::name_phase(self.style) {
             p.letter_em = 0.09;
             let label = self.style.label();
@@ -1317,6 +1330,8 @@ impl TvScreen {
         p.mid(41, "tv.more", "⋯", SYM, 28.0, 700, more.x + 33.0, more.y + 33.0, Anchor::Center, ink(lm, 1.0));
         self.hits.push((favr, Hit::Fav));
         self.hits.push((more, Hit::More));
+        self.name_tip(p, Hit::Fav, favr, if fav { "Tirar dos favoritos" } else { "Favoritar" });
+        self.name_tip(p, Hit::More, more, "Detalhes do jogo");
     }
 
     fn draw_row(&mut self, p: &mut Painter) {
@@ -1425,6 +1440,8 @@ impl TvScreen {
         }
         p.mid(41, "tv.more", "⋯", SYM, 28.0, 700, more.x + 33.0, more.y + 33.0, Anchor::Center, ink(lm, 1.0));
         self.hits.push((more, Hit::More));
+        self.name_tip(p, Hit::Fav, favr, if fav { "Tirar dos favoritos" } else { "Favoritar" });
+        self.name_tip(p, Hit::More, more, "Detalhes do jogo");
     }
 
     fn draw_hero(&self, p: &mut Painter, g: &Game, side: usize, buttons_y: f32) {
@@ -1549,6 +1566,8 @@ impl TvScreen {
         }
         self.hits.push((favr, Hit::Fav));
         self.hits.push((edit, Hit::Edit));
+        self.name_tip(p, Hit::Fav, favr, if fav { "Tirar dos favoritos" } else { "Favoritar" });
+        self.name_tip(p, Hit::Edit, edit, "Editar jogo");
 
         // Sobre o jogo, à direita do logo e dos botões.
         let cw = (r.w - 144.0 - 620.0).min(640.0);

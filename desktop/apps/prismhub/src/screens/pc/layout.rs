@@ -5,8 +5,10 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-pub const COLS: i32 = 10;
-pub const ROWS: i32 = 5;
+use super::weather::City;
+
+/// Tamanhos da página: nome, colunas e linhas da grade. Quanto mais casas, menor tudo fica.
+pub const SCALES: [(&str, i32, i32); 4] = [("Grande", 10, 5), ("Média", 12, 6), ("Pequena", 14, 7), ("Mínima", 16, 8)];
 /// Páginas que se pode ter.
 pub const MAX_PAGES: usize = 9;
 /// Apps numa pasta: três fileiras de quatro.
@@ -30,11 +32,32 @@ pub enum Widget {
     Pad,
     System,
     Photo,
+    Weather,
+    Disk,
+    Net,
+    Bright,
+    Output,
+    Played,
 }
 
 impl Widget {
-    pub const ALL: [Widget; 9] =
-        [Widget::Clock, Widget::Music, Widget::Calendar, Widget::Volume, Widget::LastGame, Widget::Cat, Widget::Pad, Widget::System, Widget::Photo];
+    pub const ALL: [Widget; 15] = [
+        Widget::Clock,
+        Widget::Weather,
+        Widget::Music,
+        Widget::Calendar,
+        Widget::Volume,
+        Widget::Bright,
+        Widget::LastGame,
+        Widget::Cat,
+        Widget::Pad,
+        Widget::System,
+        Widget::Disk,
+        Widget::Net,
+        Widget::Photo,
+        Widget::Output,
+        Widget::Played,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -47,6 +70,12 @@ impl Widget {
             Widget::Pad => "Controle",
             Widget::System => "Desempenho",
             Widget::Photo => "Foto",
+            Widget::Weather => "Clima",
+            Widget::Disk => "Armazenamento",
+            Widget::Net => "Rede",
+            Widget::Bright => "Brilho",
+            Widget::Output => "Saída de som",
+            Widget::Played => "Tempo de jogo",
         }
     }
 
@@ -57,9 +86,10 @@ impl Widget {
             Widget::Cat => &[(2, 2), (3, 3), (4, 4)],
             Widget::Music => &[(2, 2), (3, 2), (4, 2)],
             Widget::Calendar | Widget::Pad => &[(2, 2)],
-            Widget::Volume => &[(1, 2), (1, 3)],
+            Widget::Volume | Widget::Bright => &[(1, 2), (1, 3)],
             Widget::LastGame => &[(2, 2), (3, 2), (3, 3), (4, 3)],
-            Widget::System => &[(2, 2), (3, 2), (4, 2)],
+            Widget::System | Widget::Weather | Widget::Disk | Widget::Output | Widget::Played => &[(2, 2), (3, 2), (4, 2)],
+            Widget::Net => &[(2, 1), (2, 2), (3, 2)],
             Widget::Photo => &[(2, 2), (3, 2), (3, 3), (4, 3)],
         }
     }
@@ -70,8 +100,9 @@ impl Widget {
             Widget::Clock | Widget::Music | Widget::System => (4, 2),
             Widget::Cat => (4, 4),
             Widget::LastGame | Widget::Photo => (3, 3),
-            Widget::Calendar | Widget::Pad => (2, 2),
-            Widget::Volume => (1, 2),
+            Widget::Calendar | Widget::Pad | Widget::Net => (2, 2),
+            Widget::Weather | Widget::Disk | Widget::Output | Widget::Played => (3, 2),
+            Widget::Volume | Widget::Bright => (1, 2),
         }
     }
 }
@@ -151,11 +182,13 @@ pub struct Look {
     pub turn: Turn,
     pub glass: usize,
     pub plate: Plate,
+    /// Índice em `SCALES`.
+    pub scale: usize,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { wall: 0, animated: false, photo: None, font: 0, turn: Turn::Slide, glass: 1, plate: Plate::Bare }
+        Self { wall: 0, animated: false, photo: None, font: 0, turn: Turn::Slide, glass: 1, plate: Plate::Bare, scale: 0 }
     }
 }
 
@@ -168,6 +201,11 @@ pub struct Layout {
     pub seeded: bool,
     /// Imagem do widget de foto.
     pub picture: Option<PathBuf>,
+    /// Arrumação de antes de uma troca de tamanho que mudou itens de lugar, e o que a troca deixou.
+    /// Enquanto nada mudar, outro tamanho parte da de antes.
+    kept: Option<(Vec<Item>, Vec<Item>)>,
+    /// Cidade do widget de clima.
+    pub city: Option<City>,
 }
 
 impl Layout {
@@ -188,13 +226,62 @@ impl Layout {
         }
     }
 
+    pub fn cols(&self) -> i32 {
+        SCALES[self.look.scale].1
+    }
+    pub fn rows(&self) -> i32 {
+        SCALES[self.look.scale].2
+    }
+    /// Quanto a página é desenhada: 1 na grade de 10 colunas.
+    pub fn zoom(&self) -> f32 {
+        SCALES[0].1 as f32 / self.cols() as f32
+    }
+
+    fn fits(&self, it: &Item) -> bool {
+        it.page < MAX_PAGES && it.c >= 0 && it.r >= 0 && it.c + it.w <= self.cols() && it.r + it.h <= self.rows() && !self.items.iter().any(|o| o.over(it))
+    }
+
+    /// Troca o tamanho da página. Quem não cabe na grade nova vai para o primeiro lugar livre, da
+    /// página dele em diante. `false` = não caberia tudo, e nada muda.
+    pub fn set_scale(&mut self, scale: usize) -> bool {
+        let scale = scale.min(SCALES.len() - 1);
+        if scale == self.look.scale {
+            return true;
+        }
+        let from = match &self.kept {
+            Some((before, after)) if *after == self.items => before.clone(),
+            _ => self.items.clone(),
+        };
+        let mut next = Layout { look: Look { scale, ..self.look.clone() }, ..Default::default() };
+        // Primeiro fica quem já cabe onde está; só o resto procura lugar.
+        let mut out = Vec::new();
+        for it in &from {
+            if next.fits(it) {
+                next.items.push(it.clone());
+            } else {
+                out.push(it.clone());
+            }
+        }
+        let moved = !out.is_empty();
+        for mut it in out {
+            let Some(at) = next.free(it.page, it.w, it.h) else { return false };
+            (it.page, it.c, it.r) = at;
+            next.items.push(it);
+        }
+        self.kept = moved.then(|| (from, next.items.clone()));
+        self.items = next.items;
+        self.look.scale = scale;
+        true
+    }
+
     /// Um arquivo mexido à mão não pode derrubar a tela: fora da grade ou um sobre o outro, o item
     /// vai para o primeiro lugar livre.
     fn repair(&mut self) {
+        self.look.scale = self.look.scale.min(SCALES.len() - 1);
         let mut out = Layout { look: self.look.clone(), ..Default::default() };
         for mut it in std::mem::take(&mut self.items) {
-            it.w = it.w.clamp(1, COLS);
-            it.h = it.h.clamp(1, ROWS);
+            it.w = it.w.clamp(1, out.cols());
+            it.h = it.h.clamp(1, out.rows());
             if let Kind::Widget(w) = it.kind {
                 if !w.sizes().contains(&(it.w, it.h)) {
                     (it.w, it.h) = w.start();
@@ -202,8 +289,7 @@ impl Layout {
             } else {
                 (it.w, it.h) = (1, 1);
             }
-            let fits = it.page < MAX_PAGES && it.c >= 0 && it.r >= 0 && it.c + it.w <= COLS && it.r + it.h <= ROWS;
-            if !fits || out.items.iter().any(|o| o.over(&it)) {
+            if !out.fits(&it) {
                 match out.free(0, it.w, it.h) {
                     Some((p, c, r)) => (it.page, it.c, it.r) = (p, c, r),
                     None => continue,
@@ -249,7 +335,7 @@ impl Layout {
     pub fn free(&self, from: usize, w: i32, h: i32) -> Option<(usize, i32, i32)> {
         let pages = (self.pages() + 1).min(MAX_PAGES);
         (0..pages).map(|k| (from + k) % pages).find_map(|p| {
-            (0..=ROWS - h).flat_map(|r| (0..=COLS - w).map(move |c| (c, r))).find(|&(c, r)| !self.items.iter().any(|i| i.hits(p, c, r, w, h))).map(|(c, r)| (p, c, r))
+            (0..=self.rows() - h).flat_map(|r| (0..=self.cols() - w).map(move |c| (c, r))).find(|&(c, r)| !self.items.iter().any(|i| i.hits(p, c, r, w, h))).map(|(c, r)| (p, c, r))
         })
     }
 
@@ -275,13 +361,14 @@ impl Layout {
     /// livre mais perto. `false` = não cabe (nada muda).
     pub fn place(&mut self, uid: u32, page: usize, c: i32, r: i32, (w, h): (i32, i32)) -> bool {
         let Some(at) = self.items.iter().position(|i| i.uid == uid) else { return false };
-        if page >= MAX_PAGES || w > COLS || h > ROWS {
+        let (cols, rows) = (self.cols(), self.rows());
+        if page >= MAX_PAGES || w > cols || h > rows {
             return false;
         }
         let mut next = self.items.clone();
         let it = &mut next[at];
         (it.page, it.w, it.h) = (page, w, h);
-        (it.c, it.r) = (c.clamp(0, COLS - w), r.clamp(0, ROWS - h));
+        (it.c, it.r) = (c.clamp(0, cols - w), r.clamp(0, rows - h));
         let mine = it.clone();
         let mut pushed: Vec<usize> = (0..next.len()).filter(|&k| k != at && next[k].over(&mine)).collect();
         // Os maiores escolhem primeiro.
@@ -290,8 +377,8 @@ impl Layout {
         for k in pushed {
             left.retain(|&x| x != k);
             let me = next[k].clone();
-            let spot = (0..=ROWS - me.h)
-                .flat_map(|y| (0..=COLS - me.w).map(move |x| (x, y)))
+            let spot = (0..=rows - me.h)
+                .flat_map(|y| (0..=cols - me.w).map(move |x| (x, y)))
                 .filter(|&(x, y)| !next.iter().enumerate().any(|(j, o)| j != k && !left.contains(&j) && o.hits(page, x, y, me.w, me.h)))
                 .min_by_key(|&(x, y)| (x - me.c).pow(2) + (y - me.r).pow(2));
             let Some((x, y)) = spot else { return false };
@@ -373,7 +460,7 @@ mod tests {
 
     fn sound(l: &Layout) {
         for (n, a) in l.items.iter().enumerate() {
-            assert!(a.c >= 0 && a.r >= 0 && a.c + a.w <= COLS && a.r + a.h <= ROWS, "{a:?} fora da grade");
+            assert!(a.c >= 0 && a.r >= 0 && a.c + a.w <= l.cols() && a.r + a.h <= l.rows(), "{a:?} fora da grade");
             for b in &l.items[n + 1..] {
                 assert!(!a.over(b), "{a:?} sobre {b:?}");
             }
@@ -461,6 +548,37 @@ mod tests {
         assert_eq!(l.items.len(), 3);
         assert_eq!(l.items.iter().map(|i| i.uid).collect::<std::collections::HashSet<_>>().len(), 3);
         assert!(l.look.font < FONTS.len());
+    }
+
+    #[test]
+    fn pagina_menor_cabe_mais_e_voltar_devolve_a_arrumacao() {
+        let mut l = seeded();
+        assert!(l.set_scale(3));
+        assert_eq!((l.cols(), l.rows(), l.zoom()), (16, 8, 0.625));
+        let a = l.add(app("canto"), 0).unwrap();
+        assert!(l.place(a, 0, 15, 7, (1, 1)));
+        let small = l.items.clone();
+        // Na grade grande o que ficou de fora muda de lugar, sem sumir nem sobrepor.
+        assert!(l.set_scale(0));
+        sound(&l);
+        assert_eq!(l.items.len(), small.len());
+        assert!(l.set_scale(1));
+        assert!(l.set_scale(3));
+        let at = l.get(a).unwrap();
+        assert_eq!((at.page, at.c, at.r), (0, 15, 7));
+    }
+
+    #[test]
+    fn mexer_depois_de_trocar_o_tamanho_vale_mais_que_a_arrumacao_guardada() {
+        let mut l = Layout::default();
+        assert!(l.set_scale(3));
+        let a = l.add(app("a"), 0).unwrap();
+        assert!(l.place(a, 0, 15, 7, (1, 1)));
+        assert!(l.set_scale(0));
+        assert!(l.place(a, 0, 2, 2, (1, 1)));
+        assert!(l.set_scale(3));
+        let at = l.get(a).unwrap();
+        assert_eq!((at.c, at.r), (2, 2));
     }
 
     #[test]

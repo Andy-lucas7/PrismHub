@@ -26,6 +26,7 @@ pub mod service;
 pub mod setup;
 pub mod shimmer;
 pub mod stream;
+pub mod tip;
 
 use std::time::{Duration, Instant};
 

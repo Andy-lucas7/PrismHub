@@ -168,6 +168,8 @@ pub struct Handheld {
     bar: Option<usize>,
     quick_t: Spring,
     quick_focus: usize,
+    /// O foco está na seta do bloco Wi-Fi/Bluetooth, e não no bloco.
+    pub(crate) quick_more: bool,
     volume: Option<f32>,
     volume_rx: Option<std::sync::mpsc::Receiver<Option<f32>>>,
     brightness: Option<u8>,
@@ -369,6 +371,7 @@ impl Handheld {
             bar: None,
             quick_t: Spring::expand(0.0),
             quick_focus: 0,
+            quick_more: false,
             volume: None,
             volume_rx: None,
             brightness: None,
@@ -475,7 +478,7 @@ impl Handheld {
             s.focus_key().hash(&mut h);
             1u8
         } else if self.quick {
-            (self.quick_focus, self.power_open, self.confirm, self.confirm_sel).hash(&mut h);
+            (self.quick_focus, self.quick_more, self.power_open, self.confirm, self.confirm_sel).hash(&mut h);
             2
         } else if self.sheet {
             (self.sheet_focus, self.sheet_panel).hash(&mut h);
@@ -614,6 +617,7 @@ impl Handheld {
             self.slider_fill = [None, None];
             crate::ui::mark::wink();
             self.quick_focus = 0;
+            self.quick_more = false;
             // Volume e brilho são lidos ao abrir, fora daqui: aparece o último volume, e o de agora logo chega.
             let (last, rx) = controls::volume_later();
             (self.volume, self.volume_rx) = (last, Some(rx));
@@ -1083,6 +1087,21 @@ impl Handheld {
                 let sliders: Vec<usize> = items.iter().enumerate().filter(|(_, x)| x.is_slider()).map(|(i, _)| i).collect();
                 let close = items.iter().position(|x| *x == QuickItem::Close).unwrap_or(tiles);
                 let f = self.quick_focus;
+                // Wi-Fi e Bluetooth: o bloco e a seta são duas paradas, lado a lado.
+                let more = std::mem::take(&mut self.quick_more);
+                match (cur, dir) {
+                    (QuickItem::Wifi | QuickItem::Bluetooth, Direction::Right) if !more => {
+                        self.quick_more = true;
+                        return None;
+                    }
+                    (QuickItem::Wifi | QuickItem::Bluetooth, Direction::Left) if more => return None,
+                    (QuickItem::Bluetooth, Direction::Left) => {
+                        self.quick_focus = f - 1;
+                        self.quick_more = true;
+                        return None;
+                    }
+                    _ => {}
+                }
                 let last_above = sliders.last().copied().unwrap_or(tiles);
                 match (cur, dir) {
                     (QuickItem::Power, Direction::Down) => self.quick_focus = 1,
@@ -1137,6 +1156,11 @@ impl Handheld {
             NavAction::Confirm => {
                 self.press.snap(0.95);
                 self.press.set_target(1.0);
+                if self.quick_more {
+                    if let Some(which) = net_of(cur) {
+                        return Some(Command::NetMenu(which));
+                    }
+                }
                 match cur {
                     QuickItem::Wifi => match self.radios.wifi {
                         Some(true) => self.open_confirm(PowerAct::WifiOff),
@@ -1639,6 +1663,7 @@ impl Handheld {
             Hit::Quick(item) => {
                 if let Some(i) = self.quick_items().iter().position(|x| *x == item) {
                     self.quick_focus = i;
+                    self.quick_more = false;
                     return self.quick_action(NavAction::Confirm);
                 }
                 None

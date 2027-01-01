@@ -28,41 +28,28 @@ fn endpoint(flow: EDataFlow) -> Option<IAudioEndpointVolume> {
     }
 }
 
-type Endpoint = std::cell::RefCell<Option<IAudioEndpointVolume>>;
-
-thread_local! {
-    /// Achar o dispositivo custa várias chamadas COM; arrastar o deslizador escreve a cada
-    /// movimento do mouse, então a escrita reaproveita o que a última leitura abriu.
-    static OUTPUT: Endpoint = const { std::cell::RefCell::new(None) };
-    static INPUT: Endpoint = const { std::cell::RefCell::new(None) };
-}
-
-/// Lê o nível (0 a 1). Reabre o dispositivo: o padrão pode ter mudado desde a última vez.
-fn read_level(cell: &Endpoint, flow: EDataFlow) -> Option<f32> {
-    let v = endpoint(flow);
-    let level = v.as_ref().and_then(|v| unsafe { v.GetMasterVolumeLevelScalar() }.ok());
-    *cell.borrow_mut() = v;
-    level
-}
-
-fn write_level(cell: &Endpoint, flow: EDataFlow, level: f32) -> bool {
-    let level = level.clamp(0.0, 1.0);
-    let write = |v: &IAudioEndpointVolume| unsafe { v.SetMasterVolumeLevelScalar(level, std::ptr::null()) }.is_ok();
-    let mut c = cell.borrow_mut();
-    if c.as_ref().is_some_and(write) {
-        return true;
-    }
-    *c = endpoint(flow);
-    c.as_ref().is_some_and(write)
-}
-
-/// Volume da saída padrão. Espera o Windows: só fora da thread da janela.
+/// Volume que se ouve na saída padrão (0 no mudo). Espera o Windows: só fora da thread da janela.
 pub fn volume() -> Option<f32> {
-    OUTPUT.with(|c| read_level(c, eRender))
+    let v = endpoint(eRender)?;
+    unsafe {
+        if v.GetMute().is_ok_and(|m| m.as_bool()) {
+            return Some(0.0);
+        }
+        v.GetMasterVolumeLevelScalar().ok()
+    }
 }
 
+/// A saída é procurada a cada escrita: quem trocou de aparelho (fone, TV, controle) deixaria o antigo
+/// aceitando o volume sem som nenhum mudar. Subir o volume também tira do mudo, como no Windows.
 fn set_volume(level: f32) -> bool {
-    OUTPUT.with(|c| write_level(c, eRender, level))
+    let Some(v) = endpoint(eRender) else { return false };
+    let level = level.clamp(0.0, 1.0);
+    unsafe {
+        if level > 0.0 {
+            let _ = v.SetMute(false, std::ptr::null());
+        }
+        v.SetMasterVolumeLevelScalar(level, std::ptr::null()).is_ok()
+    }
 }
 
 enum Ask {
@@ -146,11 +133,16 @@ pub fn mic_to(level: f32) {
 
 /// Volume do microfone padrão.
 pub fn mic_level() -> Option<f32> {
-    INPUT.with(|c| read_level(c, eCapture))
+    unsafe { endpoint(eCapture)?.GetMasterVolumeLevelScalar().ok() }
 }
 
+/// Como em [`set_volume`], o aparelho é procurado a cada escrita.
 fn set_mic_level(level: f32) -> bool {
-    !super::test_copy() && INPUT.with(|c| write_level(c, eCapture, level))
+    if super::test_copy() {
+        return false;
+    }
+    let Some(v) = endpoint(eCapture) else { return false };
+    unsafe { v.SetMasterVolumeLevelScalar(level.clamp(0.0, 1.0), std::ptr::null()).is_ok() }
 }
 
 /// Brilho da tela integrada (WMI) e dos monitores externos (DDC/CI).

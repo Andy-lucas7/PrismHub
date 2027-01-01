@@ -42,7 +42,7 @@ pub fn font_book() -> nivra::text::FontBook {
     let icons = super::paint::icon_font();
     book.warm(&[(icons, 400)], "\u{E713}");
     book.warm(&[(SYMBOL_FONT, 400), (SYMBOL_FONT, 600)], "★");
-    // Um caractere que nenhuma delas tem (o ○ e o □ das Configurações, um nome de jogo em japonês) faz
+    // Um caractere que nenhuma delas tem (um nome de jogo em japonês) faz
     // procurar em todas, uma por uma. Este não existe em nenhuma: depois dele todas já foram lidas.
     book.warm(&[("Outfit", 600), ("Inter", 600)], "○□\u{F8FF}");
     for family in [icons, SYMBOL_FONT] {
@@ -154,7 +154,20 @@ pub fn shift(font: Font, text: &str, layout: &TextLayout, k: f32, center: bool) 
     [dx - pad, dy - pad]
 }
 
-fn put(p: &mut Painter<'_>, z: u32, slot: &str, text: &str, font: Font, max_w: f32, at: impl FnOnce(f32, f32) -> [f32; 2], center: bool, color: [f32; 4]) -> (f32, f32) {
+fn put(p: &mut Painter<'_>, z: u32, slot: &str, text: &str, font: Font, max_w: f32, at: impl Fn(f32, f32) -> [f32; 2], center: bool, color: [f32; 4]) -> (f32, f32) {
+    if color[3] <= 0.001 {
+        return raw(p, z, slot, text, font, max_w, &at, center, color);
+    }
+    let m = super::fx::morph(super::fx::key(("ink", slot)), text, true);
+    let faded = |a: f32| [color[0], color[1], color[2], color[3] * a];
+    if let Some((old, a)) = m.old {
+        raw(p, z, &format!("{slot}~"), &old, font, max_w, &at, center, faded(a));
+    }
+    raw(p, z, slot, text, font, max_w, &at, center, faded(m.a))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn raw(p: &mut Painter<'_>, z: u32, slot: &str, text: &str, font: Font, max_w: f32, at: &dyn Fn(f32, f32) -> [f32; 2], center: bool, color: [f32; 4]) -> (f32, f32) {
     let l = crate::prof::span(format_args!("texto {text:?}"), || p.layout(slot, text, font, max_w, TextAlignment::Start));
     let k = p.k;
     let (w, h) = (l.width / k, l.height / k);

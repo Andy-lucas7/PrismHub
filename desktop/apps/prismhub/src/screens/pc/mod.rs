@@ -12,7 +12,9 @@ mod panel;
 mod pen;
 mod view;
 pub mod walls;
+mod weather;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -29,7 +31,7 @@ use crate::system::controls::{self, Brightness};
 use crate::system::radios::{self, RadioWhich, Radios};
 use crate::system::DeviceStatus;
 use crate::ui::{fx, TextField};
-use layout::{AppRef, Item, Kind, Layout, Plate, Turn, Widget, COLS, MAX_PAGES, ROWS};
+use layout::{AppRef, Item, Kind, Layout, Plate, Turn, Widget, MAX_PAGES};
 use panel::{Change, Energy};
 use pen::R;
 
@@ -73,9 +75,11 @@ pub(crate) enum Mode {
     Quick,
     /// Os apps abertos, em cartas.
     Deck,
+    /// A cidade do widget de clima.
+    City,
 }
 
-const MODES: usize = 9;
+const MODES: usize = 10;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(crate) enum Do {
@@ -84,6 +88,8 @@ pub(crate) enum Do {
     Smaller,
     Rename,
     Photo,
+    /// A cidade do clima.
+    City,
     Look,
     Remove,
 }
@@ -131,16 +137,21 @@ pub(crate) enum Cell {
     Turn(usize),
     Glass(usize),
     Plate(usize),
+    Scale(usize),
     Do(Do),
     New(Widget),
     File,
     Pic(usize),
     Quick(Q),
+    /// A seta dentro do bloco Wi-Fi/Bluetooth: abre a lista.
+    More(Q),
     Note(usize),
     /// O botão dos apps abertos, a carta de um deles e o X dela (pela janela).
     Tasks,
     Card(isize),
     CardClose(isize),
+    /// Uma cidade achada na busca do clima.
+    Town(usize),
 }
 
 /// O que a tela pede ao app.
@@ -202,6 +213,8 @@ pub struct PcScreen {
     level: [Spring; MODES],
     editing: bool,
     edit: Spring,
+    /// Escala da página à vista, a caminho da escolhida.
+    zoom: Spring,
     page: usize,
     slide: Spring,
     /// Lugar de cada item na tela (x, y, largura, altura) e o quanto ele já apareceu.
@@ -213,6 +226,15 @@ pub struct PcScreen {
     name: TextField,
     /// O teclado de tela foi pedido (busca ou nome da pasta).
     typing: bool,
+    /// Campo da cidade do clima, e o que já foi procurado nele.
+    town: TextField,
+    searched: String,
+    weather: weather::Weather,
+    /// Textos e imagens dos widgets que trocam com transição, por widget e lugar nele. Dois widgets
+    /// iguais cortam o mesmo texto em pontos diferentes: com um lugar só, trocariam sem parar.
+    swaps: RefCell<HashMap<(u32, (u8, u8)), fx::Swap>>,
+    /// Widget sendo desenhado agora, para `swaps`.
+    drawing: std::cell::Cell<u32>,
     apps: Vec<App>,
     apps_rx: Option<mpsc::Receiver<Vec<App>>>,
     apps_at: Option<Instant>,
@@ -283,6 +305,14 @@ fn rect_of(c: i32, r: i32, w: i32, h: i32) -> R {
     R::new(96.0 + c as f32 * 174.4, 132.0 + r as f32 * 170.4, w as f32 * 174.4 - 16.0, h as f32 * 170.4 - 16.0)
 }
 
+/// O canto da grade: a página encolhe em volta dele.
+const ORIGIN: [f32; 2] = [96.0, 132.0];
+
+/// Onde um lugar da grade cai na tela com a página em `zoom`.
+fn zoomed(r: R, zoom: f32) -> R {
+    R::new(ORIGIN[0] + (r.x - ORIGIN[0]) * zoom, ORIGIN[1] + (r.y - ORIGIN[1]) * zoom, r.w * zoom, r.h * zoom)
+}
+
 fn bar(v: f32) -> Spring {
     Spring::tactile(v).with_rest(0.002, 0.01)
 }
@@ -303,10 +333,11 @@ impl PcScreen {
             veil: 0.0,
             lay: Layout::default(),
             mode: Mode::Home,
-            focus: [Cell::Console, Cell::Inside(0), Cell::App(0), Cell::Wall(0), Cell::Do(Do::Move), Cell::New(Widget::Clock), Cell::Pic(0), Cell::Quick(Q::Wifi), Cell::Card(0)],
+            focus: [Cell::Console, Cell::Inside(0), Cell::App(0), Cell::Wall(0), Cell::Do(Do::Move), Cell::New(Widget::Clock), Cell::Pic(0), Cell::Quick(Q::Wifi), Cell::Card(0), Cell::Search],
             level: std::array::from_fn(|_| level()),
             editing: false,
             edit: level(),
+            zoom: Spring::expand(1.0).with_rest(0.001, 0.01),
             page: 0,
             slide: Spring::carousel(0.0).with_rest(0.001, 0.01),
             pos: HashMap::new(),
@@ -315,6 +346,11 @@ impl PcScreen {
             folder: 0,
             name: TextField::new(24),
             typing: false,
+            town: TextField::new(40),
+            searched: String::new(),
+            weather: Default::default(),
+            swaps: Default::default(),
+            drawing: Default::default(),
             apps: Vec::new(),
             apps_rx: None,
             apps_at: None,
@@ -389,6 +425,7 @@ impl PcScreen {
         if !self.lay.seeded && self.lay.items.is_empty() {
             self.lay = Layout::load();
         }
+        self.zoom.snap(self.lay.zoom());
         if self.lay.look.wall == walls::DESKTOP {
             self.desktop = controls::wallpaper();
             if self.desktop.is_none() {
@@ -505,7 +542,16 @@ impl PcScreen {
         any |= self.icons.as_mut().is_some_and(|i| i.poll());
         any |= self.live.as_mut().is_some_and(|l| l.poll());
         any |= self.follow_volume();
+        if self.live.as_mut().is_some_and(|l| std::mem::take(&mut l.refused)) {
+            self.toast("O Windows não deixou trocar a saída");
+        }
         any |= self.media.as_mut().is_some_and(|m| m.poll());
+        if self.weather.poll() {
+            if self.mode == Mode::City && matches!(self.weather.found, Some(Some(ref l)) if !l.is_empty()) && !self.typing {
+                self.set_focus(Cell::Town(0));
+            }
+            any = true;
+        }
         if let Some(r) = self.radios_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.radios = r;
             self.radios_rx = None;
@@ -585,6 +631,8 @@ impl PcScreen {
             moving |= go(l);
         }
         self.edit.set_target(if self.editing { 1.0 } else { 0.0 });
+        self.zoom.set_target(self.lay.zoom());
+        moving |= go(&mut self.zoom);
         moving |= go(&mut self.edit) | go(&mut self.slide) | go(&mut self.scroll) | go(&mut self.pics_scroll) | go(&mut self.tick);
         for b in self.bars.iter_mut().flatten() {
             moving |= go(b);
@@ -604,6 +652,7 @@ impl PcScreen {
         }
         if self.pos.len() > self.lay.items.len() {
             self.pos.retain(|uid, _| self.lay.items.iter().any(|i| i.uid == *uid));
+            self.swaps.get_mut().retain(|(uid, _), _| *uid >= view::SHEET_IDS || self.lay.items.iter().any(|i| i.uid == *uid));
         }
         if let Some(o) = &mut self.old_wall {
             o.mix += dt / WALL_FADE;
@@ -658,13 +707,31 @@ impl PcScreen {
 
         let seen = |w: Widget| self.lay.items.iter().any(|i| i.page == self.page && i.kind == Kind::Widget(w));
         let quick = self.mode == Mode::Quick;
-        let want = live::Want { system: seen(Widget::System) || quick, volume: seen(Widget::Volume) || quick };
+        let adding = self.mode == Mode::Add;
+        let want = live::Want {
+            system: seen(Widget::System) || quick || adding,
+            volume: seen(Widget::Volume) || quick,
+            disks: seen(Widget::Disk) || adding,
+            net: seen(Widget::Net) || adding,
+            outputs: seen(Widget::Output) || adding,
+        };
+        // O tempo de jogo muda de minuto em minuto.
+        if seen(Widget::Played) || adding {
+            fx::frame_at(Instant::now() + Duration::from_secs(30));
+        }
+        let (sky, shine) = (seen(Widget::Weather) || adding, seen(Widget::Bright) || adding);
         let (music, pad_seen) = (seen(Widget::Music) || quick || self.mode == Mode::Add, seen(Widget::Pad) || quick || self.mode == Mode::Add);
         if let Some(l) = self.live.as_mut().filter(|_| front) {
             l.want(want);
         }
         if let Some(m) = self.media.as_mut().filter(|_| front) {
             m.watch(music);
+        }
+        if let Some(city) = self.lay.city.as_ref().filter(|_| sky && front) {
+            fx::frame_at(self.weather.want(city));
+        }
+        if shine && front && self.bright.is_none() {
+            self.start_brightness();
         }
         if pad_seen {
             if self.pad_at.is_none_or(|t| t.elapsed() >= PAD_EVERY) {
@@ -720,6 +787,7 @@ impl PcScreen {
             Kind::App(_) => vec![Do::Move, Do::Look, Do::Remove],
             Kind::Folder { .. } => vec![Do::Move, Do::Rename, Do::Look, Do::Remove],
             Kind::Widget(Widget::Photo) => vec![Do::Move, Do::Bigger, Do::Smaller, Do::Photo, Do::Look, Do::Remove],
+            Kind::Widget(Widget::Weather) => vec![Do::Move, Do::Bigger, Do::Smaller, Do::City, Do::Look, Do::Remove],
             Kind::Widget(w) if w.sizes().len() > 1 => vec![Do::Move, Do::Bigger, Do::Smaller, Do::Look, Do::Remove],
             Kind::Widget(_) => vec![Do::Move, Do::Look, Do::Remove],
         }
@@ -728,7 +796,7 @@ impl PcScreen {
     /// Onde fica o menu de opções: ao lado do item em foco.
     fn menu_rect(&self) -> R {
         let h = 88.0 + self.todo().len() as f32 * 76.0;
-        let r = self.focused_item().map_or(R::new(750.0, 300.0, 0.0, 0.0), |i| rect_of(i.c, i.r, i.w, i.h));
+        let r = self.focused_item().map_or(R::new(750.0, 300.0, 0.0, 0.0), |i| zoomed(rect_of(i.c, i.r, i.w, i.h), self.lay.zoom()));
         let x = if r.x + r.w + 460.0 < 1880.0 { r.x + r.w + 28.0 } else { (r.x - 448.0).max(40.0) };
         R::new(x, (r.y + r.h * 0.5 - h * 0.5).clamp(40.0, 1040.0 - h), 420.0, h)
     }
@@ -743,7 +811,7 @@ impl PcScreen {
                     out.push((Cell::Console, R::new(176.0, 38.0, 64.0, 64.0)));
                     out.push((Cell::Tasks, TASKS));
                 }
-                out.extend(self.lay.items.iter().filter(|i| i.page == self.page).map(|i| (Cell::Item(i.uid), rect_of(i.c, i.r, i.w, i.h))));
+                out.extend(self.lay.items.iter().filter(|i| i.page == self.page).map(|i| (Cell::Item(i.uid), zoomed(rect_of(i.c, i.r, i.w, i.h), self.lay.zoom()))));
             }
             // O baralho se move: o ponteiro usa o que foi desenhado e as setas, `nav_deck`.
             Mode::Deck => {}
@@ -759,11 +827,11 @@ impl PcScreen {
             }
             Mode::Look => {
                 let (x, y) = (1216.0 + 40.0, 48.0);
-                out.extend((0..8).map(|i| (Cell::Wall(i), R::new(x + (i % 4) as f32 * 146.0, y + 142.0 + (i / 4) as f32 * 96.0, 132.0, 82.0))));
+                out.extend((0..8).map(|i| (Cell::Wall(i), R::new(x + (i % 4) as f32 * 146.0, y + 110.0 + (i / 4) as f32 * 94.0, 132.0, 82.0))));
                 for (c, at, w) in [(Cell::Animated(true), 0.0, 128.0), (Cell::Animated(false), 140.0, 116.0), (Cell::Desktop, 268.0, 176.0), (Cell::Photo, 456.0, 104.0)] {
-                    out.push((c, R::new(x + at, y + 338.0, w, 54.0)));
+                    out.push((c, R::new(x + at, y + 298.0, w, 54.0)));
                 }
-                out.extend((0..4).map(|i| (Cell::Font(i), R::new(x + (i % 2) as f32 * 288.0, y + 454.0 + (i / 2) as f32 * 66.0, 272.0, 54.0))));
+                out.extend((0..4).map(|i| (Cell::Font(i), R::new(x + (i % 2) as f32 * 288.0, y + 402.0 + (i / 2) as f32 * 64.0, 272.0, 54.0))));
                 let mut row = |y: f32, wide: [f32; 4], c: fn(usize) -> Cell| {
                     let mut x = x;
                     for (i, w) in wide.into_iter().enumerate() {
@@ -771,18 +839,24 @@ impl PcScreen {
                         x += w + 12.0;
                     }
                 };
-                row(y + 632.0, [118.0, 130.0, 170.0, 106.0], Cell::Turn);
-                row(y + 744.0, [138.0, 118.0, 114.0, 154.0], Cell::Plate);
-                out.extend((0..3).map(|i| (Cell::Glass(i), R::new(x + i as f32 * 192.0, y + 856.0, 176.0, 54.0))));
+                row(y + 572.0, [118.0, 130.0, 170.0, 106.0], Cell::Turn);
+                row(y + 678.0, [138.0, 118.0, 114.0, 154.0], Cell::Plate);
+                out.extend((0..3).map(|i| (Cell::Glass(i), R::new(x + i as f32 * 192.0, y + 784.0, 176.0, 54.0))));
+                out.extend((0..layout::SCALES.len()).map(|i| (Cell::Scale(i), R::new(x + i as f32 * 144.0, y + 890.0, 132.0, 54.0))));
             }
             Mode::Menu => {
                 let r = self.menu_rect();
                 out.extend(self.todo().into_iter().enumerate().map(|(i, d)| (Cell::Do(d), R::new(r.x + 16.0, r.y + 78.0 + i as f32 * 76.0, 388.0, 66.0))));
             }
             Mode::Add => {
-                const AT: [(f32, f32, f32); 9] =
-                    [(96.0, 0.0, 590.0), (718.0, 0.0, 590.0), (1340.0, 0.0, 290.0), (1662.0, 0.0, 140.0), (96.0, 1.0, 290.0), (418.0, 1.0, 290.0), (740.0, 1.0, 290.0), (1062.0, 1.0, 430.0), (1524.0, 1.0, 278.0)];
-                out.extend(Widget::ALL.iter().zip(AT).map(|(w, (x, row, width))| (Cell::New(*w), R::new(x, 220.0 + row * 390.0, width, 290.0))));
+                out.extend(Widget::ALL.iter().enumerate().map(|(i, w)| {
+                    (Cell::New(*w), R::new(62.0 + (i % 5) as f32 * 364.0, 176.0 + (i / 5) as f32 * 282.0, 340.0, 220.0))
+                }));
+            }
+            Mode::City => {
+                out.push((Cell::Search, R::new(560.0, 210.0, 800.0, 76.0)));
+                let n = self.weather.found.as_ref().and_then(|f| f.as_ref()).map_or(0, Vec::len);
+                out.extend((0..n).map(|i| (Cell::Town(i), R::new(560.0, 320.0 + i as f32 * 100.0, 800.0, 84.0))));
             }
             Mode::Pics => {
                 out.push((Cell::File, R::new(1304.0, 114.0, 520.0, 72.0)));
@@ -846,7 +920,7 @@ impl PcScreen {
     }
 
     pub fn wants_text(&self) -> bool {
-        self.shown && self.launch.is_none() && (self.mode == Mode::Apps || (self.mode == Mode::Folder && self.typing))
+        self.shown && self.launch.is_none() && (matches!(self.mode, Mode::Apps | Mode::City) || (self.mode == Mode::Folder && self.typing))
     }
 
     /// O teclado de tela deve abrir agora.
@@ -857,6 +931,9 @@ impl PcScreen {
     /// O teclado de tela fechou.
     pub fn typed(&mut self) {
         self.typing = false;
+        if self.mode == Mode::City {
+            self.search_city();
+        }
         if self.mode == Mode::Folder {
             let text = self.name.text.trim().to_string();
             if let Some(Item { kind: Kind::Folder { name, .. }, .. }) = self.lay.get_mut(self.folder) {
@@ -870,13 +947,17 @@ impl PcScreen {
     }
 
     fn field(&mut self) -> &mut TextField {
-        if self.mode == Mode::Folder { &mut self.name } else { &mut self.query }
+        match self.mode {
+            Mode::Folder => &mut self.name,
+            Mode::City => &mut self.town,
+            _ => &mut self.query,
+        }
     }
 
     pub fn char_in(&mut self, c: char, owner: isize) {
         let changed = match c {
             '\r' | '\n' => {
-                if self.mode == Mode::Folder {
+                if matches!(self.mode, Mode::Folder | Mode::City) {
                     self.typed();
                 }
                 return;
@@ -942,6 +1023,12 @@ impl PcScreen {
         if self.panel_rx.is_none() {
             self.panel_rx = Some(panel::run(None));
         }
+        self.start_brightness();
+        crate::ui::mark::wink();
+    }
+
+    /// Abre o controle do brilho e pede o de agora, que chega em `poll`.
+    fn start_brightness(&mut self) {
         if self.bright.is_none() {
             self.bright = Some(Brightness::start());
         }
@@ -952,7 +1039,6 @@ impl PcScreen {
             });
             self.bright_rx = Some(rx);
         }
-        crate::ui::mark::wink();
     }
 
     // ───────────────────────── Apps abertos ─────────────────────────
@@ -1011,6 +1097,14 @@ impl PcScreen {
         moving
     }
 
+    /// O hub dormiu: as miniaturas das cartas saem da memória de vídeo e são lidas de novo ao voltar.
+    /// O hub dorme com a página aberta: as cartas saem e ninguém mais mede nem escuta. O próximo quadro
+    /// pede tudo de novo.
+    pub fn doze(&mut self) {
+        self.deck.close();
+        self.rest_watch();
+    }
+
     pub fn take_thumb(&mut self) -> Option<(isize, crate::overlay::sys::Frame)> {
         self.deck.take_thumb()
     }
@@ -1021,6 +1115,24 @@ impl PcScreen {
 
     pub fn take_dead_thumbs(&mut self) -> Vec<nivra::compositor::TextureId> {
         self.deck.take_dead()
+    }
+
+    /// A folha da cidade do clima, já pronta para digitar.
+    fn open_city(&mut self) {
+        self.town.clear();
+        self.searched.clear();
+        self.weather.clear_search();
+        self.mode = Mode::City;
+        self.focus[Mode::City as usize] = Cell::Search;
+        self.typing = true;
+    }
+
+    fn search_city(&mut self) {
+        let q = self.town.text.trim().to_string();
+        if q.chars().count() >= 2 && q != self.searched {
+            self.weather.search(&q);
+            self.searched = q;
+        }
     }
 
     pub fn open_search(&mut self, type_now: bool) {
@@ -1120,7 +1232,8 @@ impl PcScreen {
             return;
         }
         // Enter no nome da pasta guarda o nome.
-        if a == NavAction::Confirm && self.typing && self.mode == Mode::Folder {
+        let typing_city = self.mode == Mode::City && self.foc() == Cell::Search && self.town.text.trim() != self.searched;
+        if a == NavAction::Confirm && (self.typing && self.mode == Mode::Folder || typing_city) {
             return self.typed();
         }
         match self.mode {
@@ -1157,7 +1270,10 @@ impl PcScreen {
             return false;
         };
         match (w, a) {
-            (Widget::Volume, NavAction::Move(d @ (Direction::Up | Direction::Down))) => self.nudge(VOLUME, if d == Direction::Up { NOTCH } else { -NOTCH }),
+            (Widget::Volume | Widget::Bright, NavAction::Move(d @ (Direction::Up | Direction::Down))) => {
+                let at = if w == Widget::Bright { BRIGHT } else { VOLUME };
+                self.nudge(at, if d == Direction::Up { NOTCH } else { -NOTCH });
+            }
             (Widget::Music, NavAction::Move(Direction::Left)) => self.tap_media(media::Tap::Previous),
             (Widget::Music, NavAction::Move(Direction::Right)) => self.tap_media(media::Tap::Next),
             (Widget::Music, NavAction::Confirm) => self.tap_media(media::Tap::Toggle),
@@ -1179,9 +1295,20 @@ impl PcScreen {
     /// Leva o foco para o vizinho daquele lado.
     fn walk(&mut self, d: Direction) {
         let cells = self.cells(self.mode);
-        let cur = self.foc();
+        let mut cur = self.foc();
+        if self.mode == Mode::Quick {
+            // Nos blocos Wi-Fi e Bluetooth o bloco e a seta são duas paradas, lado a lado.
+            match (cur, d) {
+                (Cell::Quick(q @ (Q::Wifi | Q::Bluetooth)), Direction::Right) => return self.set_focus(Cell::More(q)),
+                (Cell::Quick(Q::Bluetooth), Direction::Left) => return self.set_focus(Cell::More(Q::Wifi)),
+                (Cell::More(q), Direction::Left) => return self.set_focus(Cell::Quick(q)),
+                // Para os outros lados, a seta anda como o bloco dela.
+                (Cell::More(q), _) => cur = Cell::Quick(q),
+                _ => {}
+            }
+        }
         let side = matches!(d, Direction::Left | Direction::Right);
-        let top = |c: Cell| matches!(c, Cell::Cat | Cell::Console);
+        let top = |c: Cell| matches!(c, Cell::Cat | Cell::Console | Cell::Tasks);
         let Some(&(_, from)) = cells.iter().find(|c| c.0 == cur) else {
             if side && self.mode == Mode::Home {
                 return self.flip(if d == Direction::Right { 1 } else { -1 }, true);
@@ -1239,9 +1366,10 @@ impl PcScreen {
             h.page = self.page;
             return self.carry(0, 0);
         }
+        let cols = self.lay.cols();
         let next = self.lay.items.iter().filter(|i| i.page == self.page).min_by_key(|i| {
-            let x = if by > 0 { i.c } else { COLS - i.c - i.w };
-            if edge { (i.r - from).abs() * 4 + x } else { i.r * COLS + i.c }
+            let x = if by > 0 { i.c } else { cols - i.c - i.w };
+            if edge { (i.r - from).abs() * 4 + x } else { i.r * cols + i.c }
         });
         self.focus[0] = next.map_or(Cell::Cat, |i| Cell::Item(i.uid));
     }
@@ -1324,19 +1452,20 @@ impl PcScreen {
 
     /// Anda com o item na mão: ícone sobre ícone prepara a pasta, o resto abre espaço.
     fn carry(&mut self, dx: i32, dy: i32) {
+        let (cols, rows) = (self.lay.cols(), self.lay.rows());
         let Some(h) = &mut self.held else { return };
         let Some(it) = h.undo.get(h.uid).cloned() else { return };
         let (c, r) = (h.c + dx, h.r + dy);
         // Passou da ponta: a página vira e ele vai junto.
-        if dx != 0 && (c < 0 || c + it.w > COLS) {
+        if dx != 0 && (c < 0 || c + it.w > cols) {
             let pages = (h.undo.pages() + 1).min(MAX_PAGES) as i32;
             let to = h.page as i32 + dx;
             if (0..pages).contains(&to) {
-                h.c = if dx > 0 { 0 } else { COLS - it.w };
+                h.c = if dx > 0 { 0 } else { cols - it.w };
                 return self.flip(dx, true);
             }
         }
-        (h.c, h.r) = (c.clamp(0, COLS - it.w), r.clamp(0, ROWS - it.h));
+        (h.c, h.r) = (c.clamp(0, cols - it.w), r.clamp(0, rows - it.h));
         let under = matches!(it.kind, Kind::App(_)).then(|| h.undo.icon_at(h.page, h.c, h.r, h.uid).map(|i| i.uid)).flatten();
         h.into = under;
         self.lay = h.undo.clone();
@@ -1406,7 +1535,7 @@ impl PcScreen {
             NavAction::Options => match (self.mode, self.foc()) {
                 (Mode::Apps, Cell::App(i)) => self.put_on_home(i),
                 (Mode::Folder, Cell::Inside(i)) => self.take_out(i),
-                (Mode::Quick, Cell::Quick(q)) => self.open_radio(q),
+                (Mode::Quick, Cell::Quick(q) | Cell::More(q)) => self.open_radio(q),
                 _ => {}
             },
             NavAction::Favorite | NavAction::Dismiss if matches!(self.mode, Mode::Apps | Mode::Folder) => self.type_here(),
@@ -1578,6 +1707,16 @@ impl PcScreen {
                 }
             }
             Cell::Wall(i) => self.swap_wall(i, None),
+            Cell::Town(i) => {
+                let city = self.weather.found.as_ref().and_then(|f| f.as_ref()).and_then(|l| l.get(i)).cloned();
+                if let Some(city) = city {
+                    self.lay.city = Some(city);
+                    self.dirty = true;
+                    self.typing = false;
+                    self.mode = Mode::Home;
+                    self.save();
+                }
+            }
             Cell::Photo => self.open_pics(true),
             Cell::Desktop => {
                 self.desktop = controls::wallpaper();
@@ -1615,6 +1754,7 @@ impl PcScreen {
                 self.lay.look.plate = Plate::ALL[i].0;
                 self.dirty = true;
             }
+            Cell::Scale(i) => self.set_scale(i),
             Cell::Do(d) => self.do_it(d),
             Cell::New(w) => match self.lay.add(Kind::Widget(w), self.page) {
                 Some(uid) => {
@@ -1636,6 +1776,7 @@ impl PcScreen {
                 }
             }
             Cell::Quick(q) => self.quick(q),
+            Cell::More(q) => self.open_radio(q),
             Cell::Note(i) => {
                 if let Some((_, at)) = crate::ui::notices().get(i) {
                     crate::ui::dismiss_notice(*at);
@@ -1645,6 +1786,19 @@ impl PcScreen {
             }
             // As cartas são do baralho: `click` e `nav_deck`.
             Cell::Search | Cell::Name | Cell::Card(_) | Cell::CardClose(_) => {}
+        }
+    }
+
+    fn set_scale(&mut self, i: usize) {
+        if !self.lay.set_scale(i) {
+            return self.toast("Não cabe tudo nesse tamanho");
+        }
+        self.dirty = true;
+        // A página à vista segue o item em foco, se ele mudou de página.
+        let page = self.focused_item().map_or(self.page.min(self.lay.pages() - 1), |it| it.page);
+        if page != self.page {
+            self.page = page;
+            self.slide.set_target(page as f32);
         }
     }
 
@@ -1667,7 +1821,19 @@ impl PcScreen {
                     self.tap_media(media::Tap::Toggle);
                     self.grab = Some(uid);
                 }
-                Widget::Volume => self.grab = Some(uid),
+                Widget::Volume | Widget::Bright => self.grab = Some(uid),
+                Widget::Weather => self.open_city(),
+                Widget::Disk => self.uri("ms-settings:storagesense", "O armazenamento do Windows"),
+                Widget::Net => self.requests.push(Request::Net(RadioWhich::Wifi)),
+                // Um aperto passa para a saída seguinte.
+                Widget::Output => {
+                    let next = self.live.as_ref().and_then(|l| (l.outputs.list.len() > 1).then(|| (l.outputs.current + 1) % l.outputs.list.len()));
+                    match next {
+                        Some(at) => self.use_output(at),
+                        None => self.toast("Só há uma saída de som ligada"),
+                    }
+                }
+                Widget::Played => self.go(false),
                 Widget::LastGame => {
                     if let Some(g) = &self.last {
                         self.requests.push(Request::Game(g.id.clone()));
@@ -1693,6 +1859,7 @@ impl PcScreen {
             Do::Smaller => self.resize(-1),
             Do::Look => self.mode = Mode::Look,
             Do::Photo => self.open_pics(false),
+            Do::City => self.open_city(),
             Do::Rename => {
                 self.folder = it.uid;
                 self.mode = Mode::Folder;
@@ -1829,12 +1996,57 @@ impl PcScreen {
         (at(x / self.k - g.x, g.w, w), at(y / self.k - g.y, g.h, h))
     }
 
+    fn use_output(&mut self, at: usize) {
+        if let Some(l) = &mut self.live {
+            l.use_output(at);
+        }
+        // A outra saída tem o volume dela.
+        self.read_volume();
+    }
+
+    /// A saída do widget que está debaixo do ponteiro.
+    fn output_row(&self, c: Cell, x: f32, y: f32) -> Option<usize> {
+        let Cell::Item(uid) = c else { return None };
+        let it = self.lay.get(uid).filter(|i| i.kind == Kind::Widget(Widget::Output) && !self.editing && self.mode == Mode::Home)?;
+        let (hit, _) = self.hits.iter().rev().find(|h| h.1 == c)?;
+        let full = rect_of(it.c, it.r, it.w, it.h);
+        let at = [(x / self.k - hit.x) * full.w / hit.w, (y / self.k - hit.y) * full.h / hit.h];
+        let outputs = &self.live.as_ref()?.outputs;
+        view::output_rows(R::new(0.0, 0.0, full.w, full.h), outputs.list.len(), outputs.current)
+            .into_iter()
+            .find(|(_, r)| r.contains(at[0], at[1]))
+            .map(|(i, _)| i)
+    }
+
+    /// O botão do widget de música que está debaixo do ponteiro.
+    fn music_button(&self, c: Cell, x: f32, y: f32) -> Option<media::Tap> {
+        let Cell::Item(uid) = c else { return None };
+        let it = self.lay.get(uid).filter(|i| i.kind == Kind::Widget(Widget::Music) && !self.editing && self.mode == Mode::Home)?;
+        let (hit, _) = self.hits.iter().rev().find(|h| h.1 == c)?;
+        let full = rect_of(it.c, it.r, it.w, it.h);
+        // O foco aumenta o widget: o ponto volta para o tamanho em que ele foi composto.
+        let at = [(x / self.k - hit.x) * full.w / hit.w, (y / self.k - hit.y) * full.h / hit.h];
+        let (bx, by, gap) = view::music_buttons(R::new(0.0, 0.0, full.w, full.h));
+        if (at[1] - by).abs() > 40.0 {
+            return None;
+        }
+        [media::Tap::Previous, media::Tap::Toggle, media::Tap::Next]
+            .into_iter()
+            .enumerate()
+            .find(|(i, _)| (at[0] - bx - (*i as f32 - 1.0) * gap).abs() <= gap * 0.5)
+            .map(|b| b.1)
+    }
+
     /// Barra que `c` mexe: a do brilho, a do volume, ou nenhuma.
     fn bar_of(&self, c: Cell) -> Option<usize> {
         let at = match c {
             Cell::Quick(Q::Bright) => BRIGHT,
             Cell::Quick(Q::Volume) => VOLUME,
-            Cell::Item(uid) if self.mode == Mode::Home && !self.editing && self.lay.get(uid).is_some_and(|i| i.kind == Kind::Widget(Widget::Volume)) => VOLUME,
+            Cell::Item(uid) if self.mode == Mode::Home && !self.editing => match self.lay.get(uid).map(|i| &i.kind) {
+                Some(Kind::Widget(Widget::Volume)) => VOLUME,
+                Some(Kind::Widget(Widget::Bright)) => BRIGHT,
+                _ => return None,
+            },
             _ => return None,
         };
         self.bars[at].is_some().then_some(at)
@@ -1915,7 +2127,7 @@ impl PcScreen {
         }
         if let Some((w, h)) = self.held.as_ref().and_then(|h| h.undo.get(h.uid)).map(|i| (i.w, i.h)) {
             let (c, r) = self.slot(x, y, w, h);
-            let (c, r) = (c.clamp(0, COLS - w), r.clamp(0, ROWS - h));
+            let (c, r) = (c.clamp(0, self.lay.cols() - w), r.clamp(0, self.lay.rows() - h));
             if let Some(h) = &mut self.held {
                 if (h.c, h.r) != (c, r) {
                     (h.c, h.r) = (c, r);
@@ -1956,6 +2168,14 @@ impl PcScreen {
             _ => {}
         }
         self.set_focus(c);
+        if let Some(at) = self.output_row(c, x, y) {
+            self.pressed = Some((c, Instant::now()));
+            return self.use_output(at);
+        }
+        if let Some(t) = self.music_button(c, x, y) {
+            self.pressed = Some((c, Instant::now()));
+            return self.tap_media(t);
+        }
         match c {
             Cell::Item(uid) if self.editing => self.pick_up(uid),
             _ => self.press(c),
@@ -1968,7 +2188,7 @@ impl PcScreen {
         self.drag = None;
         self.deck.cancel_drag();
         if self.mode == Mode::Quick {
-            if let Some(c @ Cell::Quick(q)) = self.at(x, y) {
+            if let Some(c @ (Cell::Quick(q) | Cell::More(q))) = self.at(x, y) {
                 self.set_focus(c);
                 self.open_radio(q);
             }
@@ -2049,6 +2269,55 @@ fn pictures() -> Vec<PathBuf> {
 mod tests {
     use super::*;
 
+    fn ida(s: &mut PcScreen, from: Cell, d: Direction) -> Cell {
+        s.focus[0] = from;
+        s.walk(d);
+        s.focus[0]
+    }
+
+    #[test]
+    fn do_botao_dos_apps_abertos_a_esquerda_vai_aos_botoes_do_topo() {
+        let mut s = PcScreen::new();
+        s.lay.seed(&[AppRef { id: "a".into(), name: "a".into() }]);
+        assert_eq!(ida(&mut s, Cell::Tasks, Direction::Left), Cell::Console);
+        assert_eq!(ida(&mut s, Cell::Console, Direction::Left), Cell::Cat);
+        assert_eq!(ida(&mut s, Cell::Cat, Direction::Left), Cell::Cat);
+        assert_eq!(ida(&mut s, Cell::Cat, Direction::Right), Cell::Console);
+        assert_eq!(ida(&mut s, Cell::Console, Direction::Right), Cell::Tasks);
+        assert_eq!(ida(&mut s, Cell::Tasks, Direction::Right), Cell::Tasks);
+        assert_eq!(s.page, 0, "o topo não vira a página");
+    }
+
+    /// Em todos os tamanhos: as setas alcançam tudo o que está na página, a partir de qualquer lugar.
+    #[test]
+    fn as_setas_alcancam_tudo_em_todos_os_tamanhos() {
+        let apps: Vec<AppRef> = (0..14).map(|n| AppRef { id: n.to_string(), name: n.to_string() }).collect();
+        for scale in 0..layout::SCALES.len() {
+            let mut s = PcScreen::new();
+            s.lay.seed(&apps);
+            assert!(s.lay.set_scale(scale));
+            for page in 0..s.lay.pages() {
+                s.page = page;
+                let all: Vec<Cell> = s.cells(Mode::Home).iter().map(|c| c.0).collect();
+                for &start in &all {
+                    let mut seen = vec![start];
+                    let mut at = 0;
+                    while at < seen.len() {
+                        for d in [Direction::Up, Direction::Down, Direction::Left, Direction::Right] {
+                            s.page = page;
+                            let to = ida(&mut s, seen[at], d);
+                            if s.page == page && !seen.contains(&to) {
+                                seen.push(to);
+                            }
+                        }
+                        at += 1;
+                    }
+                    assert_eq!(seen.len(), all.len(), "tamanho {scale}, página {page}, de {start:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_barra_vale_o_ponto_tocado() {
         let mut s = PcScreen::new();
@@ -2065,6 +2334,49 @@ mod tests {
         s.hits.push((R::new(1000.0, 400.0, 160.0, 300.0), Cell::Item(7)));
         assert!((s.value_at(Cell::Item(7), 2100.0, (400.0 + 75.0) * s.k).unwrap() - 0.75).abs() < 0.001);
         assert!(s.value_at(Cell::Item(8), 0.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn clicar_nas_setas_da_musica_troca_a_faixa() {
+        let mut s = PcScreen::new();
+        s.k = 2.0;
+        let uid = s.lay.add(Kind::Widget(Widget::Music), 0).unwrap();
+        let it = s.lay.get(uid).unwrap();
+        let full = rect_of(it.c, it.r, it.w, it.h);
+        s.hits.push((full, Cell::Item(uid)));
+        let (x, y, gap) = view::music_buttons(R::new(full.x, full.y, full.w, full.h));
+        let at = |x: f32, y: f32| s.music_button(Cell::Item(uid), x * s.k, y * s.k);
+        assert_eq!(at(x - gap, y), Some(media::Tap::Previous));
+        assert_eq!(at(x, y), Some(media::Tap::Toggle));
+        assert_eq!(at(x + gap, y), Some(media::Tap::Next));
+        // Na capa ou no nome, o clique continua sendo do widget inteiro.
+        assert_eq!(at(full.x + 40.0, full.y + 40.0), None);
+    }
+
+    #[test]
+    fn bloco_e_seta_dos_radios_sao_duas_paradas() {
+        use Direction::{Down, Left, Right, Up};
+        let mut s = PcScreen::new();
+        s.mode = Mode::Quick;
+        s.set_focus(Cell::Quick(Q::Wifi));
+        let path = [
+            (Right, Cell::More(Q::Wifi)),
+            (Right, Cell::Quick(Q::Bluetooth)),
+            (Right, Cell::More(Q::Bluetooth)),
+            (Left, Cell::Quick(Q::Bluetooth)),
+            (Left, Cell::More(Q::Wifi)),
+            (Left, Cell::Quick(Q::Wifi)),
+        ];
+        for (d, want) in path {
+            s.walk(d);
+            assert_eq!(s.foc(), want, "{d:?}");
+        }
+        // Para baixo, a seta anda como o bloco dela, e a volta cai no bloco.
+        s.set_focus(Cell::More(Q::Wifi));
+        s.walk(Down);
+        assert_eq!(s.foc(), Cell::Quick(Q::Music));
+        s.walk(Up);
+        assert_eq!(s.foc(), Cell::Quick(Q::Wifi));
     }
 
     #[test]

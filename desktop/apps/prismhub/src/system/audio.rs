@@ -6,7 +6,7 @@ use windows::Win32::Media::Audio::{eCapture, eConsole, eRender, EDataFlow, IMMDe
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ};
 
 /// Aparelhos ativos (id, nome) e qual deles é o padrão.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Endpoints {
     pub list: Vec<(String, String)>,
     pub current: usize,

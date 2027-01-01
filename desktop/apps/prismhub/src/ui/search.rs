@@ -259,17 +259,25 @@ impl SearchView {
         p.focus_ring(z + 2, f, 16.0 * s);
 
         let list = Rect::new(x, f.bottom() + 24.0 * s, cw, h - f.bottom() - 24.0 * s - 64.0 * s);
-        if self.query.is_empty() {
+        // As dicas, o aviso e os resultados trocam em fade: o que sai ainda é desenhado.
+        let tips = super::fx::on("search.tips", self.query.is_empty());
+        if tips > 0.01 {
+            let outer = p.opacity;
+            p.set_opacity(outer * tips);
             p.cap(z + 1, "search.tips.cap", "Dá para buscar assim", list.x + 6.0 * s, list.y);
             for (i, (ex, what)) in TIPS.iter().enumerate() {
                 let y = list.y + 34.0 * s + i as f32 * 52.0 * s;
                 p.text(z + 1, &format!("search.tip.{i}.e"), ex, Txt::new(18.0 * s, 600, TEXT), list.x + 6.0 * s, y);
                 p.text(z + 1, &format!("search.tip.{i}.d"), what, Txt::new(15.0 * s, 500, TEXT2), list.x + 360.0 * s, y + 2.0 * s);
             }
-        } else if self.hits.is_empty() {
-            let msg = if self.waiting { "Buscando…" } else { "Nenhum jogo com esse nome. Tente parte do nome ou uma sigla." };
-            p.text(z + 1, "search.none", msg, Txt::new(17.0 * s, 500, TEXT2), list.x + 6.0 * s, list.y);
-        } else {
+            p.set_opacity(outer);
+        }
+        let msg = if self.waiting { "Buscando…" } else { "Nenhum jogo com esse nome. Tente parte do nome ou uma sigla." };
+        let none = !self.query.is_empty() && self.hits.is_empty();
+        if let Some((t, a)) = super::fx::linger("search.none", none.then_some(msg)) {
+            p.text(z + 1, "search.none", &t, Txt::new(17.0 * s, 500, super::fx::fade(TEXT2, a)), list.x + 6.0 * s, list.y);
+        }
+        if !self.query.is_empty() && !self.hits.is_empty() {
             let count = format!("{} {}", self.hits.len(), if self.hits.len() == 1 { "jogo" } else { "jogos" });
             p.cap(z + 1, "search.count", &count, list.x + 6.0 * s, list.y);
             let row_h = 84.0 * s;
@@ -310,8 +318,10 @@ impl SearchView {
                     meta.push_str(e);
                 }
                 p.text(z + 2, &format!("search.r.{slot}.d"), &meta, Txt::new(14.0 * s, 500, sub), th.right() + 18.0 * s, b.y + 47.0 * s);
-                if on {
-                    p.mid(z + 2, "search.play", &format!("{}  Jogar", prism_ui::input::hint(NavAction::Confirm)), Txt::new(14.0 * s, 700, BLACK).align(Align::End), b.right() - 22.0 * s, b.y + b.h * 0.5);
+                let play = super::fx::on(("search.play", slot), on);
+                if play > 0.01 {
+                    let ink = super::fx::fade(BLACK, play);
+                    p.mid(z + 2, &format!("search.r.{slot}.play"), &format!("{}  Jogar", prism_ui::input::hint(NavAction::Confirm)), Txt::new(14.0 * s, 700, ink).align(Align::End), b.right() - 22.0 * s, b.y + b.h * 0.5);
                 }
             }
             super::add_menu::scrollbar(p, z + 2, area, self.top, visible, self.hits.len());

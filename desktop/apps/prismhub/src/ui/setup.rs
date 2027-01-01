@@ -745,8 +745,8 @@ impl SetupView {
             };
             let cy2 = f.bottom() + 16.0 * s;
             self.button(p, z + 1, "setup.sg.ok", "Conectar", Rect::new(sg.x + pad, cy2, 160.0 * s, 52.0 * s), !self.key.is_empty(), Ctl::Connect, ctls);
-            if !st.is_empty() {
-                p.text(z + 1, "setup.sg.st", st, Txt::new(14.0 * s, 500, TEXT2), sg.x + pad + 176.0 * s, cy2 + 16.0 * s);
+            if let Some((t, a)) = super::fx::linger("setup.sg.st", (!st.is_empty()).then_some(st)) {
+                p.text(z + 1, "setup.sg.st", &t, Txt::new(14.0 * s, 500, super::fx::fade(TEXT2, a)), sg.x + pad + 176.0 * s, cy2 + 16.0 * s);
             }
         }
         if first {

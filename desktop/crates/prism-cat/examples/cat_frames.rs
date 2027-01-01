@@ -125,7 +125,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut compositor = Compositor2D::new(gpu.device(), gpu.queue(), format);
     let canvas = compositor.create_canvas(gpu.device());
     let assets =
-        CatAssets::new(&mut compositor, gpu.device(), gpu.queue()).ok_or("texturas recusadas")?;
+        CatAssets::new(&mut compositor, gpu.device(), gpu.queue(), H).ok_or("texturas recusadas")?;
     let mut text = TextSystem::new(gpu.device(), gpu.queue());
     if let Some(f) = &font {
         text.register_font_file(std::path::Path::new(f));

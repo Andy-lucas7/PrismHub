@@ -70,6 +70,8 @@ pub struct Net {
     /// O que está sendo feito agora (nome e verbo).
     pub busy: Option<(String, &'static str)>,
     pub message: String,
+    /// A última tentativa que falhou (nome e motivo): o motivo aparece na própria linha.
+    pub failed: Option<(String, String)>,
     pub needs_location: bool,
     discover_until: Option<Instant>,
     pending: Pending,
@@ -96,6 +98,7 @@ impl Default for Net {
             on: None,
             busy: None,
             message: String::new(),
+            failed: None,
             needs_location: false,
             discover_until: None,
             pending: Pending::default(),
@@ -121,6 +124,7 @@ impl Net {
     /// Volta a uma página já aberta antes: o que ela mostrava continua, e a releitura não aparece.
     pub fn resume(&mut self) {
         self.message.clear();
+        self.failed = None;
         self.start_reading();
         self.quiet = true;
     }
@@ -265,9 +269,10 @@ impl Net {
             self.pending.code = None;
             self.pending.answer = None;
             self.pin = None;
-            self.busy = None;
+            let name = self.busy.take().map(|b| b.0);
             self.changes += 1;
             self.message = r.err().unwrap_or_default();
+            self.failed = name.filter(|_| !self.message.is_empty()).map(|n| (n, self.message.clone()));
             self.reload(false);
             again = true;
         }
@@ -297,6 +302,7 @@ impl Net {
     fn start(&mut self, name: String, verb: &'static str, op: Receiver<Result<(), String>>) {
         self.busy = Some((name, verb));
         self.message.clear();
+        self.failed = None;
         self.pending.op = Some(op);
     }
 
@@ -461,6 +467,23 @@ impl Net {
             } else {
                 p.text.pop();
             }
+        }
+    }
+
+    /// O motivo da falha deste item, se foi ele que falhou.
+    pub fn failure(&self, name: &str) -> Option<&str> {
+        self.failed.as_ref().filter(|(n, _)| n == name).map(|(_, why)| why.as_str())
+    }
+
+    /// A segunda linha de um item: o que ele é, o que está sendo feito ou por que não deu certo.
+    pub fn line(&self, item: &Item) -> (String, bool) {
+        let name = item.name();
+        if let Some((_, verb)) = self.busy.as_ref().filter(|(n, _)| n == name) {
+            (format!("{verb}…"), false)
+        } else if let Some(why) = self.failure(name) {
+            (why.to_string(), true)
+        } else {
+            (item.detail(), false)
         }
     }
 

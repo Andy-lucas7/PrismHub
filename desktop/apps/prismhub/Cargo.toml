@@ -9,12 +9,18 @@ license.workspace = true
 name = "PrismHub"
 path = "src/main.rs"
 
+[features]
+# Diagnóstico de memória no registro (`PRISM_MEM=1`): nossas alocações, as da GPU por nome e o que o
+# Windows vê. Fora do pacote: troca o alocador.
+medir-memoria = ["dep:pollster", "wgpu/counters", "windows/Win32_Graphics_Direct3D12"]
+
 [lints]
 workspace = true
 
 [dependencies]
 nivra.workspace = true
 wgpu.workspace = true
+pollster = { workspace = true, optional = true }
 # Rasteriza os ícones vetoriais (já vinha na árvore, pelo motor de texto).
 zeno = "0.2"
 # Contornos das fontes, para centrar pelo desenho (também já vinha na árvore).
@@ -43,6 +49,7 @@ windows = { workspace = true, features = [
     "Graphics_DirectX_Direct3D11",
     "Media_Control",
     "Storage_Streams",
+    "Wdk_Graphics_Direct3D",
     "Win32_Devices_Bluetooth",
     "Win32_Devices_Display",
     "Win32_Devices_FunctionDiscovery",
@@ -57,12 +64,15 @@ windows = { workspace = true, features = [
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
+    "Win32_Media_KernelStreaming",
     "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_NetManagement",
     "Win32_NetworkManagement_Ndis",
     "Win32_NetworkManagement_WiFi",
     "Win32_Networking_NetworkListManager",
     "Win32_Networking_WinSock",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Storage_EnhancedStorage",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Packaging_Appx",

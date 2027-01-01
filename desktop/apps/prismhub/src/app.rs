@@ -131,6 +131,11 @@ enum Shown {
 pub const PORTAL_GROW: f32 = 0.42;
 pub const PORTAL_FADE: f32 = 0.35;
 
+/// Tempo sem uso até uma imagem poder sair, e quanto delas fica mesmo sem uso.
+const IMAGE_IDLE: Duration = Duration::from_secs(15);
+const IMAGES_KEPT: u64 = 24 << 20;
+const SWEEP_EVERY: Duration = Duration::from_millis(200);
+
 /// Portal de lançamento (como no Android): a capa do jogo cresce do cartão até a tela inteira,
 /// o jogo abre por baixo e o preto some.
 struct Portal {
@@ -160,8 +165,8 @@ enum Held {
     Next,
 }
 
-/// Recurso de GPU, que só existe com o PrismHub acordado (`wake`/`sleep`): com a janela fechada
-/// o processo solta o device inteiro e fica quase sem memória.
+/// Recurso de GPU, vazio até o primeiro `wake`. Dormindo, as superfícies saem e o renderer fica só
+/// com o device e os shaders ([`App::doze`]); ele cai de vez quando o driver o derruba.
 struct Awake<T>(Option<T>);
 
 impl<T> std::ops::Deref for Awake<T> {
@@ -179,6 +184,8 @@ impl<T> std::ops::DerefMut for Awake<T> {
 
 /// Fechado por este tempo, sem sobreposição nem teclado na tela, o PrismHub dorme.
 const SLEEP_AFTER: Duration = Duration::from_secs(10);
+/// Abertura da sobreposição mais lenta que isto vai para o `inicio.log`.
+const SLOW_OPEN: Duration = Duration::from_millis(250);
 /// Quanto tempo uma GPU integrada continua desenhando depois do último comando. Custa bateria só nesse
 /// intervalo.
 const HOT: Duration = Duration::from_secs(3);
@@ -312,6 +319,10 @@ pub struct App {
     hot_until: Instant,
     /// Quando a GPU foi perdida pela última vez neste processo.
     gpu_lost: Option<Instant>,
+    /// Começo do último quadro do hub e do da sobreposição.
+    drew: [Instant; 2],
+    /// Próxima vez de soltar imagens de telas que já saíram.
+    sweep: Instant,
 }
 
 impl App {
@@ -345,6 +356,7 @@ impl App {
 
         let mut overlay = Overlay::new();
         overlay.set_games(&games);
+        crate::system::playtime::set_games(&games);
         overlay.restore_gamma();
         let cast = {
             let w = Arc::clone(&waker);
@@ -443,6 +455,8 @@ impl App {
             idle: true,
             hot_until: Instant::now(),
             gpu_lost: None,
+            drew: [Instant::now(); 2],
+            sweep: Instant::now(),
         };
         if !asleep {
             app.wake()?;
@@ -450,29 +464,39 @@ impl App {
         Ok(app)
     }
 
-    /// Cria o device, as superfícies, as texturas fixas e o áudio. Nada a fazer se já acordado.
+    /// Cria as superfícies e o áudio e, na primeira vez, o device. Nada a fazer se já acordado.
     fn wake(&mut self) -> Result<(), String> {
         self.idle_since = None;
-        if self.gfx.0.is_some() {
+        if self.surface.0.is_some() {
             return Ok(());
         }
         let t = Instant::now();
-        let (width, height) = self.size;
-        // A GPU leva quase um segundo para ligar; as fontes ficam prontas ao lado, e não no primeiro quadro.
-        let fonts = std::thread::Builder::new().name("prismhub-fonts".into()).spawn(|| {
-            crate::screens::status::wifi_files();
-            crate::ui::ink::font_book()
-        });
-        let (gpu, surface) = GpuContext::new(self.handles, width.max(1), height.max(1)).map_err(|e| e.to_string())?;
-        eprintln!("[prismhub] adapter: {}", gpu.adapter_name());
-        self.handheld.gpu_name = gpu.adapter_name().to_string();
-        let mut gfx = Renderer::new(gpu, surface.format());
-        crate::ui::baked::register(&mut gfx.images);
-        crate::prof::listen();
-        gfx.warm();
-        gfx.text.set_fonts(fonts.ok().and_then(|t| t.join().ok()).unwrap_or_else(crate::ui::ink::font_book));
-        // O quadro tem prioridade: numa tela nova, as letras que não couberem nele entram no seguinte.
-        gfx.text.set_budget(Some(Duration::from_micros(1500)));
+        let (width, height) = (self.size.0.max(1), self.size.1.max(1));
+        // Criar o device leva perto de um segundo: o guardado ao dormir volta em milissegundos.
+        let kept = self
+            .gfx
+            .0
+            .as_ref()
+            .filter(|g| {
+                // Uma perda durante o sono só aparece quando a wgpu olha.
+                g.gpu.device().poll(wgpu::Maintain::Poll);
+                !g.gpu.is_device_lost()
+            })
+            .map(|g| g.gpu.create_surface(self.handles, width, height));
+        let resumed = matches!(kept, Some(Ok(_)));
+        let surface = match kept {
+            Some(Ok(surface)) => surface,
+            failed => {
+                if let Some(Err(e)) = failed {
+                    eprintln!("[prismhub] a GPU guardada não voltou: {e}");
+                }
+                if self.gfx.0.is_some() {
+                    self.drop_gpu();
+                }
+                self.start_gpu(width, height)?
+            }
+        };
+        let gfx = &self.gfx;
         self.ov = self.ov_handles.and_then(|(h, nh)| {
             let (w, hgt) = (640, 360);
             match gfx.gpu.create_surface(nh, w, hgt) {
@@ -491,22 +515,7 @@ impl App {
                 }
             }
         });
-        // Compositor novo, mesma ordem: as texturas voltam com os mesmos ids guardados em `OnceLock`.
-        crate::ui::star::init(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
-        crate::ui::star::init_pencil(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
-        crate::ui::star::init_sparkles(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
-        crate::ui::goo::init(&mut gfx.compositor, gfx.gpu.device());
-        crate::screens::style_icon::init(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
-        let assets = prism_cat::CatAssets::new(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
-        if assets.is_none() {
-            eprintln!("[prismhub] texturas do gato recusadas pela GPU");
-        }
-        if let Some(a) = &assets {
-            let _ = crate::screens::tv::MARK.set(a.clone());
-        }
-        self.cat.set_assets(assets);
         self.surface = Awake(Some(surface));
-        self.gfx = Awake(Some(gfx));
 
         let audio = self.pads.as_ref().and_then(|p| p.audio().map_err(|e| eprintln!("[prismhub] sem áudio: {e}")).ok());
         if let Some(a) = &audio {
@@ -518,19 +527,61 @@ impl App {
         self.first_frame = Held::First;
         self.handheld.status.rest(false);
         crate::window::input_pace(self.hwnd, false);
-        eprintln!("[prismhub] acordou em {} ms", t.elapsed().as_millis());
+        eprintln!("[prismhub] acordou em {} ms{}", t.elapsed().as_millis(), if resumed { " (device guardado)" } else { "" });
         Ok(())
+    }
+
+    /// Cria o device, o renderer e as texturas fixas. Devolve a superfície da janela do hub.
+    fn start_gpu(&mut self, width: u32, height: u32) -> Result<WindowSurface, String> {
+        // As fontes ficam prontas ao lado, e não no primeiro quadro.
+        let fonts = std::thread::Builder::new().name("prismhub-fonts".into()).spawn(|| {
+            crate::screens::status::wifi_files();
+            crate::ui::ink::font_book()
+        });
+        let (gpu, surface) = GpuContext::new(self.handles, width, height).map_err(|e| e.to_string())?;
+        eprintln!("[prismhub] adapter: {}", gpu.adapter_name());
+        self.handheld.gpu_name = gpu.adapter_name().to_string();
+        let mut gfx = Renderer::new(gpu, surface.format());
+        crate::ui::baked::register(&mut gfx.images);
+        crate::prof::listen();
+        #[cfg(feature = "medir-memoria")]
+        let classic = std::env::var_os("PRISM_BLUR_ANTIGO").is_some();
+        #[cfg(not(feature = "medir-memoria"))]
+        let classic = false;
+        if !classic {
+            gfx.set_blur_mode(nivra::glass::BlurMode::Lean);
+        }
+        gfx.warm();
+        gfx.text.set_fonts(fonts.ok().and_then(|t| t.join().ok()).unwrap_or_else(crate::ui::ink::font_book));
+        // O quadro tem prioridade: numa tela nova, as letras que não couberem nele entram no seguinte.
+        gfx.text.set_budget(Some(Duration::from_micros(1500)));
+        // Compositor novo, mesma ordem: as texturas voltam com os mesmos ids guardados em `OnceLock`.
+        crate::ui::star::init(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
+        crate::ui::star::init_pencil(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
+        crate::ui::star::init_sparkles(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
+        crate::ui::goo::init(&mut gfx.compositor, gfx.gpu.device());
+        crate::screens::style_icon::init(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
+        let assets = prism_cat::CatAssets::new(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue(), crate::system::desktop_height());
+        if assets.is_none() {
+            eprintln!("[prismhub] texturas do gato recusadas pela GPU");
+        }
+        if let Some(a) = &assets {
+            let _ = crate::screens::tv::MARK.set(a.clone());
+        }
+        self.cat.set_assets(assets);
+        self.gfx = Awake(Some(gfx));
+        Ok(surface)
     }
 
     fn wake_or_log(&mut self) -> bool {
         self.wake().map_err(|e| eprintln!("[prismhub] não acordou: {e}")).is_ok()
     }
 
-    /// Dorme quando a janela está fechada e nada nosso aparece: solta a GPU e o áudio. Controles,
-    /// atalhos, biblioteca e celular continuam.
+    /// Dorme quando a janela está fechada e nada nosso aparece: solta as superfícies, as texturas e o
+    /// áudio, e para de desenhar. Controles, atalhos, biblioteca e celular continuam.
     fn sleep_when_idle(&mut self) {
         let seen = self.on_screen();
-        if self.gfx.0.is_none() {
+        if self.surface.0.is_none() {
             // Voltou a aparecer sem o Windows pedir pintura (o jogo saiu da frente).
             if seen {
                 let _ = unsafe { windows::Win32::Graphics::Gdi::InvalidateRect(HWND(self.hwnd as _), None, false) };
@@ -551,7 +602,7 @@ impl App {
             return;
         }
         self.idle_since = None;
-        self.drop_gpu();
+        self.doze();
         self.saber = None;
         self._sfx = None;
         self.handheld.status.rest(true);
@@ -561,6 +612,40 @@ impl App {
             let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
         }
         eprintln!("[prismhub] dormindo");
+    }
+
+    /// Fica com o device e os shaders, o que leva perto de um segundo para refazer; janelas, imagens,
+    /// letras e papéis de parede saem da memória e voltam sob demanda.
+    fn doze(&mut self) {
+        self.end_frost();
+        self.ov = None;
+        self.surface = Awake(None);
+        self.pc.doze();
+        self.overlay.doze();
+        self.sync_deck();
+        if let Some(g) = &mut self.gfx.0 {
+            pc::walls::close(&mut g.compositor);
+            crate::ui::goo::rest(&mut g.compositor, g.gpu.device());
+            g.release_memory();
+            // O que já saiu só volta ao Windows quando a wgpu olha, e dormindo ninguém mais olha.
+            g.gpu.queue().submit([]);
+            g.gpu.device().poll(wgpu::Maintain::Wait);
+        }
+        crate::system::trim_heaps();
+    }
+
+    /// As artes de uma tela fechada ficam um pouco, para a volta ser na hora, e depois saem aos poucos.
+    fn sweep_images(&mut self) {
+        let now = Instant::now();
+        if now < self.sweep || self.surface.0.is_none() {
+            return;
+        }
+        self.sweep = now + SWEEP_EVERY;
+        let overlay = self.ov.as_ref().is_some_and(|o| o.shown != Shown::Hidden);
+        let shown = if overlay { self.drew[0].min(self.drew[1]) } else { self.drew[0] };
+        let Some(old) = now.checked_sub(IMAGE_IDLE) else { return };
+        let g: &mut Renderer = &mut self.gfx;
+        g.images.release_unused(old.min(shown), IMAGES_KEPT, &mut g.compositor);
     }
 
     /// Superfícies antes do device.
@@ -880,6 +965,9 @@ impl App {
         let keys = prof::span("teclado", || self.sync_text());
         let saver = self.sync_saver();
         prof::span("dormir", || self.sleep_when_idle());
+        self.sweep_images();
+        #[cfg(feature = "medir-memoria")]
+        crate::mem::tick(self.gfx.0.as_ref().map(|g| (g.gpu.device(), g.images.bytes())), if self.surface.0.is_some() { "acordado" } else { "dormindo" });
         if pads {
             self.touch();
         }
@@ -1375,12 +1463,12 @@ impl App {
         let cards = self.cards_live() && self.we_are_foreground();
         self.input.set_card_mode(cards);
         if let Some(p) = &mut self.pads {
-            p.pump(&mut self.input);
+            prof::span("pads.pump", || p.pump(&mut self.input));
         }
         let pressed = self.pads.as_mut().is_some_and(|p| p.take_activity());
         self.overlay.held = self.pads.as_ref().is_some_and(|p| p.any_held());
-        self.overlay.hold_game(self.game_pid);
-        if let Some(out) = self.overlay.run_pending() {
+        prof::span("overlay.hold_game", || self.overlay.hold_game(self.game_pid));
+        if let Some(out) = prof::span("overlay.run_pending", || self.overlay.run_pending()) {
             self.handle_overlay_out(out);
             if let Some(ov) = &self.ov {
                 overlay::win::invalidate(HWND(ov.hwnd as _));
@@ -1408,7 +1496,7 @@ impl App {
                 overlay::win::invalidate(HWND(ov.hwnd as _));
             }
         }
-        let prompt = self.follow_prompt();
+        let prompt = prof::span("follow_prompt", || self.follow_prompt());
         let keys_window = self.ov.as_ref().is_some_and(|o| o.shown == Shown::Keys);
         if self.mouse.is_some() && (prompt || (!self.overlay.open && !keys_window)) {
             return self.drive_mouse(prompt);
@@ -1909,12 +1997,13 @@ impl App {
     }
 
     fn open_overlay(&mut self) {
+        let t = Instant::now();
         if !self.wake_or_log() {
             return;
         }
+        let woke = t.elapsed();
         let Some(ov) = &self.ov else { return };
         let (hwnd, shown) = (HWND(ov.hwnd as _), ov.shown);
-        let t = Instant::now();
         let own = [self.hwnd, ov.hwnd];
         // Esconde o HUD antes da captura para ele não sair no fundo.
         if shown != Shown::Hidden {
@@ -1924,6 +2013,7 @@ impl App {
         }
         self.end_frost();
         let fg = self.overlay.open(&own);
+        let read = t.elapsed();
         // Jogo reconhecido na frente: o hub passa a oferecer a volta para ele.
         if let Some(r) = self.overlay.running(true) {
             self.resume.set(r, false);
@@ -1946,13 +2036,27 @@ impl App {
         self.overlay_resize(w, h);
         self.begin_frost(r, still);
         self.render_overlay();
+        // A GPU caiu neste quadro: mostrar a janela poria por cima do jogo uma tela que ninguém pinta.
+        if self.ov.is_none() {
+            return;
+        }
         overlay::win::show_full(hwnd, r);
         if self.overlay.vibration() {
             if let Some(p) = &mut self.pads {
                 p.rumble(0x3000, 0x3000, 60);
             }
         }
-        eprintln!("[prismhub] sobreposição pronta em {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+        let total = t.elapsed();
+        eprintln!("[prismhub] sobreposição pronta em {:.1} ms", total.as_secs_f64() * 1000.0);
+        if total >= SLOW_OPEN {
+            crate::startlog::write(format_args!(
+                "sobreposição demorou {} ms: acordar {}, ler a tela {}, mostrar {}",
+                total.as_millis(),
+                woke.as_millis(),
+                (read - woke).as_millis(),
+                (total - read).as_millis()
+            ));
+        }
     }
 
     pub fn close_overlay(&mut self) {
@@ -2304,6 +2408,7 @@ impl App {
         }
         let full = self.overlay.open || self.ov_closing;
         let (w, h) = ovw.size;
+        self.drew[1] = Instant::now();
         ovw.canvas.begin(w, h);
         // O orçamento de envios de imagem zera no quadro da janela principal, que não roda agora:
         // sem isto os ícones param no terceiro e a janela redesenha sem parar.
@@ -2331,13 +2436,14 @@ impl App {
                 } else {
                     self.keys.draw_docked(&mut p, 80, self.scale);
                 }
+                crate::ui::tip::draw(&mut p, 1, 100, self.keys.open || self.net.is_open());
                 moving |= prof::why("foco da sobreposição", p.ring_end());
                 p.set_opacity(1.0);
                 self.ov_hot = std::mem::take(&mut p.hot);
             } else {
                 let s = self.scale;
                 crate::ui::paint::ring_clear(1);
-                self.overlay.draw_hud_box(&mut p, s, w as f32, 0.0, false);
+                self.overlay.draw_hud_box(&mut p, s, w as f32, 0.0);
             }
         }
         if let Some(key) = fx::pressed_key(1) {
@@ -2375,6 +2481,7 @@ impl App {
             return false;
         }
         let (w, h) = ovw.size;
+        self.drew[1] = Instant::now();
         ovw.canvas.begin(w, h);
         fx::frame(1);
         crate::ui::paint::ring_begin(1);
@@ -2427,7 +2534,7 @@ impl App {
             return false; // minimizada
         }
         let waiting = self.gpu_lost.is_some_and(|t| t.elapsed() < GPU_RETRY);
-        if self.gfx.0.is_none() && (waiting || !self.on_screen() || !self.wake_or_log()) {
+        if self.surface.0.is_none() && (waiting || !self.on_screen() || !self.wake_or_log()) {
                 return false;
             }
         // Coberto pela sobreposição (mesma tela): o Windows segura o `present` de janela encoberta
@@ -2446,8 +2553,9 @@ impl App {
         if self.idle {
             self.clock.set_refresh(refresh_hz(self.hwnd));
         }
-        self.gfx.wait_frame(&mut self.surface);
+        prof::span("esperar a tela", || self.gfx.wait_frame(&mut self.surface));
         let now = Instant::now();
+        self.drew[0] = now;
         // Depois de uma pausa o tempo parado não é tempo de animação: o primeiro quadro anda um só.
         // O primeiro quadro depois de acordar faz tudo pela primeira vez (textos, blur, texturas): sai com
         // o relógio parado, e a abertura só começa a andar com ele pronto.
@@ -2530,7 +2638,8 @@ impl App {
         moving |= prof::why("desenho", self.build_frame());
         moving |= prof::why("voltar ao jogo", self.resume.moving());
         prof::mark_built();
-        crate::ui::goo::flush(self.gfx.gpu.device(), self.gfx.gpu.queue());
+        let g: &mut Renderer = &mut self.gfx;
+        crate::ui::goo::flush(&mut g.compositor, g.gpu.device(), g.gpu.queue());
         pc::walls::flush(self.gfx.gpu.device(), self.gfx.gpu.queue());
         let status = self.gfx.present(&mut self.surface, CLEAR);
         prof::frame_end();
@@ -2568,6 +2677,7 @@ impl App {
                 self.games = games.clone();
                 self.scanning = *scanning;
                 self.overlay.set_games(&self.games);
+                crate::system::playtime::set_games(&self.games);
                 self.handheld.sync_games(&self.games);
                 self.tv.set_games(self.games.clone());
                 if self.stream.is_open() {
@@ -2791,6 +2901,7 @@ impl App {
         self.handheld.lean(sx, sy);
         if let Some(dir) = self.input.take_flick() {
             if self.cards_live() && self.handheld.flick(dir) {
+                prof::event("virada");
                 sfx::intent(prism_cat::sound::Sfx::Open);
             }
         }
@@ -3152,6 +3263,8 @@ impl App {
             }
             let badge = self.setup.badge();
             self.toast.draw(&mut p, VIEWS_Z + 500, w * 0.5, h - 96.0 * s);
+            let covered = self.overlay.open || self.portal.is_some() || self.cat.intro_active() || self.setup.is_open() || self.edit.is_open() || self.search.is_open() || self.add.is_open() || self.stream.is_open() || self.net.is_open() || self.handheld.settings_open();
+            crate::ui::tip::draw(&mut p, 0, VIEWS_Z + 550, covered);
             rings_busy |= p.ring_end();
             self.ui_hot = std::mem::take(&mut p.hot);
             drop(p);

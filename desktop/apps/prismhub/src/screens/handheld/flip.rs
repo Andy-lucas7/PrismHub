@@ -235,6 +235,9 @@ const LIT: f32 = 0.95;
 /// Fundo parado, em fração do tom da carta inclinada.
 const REST_BACK: f32 = 0.47;
 
+/// Quanto o reflexo anda, em meias logos, com os dois eixos no fim do curso.
+const GLOSS_TRAVEL: f32 = 1.15;
+
 // O reflexo na logo, faixa a faixa: (posição e meia largura em meias logos, cor). A sombra ao lado
 // é o que faz o brilho aparecer também numa logo branca.
 const GLINT: [(f32, f32, [f32; 4]); 4] =
@@ -412,6 +415,12 @@ fn edges(half: [f32; 2], radius: f32) -> impl Iterator<Item = ([f32; 2], [f32; 2
     across.chain(down)
 }
 
+/// Onde o reflexo está, em meias logos. Os dois eixos no fim do curso somam o dobro de um só: a
+/// divisão por dois deixa a diagonal inteira dentro do curso, sem o reflexo parar com a carta andando.
+fn gloss_slide(lean: [f32; 2]) -> f32 {
+    (lean[0] + lean[1]) / (2.0 * TILT) * GLOSS_TRAVEL
+}
+
 /// Reflexo especular numa figura (logo ou gato) de meio tamanho `mark`: faixas estreitas que deslizam
 /// com a inclinação. `tex` = a silhueta já inclinada: (textura, centro, meio tamanho).
 #[allow(clippy::too_many_arguments)]
@@ -420,7 +429,7 @@ fn gloss(p: &mut Painter<'_>, z: u32, tex: (nivra::compositor::TextureId, [f32; 
     let [a, b, c, d] = xf;
     let k = prism_cat::GLOSS_SLANT;
     let sheared = [a, b, c - a * k, d - b * k];
-    let slide = ((lean[0] + lean[1]) / TILT).clamp(-1.0, 1.0) * mark[0] * 0.85;
+    let slide = gloss_slide(lean) * mark[0];
     for (at, width, color) in GLINT {
         let local = [slide + at * mark[0], 0.0];
         // Alta o bastante para a faixa atravessar a figura quase sem perder força.
@@ -517,6 +526,14 @@ mod tests {
         assert!(holo([0.0, 0.0], [0.0, 0.0], gold, 0.3)[3] < 0.05);
         let brightest = (0..40).map(|i| holo([0.0, 0.0], [TILT * (i as f32 / 40.0), TILT * 0.3], gold, 0.3)[3]).fold(0.0, f32::max);
         assert!(brightest > 0.8);
+    }
+
+    #[test]
+    fn o_reflexo_da_logo_nao_para_enquanto_a_carta_inclina() {
+        for dir in [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [-1.0, -1.0]] {
+            let at = |i: i32| gloss_slide(dir.map(|d| d * TILT * i as f32 / 20.0));
+            assert!((1..=20).all(|i| (at(i) - at(i - 1)).abs() > 0.02), "{dir:?}");
+        }
     }
 
     #[test]

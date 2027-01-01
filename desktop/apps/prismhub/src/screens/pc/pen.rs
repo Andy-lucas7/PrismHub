@@ -34,6 +34,8 @@ pub struct Pen<'a> {
     /// Camada em que tudo é desenhado; dentro dela vale a ordem das chamadas.
     pub z: u32,
     xf: Xf,
+    /// Escala fixa em que os textos são desenhados dentro de [`Pen::zoomed`].
+    ink: f32,
     /// Fundo desfocado para os widgets, e como o fundo está ampliado e deslocado.
     pub frost: Option<TextureId>,
     pub wall: (f32, [f32; 2]),
@@ -69,7 +71,7 @@ pub fn stagger(level: f32, i: usize, step: f32) -> f32 {
 impl<'a> Pen<'a> {
     pub fn new(p: Painter<'a>, z: u32) -> Self {
         let t = [(p.w - 1920.0) * 0.5, (p.h - 1080.0) * 0.5];
-        Self { p, z, xf: Xf { m: [1.0, 0.0, 0.0, 1.0], t }, frost: None, wall: (1.0, [0.0; 2]), milk: 0.14, plate_of: Plate::Bare, icons: None, within: None, hits: Vec::new() }
+        Self { p, z, xf: Xf { m: [1.0, 0.0, 0.0, 1.0], t }, ink: 1.0, frost: None, wall: (1.0, [0.0; 2]), milk: 0.14, plate_of: Plate::Bare, icons: None, within: None, hits: Vec::new() }
     }
 
     /// A tela inteira nas coordenadas de agora (sem escala): passa de 1920×1080 no ultrawide.
@@ -100,6 +102,15 @@ impl<'a> Pen<'a> {
         let out = f(self);
         self.xf = old;
         self.p.opacity = o;
+        out
+    }
+
+    /// Como [`Pen::with`] só com a escala `sc`, para um tamanho que fica: os textos são feitos já em
+    /// `ink` (a escala de chegada) e saem nítidos, sem refazer a cada quadro da passagem.
+    pub fn zoomed<T>(&mut self, pivot: [f32; 2], sc: f32, ink: f32, f: impl FnOnce(&mut Self) -> T) -> T {
+        let old = std::mem::replace(&mut self.ink, ink);
+        let out = self.with(pivot, sc, 0.0, [0.0; 2], 1.0, f);
+        self.ink = old;
         out
     }
 
@@ -216,6 +227,21 @@ impl<'a> Pen<'a> {
         self.push(TextureId::WHITE, q);
     }
 
+    /// Escurecido da seta de um botão dividido: o `arrow_shade` do pincel comum, aqui.
+    pub fn arrow_shade(&mut self, button: R, radius: f32, zone: R, k: f32) {
+        if k <= 0.0 {
+            return;
+        }
+        let (px, s) = (self.p.k, self.scale());
+        let b = self.on_screen(button);
+        let q = self
+            .quad(zone)
+            .color([0.0; 4])
+            .gradient(GradientKind::Linear, [0.0, 0.0, 0.0, crate::ui::paint::ARROW_SHADE * k], [1.0, 0.0])
+            .clip([(b.x + b.w * 0.5) * px, (b.y + b.h * 0.5) * px], [b.w * 0.5 * px, b.h * 0.5 * px], radius * s * px);
+        self.push(TextureId::WHITE, q);
+    }
+
     /// Imagem cobrindo `r`. `false` enquanto decodifica.
     pub fn cover(&mut self, path: &Path, r: R, radius: f32, tint: [f32; 4]) -> bool {
         let k = self.p.k * self.scale().max(1.0);
@@ -299,17 +325,38 @@ impl<'a> Pen<'a> {
         format!("pc|{}|{}|{:.1}|{:.2}|{s}", f.family, f.weight, f.size, f.letter_em)
     }
 
-    pub fn measure(&mut self, s: &str, f: Font) -> [f32; 2] {
+    pub fn measure(&mut self, s: &str, mut f: Font) -> [f32; 2] {
+        f.size *= self.ink;
         let l = self.p.layout(&Self::slot(s, f), s, f, 0.0, TextAlignment::Start);
-        [l.width / self.p.k, l.height / self.p.k]
+        let k = self.p.k * self.ink;
+        [l.width / k, l.height / k]
     }
 
     /// Texto numa linha com o meio da altura em `y`. Devolve a largura.
     pub fn text(&mut self, s: &str, f: Font, x: f32, y: f32, at: At, color: [f32; 4]) -> f32 {
+        if color[3] * self.p.opacity <= 0.002 {
+            return self.put(s, f, x, y, at, color);
+        }
+        // O lugar é o ponto nas coordenadas de antes da transformação: a página pode girar e
+        // deslizar sem o texto parecer outro. Sem entrada em fade: o que é arrastado muda de lugar.
+        let place = ("pc", f.family, f.weight, f.size.to_bits(), at as u8, x.round() as i32, y.round() as i32, self.z);
+        let m = crate::ui::fx::morph(crate::ui::fx::key(place), s, false);
+        let faded = |a: f32| [color[0], color[1], color[2], color[3] * a];
+        if let Some((old, a)) = m.old {
+            self.put(&old, f, x, y, at, faded(a));
+        }
+        self.put(s, f, x, y, at, faded(m.a))
+    }
+
+    fn put(&mut self, s: &str, mut f: Font, x: f32, y: f32, at: At, color: [f32; 4]) -> f32 {
+        let ink = self.ink;
+        f.size *= ink;
         let slot = Self::slot(s, f);
         let k = self.p.k;
         let l = self.p.layout(&slot, s, f, 0.0, TextAlignment::Start);
-        let w = l.width / k;
+        // Pixels do texto por unidade de desenho.
+        let per = k * ink;
+        let w = l.width / per;
         if l.empty || color[3] * self.p.opacity <= 0.002 {
             return w;
         }
@@ -319,9 +366,9 @@ impl<'a> Pen<'a> {
             At::Right => x - w,
         };
         let [dx, dy] = crate::ui::ink::shift(f, s, &l, k, at == At::Mid);
-        let top = y - l.height / k * 0.5;
-        let c = self.px(left + (dx + l.quad_width * 0.5) / k, top + (dy + l.quad_height * 0.5) / k);
-        let (z, m) = (self.z, self.xf.m);
+        let top = y - l.height / per * 0.5;
+        let c = self.px(left + (dx + l.quad_width * 0.5) / per, top + (dy + l.quad_height * 0.5) / per);
+        let (z, m) = (self.z, self.xf.m.map(|v| v / ink));
         let Some(clip) = self.within else {
             self.p.text_quad(z, &slot, &l, c, m, color);
             return w;

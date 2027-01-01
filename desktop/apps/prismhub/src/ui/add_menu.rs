@@ -526,8 +526,8 @@ impl AddMenuView {
         p.icon(z, "add.logo", ic::ADD, 26.0 * s, TEXT, x + 17.0 * s, r.y + pad + 17.0 * s);
         p.text(z, "add.h1", "Adicionar jogos", Txt::new(24.0 * s, 700, TEXT), x + 48.0 * s, r.y + pad);
         let mut y = r.y + pad + 60.0 * s;
-        if self.menu.is_none() {
-            p.text(z, "add.loading", "Lendo lojas e emuladores…", Txt::new(15.0 * s, 500, TEXT2), x, y);
+        if let Some((t, a)) = super::fx::linger("add.loading", self.menu.is_none().then_some("Lendo lojas e emuladores…")) {
+            p.text(z, "add.loading", &t, Txt::new(15.0 * s, 500, super::fx::fade(TEXT2, a)), x, y);
         }
         let focus_left = matches!(self.page, Page::Sections) && !self.right;
         for (i, sec) in self.sections().iter().enumerate() {
@@ -582,8 +582,8 @@ impl AddMenuView {
         } else if self.item >= self.top + visible {
             self.top = self.item + 1 - visible;
         }
-        if sec.items.is_empty() {
-            p.text(z + 1, "add.empty", "Nada aqui por enquanto.", Txt::new(16.0 * s, 500, TEXT2), card.x + 24.0 * s, card.y + 24.0 * s);
+        if let Some((t, a)) = super::fx::linger("add.empty", sec.items.is_empty().then_some("Nada aqui por enquanto.")) {
+            p.text(z + 1, "add.empty", &t, Txt::new(16.0 * s, 500, super::fx::fade(TEXT2, a)), card.x + 24.0 * s, card.y + 24.0 * s);
         }
         for (slot, i) in (self.top..sec.items.len().min(self.top + visible)).enumerate() {
             let it = &sec.items[i];

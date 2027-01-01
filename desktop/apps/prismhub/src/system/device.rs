@@ -90,7 +90,7 @@ fn disk_gb() -> Option<(f32, f32)> {
     Some((gb(free), gb(total)))
 }
 
-fn disks() -> Vec<Disk> {
+pub fn disks() -> Vec<Disk> {
     const DRIVE_REMOVABLE: u32 = 2;
     const DRIVE_FIXED: u32 = 3;
     let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()).to_uppercase();

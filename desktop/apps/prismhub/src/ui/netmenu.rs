@@ -317,7 +317,8 @@ impl NetMenu {
             p.hot(z + 3, sw.outset(8.0 * s), HOT_SWITCH);
         }
         let status = self.net.status();
-        p.text_ellipsis(z + 2, "nm.status", &status, nivra::Font::new(FONT, 14.0 * s, 500), iw, [x, r.y + 76.0 * s], TEXT2);
+        let c = if self.net.failed.is_some() { WARN } else { TEXT2 };
+        p.text_ellipsis(z + 2, "nm.status", &status, nivra::Font::new(FONT, 14.0 * s, 500), iw, [x, r.y + 76.0 * s], c);
 
         let top = r.y + 108.0 * s;
         let ask = self.net.needs_location;
@@ -343,15 +344,22 @@ impl NetMenu {
             let fg = super::fx::mix(TEXT, BLACK, lit);
             let fg2 = super::fx::mix(TEXT2, gray(0.0, 0.65), lit);
             let item = &self.net.items[i];
-            let (glyph, name, sub, action) = (item.glyph(), item.name(), item.detail(), item.action());
+            let (glyph, name, action) = (item.glyph(), item.name(), item.action());
+            let (sub, failed) = self.net.line(item);
+            // Sobre a linha acesa (branca) o âmbar precisa ser escuro.
+            let warn = super::fx::mix(WARN, WARN_ON_WHITE, lit);
             p.icon(z + 3, &format!("nm.{slot}.g"), glyph, 24.0 * s, fg, row.x + 34.0 * s, row.y + rh * 0.5);
             let tw = row.w - 280.0 * s;
             p.text_ellipsis(z + 3, &format!("nm.{slot}.n"), name, nivra::Font::new(FONT, 17.0 * s, 600), tw, [row.x + 64.0 * s, row.y + 13.0 * s], fg);
-            p.text_ellipsis(z + 3, &format!("nm.{slot}.s"), &sub, nivra::Font::new(FONT, 13.0 * s, 500), tw, [row.x + 64.0 * s, row.y + 39.0 * s], fg2);
+            let full = row.w - 88.0 * s;
+            // O motivo da falha ocupa a linha inteira, por baixo da ação.
+            let (c, w) = if failed { (warn, full) } else { (fg2, tw) };
+            p.text_ellipsis(z + 3, &format!("nm.{slot}.s"), &sub, nivra::Font::new(FONT, 13.0 * s, 500), w, [row.x + 64.0 * s, row.y + 39.0 * s], c);
             p.hot(z + 3, row, HOT_ROW + i as u32);
             let forget = item.known();
             let right = row.right() - if forget { 58.0 * s } else { 16.0 * s };
-            p.mid(z + 3, &format!("nm.{slot}.a"), action, Txt::new(14.0 * s, 700, fg).align(Align::End), right, row.y + rh * 0.5);
+            let action_y = if failed { row.y + 24.0 * s } else { row.y + rh * 0.5 };
+            p.mid(z + 3, &format!("nm.{slot}.a"), action, Txt::new(14.0 * s, 700, fg).align(Align::End), right, action_y);
             if forget {
                 let b = Rect::new(row.right() - 48.0 * s, row.y + rh * 0.5 - 18.0 * s, 36.0 * s, 36.0 * s);
                 // Só o ícone; vira botão branco, sem borda, sob o mouse.
@@ -423,8 +431,8 @@ impl NetMenu {
         let eye = Rect::new(field.right() - 52.0 * s, field.y + 10.0 * s, 40.0 * s, 40.0 * s);
         self.round(p, z + 1, "nm.pw.eye", if pw.show { '\u{ED1A}' } else { '\u{E7B3}' }, eye, false, s);
         p.hot(z + 3, eye, HOT_EYE);
-        if !self.net.message.is_empty() {
-            p.text(z, "nm.pw.m", &self.net.message, Txt::new(14.0 * s, 500, TEXT2), x, field.bottom() + 10.0 * s);
+        if let Some((t, a)) = super::fx::linger("nm.pw.m", (!self.net.message.is_empty()).then_some(self.net.message.as_str())) {
+            p.text(z, "nm.pw.m", &t, Txt::new(14.0 * s, 500, super::fx::fade(TEXT2, a)), x, field.bottom() + 10.0 * s);
         }
         let bw = (iw - 12.0 * s) / 2.0;
         let join = Rect::new(x, field.bottom() + 40.0 * s, bw, 56.0 * s);
@@ -433,10 +441,12 @@ impl NetMenu {
         let cancel = Rect::new(join.right() + 12.0 * s, join.y, bw, 56.0 * s);
         p.pill(z, "nm.pw.cancel", "Cancelar", None, cancel, false, pw.focus == 2, 17.0 * s);
         p.hot(z + 3, cancel, HOT_CANCEL);
-        if self.pad {
+        let keys = {
             use prism_ui::input::hint;
-            let t = format!("{} mostrar a senha    {} voltar", hint(NavAction::Favorite), hint(NavAction::Back));
-            p.text(z, "nm.pw.hint", &t, Txt::new(12.0 * s, 600, TEXT3), x, join.bottom() + 14.0 * s);
+            format!("{} mostrar a senha    {} voltar", hint(NavAction::Favorite), hint(NavAction::Back))
+        };
+        if let Some((t, a)) = super::fx::linger("nm.pw.hint", self.pad.then_some(keys.as_str())) {
+            p.text(z, "nm.pw.hint", &t, Txt::new(12.0 * s, 600, super::fx::fade(TEXT3, a)), x, join.bottom() + 14.0 * s);
         }
     }
 }

@@ -14,9 +14,13 @@
 pub mod apps;
 pub mod monitors;
 pub mod fps;
+pub mod perflog;
+mod perfview;
 pub mod nav;
 mod pause;
 mod sensor;
+pub mod telemetry;
+mod vendor;
 pub mod settings;
 pub mod sys;
 pub mod tasks;
@@ -43,7 +47,8 @@ use crate::ui::knob;
 use crate::ui::{TextField, Toast};
 use sensor::{Ask, Reading, Sensor};
 use settings::{emu_keys, is_emulator, EmuKeys, Hud, OverlaySettings, Power, Shortcut, MAX_SHORTCUTS, SHORTCUT_KEYS};
-use sys::{Foreground, Frame, Stats};
+use sys::{Foreground, Frame};
+use telemetry::{Depth, Stats};
 
 /// Linhas de resultado na pesquisa de apps.
 const APP_ROWS: usize = 6;
@@ -59,6 +64,7 @@ const HELD_MAX: Duration = Duration::from_millis(1500);
 const TABS: [(&str, char); 5] = [("Início", ic::HOME), ("Apps", ic::APP), ("Jogo", ic::GAME), ("Desempenho", ic::SPEED), ("Ajustes", ic::SETTINGS)];
 const HOME: usize = 0;
 const APPS: usize = 1;
+const PERF: usize = 3;
 
 /// Modos do Win+P: rótulo e argumento do DisplaySwitch.
 const PROJECTIONS: [(&str, &str); 4] = [("Só PC", "/internal"), ("Duplicar", "/clone"), ("Estender", "/extend"), ("Só TV", "/external")];
@@ -109,6 +115,7 @@ enum Ctl {
     HudMode(Hud),
     PowerMode(Power),
     PerGame,
+    GrantFps,
     // Ajustes
     SwapAb,
     PauseGame,
@@ -157,6 +164,30 @@ pub struct Backdrop {
     pub sharp: Option<TextureId>,
     pub weak: Option<TextureId>,
     pub strong: Option<TextureId>,
+}
+
+/// Volumes e saídas de som, lidos fora da thread da tela.
+struct Sound {
+    game: Option<f32>,
+    system: Option<f32>,
+    outputs: crate::system::audio::Endpoints,
+}
+
+/// O áudio do Windows pode levar segundos para responder (fone Bluetooth, driver acordando).
+fn read_sound(pid: Option<u32>) -> std::sync::mpsc::Receiver<Sound> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().name("prismhub-read-sound".into()).spawn(move || {
+        // SAFETY: inicia o COM só nesta thread, que acaba em seguida.
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let _ = tx.send(Sound {
+            game: pid.and_then(sys::app_volume),
+            system: sys::system_volume(),
+            outputs: crate::system::audio::outputs(),
+        });
+    });
+    rx
 }
 
 /// Resultado do mudo feito fora da thread da tela.
@@ -213,11 +244,19 @@ pub struct Overlay {
     settings: OverlaySettings,
     sensor: Sensor,
     stats: Stats,
-    fps: fps::Fps,
     frames: Option<fps::FrameStats>,
+    /// Até quando contar quadros: parado o jogo, vale o último instante em que ele andava.
+    fps_at: i64,
+    /// Pedido de permissão do contador de FPS em andamento.
+    grant: Option<std::sync::mpsc::Receiver<bool>>,
+    granted: bool,
     sampled: Instant,
+    sampled_depth: Option<Depth>,
+    /// Ao abrir, a primeira leitura traz tudo o que o Windows informa: a aba Desempenho já aparece com os números.
+    first_read: bool,
     game_vol: Option<f32>,
     sys_vol: f32,
+    sound_read: Option<std::sync::mpsc::Receiver<Sound>>,
     /// Onde cada controle de `ctls` foi desenhado, para as setas seguirem a tela.
     rects: std::cell::RefCell<Vec<Rect>>,
     slot: u8,
@@ -300,6 +339,7 @@ impl Default for Overlay {
 
 impl Overlay {
     pub fn new() -> Self {
+        fps::start();
         let settings = OverlaySettings::load();
         Self {
             open: false,
@@ -337,11 +377,16 @@ impl Overlay {
                 s
             },
             stats: Stats::default(),
-            fps: fps::Fps::default(),
             frames: None,
+            fps_at: 0,
+            grant: None,
+            granted: false,
             sampled: Instant::now() - Duration::from_secs(5),
+            sampled_depth: None,
+            first_read: false,
             game_vol: None,
             sys_vol: 0.5,
+            sound_read: None,
             rects: Default::default(),
             slot: 1,
             capture: None,
@@ -534,7 +579,12 @@ impl Overlay {
         if fg.as_ref().map(|f| f.pid) != self.fg.as_ref().map(|f| f.pid) {
             // Outro jogo na frente: o lembrete de pausa vale de novo.
             self.break_warned = false;
+            self.game_vol = None;
         }
+        // De novo para o caso de a permissão ter chegado depois.
+        fps::start();
+        self.fps_at = fps::now();
+        self.frames = fg.as_ref().and_then(|f| fps::sample(f.pid, self.fps_at));
         self.game = fg.as_ref().and_then(|f| self.match_game(f));
         self.emu = self.game.as_ref().and_then(|g| match &g.launch {
             Launch::Emulator { emulator, .. } => emu_keys(emulator),
@@ -554,8 +604,8 @@ impl Overlay {
         self.let_run(PAUSE_AFTER);
         self.pending = None;
         self.gone = None;
-        self.game_vol = self.fg.as_ref().and_then(|f| sys::app_volume(f.pid));
-        self.sys_vol = sys::system_volume().unwrap_or(0.5);
+        // Os volumes da última vez valem até a leitura nova chegar.
+        self.sound_read = Some(read_sound(self.fg.as_ref().map(|f| f.pid)));
         // As da última vez já servem; a leitura nova chega nos primeiros quadros.
         self.sensor.ask(Ask::Screens);
         self.projecting_read = Instant::now();
@@ -573,8 +623,6 @@ impl Overlay {
         self.drop_thumbs();
         // Guarda o nome de cada programa antes de a aba Apps precisar deles.
         self.sensor.ask(Ask::Tasks);
-        let out = crate::system::audio::outputs();
-        (self.outputs, self.output) = (out.list, out.current);
         self.radios_read = Some(radios::read());
         self.read_brightness();
         self.appear.snap(0.0);
@@ -583,6 +631,7 @@ impl Overlay {
         self.opened_at = Instant::now();
         self.turned = Instant::now();
         self.sampled = Instant::now() - Duration::from_secs(5);
+        self.first_read = true;
         self.fg.clone()
     }
 
@@ -651,24 +700,40 @@ impl Overlay {
         self.fg.as_ref().and_then(|f| f.started).and_then(|s| SystemTime::now().duration_since(s).ok())
     }
 
+    /// O hub dorme: a thread das leituras sai, com os contadores do Windows e da placa que ela abriu.
+    pub fn doze(&mut self) {
+        self.sensor = Sensor::default();
+    }
+
+    /// Quanto das leituras do PC está à mostra.
+    fn shown_stats(&self) -> Option<Depth> {
+        match (self.open, self.tab, self.hud()) {
+            (true, HOME, _) => Some(Depth::Summary),
+            (true, PERF, _) | (false, _, Hud::Full) => Some(Depth::Full),
+            (false, _, Hud::Basic) => Some(Depth::Basic),
+            _ => None,
+        }
+    }
+
     /// Atualiza números e o lembrete de pausa. `true` = redesenhar.
     pub fn tick(&mut self, dt: f32) -> bool {
         let mut again = false;
         let wanted = self.open || self.hud() != Hud::Off;
-        if self.sampled.elapsed() >= Duration::from_millis(500) && wanted {
-            self.sensor.ask(Ask::Stats);
-            // FPS por ETW só enquanto alguém mostra (sessão parada não custa nada).
-            if let Some(pid) = self.fg.as_ref().map(|f| f.pid) {
-                if self.fps.error.is_none() && self.fps.start().is_ok() {
-                    self.fps.target(pid);
-                }
+        let depth = self.shown_stats();
+        // Uma tela que mostra mais do que a última leitura trouxe não espera a próxima hora.
+        if (self.sampled.elapsed() >= Duration::from_millis(500) || depth > self.sampled_depth) && wanted {
+            let depth = if std::mem::take(&mut self.first_read) { depth.max(Some(Depth::Windows)) } else { depth };
+            self.sampled_depth = depth;
+            // Leitura que ninguém mostra só gastava: as outras abas e o HUD de FPS não pedem nenhuma.
+            if let Some(d) = depth {
+                self.sensor.ask(Ask::Stats(d));
+            }
+            if self.paused.is_none() {
+                self.fps_at = fps::now();
             }
             // O desenho vem logo depois, neste mesmo quadro: leitura nova não pede outro.
-            self.frames = self.fps.sample();
+            self.frames = self.fg.as_ref().and_then(|f| fps::sample(f.pid, self.fps_at));
             self.sampled = Instant::now();
-        } else if !wanted && self.fps.running() {
-            self.fps.stop();
-            self.frames = None;
         }
         if self.open && self.projecting_read.elapsed() >= Duration::from_secs(1) {
             self.projecting_read = Instant::now();
@@ -676,7 +741,7 @@ impl Overlay {
         }
         while let Some(r) = self.sensor.take() {
             match r {
-                Reading::Stats(s) => self.stats = s,
+                Reading::Stats(d, s) => self.stats = s.over(&self.stats, d),
                 Reading::Screens { projecting, screens } => (self.projecting, self.screens) = (projecting, screens),
                 Reading::Tasks(all) => self.sync_tasks(all),
             }
@@ -690,12 +755,25 @@ impl Overlay {
                 again |= wait;
             }
         }
+        if let Some(s) = self.sound_read.as_ref().and_then(|c| c.try_recv().ok()) {
+            self.sound_read = None;
+            self.game_vol = s.game;
+            self.sys_vol = s.system.unwrap_or(self.sys_vol);
+            (self.outputs, self.output) = (s.outputs.list, s.outputs.current);
+            again = true;
+        }
         if let Some(ok) = self.saving.as_ref().and_then(|c| c.try_recv().ok()) {
             self.saving = None;
             self.say(if ok { "Captura salva em Imagens\\PrismHub" } else { "Não deu para gravar a captura" });
             again = true;
         }
         again |= self.poll_mic();
+        if let Some(ok) = self.grant.as_ref().and_then(|c| c.try_recv().ok()) {
+            self.grant = None;
+            self.granted = ok;
+            self.say(if ok { "Pronto. Saia da conta do Windows e entre de novo para o FPS aparecer" } else { "O Windows não liberou o contador de FPS" });
+            again = true;
+        }
         if let Some(b) = self.brightness_read.as_ref().and_then(|c| c.try_recv().ok()) {
             self.brightness = b.map(|b| b as f32 / 100.0);
             self.brightness_read = None;
@@ -736,7 +814,7 @@ impl Overlay {
         // Ícones carregam fora da thread da tela: mais quadros só até os visíveis aparecerem.
         // Um ícone que não abre não pode redesenhar para sempre: a espera vale alguns segundos.
         let waiting = self.turned.elapsed() < Duration::from_secs(3);
-        again |= self.open && (self.mic_set.is_some() || self.radios_set.is_some() || self.saving.is_some());
+        again |= self.open && (self.sound_read.is_some() || self.mic_set.is_some() || self.radios_set.is_some() || self.saving.is_some());
         again |= self.open && ((self.icons_pending && waiting) || (self.tab == APPS && self.apps_read.is_some()));
         if self.capture.as_ref().is_some_and(|c| c.0.elapsed() > Duration::from_secs(6)) {
             self.capture = None;
@@ -1048,10 +1126,23 @@ impl Overlay {
 
     /// Anda o foco para o lado pedido, pelo que está desenhado.
     fn step_focus(&mut self, d: Direction) {
-        // O ">" de Wi-Fi e Bluetooth é parte do botão: as setas não param nele.
+        // Wi-Fi e Bluetooth: o botão e a seta dele são duas paradas, lado a lado.
+        let body = |w| if w == RadioWhich::Wifi { Ctl::Wifi } else { Ctl::Bluetooth };
+        match (self.focus, d) {
+            (Some(Ctl::Wifi), Direction::Right) => return self.focus_on(Ctl::NetList(RadioWhich::Wifi)),
+            (Some(Ctl::Bluetooth), Direction::Right) => return self.focus_on(Ctl::NetList(RadioWhich::Bluetooth)),
+            (Some(Ctl::NetList(w)), Direction::Left) => return self.focus_on(body(w)),
+            // De uma seta para a outra, sem sair da coluna delas.
+            (Some(Ctl::NetList(RadioWhich::Wifi)), Direction::Down) if self.ctls.contains(&Ctl::NetList(RadioWhich::Bluetooth)) => {
+                return self.focus_on(Ctl::NetList(RadioWhich::Bluetooth))
+            }
+            (Some(Ctl::NetList(RadioWhich::Bluetooth)), Direction::Up) if self.ctls.contains(&Ctl::NetList(RadioWhich::Wifi)) => {
+                return self.focus_on(Ctl::NetList(RadioWhich::Wifi))
+            }
+            _ => {}
+        }
         let from = self.focus.map(|f| match f {
-            Ctl::NetList(RadioWhich::Wifi) => Ctl::Wifi,
-            Ctl::NetList(RadioWhich::Bluetooth) => Ctl::Bluetooth,
+            Ctl::NetList(w) => body(w),
             f => f,
         });
         // Na ponta da lista de resultados, ela rola em vez de o foco sair.
@@ -1095,6 +1186,10 @@ impl Overlay {
     }
 
     fn adjust(&mut self, c: Ctl, d: f32) -> bool {
+        // Uma leitura ainda no ar traria o volume antigo.
+        if matches!(c, Ctl::GameVol | Ctl::SysVol) {
+            self.sound_read = None;
+        }
         match c {
             Ctl::GameVol => {
                 if let Some(f) = &self.fg {
@@ -1327,8 +1422,6 @@ impl Overlay {
             }
             NavAction::TabPrev => self.set_tab((self.tab + TABS.len() - 1) % TABS.len()),
             NavAction::TabNext => self.set_tab((self.tab + 1) % TABS.len()),
-            NavAction::Move(Direction::Right) if matches!(self.focus, Some(Ctl::Wifi | Ctl::NetList(RadioWhich::Wifi))) => return Out::NetMenu(RadioWhich::Wifi),
-            NavAction::Move(Direction::Right) if matches!(self.focus, Some(Ctl::Bluetooth | Ctl::NetList(RadioWhich::Bluetooth))) => return Out::NetMenu(RadioWhich::Bluetooth),
             NavAction::Move(d) => {
                 let delta = match d {
                     Direction::Right => 0.05,
@@ -1546,6 +1639,15 @@ impl Overlay {
                 }
                 self.settings.save();
             }
+            Ctl::GrantFps => {
+                if self.grant.is_none() && !self.granted {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let _ = std::thread::Builder::new().name("prismhub-perflog".into()).spawn(move || {
+                        let _ = tx.send(perflog::grant());
+                    });
+                    self.grant = Some(rx);
+                }
+            }
             Ctl::PowerMode(p) => {
                 let g = match p {
                     Power::Quiet => sys::POWER_SAVER,
@@ -1633,6 +1735,7 @@ impl Overlay {
                 if self.outputs.len() > 1 {
                     let next = (self.output + 1) % self.outputs.len();
                     if crate::system::audio::set_default(&self.outputs[next].0) {
+                        self.sound_read = None;
                         self.output = next;
                         self.sys_vol = sys::system_volume().unwrap_or(self.sys_vol);
                     } else {
@@ -1738,7 +1841,7 @@ impl Overlay {
                 self.draw_apps(p, s, Rect::new(m.right() - side, m.y, side, m.h), &mut ctls);
             }
             2 => self.draw_game(p, s, centered(920.0), &mut ctls),
-            3 => self.draw_perf(p, s, centered(920.0), &mut ctls),
+            PERF => self.draw_perf(p, s, centered(920.0), &mut ctls),
             _ => {
                 let pair = centered(1500.0);
                 let cw = (pair.w - 24.0 * s) * 0.5;
@@ -1843,7 +1946,7 @@ impl Overlay {
         }
         use prism_ui::input::hint;
         let extra = match self.focus {
-            Some(Ctl::Wifi | Ctl::Bluetooth | Ctl::NetList(_)) => format!("    → ou {} ver a lista", hint(NavAction::Options)),
+            Some(Ctl::Wifi | Ctl::Bluetooth | Ctl::NetList(_)) => format!("    → até a seta ou {} ver a lista", hint(NavAction::Options)),
             Some(Ctl::Task(_) | Ctl::TaskClose(_)) => format!("    {} fechar o app", hint(NavAction::Options)),
             Some(Ctl::GameVol | Ctl::SysVol | Ctl::Brightness | Ctl::Warmth) => format!("    ← → ou {} {} ajustar", hint(NavAction::PagePrev), hint(NavAction::PageNext)),
             Some(Ctl::App(_) | Ctl::AppsKeyboard) => format!("    {} apagar    {} espaço", hint(NavAction::Options), hint(NavAction::Favorite)),
@@ -1875,6 +1978,15 @@ impl Overlay {
             let b = Rect::new(r.x + i as f32 * (bw + gap), r.y, bw, r.h);
             p.pill(22, &format!("{slot}.{i}"), label, *glyph, b, selected == Some(*c), self.on(*c), 14.0 * s);
             self.reg(p, ctls, *c);
+            // Os de mídia são só o ícone.
+            if let Ctl::Media(dir) = *c {
+                let name = match dir {
+                    -1 => "Faixa anterior",
+                    0 => "Tocar ou pausar",
+                    _ => "Próxima faixa",
+                };
+                crate::ui::tip::offer(("ov", name), self.on(*c), [b.x, b.y, b.w, b.h], name);
+            }
         }
     }
 
@@ -1924,8 +2036,11 @@ impl Overlay {
         let card = Rect::new(x, top, w, (46.0 + rows * 58.0 + 68.0) * s);
         let mut y = Self::card(p, s, "ov.q.cap", "Abrir rápido", card);
         let (bx, iw) = (card.x + 16.0 * s, card.w - 32.0 * s);
+        let none = if self.apps.is_empty() { "Procurando os apps…" } else { "Os apps que você abrir aparecem aqui." };
+        if let Some((t, a)) = crate::ui::fx::linger("ov.q.none", self.quick.is_empty().then_some(none)) {
+            p.text(21, "ov.q.none", &t, Txt::new(15.0 * s, 500, crate::ui::fx::fade(TEXT2, a)), bx + 4.0 * s, y + 14.0 * s);
+        }
         if self.quick.is_empty() {
-            p.text(21, "ov.q.none", if self.apps.is_empty() { "Procurando os apps…" } else { "Os apps que você abrir aparecem aqui." }, Txt::new(15.0 * s, 500, TEXT2), bx + 4.0 * s, y + 14.0 * s);
             y += 58.0 * s;
         }
         for (i, n) in self.quick.clone().into_iter().enumerate() {
@@ -2098,19 +2213,16 @@ impl Overlay {
                     format!("{label} · {}", if on { "ligado" } else { "desligado" })
                 };
                 let b = Rect::new(bx, y, iw, 58.0 * s);
-                p.pill(22, &format!("ov.net.{i}"), &state, Some(glyph), b, on, self.on(c), 15.0 * s);
+                let arrow = self.on(Ctl::NetList(which));
+                let lit = on || self.on(c) || arrow;
+                let drawn = p.pill(22, &format!("ov.net.{i}"), &state, Some(glyph), b, on, self.on(c) || arrow, 15.0 * s);
                 self.reg(p, ctls, c);
-                // O ">" mora dentro do botão: clique nele (ou seta para o lado) abre a lista.
+                // A seta é um botão dentro do botão: só o pedaço dela escurece, vindo da borda.
                 let more = Rect::new(b.right() - 60.0 * s, y, 60.0 * s, 58.0 * s);
-                let h = crate::ui::fx::on(("ov.net.more", i), self.on(Ctl::NetList(which)));
-                let white_pill = on || self.on(c);
-                let (rest, chip, over) = if white_pill { (BLACK, BLACK, TEXT) } else { (TEXT, TEXT, BLACK) };
-                let mid = (more.x + more.w * 0.5, more.y + more.h * 0.5);
-                if h > 0.0 {
-                    let d = 42.0 * s;
-                    p.rect(24, Rect::new(mid.0 - d * 0.5, mid.1 - d * 0.5, d, d), d * 0.5, [chip[0], chip[1], chip[2], h]);
-                }
-                p.icon(25, &format!("ov.net.{i}.m"), '\u{E76C}', 16.0 * s, crate::ui::fx::mix(rest, over, h), mid.0, mid.1);
+                let h = crate::ui::fx::on(("ov.net.more", i), arrow);
+                p.arrow_shade(23, drawn, drawn.h.min(56.0 * s) * 0.5, Rect::new(more.x, drawn.y, drawn.right() - more.x, drawn.h), h);
+                let ink = crate::ui::fx::mix(TEXT, BLACK, crate::ui::fx::on(("ov.net.ink", i), lit));
+                p.icon(25, &format!("ov.net.{i}.m"), '\u{E76C}', 16.0 * s, ink, more.x + more.w * 0.5, more.y + more.h * 0.5);
                 p.last = Some(more);
                 self.reg(p, ctls, Ctl::NetList(which));
                 y += 66.0 * s;
@@ -2134,21 +2246,8 @@ impl Overlay {
 
         let card = Rect::new(x, top, w, 100.0 * s);
         p.glass(20, card, 24.0 * s);
-        let st = self.stats;
-        let cells = [
-            ("FPS", self.frames.map_or("—".into(), |f| format!("{:.0}", f.fps))),
-            ("CPU", format!("{:.0}%", st.cpu)),
-            ("GPU", st.gpu.map_or("—".into(), |g| format!("{g:.0}%"))),
-            ("RAM", format!("{:.1} GB", st.ram_used)),
-        ];
-        let cw = (card.w - 40.0 * s) / 4.0;
-        for (i, (l, v)) in cells.iter().enumerate() {
-            let x = card.x + 20.0 * s + i as f32 * cw;
-            p.text(21, &format!("ov.st.{i}.l"), l, Txt::new(13.0 * s, 600, TEXT2), x, card.y + 22.0 * s);
-            p.text(21, &format!("ov.st.{i}.v"), v, Txt::new(22.0 * s, 700, TEXT), x, card.y + 44.0 * s);
-        }
+        self.draw_home_stats(p, s, card);
     }
-
 
     /// O controle sob este id é um slider (age no toque e no arrasto, sem esperar soltar).
     pub fn is_slider(&self, id: u32) -> bool {
@@ -2235,6 +2334,7 @@ impl Overlay {
         let r = Rect::new(f.right() + 12.0 * s, f.y, kb, 56.0 * s);
         p.pill(22, "ov.ap.kb", "", Some(ic::KEYBOARD), r, self.keys_open, self.on(Ctl::AppsKeyboard), 17.0 * s);
         self.reg(p, ctls, Ctl::AppsKeyboard);
+        crate::ui::tip::offer("ov.ap.kb", self.on(Ctl::AppsKeyboard), [r.x, r.y, r.w, r.h], "Teclado de tela");
 
         let cap = match self.hits.len() {
             _ if self.query.is_empty() => "Sugeridos".to_string(),
@@ -2243,9 +2343,11 @@ impl Overlay {
         };
         p.cap(21, "ov.ap.cap", &cap, card.x + 24.0 * s, f.bottom() + 14.0 * s);
         let mut y = f.bottom() + 36.0 * s;
+        let msg = if self.apps.is_empty() { "Procurando os apps…" } else { "Nenhum app com esse nome." };
+        if let Some((t, a)) = crate::ui::fx::linger("ov.ap.none", self.hits.is_empty().then_some(msg)) {
+            p.text(21, "ov.ap.none", &t, Txt::new(15.0 * s, 500, crate::ui::fx::fade(TEXT2, a)), card.x + 24.0 * s, y + 14.0 * s);
+        }
         if self.hits.is_empty() {
-            let msg = if self.apps.is_empty() { "Procurando os apps…" } else { "Nenhum app com esse nome." };
-            p.text(21, "ov.ap.none", msg, Txt::new(15.0 * s, 500, TEXT2), card.x + 24.0 * s, y + 14.0 * s);
             y += rh;
         }
         self.icons_pending = false;
@@ -2266,8 +2368,10 @@ impl Overlay {
                 p.icon(23, &format!("ov.ap.{i}.i"), ic::APP, 20.0 * s, TEXT2, ir.x + ir.w * 0.5, ir.y + ir.h * 0.5);
             }
             p.mid(23, &format!("ov.ap.{i}.t"), &ellipsize(&app.name, 44), Txt::new(17.0 * s, 600, crate::ui::fx::mix(TEXT, BLACK, lit)), r.x + 58.0 * s, r.y + r.h * 0.5);
-            if on {
-                p.mid(23, "ov.ap.open", "Abrir", Txt::new(13.0 * s, 600, crate::ui::fx::mix(TEXT2, gray(0.0, 0.7), lit)).align(Align::End), r.right() - 16.0 * s, r.y + r.h * 0.5);
+            let open = crate::ui::fx::on(("ov.ap.open", i), on);
+            if open > 0.01 {
+                let ink = crate::ui::fx::fade(crate::ui::fx::mix(TEXT2, gray(0.0, 0.7), lit), open);
+                p.mid(23, &format!("ov.ap.{i}.o"), "Abrir", Txt::new(13.0 * s, 600, ink).align(Align::End), r.right() - 16.0 * s, r.y + r.h * 0.5);
             }
             p.last = Some(r);
             self.reg(p, ctls, Ctl::App(i));
@@ -2283,10 +2387,12 @@ impl Overlay {
         let cw = ((m.w - gap * (cols as f32 - 1.0)) / cols as f32).min(420.0 * s);
         let ch = (cw - 20.0 * s) * 9.0 / 16.0 + 82.0 * s;
         let n = self.tasks.len();
+        let card = Rect::new(m.x, top, (600.0 * s).min(m.w), 96.0 * s);
+        if let Some((t, a)) = crate::ui::fx::linger("ov.tk.none", (n == 0).then_some("Nenhum outro app aberto.")) {
+            p.text(21, "ov.tk.none", &t, Txt::new(16.0 * s, 500, crate::ui::fx::fade(TEXT2, a)), card.x + 24.0 * s, card.y + 36.0 * s);
+        }
         if n == 0 {
-            let card = Rect::new(m.x, top, (600.0 * s).min(m.w), 96.0 * s);
             p.glass(20, card, 24.0 * s);
-            p.text(21, "ov.tk.none", "Nenhum outro app aberto.", Txt::new(16.0 * s, 500, TEXT2), card.x + 24.0 * s, card.y + 36.0 * s);
             return;
         }
         let vis = (((m.bottom() - top + gap) / (ch + gap)) as usize).max(1);
@@ -2354,6 +2460,7 @@ impl Overlay {
                 crate::ui::fx::mark_focus(x);
             }
             p.icon(25, &format!("ov.tk.{i}.x"), ic::CLOSE, 13.0 * s, if cf { BLACK } else { fg }, x.x + x.w * 0.5, x.y + x.h * 0.5);
+            crate::ui::tip::offer(("ov.tk.x", i), cf, [x.x, x.y, x.w, x.h], "Fechar app");
             if fade > 0.9 {
                 self.reg_at(p, ctls, Ctl::TaskClose(i), x, true);
             }
@@ -2427,60 +2534,6 @@ impl Overlay {
             self.reg(p, ctls, Ctl::Notes);
             p.pill(21, "ov.guide", "Abrir guia na web", Some(ic::GLOBE), Rect::new(card.x + 20.0 * s, card.bottom() - 66.0 * s, 240.0 * s, 48.0 * s), false, self.on(Ctl::Guide), 15.0 * s);
             self.reg(p, ctls, Ctl::Guide);
-        }
-    }
-
-    fn draw_perf(&mut self, p: &mut Painter, s: f32, m: Rect, ctls: &mut Vec<Ctl>) {
-        let mut y = Self::heading(p, s, "ov.h", "Desempenho", m);
-        let id = self.game.as_ref().map(|g| g.id.clone());
-        let row = |p: &mut Painter, this: &Self, ctls: &mut Vec<Ctl>, cap: &str, slot: &str, y: f32, items: &[(Ctl, &str)], cur: Ctl, note: &str| -> f32 {
-            let card = Rect::new(m.x, y, m.w, if note.is_empty() { 132.0 } else { 160.0 } * s);
-            let iy = Self::card(p, s, &format!("{slot}.cap"), cap, card);
-            let bw = (card.w - 40.0 * s - 10.0 * s * (items.len() as f32 - 1.0)) / items.len() as f32;
-            for (i, (c, l)) in items.iter().enumerate() {
-                let r = Rect::new(card.x + 20.0 * s + i as f32 * (bw + 10.0 * s), iy, bw, 52.0 * s);
-                p.choice(22, &format!("{slot}.{i}"), l, None, r, *c == cur, this.on(*c), 16.0 * s);
-                this.reg(p, ctls, *c);
-            }
-            if !note.is_empty() {
-                p.text(21, &format!("{slot}.n"), note, Txt::new(13.0 * s, 500, TEXT3), card.x + 20.0 * s, iy + 66.0 * s);
-            }
-            card.bottom() + 16.0 * s
-        };
-        let hud = self.settings.hud_for(id.as_deref());
-        y = row(p, self, ctls, "HUD durante o jogo", "ov.hud", y, &[(Ctl::HudMode(Hud::Off), "Desligado"), (Ctl::HudMode(Hud::Fps), "FPS"), (Ctl::HudMode(Hud::Basic), "Básico"), (Ctl::HudMode(Hud::Full), "Completo")], Ctl::HudMode(hud), "Básico: FPS, frametime, CPU e GPU. Completo: com o pior quadro, RAM e relógio.");
-        let pw = self.settings.power_for(id.as_deref());
-        y = row(p, self, ctls, "Energia", "ov.pw", y, &[(Ctl::PowerMode(Power::Quiet), "Silencioso"), (Ctl::PowerMode(Power::Balanced), "Equilibrado"), (Ctl::PowerMode(Power::Turbo), "Turbo")], Ctl::PowerMode(pw), "No PC de mesa o perfil troca o plano de energia do Windows.");
-        if self.game.is_some() {
-            let card = Rect::new(m.x, y, m.w, 88.0 * s);
-            p.glass(20, card, 24.0 * s);
-            p.text(21, "ov.pg.t", "Salvar só para este jogo", Txt::new(18.0 * s, 600, TEXT), card.x + 20.0 * s, card.y + 18.0 * s);
-            p.text(21, "ov.pg.d", "HUD e energia voltam a estes valores quando ele abrir", Txt::new(13.0 * s, 500, TEXT2), card.x + 20.0 * s, card.y + 48.0 * s);
-            p.switch(21, card.right() - 84.0 * s, card.y + 28.0 * s, self.per_game_on(), self.on(Ctl::PerGame));
-            self.reg(p, ctls, Ctl::PerGame);
-            y = card.bottom() + 16.0 * s;
-        }
-        // Números ao vivo.
-        let card = Rect::new(m.x, y, m.w, 120.0 * s);
-        let iy = Self::card(p, s, "ov.live.cap", "Agora", card);
-        let st = self.stats;
-        let fr = self.frames;
-        let fps_txt = match (fr, &self.fps.error) {
-            (Some(f), _) => format!("{:.0} · {:.1} ms", f.fps, f.frame_ms),
-            (None, Some(_)) => "precisa de admin".into(),
-            (None, None) => "—".into(),
-        };
-        let cells = [
-            ("FPS", fps_txt),
-            ("CPU", format!("{:.0}%", st.cpu)),
-            ("GPU", st.gpu.map_or("—".into(), |g| format!("{g:.0}%"))),
-            ("RAM", format!("{:.1}/{:.0} GB", st.ram_used, st.ram_total)),
-        ];
-        let cw = (card.w - 40.0 * s) / 4.0;
-        for (i, (l, v)) in cells.iter().enumerate() {
-            let x = card.x + 20.0 * s + i as f32 * cw;
-            p.text(21, &format!("ov.live.{i}.l"), l, Txt::new(13.0 * s, 600, TEXT2), x, iy);
-            p.text(21, &format!("ov.live.{i}.v"), v, Txt::new(24.0 * s, 700, TEXT), x, iy + 20.0 * s);
         }
     }
 
@@ -2563,59 +2616,13 @@ impl Overlay {
         // Avisos guardados.
         let card = Rect::new(m.x, y, m.w, (m.bottom() - y).clamp(100.0 * s, 240.0 * s));
         let iy = Self::card(p, s, "ov.av.cap", "Avisos guardados", card);
-        if self.history.is_empty() {
-            p.text(21, "ov.av.none", "Nenhum aviso nesta sessão.", Txt::new(15.0 * s, 500, TEXT2), card.x + 20.0 * s, iy);
+        if let Some((t, a)) = crate::ui::fx::linger("ov.av.none", self.history.is_empty().then_some("Nenhum aviso nesta sessão.")) {
+            p.text(21, "ov.av.none", &t, Txt::new(15.0 * s, 500, crate::ui::fx::fade(TEXT2, a)), card.x + 20.0 * s, iy);
         }
         let max = ((card.bottom() - iy - 10.0 * s) / (30.0 * s)) as usize;
         for (i, h) in self.history.iter().take(max).enumerate() {
             p.text(21, &format!("ov.av.{i}"), h, Txt::new(15.0 * s, 500, TEXT), card.x + 20.0 * s, iy + i as f32 * 30.0 * s);
         }
-    }
-
-    /// Caixa do HUD (canto superior direito). `right`/`top` = canto da caixa.
-    pub fn draw_hud_box(&mut self, p: &mut Painter, s: f32, right: f32, top: f32, in_overlay: bool) {
-        let id = self.game.as_ref().map(|g| g.id.as_str());
-        let mode = if in_overlay { Hud::Full } else { self.settings.hud_for(id) };
-        if mode == Hud::Off {
-            return;
-        }
-        let st = self.stats;
-        let mut parts = Vec::new();
-        if mode == Hud::Fps {
-            parts.push(self.frames.map_or("— FPS".into(), |f| format!("{:.0} FPS", f.fps)));
-        } else if let Some(f) = self.frames {
-            parts.push(format!("{:.0} FPS", f.fps));
-            parts.push(format!("{:.1} ms", f.frame_ms));
-            if mode == Hud::Full {
-                parts.push(format!("pior {:.1} ms", f.worst_ms));
-            }
-        }
-        if mode != Hud::Fps {
-            parts.push(format!("CPU {:.0}%", st.cpu));
-            if let Some(g) = st.gpu {
-                parts.push(format!("GPU {g:.0}%"));
-            }
-        }
-        if mode == Hud::Full {
-            parts.push(format!("RAM {:.1} GB", st.ram_used));
-            parts.push(clock());
-        }
-        let t = parts.join("   ");
-        let st = Txt::new(15.0 * s, 600, TEXT);
-        let (tw, th) = p.measure("ov.hud", &t, st);
-        let r = Rect::new(right - tw - 32.0 * s, top, tw + 32.0 * s, th + 18.0 * s);
-        p.rect(80, r, 12.0 * s, gray(0.0, 0.55));
-        p.text(81, "ov.hud", &t, st, r.x + 16.0 * s, r.y + 9.0 * s);
-    }
-
-    /// Tamanho da janelinha do HUD (sobreposição fechada).
-    pub fn hud_size(&self, s: f32) -> (i32, i32) {
-        let w = match self.hud() {
-            Hud::Full => 440.0,
-            Hud::Fps => 110.0,
-            _ => 220.0,
-        };
-        ((w * s) as i32, (40.0 * s) as i32)
     }
 
     pub fn monitor_of_game(&self) -> Option<windows::Win32::Foundation::RECT> {
@@ -2634,6 +2641,7 @@ fn fmt_dur(d: Duration) -> String {
 
 fn clock() -> String {
     use windows::Win32::System::SystemInformation::GetLocalTime;
+    // SAFETY: só leitura.
     let t = unsafe { GetLocalTime() };
     format!("{:02}:{:02}", t.wHour, t.wMinute)
 }
@@ -2646,4 +2654,28 @@ fn stamp() -> String {
 
 fn safe_name(s: &str) -> String {
     s.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect::<String>().trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_seta_dos_radios_e_uma_parada() {
+        use Direction::{Down, Left, Right, Up};
+        let (wifi, bt) = (Ctl::NetList(RadioWhich::Wifi), Ctl::NetList(RadioWhich::Bluetooth));
+        let mut o = Overlay::new();
+        o.ctls = vec![Ctl::Wifi, wifi, Ctl::Bluetooth, bt];
+        *o.rects.borrow_mut() = vec![
+            Rect::new(0.0, 0.0, 400.0, 60.0),
+            Rect::new(340.0, 0.0, 60.0, 60.0),
+            Rect::new(0.0, 70.0, 400.0, 60.0),
+            Rect::new(340.0, 70.0, 60.0, 60.0),
+        ];
+        o.focus = Some(Ctl::Wifi);
+        for (d, want) in [(Right, wifi), (Down, bt), (Up, wifi), (Left, Ctl::Wifi), (Down, Ctl::Bluetooth), (Right, bt), (Left, Ctl::Bluetooth), (Up, Ctl::Wifi)] {
+            o.step_focus(d);
+            assert_eq!(o.focus, Some(want), "{d:?}");
+        }
+    }
 }

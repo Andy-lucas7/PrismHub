@@ -15,6 +15,8 @@ mod wave;
 #[cfg(windows)]
 mod launch;
 mod launch_wait;
+#[cfg(all(windows, feature = "medir-memoria"))]
+mod mem;
 #[cfg(windows)]
 mod mouse;
 #[cfg(windows)]
@@ -75,10 +77,19 @@ fn main() {
         Some(a) if a == prism_stream::vhid::INSTALL_ARG || a == prism_stream::vhid::REMOVE_ARG => {
             std::process::exit(mouse_driver::elevated(a == prism_stream::vhid::INSTALL_ARG, &args.collect::<Vec<_>>()));
         }
+        Some(a) if a == overlay::perflog::ARG => std::process::exit(overlay::perflog::elevated(&args.collect::<Vec<_>>())),
+        #[cfg(feature = "medir-memoria")]
+        Some(a) if a == "--piso" => {
+            if let Err(e) = mem::floor::run(&args.next().unwrap_or_default().to_string_lossy()) {
+                eprintln!("{e}");
+            }
+            return;
+        }
         _ => {}
     }
     prism_stream::vdisplay::recover(&prism_library::Library::default_dir().join("tela-virtual.txt"));
     let ran = window::run();
+    overlay::fps::stop();
     saves::flush();
     if let Err(err) = ran {
         eprintln!("[prismhub] {err}");

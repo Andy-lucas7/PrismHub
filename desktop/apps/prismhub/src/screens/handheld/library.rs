@@ -68,11 +68,13 @@ pub(super) fn draw(hh: &mut Handheld, p: &mut Painter<'_>, games: &[Game], scann
     // Vinheta radial do canvas: rgba(0,0,0,.45) no centro → .9 nas bordas.
     p.radial(4, Rect::new(0.0, 0.0, f.w, f.h), 0.0, [0.0, 0.0, 0.0, 0.12], [0.0, 0.0, 0.0, 0.55]);
 
+    let msg = if scanning { "Procurando jogos…" } else { "Nenhum jogo nesta aba" };
+    // Só depois da abertura: as duas somem e aparecem no mesmo lugar.
+    let empty = (hh.list.is_empty() && !hh.intro).then_some(msg);
+    if let Some((t, a)) = crate::ui::fx::linger("hh.empty", empty) {
+        p.text_centered(60, "hh.empty", &t, Font::new(DISPLAY, f.s(26.0), 600), [f.w * 0.5, f.y(380.0)], [0.9, 0.9, 0.93, a]);
+    }
     if hh.list.is_empty() {
-        let msg = if scanning { "Procurando jogos…" } else { "Nenhum jogo nesta aba" };
-        // Só depois da abertura: as duas somem e aparecem no mesmo lugar.
-        let a = crate::ui::fx::on("hh.empty", !hh.intro);
-        p.text_centered(60, "hh.empty", msg, Font::new(DISPLAY, f.s(26.0), 600), [f.w * 0.5, f.y(380.0)], [0.9, 0.9, 0.93, a]);
         return;
     }
 
