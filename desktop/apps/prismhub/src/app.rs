@@ -160,8 +160,8 @@ enum Held {
     Next,
 }
 
-/// Recurso de GPU, que só existe com o PrismHub acordado (`wake`/`sleep`): com a janela fechada
-/// o processo solta o device inteiro e fica quase sem memória.
+/// Recurso de GPU, vazio até o primeiro `wake`. Dormindo, as superfícies saem e o renderer fica só
+/// com o device e os shaders ([`App::doze`]); ele cai de vez quando o driver o derruba.
 struct Awake<T>(Option<T>);
 
 impl<T> std::ops::Deref for Awake<T> {
@@ -179,8 +179,6 @@ impl<T> std::ops::DerefMut for Awake<T> {
 
 /// Fechado por este tempo, sem sobreposição nem teclado na tela, o PrismHub dorme.
 const SLEEP_AFTER: Duration = Duration::from_secs(10);
-/// Dormindo, a cada quanto olha se um jogo veio para a frente.
-const GAME_CHECK: Duration = Duration::from_secs(2);
 /// Abertura da sobreposição mais lenta que isto vai para o `inicio.log`.
 const SLOW_OPEN: Duration = Duration::from_millis(250);
 /// Quanto tempo uma GPU integrada continua desenhando depois do último comando. Custa bateria só nesse
@@ -238,7 +236,6 @@ pub struct App {
     waiting: Option<LaunchWait>,
     /// Processo do último jogo aberto que chegou à tela: coberto por ele, o hub não desenha.
     game_pid: Option<u32>,
-    game_checked: Instant,
     /// Arrasto do dedo/mouse no Destaque e na Grade: (início, último ponto, já arrastou, velocidade).
     tv_drag: Option<TvDrag>,
     /// Inércia depois de soltar (unidades do desenho por segundo).
@@ -402,7 +399,6 @@ impl App {
             portal: None,
             waiting: None,
             game_pid: None,
-            game_checked: Instant::now(),
             tv_drag: None,
             tv_fling: (0.0, 0.0),
             touch_down: false,
@@ -457,29 +453,43 @@ impl App {
         Ok(app)
     }
 
-    /// Cria o device, as superfícies, as texturas fixas e o áudio. Nada a fazer se já acordado.
+    /// Cria as superfícies e o áudio e, na primeira vez, o device. Nada a fazer se já acordado.
     fn wake(&mut self) -> Result<(), String> {
         self.idle_since = None;
-        if self.gfx.0.is_some() {
+        if self.surface.0.is_some() {
             return Ok(());
         }
         let t = Instant::now();
-        let (width, height) = self.size;
-        // A GPU leva quase um segundo para ligar; as fontes ficam prontas ao lado, e não no primeiro quadro.
-        let fonts = std::thread::Builder::new().name("prismhub-fonts".into()).spawn(|| {
-            crate::screens::status::wifi_files();
-            crate::ui::ink::font_book()
-        });
-        let (gpu, surface) = GpuContext::new(self.handles, width.max(1), height.max(1)).map_err(|e| e.to_string())?;
-        eprintln!("[prismhub] adapter: {}", gpu.adapter_name());
-        self.handheld.gpu_name = gpu.adapter_name().to_string();
-        let mut gfx = Renderer::new(gpu, surface.format());
-        crate::ui::baked::register(&mut gfx.images);
-        crate::prof::listen();
-        gfx.warm();
-        gfx.text.set_fonts(fonts.ok().and_then(|t| t.join().ok()).unwrap_or_else(crate::ui::ink::font_book));
-        // O quadro tem prioridade: numa tela nova, as letras que não couberem nele entram no seguinte.
-        gfx.text.set_budget(Some(Duration::from_micros(1500)));
+        let (width, height) = (self.size.0.max(1), self.size.1.max(1));
+        // Criar o device leva perto de um segundo: o guardado ao dormir volta em milissegundos.
+        let kept = self
+            .gfx
+            .0
+            .as_ref()
+            .filter(|g| {
+                // Uma perda durante o sono só aparece quando a wgpu olha.
+                g.gpu.device().poll(wgpu::Maintain::Poll);
+                !g.gpu.is_device_lost()
+            })
+            .map(|g| g.gpu.create_surface(self.handles, width, height));
+        let resumed = matches!(kept, Some(Ok(_)));
+        let surface = match kept {
+            Some(Ok(surface)) => surface,
+            failed => {
+                if let Some(Err(e)) = failed {
+                    eprintln!("[prismhub] a GPU guardada não voltou: {e}");
+                }
+                if self.gfx.0.is_some() {
+                    self.drop_gpu();
+                }
+                self.start_gpu(width, height)?
+            }
+        };
+        if resumed {
+            let g: &mut Renderer = &mut self.gfx;
+            crate::ui::goo::resize(&mut g.compositor, g.gpu.device(), true);
+        }
+        let gfx = &self.gfx;
         self.ov = self.ov_handles.and_then(|(h, nh)| {
             let (w, hgt) = (640, 360);
             match gfx.gpu.create_surface(nh, w, hgt) {
@@ -498,6 +508,39 @@ impl App {
                 }
             }
         });
+        self.surface = Awake(Some(surface));
+
+        let audio = self.pads.as_ref().and_then(|p| p.audio().map_err(|e| eprintln!("[prismhub] sem áudio: {e}")).ok());
+        if let Some(a) = &audio {
+            self.saber = SaberHum::new(a).map_err(|e| eprintln!("[prismhub] sem áudio: {e}")).ok();
+            self._sfx = sfx::Engine::new(a).map_err(|e| eprintln!("[prismhub] sons da interface: {e}")).ok();
+        }
+        self.idle = true;
+        self.woke = Instant::now();
+        self.first_frame = Held::First;
+        self.handheld.status.rest(false);
+        crate::window::input_pace(self.hwnd, false);
+        eprintln!("[prismhub] acordou em {} ms{}", t.elapsed().as_millis(), if resumed { " (device guardado)" } else { "" });
+        Ok(())
+    }
+
+    /// Cria o device, o renderer e as texturas fixas. Devolve a superfície da janela do hub.
+    fn start_gpu(&mut self, width: u32, height: u32) -> Result<WindowSurface, String> {
+        // As fontes ficam prontas ao lado, e não no primeiro quadro.
+        let fonts = std::thread::Builder::new().name("prismhub-fonts".into()).spawn(|| {
+            crate::screens::status::wifi_files();
+            crate::ui::ink::font_book()
+        });
+        let (gpu, surface) = GpuContext::new(self.handles, width, height).map_err(|e| e.to_string())?;
+        eprintln!("[prismhub] adapter: {}", gpu.adapter_name());
+        self.handheld.gpu_name = gpu.adapter_name().to_string();
+        let mut gfx = Renderer::new(gpu, surface.format());
+        crate::ui::baked::register(&mut gfx.images);
+        crate::prof::listen();
+        gfx.warm();
+        gfx.text.set_fonts(fonts.ok().and_then(|t| t.join().ok()).unwrap_or_else(crate::ui::ink::font_book));
+        // O quadro tem prioridade: numa tela nova, as letras que não couberem nele entram no seguinte.
+        gfx.text.set_budget(Some(Duration::from_micros(1500)));
         // Compositor novo, mesma ordem: as texturas voltam com os mesmos ids guardados em `OnceLock`.
         crate::ui::star::init(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
         crate::ui::star::init_pencil(&mut gfx.compositor, gfx.gpu.device(), gfx.gpu.queue());
@@ -512,51 +555,22 @@ impl App {
             let _ = crate::screens::tv::MARK.set(a.clone());
         }
         self.cat.set_assets(assets);
-        self.surface = Awake(Some(surface));
         self.gfx = Awake(Some(gfx));
-
-        let audio = self.pads.as_ref().and_then(|p| p.audio().map_err(|e| eprintln!("[prismhub] sem áudio: {e}")).ok());
-        if let Some(a) = &audio {
-            self.saber = SaberHum::new(a).map_err(|e| eprintln!("[prismhub] sem áudio: {e}")).ok();
-            self._sfx = sfx::Engine::new(a).map_err(|e| eprintln!("[prismhub] sons da interface: {e}")).ok();
-        }
-        self.idle = true;
-        self.woke = Instant::now();
-        self.first_frame = Held::First;
-        self.handheld.status.rest(false);
-        crate::window::input_pace(self.hwnd, false);
-        eprintln!("[prismhub] acordou em {} ms", t.elapsed().as_millis());
-        Ok(())
+        Ok(surface)
     }
 
     fn wake_or_log(&mut self) -> bool {
         self.wake().map_err(|e| eprintln!("[prismhub] não acordou: {e}")).is_ok()
     }
 
-    /// Um jogo ocupa a tela e a sobreposição pode ser chamada a qualquer momento. Transmitindo não
-    /// vale: aí a VRAM fica toda para o jogo.
-    fn warm_for_game(&self) -> bool {
-        let hwnd = overlay::sys::front_window();
-        if self.cast.streaming() || hwnd == 0 || hwnd == self.hwnd || !overlay::sys::fills_screen(hwnd) {
-            return false;
-        }
-        overlay::sys::foreground().is_some_and(|f| self.game_pid == Some(f.pid) || self.overlay.is_game(&f))
-    }
-
-    /// Dorme quando a janela está fechada, nada nosso aparece e não há jogo na tela: solta a GPU e o
-    /// áudio. Controles, atalhos, biblioteca e celular continuam. Com um jogo na frente fica pronto:
-    /// religar a GPU na hora de abrir a sobreposição leva segundos com o jogo a ocupando.
+    /// Dorme quando a janela está fechada e nada nosso aparece: solta as superfícies, as texturas e o
+    /// áudio, e para de desenhar. Controles, atalhos, biblioteca e celular continuam.
     fn sleep_when_idle(&mut self) {
         let seen = self.on_screen();
-        if self.gfx.0.is_none() {
+        if self.surface.0.is_none() {
             // Voltou a aparecer sem o Windows pedir pintura (o jogo saiu da frente).
             if seen {
                 let _ = unsafe { windows::Win32::Graphics::Gdi::InvalidateRect(HWND(self.hwnd as _), None, false) };
-            } else if self.game_checked.elapsed() >= GAME_CHECK {
-                self.game_checked = Instant::now();
-                if self.warm_for_game() {
-                    self.wake_or_log();
-                }
             }
             return;
         }
@@ -574,10 +588,7 @@ impl App {
             return;
         }
         self.idle_since = None;
-        if self.warm_for_game() {
-            return;
-        }
-        self.drop_gpu();
+        self.doze();
         self.saber = None;
         self._sfx = None;
         self.handheld.status.rest(true);
@@ -587,6 +598,21 @@ impl App {
             let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
         }
         eprintln!("[prismhub] dormindo");
+    }
+
+    /// Fica com o device e os shaders, o que leva perto de um segundo para refazer; janelas, imagens,
+    /// letras e papéis de parede saem da memória e voltam sob demanda.
+    fn doze(&mut self) {
+        self.end_frost();
+        self.ov = None;
+        self.surface = Awake(None);
+        self.pc.release_thumbs();
+        self.sync_deck();
+        if let Some(g) = &mut self.gfx.0 {
+            pc::walls::close(&mut g.compositor);
+            crate::ui::goo::resize(&mut g.compositor, g.gpu.device(), false);
+            g.release_memory();
+        }
     }
 
     /// Superfícies antes do device.
@@ -2466,7 +2492,7 @@ impl App {
             return false; // minimizada
         }
         let waiting = self.gpu_lost.is_some_and(|t| t.elapsed() < GPU_RETRY);
-        if self.gfx.0.is_none() && (waiting || !self.on_screen() || !self.wake_or_log()) {
+        if self.surface.0.is_none() && (waiting || !self.on_screen() || !self.wake_or_log()) {
                 return false;
             }
         // Coberto pela sobreposição (mesma tela): o Windows segura o `present` de janela encoberta
