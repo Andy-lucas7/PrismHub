@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
+use prism_library::util::lnk;
 use windows::core::{Interface, GUID, HSTRING};
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP};
@@ -57,8 +58,8 @@ pub fn read() -> mpsc::Receiver<Vec<App>> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
-        let mut apps = list().unwrap_or_default();
-        add_shortcuts(&mut apps);
+        let (mut apps, mut targets) = list().unwrap_or_default();
+        add_shortcuts(&mut apps, &mut targets);
         apps.sort_by_cached_key(|a| fold(&a.name));
         apps.dedup_by(|a, b| a.id == b.id);
         let dir = prism_library::Library::default_dir().join("appicons");
@@ -181,11 +182,13 @@ pub fn suggestions(apps: &[App], recent: &[String], max: usize) -> Vec<usize> {
     out
 }
 
-fn list() -> windows::core::Result<Vec<App>> {
+/// Os apps da pasta de apps e os programas para onde os atalhos deles apontam.
+fn list() -> windows::core::Result<(Vec<App>, HashSet<String>)> {
     unsafe {
         let folder: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)?;
         let items: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
         let mut out = Vec::new();
+        let mut targets = HashSet::new();
         loop {
             let mut one = [None];
             let mut n = 0u32;
@@ -200,19 +203,47 @@ fn list() -> windows::core::Result<Vec<App>> {
                 s.filter(|s| !s.is_empty())
             };
             if let (Some(name), Some(id)) = (text(SIGDN_NORMALDISPLAY), text(SIGDN_PARENTRELATIVEPARSING)) {
-                let target = item.cast::<IShellItem2>().ok().and_then(|i| {
-                    let p = i.GetString(&PKEY_Link_TargetParsingPath).ok()?;
-                    let s = p.to_string().ok();
-                    CoTaskMemFree(Some(p.0 as *const _));
-                    s
-                });
+                let target = link_target(&item);
                 // Programas clássicos trazem o caminho no próprio id quando não há atalho com destino.
-                let alias = alias_of(target.as_deref().unwrap_or(&id));
+                let dest = target.as_deref().unwrap_or(&id);
+                if is_junk(&name, dest) {
+                    continue;
+                }
+                let alias = alias_of(dest);
+                targets.insert(fold(dest));
                 out.push(App { name, id, icon: None, alias, path: None });
             }
         }
-        Ok(out)
+        Ok((out, targets))
     }
+}
+
+/// O destino que o Shell enxerga num atalho (ou num item da pasta de apps).
+fn link_target(item: &IShellItem) -> Option<String> {
+    unsafe {
+        let p = item.cast::<IShellItem2>().ok()?.GetString(&PKEY_Link_TargetParsingPath).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.filter(|s| !s.is_empty())
+    }
+}
+
+fn ext_of(target: &str) -> String {
+    let file = target.rsplit('\\').next().unwrap_or_default();
+    file.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// O que o Menu Iniciar guarda junto dos programas e não é um app: desinstaladores, manuais,
+/// leia-me e links de site.
+fn is_junk(name: &str, target: &str) -> bool {
+    const DOCS: [&str; 11] = ["chm", "htm", "html", "pdf", "txt", "rtf", "md", "url", "doc", "docx", "ini"];
+    let n = fold(name);
+    let t = target.to_ascii_lowercase();
+    ["uninstall", "desinstala", "readme", "read me", "leia-me"].iter().any(|k| n.starts_with(k))
+        || t.starts_with("http://")
+        || t.starts_with("https://")
+        // Só em caminho: o id de um pacote também tem pontos.
+        || (t.contains('\\') && DOCS.contains(&ext_of(&t).as_str()))
 }
 
 /// "…\\regedit.exe" → "regedit"; ids de pacote (sem `.exe`) não viram apelido.
@@ -224,22 +255,93 @@ fn alias_of(target: &str) -> String {
     }
 }
 
-/// O que a busca do Windows mostra e a pasta de apps não: atalhos da Área de Trabalho e, no Menu
-/// Iniciar, os de internet (jogos da Steam) e os que não apontam para um programa.
-fn add_shortcuts(apps: &mut Vec<App>) {
+/// O que a busca do Windows mostra como app e a pasta de apps não lista: os jogos e programas com
+/// atalho solto na Área de Trabalho e os atalhos de internet de lojas (`steam://…`) e ClickOnce.
+/// Os `.lnk` do Menu Iniciar ficam de fora: a pasta de apps já é a lista deles, e o que ela omite
+/// é justamente ferramenta e executável avulso.
+fn add_shortcuts(apps: &mut Vec<App>, targets: &mut HashSet<String>) {
     let mut known: HashSet<String> = apps.iter().map(|a| fold(&a.name)).collect();
-    for root in [&FOLDERID_Programs, &FOLDERID_CommonPrograms, &FOLDERID_Desktop, &FOLDERID_PublicDesktop] {
+    let roots = [(&FOLDERID_Programs, 4, false), (&FOLDERID_CommonPrograms, 4, false), (&FOLDERID_Desktop, 0, true), (&FOLDERID_PublicDesktop, 0, true)];
+    for (root, depth, desktop) in roots {
         let Some(dir) = known_folder(root) else { continue };
         let mut files = Vec::new();
-        shortcuts_in(&dir, 4, &mut files);
+        shortcuts_in(&dir, depth, &mut files);
+        // Nomes mais curtos primeiro: o original entra antes de "… - Copia".
+        files.sort_by_key(|p| p.file_stem().map_or(0, |s| s.len()));
         for path in files {
+            let Some((target, args)) = app_target(&path, desktop) else { continue };
             let Some(name) = display_name(&path) else { continue };
-            if known.insert(fold(&name)) {
+            let (n, dest) = (fold(&name), fold(&target));
+            // O mesmo programa já listado: sem argumentos, ou com o nome dele e um enfeite
+            // ("Discord - atalho"). Com outro nome e argumentos é outro app (PWA, perfil, jogo).
+            let repeated = if dest.is_empty() {
+                // Sem destino para comparar, só o que o próprio Windows marca como cópia.
+                is_marked_copy(&n, &known)
+            } else {
+                targets.contains(&dest) && (args.is_empty() || is_copy(&n, &known))
+            };
+            if !is_junk(&name, &target) && !repeated && known.insert(n) {
+                // Vazio = atalho que não deu para ler; não serve para comparar.
+                if !dest.is_empty() && args.is_empty() {
+                    targets.insert(dest);
+                }
                 let id = path.to_string_lossy().into_owned();
-                apps.push(App { name, id, icon: None, alias: String::new(), path: Some(path) });
+                apps.push(App { name, id, icon: None, alias: alias_of(&target), path: Some(path) });
             }
         }
     }
+}
+
+/// Para onde o atalho leva e com que argumentos, se ele é de um app; `None` para pasta,
+/// documento e site.
+fn app_target(path: &Path, desktop: bool) -> Option<(String, String)> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if ext == "appref-ms" {
+        return Some((path.to_string_lossy().into_owned(), String::new()));
+    }
+    if ext == "lnk" && !desktop {
+        return None;
+    }
+    let Some(sc) = lnk::read(path) else {
+        // Atalho na nuvem com o OneDrive parado não abre para leitura, mas na Área de Trabalho
+        // é quase sempre de um jogo ou programa: fica na lista pelo nome.
+        return (desktop && std::fs::read(path).is_err()).then(Default::default);
+    };
+    match sc.url {
+        Some(url) => is_store_link(&url).then_some((url, String::new())),
+        None => {
+            // Alguns `.lnk` só guardam a lista de ids do Shell, sem o caminho em texto.
+            let t = match sc.target {
+                Some(t) => t.to_string_lossy().into_owned(),
+                None => {
+                    let item: IShellItem = unsafe { SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None) }.ok()?;
+                    let t = link_target(&item)?;
+                    // Jogo apagado deixa o atalho para trás; com a unidade fora, fica.
+                    let p = Path::new(&t);
+                    if !p.exists() && p.ancestors().last().is_some_and(Path::exists) {
+                        return None;
+                    }
+                    t
+                }
+            };
+            (ext_of(&t) == "exe").then_some((t, sc.args))
+        }
+    }
+}
+
+/// "opera gx - copia": o sufixo que o Explorer põe ao duplicar um atalho.
+fn is_marked_copy(name: &str, known: &HashSet<String>) -> bool {
+    [" - copia", " - copy", " - atalho", " - shortcut", " (2)"].iter().any(|m| name.strip_suffix(m).is_some_and(|base| known.contains(base)))
+}
+
+/// "discord - atalho" e "google chrome - copia" são cópias de um nome já listado.
+fn is_copy(name: &str, known: &HashSet<String>) -> bool {
+    known.iter().any(|k| name.strip_prefix(k.as_str()).is_some_and(|rest| rest.starts_with([' ', '-'])))
+}
+
+/// `steam://…`, `com.epicgames.launcher://…`: abre um programa, não uma página.
+fn is_store_link(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(scheme, _)| !["http", "https", "file", "ftp", "mailto"].iter().any(|k| scheme.eq_ignore_ascii_case(k)))
 }
 
 fn shortcuts_in(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
@@ -349,6 +451,23 @@ mod tests {
         assert_eq!(search(&a, "regedit"), [0]);
         assert_eq!(search(&a, "cmd"), [2]);
         assert_eq!(alias_of("Microsoft.WindowsCalculator_8wekyb!App"), "");
+    }
+
+    #[test]
+    fn manuals_and_uninstallers_are_not_apps() {
+        assert!(is_junk("Uninstall Foo", "C:\\Foo\\unins000.exe"));
+        assert!(is_junk("Desinstalação HoYoPlay", "C:\\Foo\\uninstall.exe"));
+        assert!(is_junk("Edit CPU-Z Config File", "C:\\Foo\\cpuz.ini"));
+        assert!(is_junk("Foo Help", "C:\\Foo\\help.chm"));
+        let known = HashSet::from(["discord".to_string()]);
+        assert!(is_copy("discord - atalho", &known) && !is_copy("discordia", &known));
+        assert!(is_marked_copy("discord - copia", &known) && !is_marked_copy("discord-conta2", &known));
+        assert!(is_junk("Foo no site", "https://foo.com"));
+        assert!(!is_junk("Foo", "C:\\Foo\\foo.exe"));
+        // Id de pacote: os pontos não são extensão.
+        assert!(!is_junk("Documentos", "Contoso.Doc_8wekyb!App.md"));
+        assert!(is_store_link("steam://rungameid/10"));
+        assert!(!is_store_link("https://foo.com"));
     }
 
     #[test]
