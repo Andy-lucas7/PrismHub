@@ -12,6 +12,7 @@ pub mod controls;
 pub mod device;
 pub mod display;
 pub mod network;
+pub mod playtime;
 pub mod power;
 pub mod radios;
 pub mod trial;

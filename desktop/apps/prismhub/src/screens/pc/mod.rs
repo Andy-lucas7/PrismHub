@@ -542,6 +542,9 @@ impl PcScreen {
         any |= self.icons.as_mut().is_some_and(|i| i.poll());
         any |= self.live.as_mut().is_some_and(|l| l.poll());
         any |= self.follow_volume();
+        if self.live.as_mut().is_some_and(|l| std::mem::take(&mut l.refused)) {
+            self.toast("O Windows não deixou trocar a saída");
+        }
         any |= self.media.as_mut().is_some_and(|m| m.poll());
         if self.weather.poll() {
             if self.mode == Mode::City && matches!(self.weather.found, Some(Some(ref l)) if !l.is_empty()) && !self.typing {
@@ -710,7 +713,12 @@ impl PcScreen {
             volume: seen(Widget::Volume) || quick,
             disks: seen(Widget::Disk) || adding,
             net: seen(Widget::Net) || adding,
+            outputs: seen(Widget::Output) || adding,
         };
+        // O tempo de jogo muda de minuto em minuto.
+        if seen(Widget::Played) || adding {
+            fx::frame_at(Instant::now() + Duration::from_secs(30));
+        }
         let (sky, shine) = (seen(Widget::Weather) || adding, seen(Widget::Bright) || adding);
         let (music, pad_seen) = (seen(Widget::Music) || quick || self.mode == Mode::Add, seen(Widget::Pad) || quick || self.mode == Mode::Add);
         if let Some(l) = self.live.as_mut().filter(|_| front) {
@@ -842,7 +850,7 @@ impl PcScreen {
             }
             Mode::Add => {
                 out.extend(Widget::ALL.iter().enumerate().map(|(i, w)| {
-                    (Cell::New(*w), R::new(62.0 + (i % 5) as f32 * 364.0, 190.0 + (i / 5) as f32 * 288.0, 340.0, 230.0))
+                    (Cell::New(*w), R::new(62.0 + (i % 5) as f32 * 364.0, 176.0 + (i / 5) as f32 * 282.0, 340.0, 220.0))
                 }));
             }
             Mode::City => {
@@ -1809,6 +1817,15 @@ impl PcScreen {
                 Widget::Weather => self.open_city(),
                 Widget::Disk => self.uri("ms-settings:storagesense", "O armazenamento do Windows"),
                 Widget::Net => self.requests.push(Request::Net(RadioWhich::Wifi)),
+                // Um aperto passa para a saída seguinte.
+                Widget::Output => {
+                    let next = self.live.as_ref().and_then(|l| (l.outputs.list.len() > 1).then(|| (l.outputs.current + 1) % l.outputs.list.len()));
+                    match next {
+                        Some(at) => self.use_output(at),
+                        None => self.toast("Só há uma saída de som ligada"),
+                    }
+                }
+                Widget::Played => self.go(false),
                 Widget::LastGame => {
                     if let Some(g) = &self.last {
                         self.requests.push(Request::Game(g.id.clone()));
@@ -1971,6 +1988,28 @@ impl PcScreen {
         (at(x / self.k - g.x, g.w, w), at(y / self.k - g.y, g.h, h))
     }
 
+    fn use_output(&mut self, at: usize) {
+        if let Some(l) = &mut self.live {
+            l.use_output(at);
+        }
+        // A outra saída tem o volume dela.
+        self.read_volume();
+    }
+
+    /// A saída do widget que está debaixo do ponteiro.
+    fn output_row(&self, c: Cell, x: f32, y: f32) -> Option<usize> {
+        let Cell::Item(uid) = c else { return None };
+        let it = self.lay.get(uid).filter(|i| i.kind == Kind::Widget(Widget::Output) && !self.editing && self.mode == Mode::Home)?;
+        let (hit, _) = self.hits.iter().rev().find(|h| h.1 == c)?;
+        let full = rect_of(it.c, it.r, it.w, it.h);
+        let at = [(x / self.k - hit.x) * full.w / hit.w, (y / self.k - hit.y) * full.h / hit.h];
+        let outputs = &self.live.as_ref()?.outputs;
+        view::output_rows(R::new(0.0, 0.0, full.w, full.h), outputs.list.len(), outputs.current)
+            .into_iter()
+            .find(|(_, r)| r.contains(at[0], at[1]))
+            .map(|(i, _)| i)
+    }
+
     /// O botão do widget de música que está debaixo do ponteiro.
     fn music_button(&self, c: Cell, x: f32, y: f32) -> Option<media::Tap> {
         let Cell::Item(uid) = c else { return None };
@@ -2121,6 +2160,10 @@ impl PcScreen {
             _ => {}
         }
         self.set_focus(c);
+        if let Some(at) = self.output_row(c, x, y) {
+            self.pressed = Some((c, Instant::now()));
+            return self.use_output(at);
+        }
         if let Some(t) = self.music_button(c, x, y) {
             self.pressed = Some((c, Instant::now()));
             return self.tap_media(t);

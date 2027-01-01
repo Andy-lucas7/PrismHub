@@ -46,6 +46,19 @@ pub struct Foreground {
     pub started: Option<SystemTime>,
 }
 
+/// Processo da janela em primeiro plano (0 = nenhum).
+pub fn front_pid() -> u32 {
+    let mut pid = 0u32;
+    // SAFETY: só leitura.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+    pid
+}
+
+/// O programa do processo `pid`, se ele ainda existe.
+pub fn exe_of(pid: u32) -> Option<PathBuf> {
+    process_info(pid).0
+}
+
 /// Janela em primeiro plano (0 = nenhuma).
 pub fn front_window() -> isize {
     // SAFETY: só leitura.

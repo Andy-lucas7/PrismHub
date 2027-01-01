@@ -350,6 +350,7 @@ impl App {
 
         let mut overlay = Overlay::new();
         overlay.set_games(&games);
+        crate::system::playtime::set_games(&games);
         overlay.restore_gamma();
         let cast = {
             let w = Arc::clone(&waker);
@@ -2606,6 +2607,7 @@ impl App {
                 self.games = games.clone();
                 self.scanning = *scanning;
                 self.overlay.set_games(&self.games);
+                crate::system::playtime::set_games(&self.games);
                 self.handheld.sync_games(&self.games);
                 self.tv.set_games(self.games.clone());
                 if self.stream.is_open() {

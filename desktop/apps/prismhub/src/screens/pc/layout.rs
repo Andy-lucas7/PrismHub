@@ -36,10 +36,12 @@ pub enum Widget {
     Disk,
     Net,
     Bright,
+    Output,
+    Played,
 }
 
 impl Widget {
-    pub const ALL: [Widget; 13] = [
+    pub const ALL: [Widget; 15] = [
         Widget::Clock,
         Widget::Weather,
         Widget::Music,
@@ -53,6 +55,8 @@ impl Widget {
         Widget::Disk,
         Widget::Net,
         Widget::Photo,
+        Widget::Output,
+        Widget::Played,
     ];
 
     pub fn label(self) -> &'static str {
@@ -70,6 +74,8 @@ impl Widget {
             Widget::Disk => "Armazenamento",
             Widget::Net => "Rede",
             Widget::Bright => "Brilho",
+            Widget::Output => "Saída de som",
+            Widget::Played => "Tempo de jogo",
         }
     }
 
@@ -82,7 +88,7 @@ impl Widget {
             Widget::Calendar | Widget::Pad => &[(2, 2)],
             Widget::Volume | Widget::Bright => &[(1, 2), (1, 3)],
             Widget::LastGame => &[(2, 2), (3, 2), (3, 3), (4, 3)],
-            Widget::System | Widget::Weather | Widget::Disk => &[(2, 2), (3, 2), (4, 2)],
+            Widget::System | Widget::Weather | Widget::Disk | Widget::Output | Widget::Played => &[(2, 2), (3, 2), (4, 2)],
             Widget::Net => &[(2, 1), (2, 2), (3, 2)],
             Widget::Photo => &[(2, 2), (3, 2), (3, 3), (4, 3)],
         }
@@ -95,7 +101,7 @@ impl Widget {
             Widget::Cat => (4, 4),
             Widget::LastGame | Widget::Photo => (3, 3),
             Widget::Calendar | Widget::Pad | Widget::Net => (2, 2),
-            Widget::Weather | Widget::Disk => (3, 2),
+            Widget::Weather | Widget::Disk | Widget::Output | Widget::Played => (3, 2),
             Widget::Volume | Widget::Bright => (1, 2),
         }
     }

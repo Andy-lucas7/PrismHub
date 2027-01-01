@@ -1,11 +1,12 @@
-//! Números que os widgets mostram (processador, placa de vídeo, memória, volume, discos e rede). Uma thread só,
+//! Números que os widgets mostram (processador, placa de vídeo, memória, volume, discos, rede e saídas de som). Uma thread só,
 //! que mede apenas o que está à vista e dorme quando não há nada para medir.
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crate::overlay::telemetry::Probe;
-use crate::system::{controls, device, network};
+use crate::overlay::{fps, telemetry::Probe};
+use crate::system::audio::{self, Endpoints};
+use crate::system::{controls, device, network, playtime};
 
 const PERIOD: Duration = Duration::from_secs(2);
 /// Uma leitura feita antes de o volume mudar aqui ainda pode chegar por este tempo.
@@ -21,6 +22,7 @@ pub struct Want {
     pub volume: bool,
     pub disks: bool,
     pub net: bool,
+    pub outputs: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,6 +43,25 @@ pub struct Now {
     pub disks: [Option<Drive>; DISKS],
     /// Bytes por segundo recebidos e enviados.
     pub net: Option<(u32, u32)>,
+    /// °C da GPU, e o FPS do jogo aberto.
+    pub gpu_temp: Option<u8>,
+    pub fps: Option<u16>,
+    /// O Windows não deixa contar os quadros sem a permissão.
+    pub fps_denied: bool,
+}
+
+enum Msg {
+    Want(Want),
+    /// Tornar esta a saída padrão.
+    Output(String),
+}
+
+/// O que a thread manda: os números, ou as saídas quando mudam.
+enum News {
+    Now(Now),
+    Outputs(Endpoints),
+    /// O Windows recusou a troca de saída.
+    Refused,
 }
 
 /// Bytes por segundo, em KB inteiros para o ruído de fundo não pedir quadro. Contador que voltou
@@ -51,10 +72,13 @@ fn rate(old: u64, new: u64, secs: f64) -> u32 {
 }
 
 pub struct Live {
-    tx: mpsc::Sender<Want>,
-    rx: mpsc::Receiver<Now>,
+    tx: mpsc::Sender<Msg>,
+    rx: mpsc::Receiver<News>,
     want: Want,
     pub now: Now,
+    pub outputs: Endpoints,
+    /// A troca de saída foi recusada (quem lê, apaga).
+    pub refused: bool,
     /// Quando o próprio hub mudou o volume.
     set_at: Option<Instant>,
 }
@@ -65,7 +89,7 @@ fn percent(v: f32) -> u8 {
 
 impl Live {
     pub fn start() -> Self {
-        let (tx, inbox) = mpsc::channel::<Want>();
+        let (tx, inbox) = mpsc::channel::<Msg>();
         let (out, rx) = mpsc::channel();
         let _ = std::thread::Builder::new().name("prismhub-widgets".into()).spawn(move || {
             crate::ui::dialogs::com_init();
@@ -75,10 +99,22 @@ impl Live {
             let mut disks_at: Option<Instant> = None;
             // Última leitura dos contadores da rede: a velocidade é a diferença.
             let mut bytes: Option<(Instant, (u64, u64))> = None;
+            let mut sent: Option<Endpoints> = None;
             loop {
                 let next = if want == Want::default() { inbox.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected) } else { inbox.recv_timeout(PERIOD) };
                 match next {
-                    Ok(w) => want = w,
+                    Ok(Msg::Want(w)) => {
+                        // Quem volta a olhar recebe a lista de novo.
+                        if !w.outputs {
+                            sent = None;
+                        }
+                        want = w;
+                    }
+                    Ok(Msg::Output(id)) => {
+                        if !audio::set_default(&id) && out.send(News::Refused).is_err() {
+                            return;
+                        }
+                    }
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 }
@@ -90,10 +126,13 @@ impl Live {
                         std::thread::sleep(Duration::from_millis(250));
                         p
                     });
-                    let s = p.usage();
+                    let s = p.usage_with_temp();
                     now.cpu = percent(s.cpu);
                     now.gpu = s.gpu.map(percent);
                     now.memory = percent(100.0 * s.ram_used / s.ram_total.max(0.1));
+                    now.gpu_temp = s.gpu_temp.map(|t| t.round().clamp(0.0, 255.0) as u8);
+                    now.fps = playtime::summary().playing.and_then(|pid| fps::sample(pid, fps::now())).map(|f| f.fps.round() as u16);
+                    now.fps_denied = fps::denied();
                 } else {
                     probe = None;
                 }
@@ -123,18 +162,36 @@ impl Live {
                     bytes = None;
                     now.net = None;
                 }
-                if out.send(now).is_err() {
+                if want.outputs {
+                    let all = audio::outputs();
+                    if sent.as_ref() != Some(&all) {
+                        if out.send(News::Outputs(all.clone())).is_err() {
+                            return;
+                        }
+                        sent = Some(all);
+                    }
+                }
+                if out.send(News::Now(now)).is_err() {
                     return;
                 }
             }
         });
-        Self { tx, rx, want: Want::default(), now: Now::default(), set_at: None }
+        Self { tx, rx, want: Want::default(), now: Now::default(), outputs: Endpoints::default(), refused: false, set_at: None }
     }
 
     pub fn want(&mut self, w: Want) {
         if self.want != w {
             self.want = w;
-            let _ = self.tx.send(w);
+            let _ = self.tx.send(Msg::Want(w));
+        }
+    }
+
+    /// Troca a saída de som; a lista e o volume novos chegam em `poll`.
+    pub fn use_output(&mut self, at: usize) {
+        if let Some((id, _)) = self.outputs.list.get(at) {
+            let _ = self.tx.send(Msg::Output(id.clone()));
+            // Já acende a escolhida; a leitura seguinte confirma.
+            self.outputs.current = at;
         }
     }
 
@@ -146,11 +203,26 @@ impl Live {
 
     /// `true` = algum número mudou.
     pub fn poll(&mut self) -> bool {
-        let Some(mut n) = self.rx.try_iter().last() else { return false };
+        let mut changed = false;
+        let mut last = None;
+        for news in self.rx.try_iter() {
+            match news {
+                News::Now(n) => last = Some(n),
+                News::Outputs(o) => {
+                    self.outputs = o;
+                    changed = true;
+                }
+                News::Refused => {
+                    self.refused = true;
+                    changed = true;
+                }
+            }
+        }
+        let Some(mut n) = last else { return changed };
         if self.set_at.is_some_and(|t| t.elapsed() < STALE) {
             n.volume = self.now.volume;
         }
-        let changed = n != self.now;
+        changed |= n != self.now;
         self.now = n;
         changed
     }
