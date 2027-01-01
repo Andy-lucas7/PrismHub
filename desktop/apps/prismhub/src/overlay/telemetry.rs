@@ -256,7 +256,9 @@ impl Adapter {
                     kmt,
                     bus: None,
                 };
-                me.bus = me.query(KMTQAITYPE_ADAPTERADDRESS, D3DKMT_ADAPTERADDRESS::default()).map(|a| a.BusNumber);
+                // Tela virtual repete a placa com o barramento todo em 1.
+                let address = me.query(KMTQAITYPE_ADAPTERADDRESS, D3DKMT_ADAPTERADDRESS::default());
+                me.bus = address.map(|a| a.BusNumber).filter(|b| *b != u32::MAX);
                 out.push(me);
             }
         }
@@ -285,6 +287,11 @@ impl Drop for Adapter {
             let _ = unsafe { D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: self.kmt }) };
         }
     }
+}
+
+/// Ordem de preferência entre adaptadores: uso, endereço PCI real, memória própria.
+fn rank(usage: Option<f32>, bus: Option<u32>, dedicated: u64) -> (u32, bool, u64) {
+    (usage.unwrap_or(0.0).round() as u32, bus.is_some(), dedicated)
 }
 
 // ───────────────────────── Amostra ─────────────────────────
@@ -403,15 +410,13 @@ impl Probe {
         }
     }
 
-    /// A placa mais ocupada (a do jogo); empatadas, a de mais memória própria.
+    /// A placa mais ocupada (a do jogo); empatadas, a de verdade e com mais memória própria.
     fn adapter(&self, usage: &HashMap<u64, f32>) -> Option<&Adapter> {
-        let busy = |a: &Adapter| usage.get(&a.luid).copied().unwrap_or(0.0).round() as u32;
-        self.adapters.iter().max_by_key(|a| (busy(a), a.dedicated))
+        self.adapters.iter().max_by_key(|a| rank(usage.get(&a.luid).copied(), a.bus, a.dedicated))
     }
 
     fn gpu(&mut self, s: &mut Stats, usage: &HashMap<u64, f32>) {
-        let busy = |a: &Adapter| usage.get(&a.luid).copied().unwrap_or(0.0).round() as u32;
-        let Some(a) = self.adapters.iter().max_by_key(|a| (busy(a), a.dedicated)) else { return };
+        let Some(a) = self.adapter(usage) else { return };
         if let Some(c) = &self.counters {
             let of = |counter| Counters::read(counter).into_iter().find(|(n, _)| luid_of(n) == Some(a.luid)).map(|(_, v)| v as f32 / GB);
             s.vram_used = of(c.dedicated);
@@ -428,7 +433,8 @@ impl Probe {
             s.gpu_mhz = (n.Frequency > 0).then_some((n.Frequency / 1_000_000) as f32);
         }
         // O que a biblioteca do driver souber vale mais que o número genérico do Windows.
-        let v = self.vendor.read(a.vendor, a.bus);
+        let (vendor, bus) = (a.vendor, a.bus);
+        let v = self.vendor.read(vendor, bus);
         s.gpu_temp = v.gpu_temp.or(s.gpu_temp);
         s.gpu_hotspot = v.gpu_hotspot;
         s.gpu_watts = v.gpu_watts;
@@ -457,7 +463,7 @@ mod tests {
         fps::start();
         let mut p = Probe::new();
         for a in &p.adapters {
-            println!("placa {:04X} dedicada {} MB kmt {} barramento {:?}", a.vendor, a.dedicated >> 20, a.kmt != 0, a.bus);
+            println!("placa {:04X} dedicada {} MB kmt {} barramento {:?} luid {:X}", a.vendor, a.dedicated >> 20, a.kmt != 0, a.bus, a.luid);
         }
         p.sample();
         for _ in 0..3 {
@@ -483,6 +489,12 @@ mod tests {
         ]));
         assert_eq!(u[&0xAAAA], 55.0);
         assert_eq!(u[&0x1_0000_BBBB], 100.0);
+    }
+
+    #[test]
+    fn idle_virtual_display_does_not_take_the_place_of_the_card() {
+        assert!(rank(Some(0.0), Some(43), 8) > rank(None, None, 8));
+        assert!(rank(Some(30.0), None, 0) > rank(Some(0.0), Some(43), 8));
     }
 
     #[test]
