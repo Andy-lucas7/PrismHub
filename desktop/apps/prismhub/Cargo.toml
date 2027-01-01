@@ -12,7 +12,7 @@ path = "src/main.rs"
 [features]
 # Diagnóstico de memória no registro (`PRISM_MEM=1`): nossas alocações, as da GPU por nome e o que o
 # Windows vê. Fora do pacote: troca o alocador.
-medir-memoria = ["dep:pollster", "windows/Win32_Graphics_Direct3D12"]
+medir-memoria = ["dep:pollster", "wgpu/counters", "windows/Win32_Graphics_Direct3D12"]
 
 [lints]
 workspace = true

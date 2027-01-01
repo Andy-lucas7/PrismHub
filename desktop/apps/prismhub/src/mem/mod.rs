@@ -16,7 +16,11 @@ use windows::Win32::System::Memory::{VirtualQuery, MEMORY_BASIC_INFORMATION, MEM
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount, GetProcessTimes};
 
-const EVERY: Duration = Duration::from_secs(5);
+/// `PRISM_MEM` = milissegundos entre dois relatórios (menos de 100 = 5 s).
+fn every() -> Duration {
+    static EVERY: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *EVERY.get_or_init(|| Duration::from_millis(std::env::var("PRISM_MEM").ok().and_then(|v| v.parse().ok()).filter(|n| *n >= 100).unwrap_or(5000)))
+}
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
@@ -78,7 +82,7 @@ pub fn tick(gpu: Option<(&wgpu::Device, u64)>, state: &str) {
     let cpu = cpu_time();
     let busy = LAST.with_borrow_mut(|l| {
         let before = *l;
-        if before.is_some_and(|(t, _)| t.elapsed() < EVERY) {
+        if before.is_some_and(|(t, _)| t.elapsed() < every()) {
             return None;
         }
         *l = Some((Instant::now(), cpu));
@@ -120,6 +124,11 @@ fn report(gpu: Option<(&wgpu::Device, u64)>, state: &str, busy: f64) {
         eprintln!("[mem]   {name}: placa {:.1} MB, compartilhada {:.1}", mb(local), mb(shared));
     }
     let Some((device, images)) = gpu else { return };
+    let n = device.get_internal_counters().hal;
+    eprintln!(
+        "[mem]   vivos: {} encoders, {} pipelines, {} texturas, {} views, {} buffers, {} grupos, {} alocações",
+        n.command_encoders.read(), n.render_pipelines.read(), n.textures.read(), n.texture_views.read(), n.buffers.read(), n.bind_groups.read(), n.memory_allocations.read(),
+    );
     let Some(r) = device.generate_allocator_report() else { return };
     let mut by: HashMap<&str, (u32, u64)> = HashMap::new();
     for a in &r.allocations {

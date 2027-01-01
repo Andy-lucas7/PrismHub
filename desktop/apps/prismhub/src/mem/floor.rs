@@ -1,5 +1,5 @@
 //! Quanto o Windows e o driver cobram antes de qualquer coisa nossa, passo a passo. A janela nunca
-//! aparece: `PrismHub.exe --piso d3d11 | d3d12 | wgpu | wgpu-leve | nivra`.
+//! aparece: `PrismHub.exe --piso d3d11 | d3d12 | wgpu | wgpu-leve | nvml | nivra`.
 
 use std::num::NonZeroIsize;
 
@@ -99,6 +99,16 @@ pub fn run(mode: &str) -> Result<()> {
             q.submit([]);
             d.poll(wgpu::Maintain::Wait);
             say("device em uso");
+        }
+        "nvml" => {
+            let mut p = crate::overlay::telemetry::Probe::new();
+            say("contadores do Windows abertos");
+            p.usage();
+            say("+ uso lido");
+            p.sample();
+            say("+ nvml");
+            drop(p);
+            say("tudo solto");
         }
         _ => {
             use raw_window_handle::*;

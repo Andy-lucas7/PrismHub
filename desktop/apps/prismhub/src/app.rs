@@ -544,7 +544,13 @@ impl App {
         let mut gfx = Renderer::new(gpu, surface.format());
         crate::ui::baked::register(&mut gfx.images);
         crate::prof::listen();
-        gfx.set_blur_mode(nivra::glass::BlurMode::Lean);
+        #[cfg(feature = "medir-memoria")]
+        let classic = std::env::var_os("PRISM_BLUR_ANTIGO").is_some();
+        #[cfg(not(feature = "medir-memoria"))]
+        let classic = false;
+        if !classic {
+            gfx.set_blur_mode(nivra::glass::BlurMode::Lean);
+        }
         gfx.warm();
         gfx.text.set_fonts(fonts.ok().and_then(|t| t.join().ok()).unwrap_or_else(crate::ui::ink::font_book));
         // O quadro tem prioridade: numa tela nova, as letras que não couberem nele entram no seguinte.
@@ -614,7 +620,8 @@ impl App {
         self.end_frost();
         self.ov = None;
         self.surface = Awake(None);
-        self.pc.release_thumbs();
+        self.pc.doze();
+        self.overlay.doze();
         self.sync_deck();
         if let Some(g) = &mut self.gfx.0 {
             pc::walls::close(&mut g.compositor);

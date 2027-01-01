@@ -693,6 +693,11 @@ impl Overlay {
         self.fg.as_ref().and_then(|f| f.started).and_then(|s| SystemTime::now().duration_since(s).ok())
     }
 
+    /// O hub dorme: a thread das leituras sai, com os contadores do Windows e da placa que ela abriu.
+    pub fn doze(&mut self) {
+        self.sensor = Sensor::default();
+    }
+
     /// Atualiza números e o lembrete de pausa. `true` = redesenhar.
     pub fn tick(&mut self, dt: f32) -> bool {
         let mut again = false;

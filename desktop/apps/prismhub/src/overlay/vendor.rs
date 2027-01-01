@@ -5,6 +5,7 @@ use std::ffi::c_void;
 
 use windows::core::{PCSTR, PCWSTR};
 use windows::Win32::System::Com::CoTaskMemAlloc;
+use windows::Win32::Foundation::FreeLibrary;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 
 const NVIDIA: u32 = 0x10DE;
@@ -41,7 +42,7 @@ impl Vendor {
     }
 }
 
-/// Carrega a DLL do sistema; ela fica carregada até o programa sair.
+/// Carrega a DLL do sistema. Quem a usa a solta com `FreeLibrary`.
 fn library(name: &str) -> Option<windows::Win32::Foundation::HMODULE> {
     let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
     // SAFETY: nome terminado em zero; procurado só em System32.
@@ -77,6 +78,8 @@ struct NvPci {
 }
 
 struct Nvml {
+    lib: windows::Win32::Foundation::HMODULE,
+    end: unsafe extern "C" fn() -> i32,
     count: unsafe extern "C" fn(*mut u32) -> i32,
     by_index: unsafe extern "C" fn(u32, *mut NvDevice) -> i32,
     pci: unsafe extern "C" fn(NvDevice, *mut NvPci) -> i32,
@@ -84,6 +87,17 @@ struct Nvml {
     power: NvValue,
     clock: NvTyped,
     fan: NvValue,
+}
+
+// SAFETY: as funções são da biblioteca carregada por este valor e só são chamadas enquanto ele vive.
+impl Drop for Nvml {
+    /// Aberta, a biblioteca segura memória e um cliente do driver mesmo sem ninguém perguntando nada.
+    fn drop(&mut self) {
+        unsafe {
+            (self.end)();
+            let _ = FreeLibrary(self.lib);
+        }
+    }
 }
 
 impl Nvml {
@@ -96,6 +110,8 @@ impl Nvml {
                 return None;
             }
             Some(Self {
+                lib,
+                end: symbol(lib, b"nvmlShutdown\0")?,
                 count: symbol(lib, b"nvmlDeviceGetCount_v2\0")?,
                 by_index: symbol(lib, b"nvmlDeviceGetHandleByIndex_v2\0")?,
                 pci: symbol(lib, b"nvmlDeviceGetPciInfo_v3\0")?,

@@ -1098,8 +1098,11 @@ impl PcScreen {
     }
 
     /// O hub dormiu: as miniaturas das cartas saem da memória de vídeo e são lidas de novo ao voltar.
-    pub fn release_thumbs(&mut self) {
+    /// O hub dorme com a página aberta: as cartas saem e ninguém mais mede nem escuta. O próximo quadro
+    /// pede tudo de novo.
+    pub fn doze(&mut self) {
         self.deck.close();
+        self.rest_watch();
     }
 
     pub fn take_thumb(&mut self) -> Option<(isize, crate::overlay::sys::Frame)> {
